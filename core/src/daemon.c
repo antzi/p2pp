@@ -1496,6 +1496,8 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                 {
                     uint8_t pkh[20];
                     identity_hash(d->identity_pk, pkh);
+                    P2PP_DEBUG("announcing self under %02x%02x%02x%02x...",
+                               pkh[0], pkh[1], pkh[2], pkh[3]);
                     dht_search(pkh, d->config.listen_port, AF_INET,
                                dht_event_callback, d);
                 }
