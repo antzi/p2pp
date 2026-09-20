@@ -1474,6 +1474,21 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             }
         }
 
+        /* Retry contact discovery for pending messages (every 30s). */
+        {
+            time_t now = time(NULL);
+            static time_t last_contact_lookup = 0;
+            if (d->pending_msg_count > 0 &&
+                now - last_contact_lookup >= 30) {
+                last_contact_lookup = now;
+                for (int i = 0; i < d->pending_msg_count; i++) {
+                    if (d->pending_msgs[i].pending)
+                        p2pp_bep46_lookup(d->pending_msgs[i].recipient_pk,
+                                          on_contact_lookup, d);
+                }
+            }
+        }
+
         /* Emit seeding stats periodically (every 5 seconds) */
         {
             static time_t last_stats = 0;

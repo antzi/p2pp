@@ -36,6 +36,9 @@ static void dispatch_value(const unsigned char *target,
         if (!pending[i].used) continue;
         if (memcmp(pending[i].target, target, 20) != 0) continue;
 
+        P2PP_INFO("bep46 lookup resolved for key %02x%02x%02x%02x",
+                  pending[i].pk[0], pending[i].pk[1],
+                  pending[i].pk[2], pending[i].pk[3]);
         pending[i].cb(pending[i].ud, pending[i].pk, value, 1);
         pending[i].used = 0;
     }
@@ -82,7 +85,8 @@ int p2pp_bep46_lookup(const uint8_t author_pk[32],
                       p2pp_bep46_lookup_cb cb, void *ud)
 {
     uint8_t target[20];
-    dht_hash(target, 20, author_pk, 32, NULL, 0, NULL, 0);
+    if (dht_mutable_target(target, author_pk, NULL, 0) != 0)
+        return -1;
 
     int slot = -1;
     for (int i = 0; i < MAX_PENDING_LOOKUPS; i++) {
@@ -103,7 +107,12 @@ int p2pp_bep46_lookup(const uint8_t author_pk[32],
     pending[slot].ud = ud;
     pending[slot].deadline = time(NULL) + 60;
 
+    P2PP_INFO("bep46 lookup started for key %02x%02x%02x%02x",
+              author_pk[0], author_pk[1], author_pk[2], author_pk[3]);
+
     if (dht_get_mutable(target, NULL, 0, bep46_dht_cb, NULL) != 0) {
+        P2PP_WARN("bep46 lookup: dht_get_mutable failed for key %02x%02x%02x%02x",
+                  author_pk[0], author_pk[1], author_pk[2], author_pk[3]);
         pending[slot].used = 0;
         return -1;
     }

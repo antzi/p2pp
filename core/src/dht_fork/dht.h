@@ -60,6 +60,9 @@ int dht_periodic(const void *buf, size_t buflen,
 int dht_search(const unsigned char *id, int port, int af,
                dht_callback_t *callback, void *closure);
 /* BEP-44 / BEP-46 mutable items. */
+int dht_mutable_target(unsigned char target[20],
+                       const unsigned char pk[32],
+                       const unsigned char *salt, int salt_len);
 int dht_get_mutable(const unsigned char *target,
                     const unsigned char *salt, int salt_len,
                     dht_callback_t *callback, void *closure);

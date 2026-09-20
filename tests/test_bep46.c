@@ -21,6 +21,73 @@
 
 static int failures = 0;
 
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { printf("  [FAIL] %s\n", msg); failures++; } \
+    else { printf("  [PASS] %s\n", msg); } \
+} while (0)
+
+static int hex2bin(const char *hex, uint8_t *out, size_t out_len)
+{
+    for (size_t i = 0; i < out_len; i++) {
+        unsigned int b;
+        if (sscanf(hex + i * 2, "%2x", &b) != 1)
+            return -1;
+        out[i] = (uint8_t)b;
+    }
+    return 0;
+}
+
+/* BEP-44 reference test vectors. */
+static void test_vectors(void)
+{
+    const char *pk_hex =
+        "77ff84905a91936367c01360803104f92432fcd904a43511876df5cdf3e7e548";
+    const char *target1_hex =
+        "4a533d47ec9c7d95b1ad75f576cffc641853b750";
+    const char *sig1_hex =
+        "305ac8aeb6c9c151fa120f120ea2cfb923564e11552d06a5d856091e5e853cff"
+        "1260d3f39e4999684aa92eb73ffd136e6f4f3ecbfda0ce53a1608ecd7ae21f01";
+    const char *target2_hex =
+        "411eba73b6f087ca51a3795d9c8c938d365e32c1";
+    const char *sig2_hex =
+        "6834284b6b24c3204eb2fea824d82f88883a3d95e8b4a21b8c0ded553d17d17d"
+        "df9a8a7104b1258f30bed3787e6cb896fca78c58f8e03b5f18f14951a87d9a08";
+
+    uint8_t pk[32], want[20], sig[64];
+
+    if (hex2bin(pk_hex, pk, 32) != 0 ||
+        hex2bin(target1_hex, want, 20) != 0 ||
+        hex2bin(sig1_hex, sig, 64) != 0) {
+        CHECK(0, "vector hex parse");
+        return;
+    }
+
+    uint8_t target[20];
+    dht_mutable_target(target, pk, NULL, 0);
+    CHECK(memcmp(target, want, 20) == 0,
+          "test vector 1 target = SHA1(pk)");
+
+    const char *buf1 = "3:seqi1e1:v12:Hello World!";
+    CHECK(crypto_sign_ed25519_verify_detached(
+              sig, (const unsigned char *)buf1, strlen(buf1), pk) == 0,
+          "test vector 1 signature verifies");
+
+    /* Salted variant. */
+    if (hex2bin(target2_hex, want, 20) != 0 ||
+        hex2bin(sig2_hex, sig, 64) != 0) {
+        CHECK(0, "vector 2 hex parse");
+        return;
+    }
+    dht_mutable_target(target, pk, (const unsigned char *)"foobar", 6);
+    CHECK(memcmp(target, want, 20) == 0,
+          "test vector 2 target = SHA1(pk+salt)");
+
+    const char *buf2 = "4:salt6:foobar3:seqi1e1:v12:Hello World!";
+    CHECK(crypto_sign_ed25519_verify_detached(
+              sig, (const unsigned char *)buf2, strlen(buf2), pk) == 0,
+          "test vector 2 signature verifies");
+}
+
 static uint8_t lookup_result[20];
 static int lookup_found = 0;
 
@@ -33,11 +100,6 @@ static void on_lookup(void *ud, const uint8_t author_pk[32],
     if (found)
         memcpy(lookup_result, infohash, 20);
 }
-
-#define CHECK(cond, msg) do { \
-    if (!(cond)) { printf("  [FAIL] %s\n", msg); failures++; } \
-    else { printf("  [PASS] %s\n", msg); } \
-} while (0)
 
 /* jech/dht drops "martian" addresses such as 127.0.0.0/8, so the fake
    peer must use a routable local address. */
@@ -109,6 +171,8 @@ int main(void)
         return 1;
     }
 
+    test_vectors();
+
     uint16_t dht_port = 0, peer_port = 0;
     int dht_fd = make_sock(&dht_port);
     int peer_fd = make_sock(&peer_port);
@@ -133,7 +197,10 @@ int main(void)
     crypto_sign_ed25519_keypair(pk, sk);
 
     uint8_t target[20];
-    dht_hash(target, 20, pk, 32, NULL, 0, NULL, 0);
+    if (dht_mutable_target(target, pk, NULL, 0) != 0) {
+        printf("  [FAIL] target computation\n");
+        return 1;
+    }
 
     uint8_t value[20];
     randombytes_buf(value, 20);

@@ -63,6 +63,7 @@ THE SOFTWARE.
 #include "dht.h"
 #include "p2pp/bep44.h"
 #include <sodium.h>
+#include <openssl/sha.h>
 
 #ifndef HAVE_MEMMEM
 #ifdef __GLIBC__
@@ -357,6 +358,28 @@ struct mutable_item {
 #ifndef DHT_MAX_MUTABLES
 #define DHT_MAX_MUTABLES 1024
 #endif
+
+/* Pending mutable put operations: a write token must first be obtained
+   from a get request to the same node (BEP-44). */
+#define DHT_MAX_PUT_REQS 64
+
+struct mutable_put_req {
+    int used;
+    int sent;
+    unsigned char target[20];
+    unsigned char salt[64];
+    int salt_len;
+    unsigned char value[P2PP_BEP44_MAX_VALUE];
+    int value_len;
+    long long seq;
+    unsigned char k[32];
+    unsigned char sig[64];
+    struct sockaddr_storage ss;
+    int sslen;
+    time_t request_time;
+};
+
+static struct mutable_put_req put_reqs[DHT_MAX_PUT_REQS];
 
 static struct mutable_item mutables[DHT_MAX_MUTABLES];
 static int nummutables;
@@ -1687,6 +1710,85 @@ dht_get_mutable(const unsigned char *target,
     return 0;
 }
 
+static struct mutable_put_req *
+find_put_req(const unsigned char *target,
+             const struct sockaddr *sa, int salen)
+{
+    int i;
+    for(i = 0; i < DHT_MAX_PUT_REQS; i++) {
+        if(put_reqs[i].used &&
+           id_cmp(put_reqs[i].target, target) == 0 &&
+           put_reqs[i].sslen == salen &&
+           memcmp(&put_reqs[i].ss, sa, salen) == 0)
+            return &put_reqs[i];
+    }
+    return NULL;
+}
+
+static struct mutable_put_req *
+alloc_put_req(void)
+{
+    int i, oldest = -1;
+    for(i = 0; i < DHT_MAX_PUT_REQS; i++) {
+        if(!put_reqs[i].used)
+            return &put_reqs[i];
+        if(oldest < 0 || put_reqs[i].request_time < put_reqs[oldest].request_time)
+            oldest = i;
+    }
+    if(oldest >= 0) {
+        memset(&put_reqs[oldest], 0, sizeof(put_reqs[oldest]));
+        return &put_reqs[oldest];
+    }
+    return NULL;
+}
+
+/* Ask the node for a write token with a get; the put is sent when the
+   reply arrives. */
+static void
+queue_mutable_put(struct mutable_item *mi,
+                  const unsigned char *salt, int salt_len,
+                  const struct sockaddr *sa, int salen)
+{
+    struct mutable_put_req *pr = find_put_req(mi->target, sa, salen);
+    int idx;
+
+    if(pr) {
+        if(pr->sent && now.tv_sec - pr->request_time < 300)
+            return;
+        if(!pr->sent && now.tv_sec - pr->request_time < 15)
+            return;
+    } else {
+        pr = alloc_put_req();
+        if(!pr)
+            return;
+    }
+
+    memset(pr, 0, sizeof(*pr));
+    pr->used = 1;
+    pr->sent = 0;
+    memcpy(pr->target, mi->target, 20);
+    if(salt_len > 0) {
+        memcpy(pr->salt, salt, salt_len);
+        pr->salt_len = salt_len;
+    }
+    memcpy(pr->value, mi->value, mi->value_len);
+    pr->value_len = mi->value_len;
+    pr->seq = mi->seq;
+    memcpy(pr->k, mi->k, 32);
+    memcpy(pr->sig, mi->sig, 64);
+    memcpy(&pr->ss, sa, salen);
+    pr->sslen = salen;
+    pr->request_time = now.tv_sec;
+
+    idx = pr - put_reqs;
+    {
+        unsigned char tid[4];
+        make_tid(tid, "tq", (unsigned short)idx);
+        send_get_mutable(sa, salen, tid, 4, mi->target,
+                         salt_len ? salt : NULL, salt_len, 0);
+    }
+}
+
 int
 dht_announce_mutable(const unsigned char *target,
                      const unsigned char *salt, int salt_len)
@@ -1713,17 +1815,28 @@ dht_announce_mutable(const unsigned char *target,
         struct node *n = bs[bi]->nodes;
         while(n && sent < 8) {
             if(node_good(n)) {
-                unsigned char tid[4];
-                make_tid(tid, "mp", 0);
-                send_put_mutable((struct sockaddr*)&n->ss, n->sslen,
-                                 tid, 4, target, salt, salt_len,
-                                 mi->value, mi->value_len, mi->seq,
-                                 mi->k, mi->sig, NULL, 0);
+                queue_mutable_put(mi, salt, salt_len,
+                                  (struct sockaddr*)&n->ss, n->sslen);
                 sent++;
             }
             n = n->next;
         }
     }
+    return 0;
+}
+
+int
+dht_mutable_target(unsigned char target[20],
+                   const unsigned char pk[32],
+                   const unsigned char *salt, int salt_len)
+{
+    unsigned char buf[32 + 64];
+    if(salt_len < 0 || salt_len > 64)
+        return -1;
+    memcpy(buf, pk, 32);
+    if(salt && salt_len > 0)
+        memcpy(buf + 32, salt, salt_len);
+    SHA1(buf, (size_t)(32 + salt_len), target);
     return 0;
 }
 
@@ -1740,7 +1853,8 @@ dht_put_mutable(const unsigned char *salt, int salt_len,
         return -1;
 
     crypto_sign_ed25519_sk_to_pk(pk, sk);
-    dht_hash(target, 20, pk, 32, salt, salt_len, NULL, 0);
+    if(dht_mutable_target(target, pk, salt, salt_len) != 0)
+        return -1;
 
     plen = bep44_signing_payload(payload, sizeof(payload),
                                  salt, salt_len, seq, value, value_len);
@@ -2536,13 +2650,18 @@ dht_periodic(const void *buf, size_t buflen,
                 new_node(m.id, from, fromlen, 2);
                 if(sr) {
                     unsigned char payload[2048];
-                    int plen;
+                    unsigned char kt[20];
+                    int plen, i, kt_ok = 0;
                     const unsigned char *salt =
                         m.has_salt ? m.salt : NULL;
                     plen = bep44_signing_payload(payload, sizeof(payload),
                                                  salt, m.salt_len,
                                                  m.seq, m.v, m.v_len);
-                    if(m.v_len > 0 && m.has_sig && plen > 0 &&
+                    if(dht_mutable_target(kt, m.k, sr->salt,
+                                          sr->salt_len) == 0 &&
+                       id_cmp(kt, sr->id) == 0)
+                        kt_ok = 1;
+                    if(m.v_len > 0 && m.has_sig && plen > 0 && kt_ok &&
                        crypto_sign_ed25519_verify_detached(
                            m.sig, payload, plen, m.k) == 0 &&
                        m.seq > sr->best_seq) {
@@ -2564,8 +2683,62 @@ dht_periodic(const void *buf, size_t buflen,
                     }
                     insert_search_node(m.id, from, fromlen, sr, 1,
                                        NULL, 0);
+                    /* Expand the search with nodes returned by the peer
+                       so the lookup iterates towards the target. */
+                    for(i = 0; i < m.nodes_len / 26; i++) {
+                        unsigned char *ni = m.nodes + i * 26;
+                        struct sockaddr_in sin;
+                        if(id_cmp(ni, myid) == 0)
+                            continue;
+                        memset(&sin, 0, sizeof(sin));
+                        sin.sin_family = AF_INET;
+                        memcpy(&sin.sin_addr, ni + 20, 4);
+                        memcpy(&sin.sin_port, ni + 24, 2);
+                        new_node(ni, (struct sockaddr*)&sin, sizeof(sin), 0);
+                        insert_search_node(ni, (struct sockaddr*)&sin,
+                                           sizeof(sin), sr, 0, NULL, 0);
+                    }
+                    for(i = 0; i < m.nodes6_len / 38; i++) {
+                        unsigned char *ni = m.nodes6 + i * 38;
+                        struct sockaddr_in6 sin6;
+                        if(id_cmp(ni, myid) == 0)
+                            continue;
+                        memset(&sin6, 0, sizeof(sin6));
+                        sin6.sin6_family = AF_INET6;
+                        memcpy(&sin6.sin6_addr, ni + 20, 16);
+                        memcpy(&sin6.sin6_port, ni + 36, 2);
+                        new_node(ni, (struct sockaddr*)&sin6, sizeof(sin6), 0);
+                        if(sr->af == AF_INET6)
+                            insert_search_node(ni, (struct sockaddr*)&sin6,
+                                               sizeof(sin6), sr, 0, NULL, 0);
+                    }
                     search_send_get_peers(sr, NULL);
                 }
+            } else if(tid_match(m.tid, "tq", &ttid)) {
+                debugf("Got write token for mutable put.\n");
+                new_node(m.id, from, fromlen, 2);
+                if(ttid < DHT_MAX_PUT_REQS && put_reqs[ttid].used &&
+                   put_reqs[ttid].sslen == fromlen &&
+                   memcmp(&put_reqs[ttid].ss, from, fromlen) == 0) {
+                    struct mutable_put_req *pr = &put_reqs[ttid];
+                    if(m.token_len > 0) {
+                        unsigned char tid[4];
+                        make_tid(tid, "tp", ttid);
+                        send_put_mutable(from, fromlen, tid, 4, pr->target,
+                                         pr->salt_len ? pr->salt : NULL,
+                                         pr->salt_len,
+                                         pr->value, pr->value_len, pr->seq,
+                                         pr->k, pr->sig,
+                                         m.token, m.token_len);
+                        pr->sent = 1;
+                        pr->request_time = now.tv_sec;
+                    }
+                }
+            } else if(tid_match(m.tid, "tp", &ttid)) {
+                debugf("Mutable put acknowledged.\n");
+                new_node(m.id, from, fromlen, 2);
+                if(ttid < DHT_MAX_PUT_REQS)
+                    put_reqs[ttid].used = 0;
             } else {
                 debugf("Unexpected reply: ");
                 debug_printable(buf, buflen);
@@ -2692,7 +2865,7 @@ dht_periodic(const void *buf, size_t buflen,
                    m.sig, payload, plen, m.k) != 0) {
                 debugf("Put with invalid signature.\n");
                 send_error(from, fromlen, m.tid, m.tid_len,
-                           203, "Put with invalid signature");
+                           206, "Invalid signature");
                 break;
             }
             store_mutable_item(m.target, salt, m.salt_len,
