@@ -91,6 +91,8 @@ void MainWindow::setupUi()
     /* Contacts page */
     m_contactsTab = new ContactsTab(m_coreThread);
     m_tabs->addTab(m_contactsTab, tr("Contacts"));
+    connect(m_contactsTab, &ContactsTab::contactsChanged,
+            m_messagePanel, &MessagePanel::setContacts);
 
     /* Seeding page */
     m_seedingTab = new SeedingTab();
@@ -293,7 +295,6 @@ void MainWindow::onIdentityRegenerated(const QString &newPkHex)
 void MainWindow::onContactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts)
 {
     m_contactsTab->onContactsLoaded(contacts);
-    m_messagePanel->setContacts(contacts);
 }
 
 void MainWindow::onAddContactRequested(const QByteArray &pk, const QString &name)

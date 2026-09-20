@@ -1287,7 +1287,8 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
     p2pp_event_loop_add(d->loop, d->udp_fd, P2PP_EV_READ, on_udp_data, d);
     p2pp_event_loop_add(d->loop, d->action_pipe[0], P2PP_EV_READ, on_action_pipe, d);
 
-    P2PP_INFO("daemon running, UDP=%d TCP=%d", d->udp_fd, d->tcp_fd);
+    P2PP_INFO("daemon running, TCP port=%d UDP port=%d",
+              d->config.listen_port, d->config.dht_port);
 
     while (d->running) {
         int good, dubious, cached, incoming;

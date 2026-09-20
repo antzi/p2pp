@@ -68,6 +68,7 @@ void ContactsTab::onContactsLoaded(const QVector<QPair<QByteArray, QString>> &co
         m_list->addItem(display);
     }
     m_statusLabel->setText(tr("%1 contacts loaded").arg(contacts.size()));
+    emit contactsChanged(m_contacts);
 }
 
 void ContactsTab::onAddClicked()
@@ -96,6 +97,7 @@ void ContactsTab::onAddClicked()
     m_pkEdit->clear();
     m_nameEdit->clear();
     m_statusLabel->setText(tr("Contact added"));
+    emit contactsChanged(m_contacts);
 }
 
 void ContactsTab::onRemoveClicked()
@@ -109,4 +111,5 @@ void ContactsTab::onRemoveClicked()
     m_contacts.remove(row);
     delete m_list->takeItem(row);
     m_statusLabel->setText(tr("Contact removed"));
+    emit contactsChanged(m_contacts);
 }

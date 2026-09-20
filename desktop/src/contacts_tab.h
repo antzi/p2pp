@@ -24,6 +24,7 @@ public:
 signals:
     void addContactRequested(const QByteArray &pk, const QString &name);
     void removeContactRequested(const QByteArray &pk);
+    void contactsChanged(const QVector<QPair<QByteArray, QString>> &contacts);
 
 private slots:
     void onAddClicked();
