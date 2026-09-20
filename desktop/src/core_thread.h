@@ -40,6 +40,8 @@ signals:
                              int timesCompleted);
     void dhtStatsUpdated(int good, int dubious, int cached, int incoming);
     void torrentRemoved(const QString &infohash);
+    void torrentAnnounced(const QByteArray &senderPk, const QString &infohash,
+                          const QString &name, quint64 size);
 
 protected:
     void run() override;

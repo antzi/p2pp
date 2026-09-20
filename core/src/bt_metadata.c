@@ -159,6 +159,10 @@ int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,
         if (ut_pex && ut_pex->type == BENCODE_INT) {
             ext->ut_pex = (int)ut_pex->u.integer;
         }
+        const bencode_t *tor = bencode_dict_get(m, "torrents");
+        if (tor && tor->type == BENCODE_INT) {
+            ext->torrents = (int)tor->u.integer;
+        }
     }
 
     ext->supports_extensions = 1;

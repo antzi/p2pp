@@ -58,6 +58,7 @@ typedef struct {
     int peer_supports_extensions;
     int ut_metadata_id;
     int ut_pex_id;
+    int ut_torrents_id;
     p2pp_ext_msg_cb ext_cb;
     void *ext_userdata;
 
@@ -105,6 +106,9 @@ typedef struct {
     /* Remote identity (from extension handshake) */
     uint8_t remote_pk[32];
     int remote_pk_valid;
+
+    /* Whether we have sent our seeding list to this peer. */
+    int torrents_announced;
 } p2pp_bt_peer_t;
 
 p2pp_bt_peer_t *bt_peer_create(int fd, const uint8_t infohash[20],

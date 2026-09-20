@@ -136,6 +136,16 @@ void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
         emit self->torrentRemoved(
             QString::fromUtf8(event->u.removed.infohash));
         break;
+    case P2PP_EVENT_TORRENT_ANNOUNCED:
+        {
+            QByteArray ih(reinterpret_cast<const char *>(event->u.announced.infohash), 20);
+            emit self->torrentAnnounced(
+                QByteArray(reinterpret_cast<const char *>(event->u.announced.sender_pk), 32),
+                QString::fromLatin1(ih.toHex()),
+                QString::fromUtf8(event->u.announced.name),
+                event->u.announced.size);
+        }
+        break;
     case P2PP_EVENT_ERROR:
         emit self->errorOccurred(
             QString::fromUtf8(event->u.error.error ? event->u.error.error : "unknown"));

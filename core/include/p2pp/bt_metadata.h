@@ -41,6 +41,7 @@ typedef struct {
 typedef struct {
     int ut_metadata;
     int ut_pex;
+    int torrents;
     int supports_extensions;
 } p2pp_peer_ext_t;
 

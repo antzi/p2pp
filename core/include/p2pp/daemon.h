@@ -17,6 +17,7 @@ typedef enum {
     P2PP_EVENT_SEEDING_STATS,
     P2PP_EVENT_DHT_STATS,
     P2PP_EVENT_TORRENT_REMOVED,
+    P2PP_EVENT_TORRENT_ANNOUNCED,
     P2PP_EVENT_ERROR,
 } p2pp_event_type_t;
 
@@ -43,6 +44,12 @@ typedef struct {
             int incoming;
         } dht;
         struct { char infohash[41]; } removed;
+        struct {
+            uint8_t sender_pk[32];
+            uint8_t infohash[20];
+            char name[256];
+            uint64_t size;
+        } announced;
         struct { const char *error; } error;
     } u;
 } p2pp_event_t;
@@ -56,6 +63,14 @@ typedef struct {
     uint8_t pk[32];
     char name[256];
 } p2pp_contact_t;
+
+/* A torrent announced by a contact. */
+typedef struct {
+    uint8_t contact_pk[32];
+    uint8_t infohash[20];
+    char name[256];
+    uint64_t size;
+} p2pp_announced_t;
 
 struct p2pp_config {
     int listen_port;
@@ -137,5 +152,9 @@ int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
 int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32]);
 int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
                               int max_count, int *out_count);
+
+/* Torrents announced by contacts. */
+int p2pp_daemon_list_announced(p2pp_daemon_t *d, p2pp_announced_t *out,
+                               int max_count, int *out_count);
 
 #endif

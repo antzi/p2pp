@@ -12,6 +12,7 @@
 #include <QMessageBox>
 #include <QInputDialog>
 #include <QMetaObject>
+#include <QUrl>
 #include <cstring>
 extern "C" {
 #include "p2pp/bt_metadata.h"
@@ -62,7 +63,7 @@ void MainWindow::setupUi()
     auto *browseBtnRow = new QHBoxLayout();
     m_downloadBtn = new QPushButton(tr("Download Selected"));
     m_downloadBtn->setEnabled(false);
-    connect(m_downloadBtn, &QPushButton::clicked, this, &MainWindow::onDownloadClicked);
+    connect(m_downloadBtn, &QPushButton::clicked, this, &MainWindow::onDownloadSelected);
     browseBtnRow->addStretch();
     browseBtnRow->addWidget(m_downloadBtn);
     browseLayout->addLayout(browseBtnRow);
@@ -132,6 +133,7 @@ void MainWindow::setupDaemon()
     connect(m_coreThread, &CoreThread::seedingStatsUpdated, this, &MainWindow::onSeedingStatsUpdated);
     connect(m_coreThread, &CoreThread::dhtStatsUpdated, this, &MainWindow::onDhtStatsUpdated);
     connect(m_coreThread, &CoreThread::torrentRemoved, m_seedingTab, &SeedingTab::removeTorrent);
+    connect(m_coreThread, &CoreThread::torrentAnnounced, this, &MainWindow::onTorrentAnnounced);
 
     /* Profile tab signals */
     connect(m_profileTab, &ProfileTab::publishRequested, this, &MainWindow::onProfilePublishRequested);
@@ -228,6 +230,17 @@ void MainWindow::onShareClicked()
     dlg.exec();
 }
 
+void MainWindow::startDownload(const QString &magnet, const QString &name)
+{
+    if (magnet.isEmpty()) return;
+    m_downloadPanel->addDownload(magnet, name.isEmpty() ? magnet : name);
+    m_tabs->setCurrentIndex(1);
+
+    m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
+        p2pp_download(d, magnet.toUtf8().constData(), nullptr, nullptr);
+    });
+}
+
 void MainWindow::onDownloadClicked()
 {
     bool ok;
@@ -240,16 +253,60 @@ void MainWindow::onDownloadClicked()
     char name_buf[256] = {0};
     uint8_t ih[20] = {0};
     QByteArray magnetUtf8 = magnet.toUtf8();
-    if (p2pp_parse_magnet(magnetUtf8.constData(), ih, name_buf, sizeof(name_buf)) == 0 && name_buf[0]) {
-        m_downloadPanel->addDownload(magnet, QString::fromUtf8(name_buf));
-    } else {
-        m_downloadPanel->addDownload(magnet, magnet);
-    }
-    m_tabs->setCurrentIndex(1);
+    QString name;
+    if (p2pp_parse_magnet(magnetUtf8.constData(), ih, name_buf, sizeof(name_buf)) == 0 && name_buf[0])
+        name = QString::fromUtf8(name_buf);
+    startDownload(magnet, name);
+}
 
-    m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
-        p2pp_download(d, magnet.toUtf8().constData(), nullptr, nullptr);
-    });
+void MainWindow::onTorrentAnnounced(const QByteArray &senderPk,
+                                    const QString &infohash,
+                                    const QString &name, quint64 size)
+{
+    if (!m_mediaList) return;
+
+    /* Upsert by infohash. */
+    for (int i = 0; i < m_mediaList->count(); i++) {
+        QListWidgetItem *it = m_mediaList->item(i);
+        if (it->data(Qt::UserRole).toString() == infohash) {
+            it->setData(Qt::UserRole + 2, size);
+            return;
+        }
+    }
+
+    auto fmtSize = [](quint64 bytes) {
+        const char *u[] = {"B", "KiB", "MiB", "GiB", "TiB"};
+        double s = (double)bytes;
+        int i = 0;
+        while (s >= 1024.0 && i < 4) { s /= 1024.0; i++; }
+        return QString("%1 %2").arg(s, 0, 'f', 1).arg(u[i]);
+    };
+
+    QString label = tr("%1 (%2) — from %3")
+        .arg(name.isEmpty() ? infohash.left(16) : name)
+        .arg(fmtSize(size))
+        .arg(QString::fromLatin1(senderPk.toHex().left(8)));
+    auto *item = new QListWidgetItem(label);
+    item->setData(Qt::UserRole, infohash);
+    item->setData(Qt::UserRole + 1, name);
+    item->setData(Qt::UserRole + 2, size);
+    m_mediaList->addItem(item);
+    statusBar()->showMessage(tr("Contact shared: %1").arg(name), 4000);
+}
+
+void MainWindow::onDownloadSelected()
+{
+    QListWidgetItem *item = m_mediaList->currentItem();
+    if (!item) return;
+    QString infohash = item->data(Qt::UserRole).toString();
+    QString name = item->data(Qt::UserRole + 1).toString();
+    if (infohash.isEmpty()) return;
+
+    QString magnet = QString("magnet:?xt=urn:btih:%1").arg(infohash);
+    if (!name.isEmpty())
+        magnet += QString("&dn=%1").arg(QString::fromLatin1(
+            QUrl::toPercentEncoding(name)));
+    startDownload(magnet, name);
 }
 
 void MainWindow::onProfilePublishRequested(uint64_t seq)

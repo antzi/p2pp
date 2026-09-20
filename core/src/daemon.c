@@ -42,6 +42,16 @@
 #define MAX_MESSAGES 256
 #define P2PP_PIECE_SIZE (256 * 1024)
 #define P2PP_CHAT_EXT_ID 3
+#define P2PP_TORRENT_EXT_ID 4
+#define MAX_ANNOUNCED 256
+
+typedef struct {
+    uint8_t contact_pk[32];
+    uint8_t infohash[20];
+    char name[256];
+    uint64_t size;
+    time_t last_seen;
+} p2pp_announced_rec_t;
 
 /* Lightweight LAN discovery: peers multicast their identity + current
    TCP port so same-network contacts can connect directly, regardless of
@@ -146,6 +156,10 @@ struct p2pp_daemon {
     time_t disc_next_announce;
     p2pp_disc_peer_t disc_peers[P2PP_DISC_MAX];
     int disc_count;
+
+    p2pp_announced_rec_t announced[MAX_ANNOUNCED];
+    int announced_count;
+    time_t announced_next_share;
 };
 
 /* Global pointer for dht_sendto callback */
@@ -407,6 +421,21 @@ static void on_disc_data(int fd, uint32_t events, void *userdata)
 
     disc_remember(d, pkt.pk, from.sin_addr, port);
     disc_connect_pending(d, pkt.pk, from.sin_addr, port);
+
+    /* Connect to contacts as soon as their beacon arrives so torrent
+       announcements and messages can flow. */
+    if (d->store) {
+        char nm[256];
+        if (p2pp_store_get_contact(d->store, pkt.pk, nm, sizeof(nm)) == 0 &&
+            !have_peer_for_pk(d, pkt.pk)) {
+            char ipstr[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &from.sin_addr, ipstr, sizeof(ipstr));
+            uint8_t ih[20];
+            identity_hash(pkt.pk, ih);
+            P2PP_INFO("LAN contact %s:%u, connecting", ipstr, port);
+            p2pp_connect_peer(d, ipstr, port, ih);
+        }
+    }
 }
 
 static void disc_announce(p2pp_daemon_t *d)
@@ -571,6 +600,106 @@ static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
     return rc;
 }
 
+/* Send the list of torrents we are seeding to a contact. */
+static void send_torrent_announce(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    if (!peer || !peer->extensions_enabled || peer->ut_torrents_id <= 0)
+        return;
+
+    bencode_t *dict = bencode_new_dict();
+    if (!dict) return;
+
+    bencode_dict_insert(dict, "from",
+        bencode_new_string((const char *)d->identity_pk, 32));
+
+    bencode_t *list = bencode_new_list();
+    if (!list) { bencode_free(dict); return; }
+
+    for (int i = 0; i < MAX_DOWNLOADS; i++) {
+        p2pp_download_t *dl = &d->downloads[i];
+        if (!dl->active || !dl->is_seed || !dl->pieces) continue;
+
+        bencode_t *item = bencode_new_dict();
+        if (!item) continue;
+        bencode_dict_insert(item, "ih",
+            bencode_new_string((const char *)dl->infohash, 20));
+        bencode_dict_insert(item, "name",
+            bencode_new_string(dl->name, strlen(dl->name)));
+        bencode_dict_insert(item, "size",
+            bencode_new_int((int64_t)dl->total_size));
+        bencode_list_append(list, item);
+    }
+
+    bencode_dict_insert(dict, "list", list);
+    bencode_dict_insert(dict, "type", bencode_new_string("torrents", 8));
+
+    size_t len = 0;
+    char *enc = bencode_encode(dict, &len);
+    bencode_free(dict);
+    if (!enc) return;
+
+    P2PP_DEBUG("announcing %d torrent(s) to contact", d->download_count);
+    bt_peer_send_extended(peer, (uint8_t)peer->ut_torrents_id,
+                          (const uint8_t *)enc, len);
+    bencode_encode_free(enc);
+}
+
+/* Remember a torrent announced by a contact and notify listeners. */
+static void remember_announced(p2pp_daemon_t *d, const uint8_t pk[32],
+                               const uint8_t ih[20], const char *name,
+                               uint64_t size)
+{
+    for (int i = 0; i < d->announced_count; i++) {
+        p2pp_announced_rec_t *r = &d->announced[i];
+        if (memcmp(r->contact_pk, pk, 32) == 0 &&
+            memcmp(r->infohash, ih, 20) == 0) {
+            snprintf(r->name, sizeof(r->name), "%s", name);
+            r->size = size;
+            r->last_seen = time(NULL);
+            goto emit;
+        }
+    }
+
+    if (d->announced_count >= MAX_ANNOUNCED) {
+        /* Replace the oldest entry. */
+        int oldest = 0;
+        for (int i = 1; i < d->announced_count; i++)
+            if (d->announced[i].last_seen < d->announced[oldest].last_seen)
+                oldest = i;
+        p2pp_announced_rec_t *r = &d->announced[oldest];
+        memset(r, 0, sizeof(*r));
+        memcpy(r->contact_pk, pk, 32);
+        memcpy(r->infohash, ih, 20);
+        snprintf(r->name, sizeof(r->name), "%s", name);
+        r->size = size;
+        r->last_seen = time(NULL);
+        goto emit;
+    }
+
+    {
+        p2pp_announced_rec_t *r = &d->announced[d->announced_count++];
+        memset(r, 0, sizeof(*r));
+        memcpy(r->contact_pk, pk, 32);
+        memcpy(r->infohash, ih, 20);
+        snprintf(r->name, sizeof(r->name), "%s", name);
+        r->size = size;
+        r->last_seen = time(NULL);
+    }
+
+emit:
+    {
+        p2pp_event_t ev = {0};
+        ev.type = P2PP_EVENT_TORRENT_ANNOUNCED;
+        memcpy(ev.u.announced.sender_pk, pk, 32);
+        memcpy(ev.u.announced.infohash, ih, 20);
+        snprintf(ev.u.announced.name, sizeof(ev.u.announced.name), "%s", name);
+        ev.u.announced.size = size;
+        emit_event(d, &ev);
+        P2PP_INFO("contact announced torrent: %s (%02x%02x...)",
+                  name[0] ? name : "?", ih[0], ih[1]);
+    }
+}
+
 /* Extension message callback for metadata exchange and chat */
 static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                             size_t ext_len, void *userdata)
@@ -610,6 +739,48 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                     emit_event(d, &ev);
 
                     P2PP_INFO("received chat message (%zu bytes)", text_b->u.string.len);
+                }
+            }
+        }
+        if (b) bencode_free(b);
+        return;
+    }
+
+    /* Handle torrent announcements from contacts */
+    if (ext_id == P2PP_TORRENT_EXT_ID) {
+        if (!peer->remote_pk_valid) return;
+
+        size_t consumed = 0;
+        bencode_t *b = bencode_decode((const char *)ext_buf, ext_len, &consumed);
+        if (b && b->type == BENCODE_DICT) {
+            const bencode_t *from_b = bencode_dict_get(b, "from");
+            const bencode_t *list_b = bencode_dict_get(b, "list");
+            if (from_b && from_b->type == BENCODE_STRING &&
+                from_b->u.string.len == 32 &&
+                memcmp(from_b->u.string.data, peer->remote_pk, 32) == 0 &&
+                list_b && list_b->type == BENCODE_LIST) {
+                for (size_t i = 0; i < list_b->u.list.count; i++) {
+                    const bencode_t *item = list_b->u.list.items[i];
+                    if (!item || item->type != BENCODE_DICT) continue;
+                    const bencode_t *ih = bencode_dict_get(item, "ih");
+                    const bencode_t *nm = bencode_dict_get(item, "name");
+                    const bencode_t *sz = bencode_dict_get(item, "size");
+                    if (!ih || ih->type != BENCODE_STRING ||
+                        ih->u.string.len != 20)
+                        continue;
+                    char name[256] = {0};
+                    if (nm && nm->type == BENCODE_STRING) {
+                        size_t n = nm->u.string.len;
+                        if (n > sizeof(name) - 1) n = sizeof(name) - 1;
+                        memcpy(name, nm->u.string.data, n);
+                        name[n] = '\0';
+                    }
+                    uint64_t size = 0;
+                    if (sz && sz->type == BENCODE_INT && sz->u.integer > 0)
+                        size = (uint64_t)sz->u.integer;
+                    remember_announced(d, peer->remote_pk,
+                                       (const uint8_t *)ih->u.string.data,
+                                       name, size);
                 }
             }
         }
@@ -1018,6 +1189,13 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                 }
             }
             d->pending_msg_count = dst;
+        }
+
+        /* Share our seeding list once the contact identity is known. */
+        if (peer->extensions_enabled && peer->remote_pk_valid &&
+            peer->ut_torrents_id > 0 && !peer->torrents_announced) {
+            peer->torrents_announced = 1;
+            send_torrent_announce(d, peer);
         }
 
         /* After bt_peer_handle_data, check if ext handshake arrived
@@ -1758,6 +1936,41 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             }
         }
 
+        /* Keep connections to contacts so announcements can flow (30s). */
+        {
+            static time_t last_contact_connect = 0;
+            time_t now = time(NULL);
+            if (now - last_contact_connect >= 30 && d->store) {
+                last_contact_connect = now;
+                p2pp_store_contact_t contacts[64];
+                int nc = 0;
+                if (p2pp_store_list_contacts(d->store, contacts, 64,
+                                             &nc) == 0) {
+                    for (int i = 0; i < nc; i++) {
+                        disc_connect_if_known(d, contacts[i].pk);
+                        uint8_t ih[20];
+                        identity_hash(contacts[i].pk, ih);
+                        start_peer_search(d, ih);
+                    }
+                }
+            }
+        }
+
+        /* Re-share our seeding list with connected contacts (every 60s). */
+        {
+            static time_t last_share = 0;
+            time_t now = time(NULL);
+            if (now - last_share >= 60) {
+                last_share = now;
+                for (int i = 0; i < MAX_PEERS; i++) {
+                    p2pp_bt_peer_t *peer = d->peers[i];
+                    if (peer && peer->extensions_enabled &&
+                        peer->remote_pk_valid && peer->ut_torrents_id > 0)
+                        send_torrent_announce(d, peer);
+                }
+            }
+        }
+
         /* Retry contact discovery for pending messages (every 30s). */
         {
             time_t now = time(NULL);
@@ -2427,6 +2640,23 @@ int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32])
 {
     if (!d || !d->store) return -1;
     return p2pp_store_remove_contact(d->store, pk);
+}
+
+int p2pp_daemon_list_announced(p2pp_daemon_t *d, p2pp_announced_t *out,
+                               int max_count, int *out_count)
+{
+    if (!d || !out) return -1;
+    int n = 0;
+    for (int i = 0; i < d->announced_count && n < max_count; i++) {
+        memcpy(out[n].contact_pk, d->announced[i].contact_pk, 32);
+        memcpy(out[n].infohash, d->announced[i].infohash, 20);
+        snprintf(out[n].name, sizeof(out[n].name), "%s",
+                 d->announced[i].name);
+        out[n].size = d->announced[i].size;
+        n++;
+    }
+    if (out_count) *out_count = n;
+    return 0;
 }
 
 int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,

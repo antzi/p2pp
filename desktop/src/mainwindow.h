@@ -42,6 +42,9 @@ private slots:
     void onRemoveContactRequested(const QByteArray &pk);
     void onSendMessageRequested(const QByteArray &recipientPk, const QString &msg);
     void onRemoveTorrentRequested(const QString &infohash);
+    void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
+                            const QString &name, quint64 size);
+    void onDownloadSelected();
     void onSeedingStatsUpdated(const QString &infohash, const QString &name,
                                uint64_t totalSize, uint32_t numPieces,
                                uint64_t bytesServed, int connectedPeers,
@@ -51,6 +54,7 @@ private slots:
 private:
     void setupUi();
     void setupDaemon();
+    void startDownload(const QString &magnet, const QString &name);
 
     QTabWidget *m_tabs = nullptr;
 

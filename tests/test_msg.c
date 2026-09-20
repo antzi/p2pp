@@ -25,6 +25,13 @@ static void on_event(const p2pp_event_t *event, void *ud)
         atomic_store(&g_received, 1);
         printf("[MSG] %s\n", g_received_text);
         fflush(stdout);
+    } else if (event->type == P2PP_EVENT_TORRENT_ANNOUNCED) {
+        char ih[41];
+        for (int i = 0; i < 20; i++)
+            snprintf(ih + i * 2, 3, "%02x", event->u.announced.infohash[i]);
+        printf("[ANNOUNCE] %s %s %llu\n", ih, event->u.announced.name,
+               (unsigned long long)event->u.announced.size);
+        fflush(stdout);
     }
 }
 
@@ -46,6 +53,32 @@ static void do_send(void *ud)
     p2pp_send_message(a->d, a->pk, a->msg, strlen(a->msg));
     printf("[SENT] %s\n", a->msg);
     fflush(stdout);
+}
+
+typedef struct {
+    p2pp_daemon_t *d;
+    uint8_t pk[32];
+} add_contact_arg_t;
+
+static void do_add_contact(void *ud)
+{
+    add_contact_arg_t *a = ud;
+    p2pp_daemon_add_contact(a->d, a->pk, "peer");
+    free(a);
+}
+
+static const char *g_share_file = NULL;
+
+static void do_share(void *ud)
+{
+    p2pp_daemon_t *d = ud;
+    if (!g_share_file) return;
+    char magnet[512] = {0};
+    if (p2pp_torrent_create(d, g_share_file, "shared",
+                            magnet, sizeof(magnet)) == 0) {
+        printf("[SHARED] %s\n", magnet);
+        fflush(stdout);
+    }
 }
 
 static int hex2bin(const char *hex, uint8_t *out, size_t out_len)
@@ -72,6 +105,7 @@ int main(int argc, char **argv)
         {"peer-pk", required_argument, 0, 'k'},
         {"message", required_argument, 0, 'm'},
         {"duration", required_argument, 0, 't'},
+        {"share", required_argument, 0, 's'},
         {0, 0, 0, 0}
     };
     int c;
@@ -83,6 +117,7 @@ int main(int argc, char **argv)
         case 'k': peer_pk_hex = optarg; break;
         case 'm': message = optarg; break;
         case 't': duration = atoi(optarg); break;
+        case 's': g_share_file = optarg; break;
         }
     }
 
@@ -109,14 +144,34 @@ int main(int argc, char **argv)
     pthread_t th;
     pthread_create(&th, NULL, run_daemon, d);
 
-    if (peer_pk_hex && message) {
-        sleep(3);
-        static send_arg_t arg;
-        arg.d = d;
-        if (hex2bin(peer_pk_hex, arg.pk, 32) != 0) {
+    static uint8_t peer_pk[32];
+    int have_peer = 0;
+    if (peer_pk_hex) {
+        if (hex2bin(peer_pk_hex, peer_pk, 32) != 0) {
             fprintf(stderr, "bad peer pk\n");
             return 1;
         }
+        have_peer = 1;
+    }
+
+    sleep(2);
+
+    if (have_peer) {
+        add_contact_arg_t *ac = malloc(sizeof(*ac));
+        if (ac) {
+            ac->d = d;
+            memcpy(ac->pk, peer_pk, 32);
+            p2pp_daemon_post(d, do_add_contact, ac);
+        }
+    }
+
+    if (g_share_file)
+        p2pp_daemon_post(d, do_share, d);
+
+    if (have_peer && message) {
+        static send_arg_t arg;
+        arg.d = d;
+        memcpy(arg.pk, peer_pk, 32);
         snprintf(arg.msg, sizeof(arg.msg), "%s", message);
         p2pp_daemon_post(d, do_send, &arg);
     }
