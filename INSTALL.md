@@ -50,14 +50,31 @@ sudo apt install -y \
 git clone git@github.com:antzi/p2pp.git
 cd p2pp
 
-# Configure (build directory: ./build)
+# Configure (build directory: ./build)  <- must run BEFORE building
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 
 # Build
 cmake --build build -j$(nproc)
 ```
 
-### Resulting binaries
+> **Important:** `cmake --build build` only works after `cmake -S . -B build`
+> has generated the build files. Running the build directly on a fresh clone
+> (or with a deleted `CMakeCache.txt`) fails with the (misleading) CMake error
+> `Error: could not load cache`. Just re-run the configure command first.
+
+### Common options
+
+```bash
+cmake -S . -B build \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_TESTING=OFF \           # skip unit tests
+    -DP2PP_NO_DESKTOP=ON \          # build core+tests only, no Qt6 GUI
+    -DCMAKE_INSTALL_PREFIX=/usr
+```
+
+> If the desktop build fails with `Qt6 Widgets not found`, install
+> `qt6-base-dev` (see prerequisites) or pass `-DP2PP_NO_DESKTOP=ON` to build
+> the core daemon and tests without the GUI.
 
 | Binary | Purpose |
 |--------|---------|
@@ -66,15 +83,6 @@ cmake --build build -j$(nproc)
 | `build/tests/test_phase2` .. `test_phase4` | unit tests |
 | `build/tests/test_sharing` | integration test harness |
 | `build/tests/test_mse_initiator` | MSE/PE client simulator |
-
-### Common options
-
-```bash
-cmake -S . -B build \
-    -DCMAKE_BUILD_TYPE=Release \
-    -DBUILD_TESTING=OFF \     # skip unit tests
-    -DCMAKE_INSTALL_PREFIX=/usr
-```
 
 ---
 
