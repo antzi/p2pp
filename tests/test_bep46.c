@@ -142,6 +142,17 @@ static int make_sock(uint16_t *port_out)
     return fd;
 }
 
+/* Mirrors how the daemon forwards mutable values to bep46. */
+static void test_dht_cb(void *closure, int event,
+                        const unsigned char *info_hash,
+                        const void *data, size_t data_len)
+{
+    (void)closure;
+    (void)data_len;
+    if (event == DHT_EVENT_MUTABLE_VALUE && data)
+        p2pp_bep46_on_mutable(info_hash, data);
+}
+
 static void feed(int fd, const char *msg, size_t len,
                  struct sockaddr_in *from)
 {
@@ -151,7 +162,7 @@ static void feed(int fd, const char *msg, size_t len,
     buf[len] = '\0';
     time_t tosleep = 0;
     dht_periodic(buf, len, (struct sockaddr *)from, sizeof(*from),
-                 &tosleep, NULL, NULL);
+                 &tosleep, test_dht_cb, NULL);
 }
 
 static int recv_timeout(int fd, char *buf, size_t buflen,
@@ -368,6 +379,104 @@ int main(void)
         CHECK(lookup_found == 1, "bep46 lookup found the item");
         CHECK(lookup_found && memcmp(lookup_result, lvalue, 20) == 0,
               "bep46 lookup returned the published value");
+    }
+
+    /* --- Remote lookup over the wire: our node sends a get to a fake
+       peer which answers with a signed mutable value --- */
+    {
+        uint8_t pk2[32], sk2[64];
+        crypto_sign_ed25519_keypair(pk2, sk2);
+        uint8_t target2[20], rvalue[20];
+        dht_mutable_target(target2, pk2, NULL, 0);
+        randombytes_buf(rvalue, 20);
+
+        uint8_t payload2[128];
+        int pl2 = snprintf((char *)payload2, sizeof(payload2),
+                           "3:seqi1e1:v20:");
+        memcpy(payload2 + pl2, rvalue, 20);
+        pl2 += 20;
+        uint8_t rsig[64];
+        crypto_sign_ed25519_detached(rsig, NULL, payload2, pl2, sk2);
+
+        /* Drain any earlier replies so we read the get we send now. */
+        {
+            char d[1024];
+            struct timeval tv = {0, 300000};
+            while (recv_timeout(peer_fd, d, sizeof(d), &tv) > 0) {
+                tv.tv_sec = 0;
+                tv.tv_usec = 300000;
+            }
+        }
+
+        /* Put the fake peer in the bucket closest to the target so the
+           search includes it. */
+        dht_insert_node(target2, (struct sockaddr *)&peer,
+                        sizeof(peer));
+
+        lookup_found = 0;
+        CHECK(p2pp_bep46_lookup(pk2, on_lookup, NULL) == 0,
+              "bep46 remote lookup started");
+
+        /* Receive our outgoing get and check it is valid bencode. */
+        char greq[1024];
+        struct timeval tv = {2, 0};
+        int gn = recv_timeout(peer_fd, greq, sizeof(greq), &tv);
+        CHECK(gn > 0, "outgoing get received");
+        char gtid[8] = "gggg";
+        int hdr_ok = 0;
+        if (gn > 0) {
+            size_t consumed = 0;
+            bencode_t *root = bencode_decode(greq, (size_t)gn, &consumed);
+            if (root && root->type == BENCODE_DICT) {
+                const bencode_t *q = bencode_dict_get(root, "q");
+                const bencode_t *t = bencode_dict_get(root, "t");
+                const bencode_t *a = bencode_dict_get(root, "a");
+                const bencode_t *tg = a && a->type == BENCODE_DICT ?
+                    bencode_dict_get(a, "target") : NULL;
+                if (q && q->type == BENCODE_STRING &&
+                    q->u.string.len == 3 &&
+                    memcmp(q->u.string.data, "get", 3) == 0 &&
+                    t && t->type == BENCODE_STRING &&
+                    t->u.string.len == 4 &&
+                    tg && tg->type == BENCODE_STRING &&
+                    tg->u.string.len == 20 &&
+                    memcmp(tg->u.string.data, target2, 20) == 0) {
+                    memcpy(gtid, t->u.string.data, 4);
+                    hdr_ok = 1;
+                }
+            }
+            bencode_free(root);
+            if (!hdr_ok) {
+                fprintf(stderr, "  raw outgoing packet: ");
+                for (int z = 0; z < gn; z++) {
+                    unsigned char c = (unsigned char)greq[z];
+                    fputc(c >= 32 && c < 127 ? c : '.', stderr);
+                }
+                fputc('\n', stderr);
+            }
+        }
+        CHECK(hdr_ok, "outgoing get is valid bencode with target");
+
+        /* Answer with a signed mutable value. */
+        {
+            char resp[512];
+            int i = 0;
+            i += snprintf(resp + i, sizeof(resp) - i, "d1:rd2:id20:");
+            memcpy(resp + i, target2, 20); i += 20;
+            i += snprintf(resp + i, sizeof(resp) - i, "1:k32:");
+            memcpy(resp + i, pk2, 32); i += 32;
+            i += snprintf(resp + i, sizeof(resp) - i, "3:seqi1e3:sig64:");
+            memcpy(resp + i, rsig, 64); i += 64;
+            i += snprintf(resp + i, sizeof(resp) - i, "1:v20:");
+            memcpy(resp + i, rvalue, 20); i += 20;
+            i += snprintf(resp + i, sizeof(resp) - i, "e1:t4:");
+            memcpy(resp + i, gtid, 4); i += 4;
+            i += snprintf(resp + i, sizeof(resp) - i, "1:y1:re");
+            feed(dht_fd, resp, (size_t)i, &peer);
+        }
+
+        CHECK(lookup_found && memcmp(lookup_result, rvalue, 20) == 0,
+              "remote mutable value resolved");
     }
 
     dht_uninit();
