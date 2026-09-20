@@ -671,6 +671,7 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
 int bt_peer_send_extended(p2pp_bt_peer_t *peer, uint8_t ext_id,
                           const uint8_t *data, size_t len)
 {
+    P2PP_DEBUG("bt_peer_send_extended ext_id=%u len=%zu", ext_id, len);
     uint8_t hdr[5];
     uint32_t payload = 1 + 1 + (uint32_t)len;
     hdr[0] = (payload >> 24) & 0xFF;

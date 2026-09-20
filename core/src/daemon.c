@@ -806,6 +806,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
         /* Flush pending send data when socket is writable */
         if (events & P2PP_EV_WRITE) {
             bt_peer_flush(peer);
+            if (peer->send_len == 0)
+                p2pp_event_loop_mod(d->loop, fd, P2PP_EV_READ);
         }
 
         if (!(events & P2PP_EV_READ)) break;
@@ -957,18 +959,14 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                 p2pp_pending_msg_t *pm = &d->pending_msgs[m];
                 if (!pm->pending) continue;
 
-                if (peer->remote_pk_valid) {
-                    if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
-                        continue;
-                    if (send_chat_message(d, peer, pm->recipient_pk,
-                                          pm->msg, strlen(pm->msg)) == 0) {
-                        pm->pending = 0;
-                        P2PP_INFO("delivered queued message %d", m);
-                    }
-                } else {
-                    /* Fire-and-forget; leave in queue until identity confirmed */
-                    send_chat_message(d, peer, pm->recipient_pk,
-                                      pm->msg, strlen(pm->msg));
+                if (!peer->remote_pk_valid)
+                    continue;
+                if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
+                    continue;
+                if (send_chat_message(d, peer, pm->recipient_pk,
+                                      pm->msg, strlen(pm->msg)) == 0) {
+                    pm->pending = 0;
+                    P2PP_INFO("delivered queued message %d", m);
                 }
             }
 
@@ -1035,9 +1033,14 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             }
         }
 
-        /* Flush any pending send data */
+        /* Flush any pending send data; if it cannot be written yet
+           (e.g. a non-blocking connect still in progress) register for
+           writability so it is flushed once the socket is ready. */
         if (peer->send_len > 0) {
             bt_peer_flush(peer);
+            if (peer->send_len > 0)
+                p2pp_event_loop_mod(d->loop, fd,
+                                    P2PP_EV_READ | P2PP_EV_WRITE);
         }
 
         /* Handle received piece data (downloading side) */
@@ -1870,29 +1873,20 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
 {
     if (!d || !recipient_pk || !msg || msg_len == 0) return -1;
 
-    /* Try to send immediately to any connected peer */
+    /* Send immediately to a connected peer whose identity matches. */
     int sent = 0;
-    p2pp_bt_peer_t *fallback_peer = NULL;
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || peer->state < BT_STATE_BITFIELD) continue;
         if (!peer->extensions_enabled) continue;
+        if (!peer->remote_pk_valid) continue;
+        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
+            continue;
 
-        if (peer->remote_pk_valid) {
-            if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
-                continue;
-            if (send_chat_message(d, peer, recipient_pk, msg, msg_len) == 0) {
-                sent = 1;
-                break;
-            }
-        } else if (!fallback_peer) {
-            fallback_peer = peer;
+        if (send_chat_message(d, peer, recipient_pk, msg, msg_len) == 0) {
+            sent = 1;
+            break;
         }
-    }
-
-    if (!sent && fallback_peer) {
-        /* Best-effort attempt even without confirmed identity */
-        send_chat_message(d, fallback_peer, recipient_pk, msg, msg_len);
     }
 
     if (!sent) {
@@ -2127,7 +2121,10 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
     bt_peer_send_handshake(peer, our_peer_id);
     peer->state = BT_STATE_HANDSHAKE_RECV;
 
-    p2pp_event_loop_add(d->loop, fd, P2PP_EV_READ, on_peer_data, d);
+    p2pp_event_loop_add(d->loop, fd,
+                        P2PP_EV_READ |
+                        (peer->send_len > 0 ? P2PP_EV_WRITE : 0),
+                        on_peer_data, d);
 
     P2PP_INFO("connecting to %s:%d (fd=%d)", ip, port, fd);
     return 0;

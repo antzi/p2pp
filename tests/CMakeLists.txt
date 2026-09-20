@@ -22,5 +22,8 @@ add_test(NAME test_bep46 COMMAND test_bep46)
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
+add_executable(test_msg test_msg.c)
+target_link_libraries(test_msg PRIVATE p2pp_core pthread)
+
 add_executable(test_mse_initiator test_mse_initiator.c)
 target_link_libraries(test_mse_initiator PRIVATE p2pp_core pthread)
