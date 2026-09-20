@@ -475,6 +475,48 @@ static int have_peer_for_infohash(p2pp_daemon_t *d,
     return 0;
 }
 
+/* A seed behind a strict NAT cannot be reached by leechers, so open a
+   connection with the torrent's infohash to each connected contact
+   (whose listen address we know from the outgoing connection). */
+static void connect_contacts_for_seeds(p2pp_daemon_t *d)
+{
+    for (int s = 0; s < MAX_DOWNLOADS; s++) {
+        p2pp_download_t *seed = &d->downloads[s];
+        if (!seed->active || !seed->is_seed || !seed->pieces)
+            continue;
+        if (seed->connected_peers >= 8)
+            continue;
+        int planned = seed->connected_peers;
+
+        for (int i = 0; i < MAX_PEERS && planned < 8; i++) {
+            p2pp_bt_peer_t *c = d->peers[i];
+            if (!c || c->is_incoming || !c->remote_pk_valid ||
+                c->remote_ip_len != 4 || c->remote_port == 0)
+                continue;
+
+            int exists = 0;
+            for (int j = 0; j < MAX_PEERS; j++) {
+                p2pp_bt_peer_t *p = d->peers[j];
+                if (p && memcmp(p->infohash, seed->infohash, 20) == 0 &&
+                    p->remote_pk_valid &&
+                    memcmp(p->remote_pk, c->remote_pk, 32) == 0) {
+                    exists = 1;
+                    break;
+                }
+            }
+            if (exists) continue;
+
+            char ipstr[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, c->remote_ip, ipstr, sizeof(ipstr));
+            P2PP_INFO("seed %02x%02x... connecting to contact to serve",
+                      seed->infohash[0], seed->infohash[1]);
+            if (p2pp_connect_peer(d, ipstr, c->remote_port,
+                                  seed->infohash) == 0)
+                planned++;
+        }
+    }
+}
+
 /* Connect to contacts that announced this torrent so a download can
    start immediately on the LAN without relying on DHT hairpin. */
 static void connect_announcers_for(p2pp_daemon_t *d,
@@ -1587,6 +1629,10 @@ static void on_tcp_accept(int fd, uint32_t events, void *userdata)
     int flags = 1;
     ioctl(client_fd, FIONBIO, &flags);
 
+    memcpy(peer->remote_ip, &addr.sin_addr, 4);
+    peer->remote_ip_len = 4;
+    peer->remote_port = ntohs(addr.sin_port);
+
     d->peers[slot] = peer;
     d->peer_count++;
 
@@ -2345,6 +2391,9 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     if (d->downloads[i].active && !d->downloads[i].is_seed)
                         connect_announcers_for(d, d->downloads[i].infohash);
                 }
+
+                /* Let a NATed seed serve its contacts. */
+                connect_contacts_for_seeds(d);
             }
         }
 
@@ -2838,6 +2887,11 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
     if (!peer) {
         close(fd);
         return -1;
+    }
+
+    if (inet_pton(AF_INET, ip, peer->remote_ip) == 1) {
+        peer->remote_ip_len = 4;
+        peer->remote_port = port;
     }
 
     d->peers[slot] = peer;

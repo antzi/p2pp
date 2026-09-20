@@ -107,6 +107,11 @@ typedef struct {
     uint8_t remote_pk[32];
     int remote_pk_valid;
 
+    /* Remote address, for connecting back for other torrents. */
+    uint8_t remote_ip[16];
+    int remote_ip_len;
+    uint16_t remote_port;
+
     /* Whether we have sent our seeding list to this peer. */
     int torrents_announced;
 } p2pp_bt_peer_t;
