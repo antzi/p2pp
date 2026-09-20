@@ -28,7 +28,7 @@ typedef struct {
         struct { char infohash[40]; size_t downloaded; size_t total; } progress;
         struct { uint8_t sender_pk[32]; const char *msg; size_t msg_len; } message;
         struct {
-            char infohash[40];
+            char infohash[41];
             char name[256];
             uint64_t total_size;
             uint32_t num_pieces;
