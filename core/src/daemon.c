@@ -2831,6 +2831,18 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
     return ret;
 }
 
+int p2pp_daemon_get_profile_magnet(p2pp_daemon_t *d, char *magnet_out,
+                                   size_t magnet_len)
+{
+    if (!d || !magnet_out || magnet_len == 0) return -1;
+    magnet_out[0] = '\0';
+    if (!d->profile_infohash_valid) return -1;
+
+    const char *name = d->profile_name[0] ? d->profile_name : "profile";
+    bt_magnet_link(d->profile_infohash, name, magnet_out, magnet_len);
+    return magnet_out[0] ? 0 : -1;
+}
+
 int p2pp_daemon_remove_torrent(p2pp_daemon_t *d, const uint8_t infohash[20],
                                int delete_file)
 {

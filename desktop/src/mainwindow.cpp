@@ -123,6 +123,7 @@ void MainWindow::setupDaemon()
     connect(m_coreThread, &CoreThread::messageReceived, this, &MainWindow::onMessageReceived);
     connect(m_coreThread, &CoreThread::errorOccurred, this, &MainWindow::onErrorOccurred);
     connect(m_coreThread, &CoreThread::profilePublished, this, &MainWindow::onProfilePublished);
+    connect(m_coreThread, &CoreThread::profileLoaded, m_profileTab, &ProfileTab::onProfileLoaded);
     connect(m_coreThread, &CoreThread::identityRegenerated, this, &MainWindow::onIdentityRegenerated);
     connect(m_coreThread, &CoreThread::contactsLoaded, this, &MainWindow::onContactsLoaded);
     connect(m_coreThread, &CoreThread::seedingStatsUpdated, this, &MainWindow::onSeedingStatsUpdated);
@@ -158,6 +159,22 @@ void MainWindow::onDaemonReady()
     m_statusLabel->setText(status);
     m_profileTab->onDaemonReady();
     m_contactsTab->onDaemonReady();
+
+    /* Show the profile magnet if a profile is already shared. */
+    if (m_coreThread) {
+        auto *profileTab = m_profileTab;
+        m_coreThread->postAction([profileTab](p2pp_daemon_t *d) {
+            char magnet[512] = {0};
+            if (p2pp_daemon_get_profile_magnet(d, magnet,
+                                               sizeof(magnet)) == 0) {
+                QString m = QString::fromUtf8(magnet);
+                if (!m.isEmpty())
+                    QMetaObject::invokeMethod(profileTab, [m, profileTab]() {
+                        profileTab->onProfileLoaded(m);
+                    });
+            }
+        });
+    }
 }
 
 void MainWindow::onPeerConnected(const QString &peerId)

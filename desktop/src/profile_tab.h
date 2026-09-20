@@ -17,6 +17,7 @@ public:
     void setCoreThread(CoreThread *core) { m_core = core; }
     void onDaemonReady();
     void onProfilePublished(const QString &magnet);
+    void onProfileLoaded(const QString &magnet);
     void onIdentityRegenerated(const QString &newPkHex);
 
 signals:

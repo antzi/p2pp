@@ -153,6 +153,11 @@ int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name);
 int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
                                 char *magnet_out, size_t magnet_len);
 
+/* Magnet link of the currently shared profile, if any.  Returns 0 and
+   fills magnet_out, or -1 when no profile is published. */
+int p2pp_daemon_get_profile_magnet(p2pp_daemon_t *d, char *magnet_out,
+                                   size_t magnet_len);
+
 int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
                             const char *name);
 int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32]);

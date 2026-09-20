@@ -33,6 +33,7 @@ signals:
     void errorOccurred(const QString &error);
     void daemonReady();
     void profilePublished(const QString &magnet);
+    void profileLoaded(const QString &magnet);
     void identityRegenerated(const QString &newPkHex);
     void contactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts);
     void seedingStatsUpdated(const QString &infohash, const QString &name,

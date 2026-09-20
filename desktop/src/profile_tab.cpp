@@ -70,6 +70,12 @@ void ProfileTab::onProfilePublished(const QString &magnet)
     m_seq++;
 }
 
+void ProfileTab::onProfileLoaded(const QString &magnet)
+{
+    m_magnetOutput->setText(magnet);
+    m_statusLabel->setText(tr("Profile is shared"));
+}
+
 void ProfileTab::onIdentityRegenerated(const QString &newPkHex)
 {
     m_pkLabel->setText(newPkHex);
