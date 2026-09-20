@@ -26,6 +26,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <sodium.h>
+#include <openssl/sha.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -247,6 +248,44 @@ static void dht_event_callback(void *closure, int event,
     }
 }
 
+/* Infohash under which a node advertises itself so contacts can find
+   it with a plain get_peers lookup. */
+static void identity_hash(const uint8_t pk[32], uint8_t out[20])
+{
+    SHA1(pk, 32, out);
+}
+
+/* Start a DHT peer search for an infohash.  A pseudo-download entry is
+   registered so dht_event_callback connects to discovered peers. */
+static void start_peer_search(p2pp_daemon_t *d, const uint8_t infohash[20])
+{
+    if (find_download(d, infohash) >= 0) {
+        P2PP_DEBUG("already searching %02x%02x...",
+                   infohash[0], infohash[1]);
+        return;
+    }
+
+    int slot = find_download_slot(d);
+    if (slot < 0) {
+        P2PP_WARN("contact search: no download slot");
+        return;
+    }
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    memset(dl, 0, sizeof(*dl));
+    memcpy(dl->infohash, infohash, 20);
+    snprintf(dl->name, sizeof(dl->name), "contact");
+    dl->active = 1;
+    dl->is_seed = 0;
+    dl->last_announce = time(NULL);
+    d->download_count++;
+
+    P2PP_INFO("contact search for %02x%02x%02x%02x...",
+              infohash[0], infohash[1], infohash[2], infohash[3]);
+
+    dht_search(infohash, 0, AF_INET, dht_event_callback, d);
+}
+
 /* BEP-46 lookup result: we now know the contact's profile torrent.
    Start a DHT peer search for it; when a peer connects and announces
    the matching identity, queued messages are flushed. */
@@ -261,31 +300,9 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
         return;
     }
 
-    if (find_download(d, infohash) >= 0) {
-        P2PP_DEBUG("contact lookup: already searching %02x%02x...",
-                   infohash[0], infohash[1]);
-        return;
-    }
-
-    int slot = find_download_slot(d);
-    if (slot < 0) {
-        P2PP_WARN("contact lookup: no download slot");
-        return;
-    }
-
-    p2pp_download_t *dl = &d->downloads[slot];
-    memset(dl, 0, sizeof(*dl));
-    memcpy(dl->infohash, infohash, 20);
-    snprintf(dl->name, sizeof(dl->name), "contact");
-    dl->active = 1;
-    dl->is_seed = 0;
-    dl->last_announce = time(NULL);
-    d->download_count++;
-
     P2PP_INFO("contact profile resolved: %02x%02x... searching peers",
               infohash[0], infohash[1]);
-
-    dht_search(infohash, 0, AF_INET, dht_event_callback, d);
+    start_peer_search(d, infohash);
 }
 
 /* UDP data ready: feed to DHT */
@@ -1473,6 +1490,15 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     P2PP_DEBUG("bep46: re-announced profile infohash %02x%02x...",
                                d->profile_infohash[0], d->profile_infohash[1]);
                 }
+
+                /* Advertise our listening address under our pk-derived
+                   infohash so contacts can find us via get_peers. */
+                {
+                    uint8_t pkh[20];
+                    identity_hash(d->identity_pk, pkh);
+                    dht_search(pkh, d->config.listen_port, AF_INET,
+                               dht_event_callback, d);
+                }
             }
         }
 
@@ -1484,9 +1510,13 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                 now - last_contact_lookup >= 30) {
                 last_contact_lookup = now;
                 for (int i = 0; i < d->pending_msg_count; i++) {
-                    if (d->pending_msgs[i].pending)
+                    if (d->pending_msgs[i].pending) {
+                        uint8_t ih[20];
+                        identity_hash(d->pending_msgs[i].recipient_pk, ih);
+                        start_peer_search(d, ih);
                         p2pp_bep46_lookup(d->pending_msgs[i].recipient_pk,
                                           on_contact_lookup, d);
+                    }
                 }
             }
         }
@@ -1664,7 +1694,15 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
             pm->pending = 1;
             P2PP_INFO("message queued for delivery (%d pending)", d->pending_msg_count);
             /* No matching peer connected: discover the contact's address
-               through the DHT so a connection can be established. */
+               through the DHT so a connection can be established.  The
+               primary path uses the contact's pk-derived infohash via
+               get_peers; BEP-46 resolves their current profile infohash
+               as a secondary path. */
+            {
+                uint8_t ih[20];
+                identity_hash(recipient_pk, ih);
+                start_peer_search(d, ih);
+            }
             p2pp_bep46_lookup(recipient_pk, on_contact_lookup, d);
         } else {
             P2PP_WARN("message queue full, dropping message");
