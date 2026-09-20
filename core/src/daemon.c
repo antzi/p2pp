@@ -1556,6 +1556,9 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
 
     d->config = *config;
     d->running = 0;
+    d->disc_fd = -1;
+    d->udp_fd = -1;
+    d->tcp_fd = -1;
 
     /* Ensure data directory exists (recursive) and open log file early */
     mkdir(d->config.data_dir, 0755);
@@ -2903,7 +2906,21 @@ int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
                             const char *name)
 {
     if (!d || !d->store) return -1;
-    return p2pp_store_add_contact(d->store, pk, name);
+    int rc = p2pp_store_add_contact(d->store, pk, name);
+    if (rc != 0) return rc;
+
+    /* Start discovery immediately instead of waiting for the next
+       periodic pass: connect if the LAN beacon is already known, look
+       the contact up over the DHT, and announce ourselves so they can
+       connect back. */
+    disc_connect_if_known(d, pk);
+    {
+        uint8_t ih[20];
+        identity_hash(pk, ih);
+        start_peer_search(d, ih);
+    }
+    disc_announce(d);
+    return 0;
 }
 
 int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32])
