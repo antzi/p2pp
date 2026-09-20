@@ -312,6 +312,18 @@ static void start_peer_search(p2pp_daemon_t *d, const uint8_t infohash[20])
     dht_search(infohash, 0, AF_INET, dht_event_callback, d);
 }
 
+/* Is there already a connected peer with this identity? */
+static int have_peer_for_pk(p2pp_daemon_t *d, const uint8_t pk[32])
+{
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && peer->remote_pk_valid &&
+            memcmp(peer->remote_pk, pk, 32) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Remember a LAN peer we heard about. */
 static void disc_remember(p2pp_daemon_t *d, const uint8_t pk[32],
                           struct in_addr ip, uint16_t port)
@@ -337,6 +349,9 @@ static void disc_remember(p2pp_daemon_t *d, const uint8_t pk[32],
 static void disc_connect_pending(p2pp_daemon_t *d, const uint8_t pk[32],
                                  struct in_addr ip, uint16_t port)
 {
+    if (have_peer_for_pk(d, pk))
+        return;
+
     for (int i = 0; i < d->pending_msg_count; i++) {
         if (!d->pending_msgs[i].pending) continue;
         if (memcmp(d->pending_msgs[i].recipient_pk, pk, 32) != 0) continue;
@@ -355,6 +370,9 @@ static void disc_connect_pending(p2pp_daemon_t *d, const uint8_t pk[32],
 static void disc_connect_if_known(p2pp_daemon_t *d, const uint8_t pk[32])
 {
     time_t now = time(NULL);
+
+    if (have_peer_for_pk(d, pk))
+        return;
     for (int i = 0; i < d->disc_count; i++) {
         if (memcmp(d->disc_peers[i].pk, pk, 32) != 0) continue;
         if (now - d->disc_peers[i].last_seen > 60) return;
@@ -458,9 +476,11 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
     else
         identity_hash(pk, search_ih);
 
-    /* Try every advertised address; LAN addresses work without hairpin. */
+    /* Try each advertised address; LAN addresses work without hairpin.
+       Cap the attempts to avoid a connection storm. */
     char *saveptr = NULL;
-    for (char *tok = strtok_r(addrs, ",", &saveptr); tok;
+    int tried = 0;
+    for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
          tok = strtok_r(NULL, ",", &saveptr)) {
         char ip[64];
         int port = 0;
@@ -468,6 +488,7 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
             port > 0 && port < 65536) {
             P2PP_INFO("contact address %s:%d, connecting", ip, port);
             p2pp_connect_peer(d, ip, (uint16_t)port, search_ih);
+            tried++;
         }
     }
 
@@ -808,6 +829,23 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             bt_peer_flush(peer);
             if (peer->send_len == 0)
                 p2pp_event_loop_mod(d->loop, fd, P2PP_EV_READ);
+        }
+
+        /* Reap peers whose connection failed or hung up with no data to
+           read (e.g. an unreachable advertised address). */
+        if ((events & (0x8 | 0x10)) && !(events & P2PP_EV_READ)) {
+            p2pp_event_t ev = {0};
+            ev.type = P2PP_EVENT_PEER_DISCONNECTED;
+            memcpy(ev.u.peer.peer_id, peer->peer_id, 20);
+            emit_event(d, &ev);
+            int dl = find_download(d, peer->infohash);
+            if (dl >= 0 && d->downloads[dl].connected_peers > 0)
+                d->downloads[dl].connected_peers--;
+            bt_peer_destroy(peer);
+            d->peers[i] = NULL;
+            d->peer_count--;
+            p2pp_event_loop_del(d->loop, fd);
+            continue;
         }
 
         if (!(events & P2PP_EV_READ)) break;
@@ -1413,6 +1451,9 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
+    /* Writes to sockets the peer has already closed must not kill the
+       process; handle EPIPE as a normal error instead. */
+    signal(SIGPIPE, SIG_IGN);
 
     d->running = 1;
 
@@ -2182,31 +2223,35 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
     bencode_t *dict = bencode_new_dict();
     if (!dict) return;
 
-    /* Reachable "ip:port" addresses, including LAN interfaces so peers
-       on the same network can connect without NAT hairpin. */
+    /* Reachable "ip:port" addresses: the primary LAN address (works
+       without NAT hairpin) and the external address.  Other interfaces
+       such as docker or VPN bridges are intentionally omitted. */
     char addrs[512];
     size_t alen = 0;
     addrs[0] = '\0';
 
-    struct ifaddrs *ifa = NULL;
-    if (getifaddrs(&ifa) == 0) {
-        for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
-            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET)
-                continue;
-            struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
-            uint32_t a = ntohl(sin->sin_addr.s_addr);
-            if ((a >> 24) == 127)
-                continue;
-            char ip[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
-            if (strstr(addrs, ip))
-                continue;
-            alen += (size_t)snprintf(addrs + alen, sizeof(addrs) - alen,
-                                     "%s%s:%d", alen ? "," : "", ip,
-                                     d->config.listen_port);
-            if (alen >= sizeof(addrs)) break;
+    {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd >= 0) {
+            struct sockaddr_in dst;
+            memset(&dst, 0, sizeof(dst));
+            dst.sin_family = AF_INET;
+            dst.sin_port = htons(53);
+            inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+            if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+                struct sockaddr_in me;
+                socklen_t mlen = sizeof(me);
+                if (getsockname(fd, (struct sockaddr *)&me, &mlen) == 0) {
+                    char ip[INET_ADDRSTRLEN];
+                    inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
+                    alen += (size_t)snprintf(addrs + alen,
+                                             sizeof(addrs) - alen,
+                                             "%s:%d", ip,
+                                             d->config.listen_port);
+                }
+            }
+            close(fd);
         }
-        freeifaddrs(ifa);
     }
 
     const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
