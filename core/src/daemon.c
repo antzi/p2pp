@@ -1003,7 +1003,18 @@ static void try_metadata_fetch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
     /* Only fetch if we don't have pieces yet (magnet-only download) */
     if (download->pieces) return;
     if (download->meta_fetch &&
-        download->meta_fetch->state != META_STATE_IDLE) return;
+        download->meta_fetch->state != META_STATE_IDLE) {
+        /* Retry if a previous fetch stalled (e.g. the seeder could not
+           serve metadata at the time). */
+        if (download->meta_fetch->state == META_STATE_FETCHING &&
+            time(NULL) - download->meta_fetch->started_at >
+                P2PP_META_TIMEOUT_S) {
+            download->meta_fetch->state = META_STATE_IDLE;
+            download->meta_fetch->started_at = time(NULL);
+        } else {
+            return;
+        }
+    }
 
     /* Only proceed if peer supports extensions (BEP-10: reserved[5] & 0x10) */
     if (!(peer->reserved[5] & 0x10)) {
@@ -1814,6 +1825,46 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                                 }
                             }
                         }
+                    }
+
+                    /* Older shares may lack the stored info dict, which
+                       is needed to serve metadata to downloaders.
+                       Rebuild it from the file when it still matches. */
+                    if (!dl->info_dict && dl->filepath[0]) {
+                        struct stat st2;
+                        if (stat(dl->filepath, &st2) == 0 && st2.st_size > 0) {
+                            p2pp_torrent_t *rt =
+                                bt_torrent_create_single(dl->name,
+                                    dl->filepath,
+                                    (uint64_t)st2.st_size, 0);
+                            if (rt && bt_torrent_compute_pieces(rt, dl->filepath) == 0) {
+                                uint8_t cih[20];
+                                bt_torrent_infohash(rt, cih);
+                                P2PP_DEBUG("rebuild check %s: stored=%02x%02x rebuilt=%02x%02x",
+                                           dl->name, ih[0], ih[1], cih[0], cih[1]);
+                                if (memcmp(cih, ih, 20) == 0) {
+                                    size_t ml = 0;
+                                    char *meta = bt_torrent_encode_info(rt, &ml);
+                                    if (meta && ml > 0) {
+                                        dl->info_dict = (uint8_t *)meta;
+                                        dl->info_dict_len = ml;
+                                        p2pp_store_save_torrent(d->store, ih,
+                                            dl->name, dl->filepath,
+                                            have_bits, np,
+                                            dl->info_dict,
+                                            (int)dl->info_dict_len);
+                                        P2PP_INFO("rebuilt info_dict for %s (%zu bytes)",
+                                                  dl->name, ml);
+                                    }
+                                }
+                            }
+                            if (rt) bt_torrent_destroy(rt);
+                        }
+                    }
+                    if (!dl->info_dict) {
+                        P2PP_WARN("seed %s (%02x%02x...) has no metadata to serve; "
+                                  "re-share the file to enable downloads",
+                                  dl->name, ih[0], ih[1]);
                     }
 
                     d->download_count++;
