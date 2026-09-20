@@ -265,7 +265,8 @@ void MainWindow::onShareClicked()
     dlg.exec();
 }
 
-void MainWindow::startDownload(const QString &magnet, const QString &name)
+void MainWindow::startDownload(const QString &magnet, const QString &name,
+                               const QByteArray &seederPk)
 {
     if (magnet.isEmpty()) return;
 
@@ -287,9 +288,18 @@ void MainWindow::startDownload(const QString &magnet, const QString &name)
         m_torrentsTab->addTorrent(ihHex, display);
     m_tabs->setCurrentIndex(1);
 
-    m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
-        p2pp_download(d, magnet.toUtf8().constData(), nullptr, nullptr);
-    });
+    QByteArray seeder = seederPk;
+    if (seeder.size() == 32) {
+        m_coreThread->postAction([magnet, seeder](p2pp_daemon_t *d) {
+            p2pp_download_from(d,
+                reinterpret_cast<const uint8_t *>(seeder.constData()),
+                magnet.toUtf8().constData(), nullptr, nullptr);
+        });
+    } else {
+        m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
+            p2pp_download(d, magnet.toUtf8().constData(), nullptr, nullptr);
+        });
+    }
 }
 
 void MainWindow::onDownloadClicked()
@@ -341,6 +351,7 @@ void MainWindow::onTorrentAnnounced(const QByteArray &senderPk,
     item->setData(Qt::UserRole, infohash);
     item->setData(Qt::UserRole + 1, name);
     item->setData(Qt::UserRole + 2, size);
+    item->setData(Qt::UserRole + 3, senderPk);
     m_mediaList->addItem(item);
     statusBar()->showMessage(tr("Contact shared: %1").arg(name), 4000);
 }
@@ -357,7 +368,8 @@ void MainWindow::onDownloadSelected()
     if (!name.isEmpty())
         magnet += QString("&dn=%1").arg(QString::fromLatin1(
             QUrl::toPercentEncoding(name)));
-    startDownload(magnet, name);
+    QByteArray seederPk = item->data(Qt::UserRole + 3).toByteArray();
+    startDownload(magnet, name, seederPk);
 }
 
 void MainWindow::onProfilePublishRequested(uint64_t seq)

@@ -421,6 +421,10 @@ static int handle_message(p2pp_bt_peer_t *peer)
                         if (tor && tor->type == BENCODE_INT) {
                             peer->ut_torrents_id = (int)tor->u.integer;
                         }
+                        const bencode_t *ob = bencode_dict_get(m, "outbox");
+                        if (ob && ob->type == BENCODE_INT) {
+                            peer->ut_outbox_id = (int)ob->u.integer;
+                        }
                     }
 
                     const bencode_t *pk = bencode_dict_get(b, "p2pp_pk");
@@ -661,7 +665,7 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
 
     if (p2pp_ext_handshake_encode(buf, sizeof(buf), metadata_size,
                                   identity_pk,
-                                  "ut_metadata,ut_pex,chat,torrents",
+                                  "ut_metadata,ut_pex,chat,torrents,outbox",
                                   &out_len) < 0) {
         return -1;
     }

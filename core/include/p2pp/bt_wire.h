@@ -59,6 +59,7 @@ typedef struct {
     int ut_metadata_id;
     int ut_pex_id;
     int ut_torrents_id;
+    int ut_outbox_id;
     p2pp_ext_msg_cb ext_cb;
     void *ext_userdata;
 

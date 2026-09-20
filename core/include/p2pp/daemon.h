@@ -108,6 +108,11 @@ int p2pp_publish(p2pp_daemon_t *d, const char *path,
 int p2pp_download(p2pp_daemon_t *d, const char *magnet,
                   p2pp_progress_cb *cb, void *ud);
 
+/* Like p2pp_download(), but records the seeder to ask (via the outbox)
+   to connect back when it is behind a NAT. */
+int p2pp_download_from(p2pp_daemon_t *d, const uint8_t seeder_pk[32],
+                       const char *magnet, p2pp_progress_cb *cb, void *ud);
+
 int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
                       const char *msg, size_t msg_len);
 

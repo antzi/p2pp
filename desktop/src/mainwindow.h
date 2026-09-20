@@ -56,7 +56,8 @@ private slots:
 private:
     void setupUi();
     void setupDaemon();
-    void startDownload(const QString &magnet, const QString &name);
+    void startDownload(const QString &magnet, const QString &name,
+                       const QByteArray &seederPk = QByteArray());
 
     QTabWidget *m_tabs = nullptr;
 

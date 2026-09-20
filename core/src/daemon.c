@@ -44,7 +44,9 @@
 #define P2PP_PIECE_SIZE (256 * 1024)
 #define P2PP_CHAT_EXT_ID 3
 #define P2PP_TORRENT_EXT_ID 4
+#define P2PP_OUTBOX_EXT_ID 5
 #define MAX_ANNOUNCED 256
+#define MAX_OUTBOX_SEEN 128
 
 typedef struct {
     uint8_t contact_pk[32];
@@ -101,10 +103,15 @@ typedef struct {
     int times_completed;
     uint8_t *info_dict;
     size_t info_dict_len;
-    /* Set when this is a contact's profile torrent, to store it per
-       contact and keep a meaningful label. */
+    /* Contact this torrent came from (if any). */
     uint8_t contact_pk[32];
     int contact_pk_valid;
+    int profile_download;   /* store under a per-contact profile path */
+
+    /* Seeder to ask (via the outbox) to connect back to us. */
+    uint8_t request_pk[32];
+    int request_pk_valid;
+    time_t last_request_sent;
 } p2pp_download_t;
 
 struct p2pp_daemon {
@@ -170,6 +177,13 @@ struct p2pp_daemon {
     int auto_share_enabled;
     int auto_share_recursive;
     char auto_share_folder[1024];
+
+    /* Recently seen outbox message ids, to avoid forwarding loops. */
+    struct {
+        uint8_t id[16];
+        time_t seen;
+    } outbox_seen[MAX_OUTBOX_SEEN];
+    int outbox_seen_count;
 };
 
 /* Global pointer for dht_sendto callback */
@@ -361,6 +375,43 @@ static void dht_event_callback(void *closure, int event,
 static void identity_hash(const uint8_t pk[32], uint8_t out[20])
 {
     SHA1(pk, 32, out);
+}
+
+/* Reachable "ip:port" addresses: the primary LAN address (works without
+   NAT hairpin) and the external address, if known. */
+static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
+{
+    size_t alen = 0;
+    if (out_len == 0) return;
+    out[0] = '\0';
+
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd >= 0) {
+        struct sockaddr_in dst;
+        memset(&dst, 0, sizeof(dst));
+        dst.sin_family = AF_INET;
+        dst.sin_port = htons(53);
+        inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
+        if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
+            struct sockaddr_in me;
+            socklen_t mlen = sizeof(me);
+            if (getsockname(fd, (struct sockaddr *)&me, &mlen) == 0) {
+                char ip[INET_ADDRSTRLEN];
+                inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
+                alen += (size_t)snprintf(out + alen, out_len - alen,
+                                         "%s:%d", ip,
+                                         d->config.listen_port);
+            }
+        }
+        close(fd);
+    }
+
+    const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
+    if (ext && ext[0] && !strstr(out, ext)) {
+        alen += (size_t)snprintf(out + alen, out_len - alen,
+                                 "%s%s:%d", alen ? "," : "", ext,
+                                 d->config.listen_port);
+    }
 }
 
 /* Start a DHT peer search for an infohash.  A pseudo-download entry is
@@ -829,6 +880,158 @@ static void send_torrent_announce(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
     bencode_encode_free(enc);
 }
 
+/* Outbox: a small store-and-forward message addressed to a public key,
+   used so a leecher can ask a NATed seeder to connect back to it. */
+static void outbox_seen_add(p2pp_daemon_t *d, const uint8_t id[16])
+{
+    int slot = d->outbox_seen_count % MAX_OUTBOX_SEEN;
+    memcpy(d->outbox_seen[slot].id, id, 16);
+    d->outbox_seen[slot].seen = time(NULL);
+    d->outbox_seen_count++;
+}
+
+static int outbox_seen_recently(p2pp_daemon_t *d, const uint8_t id[16])
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < MAX_OUTBOX_SEEN; i++) {
+        if (d->outbox_seen[i].seen == 0) continue;
+        if (now - d->outbox_seen[i].seen > 300) continue;
+        if (memcmp(d->outbox_seen[i].id, id, 16) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void outbox_send(p2pp_daemon_t *d, const uint8_t to_pk[32],
+                        const uint8_t ih[20], const uint8_t id[16],
+                        int ttl, int skip_fd)
+{
+    char addrs[512];
+    build_local_addrs(d, addrs, sizeof(addrs));
+
+    bencode_t *dict = bencode_new_dict();
+    if (!dict) return;
+    bencode_dict_insert(dict, "from",
+        bencode_new_string((const char *)d->identity_pk, 32));
+    bencode_dict_insert(dict, "to",
+        bencode_new_string((const char *)to_pk, 32));
+    bencode_dict_insert(dict, "ih", bencode_new_string((const char *)ih, 20));
+    bencode_dict_insert(dict, "id", bencode_new_string((const char *)id, 16));
+    bencode_dict_insert(dict, "ttl", bencode_new_int(ttl));
+    if (addrs[0])
+        bencode_dict_insert(dict, "addrs",
+                            bencode_new_string(addrs, strlen(addrs)));
+    bencode_dict_insert(dict, "type", bencode_new_string("req", 3));
+
+    size_t len = 0;
+    char *enc = bencode_encode(dict, &len);
+    bencode_free(dict);
+    if (!enc) return;
+
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || peer->fd == skip_fd) continue;
+        if (!peer->extensions_enabled || peer->ut_outbox_id <= 0) continue;
+        bt_peer_send_extended(peer, (uint8_t)peer->ut_outbox_id,
+                              (const uint8_t *)enc, len);
+    }
+    bencode_encode_free(enc);
+}
+
+/* Ask the seeder of a torrent to connect back to us. */
+static void outbox_request_torrent(p2pp_daemon_t *d, p2pp_download_t *dl)
+{
+    if (!dl || !dl->request_pk_valid) return;
+    uint8_t id[16];
+    randombytes_buf(id, sizeof(id));
+    P2PP_INFO("outbox: requesting %02x%02x... from %02x%02x",
+              dl->infohash[0], dl->infohash[1],
+              dl->request_pk[0], dl->request_pk[1]);
+    outbox_send(d, dl->request_pk, dl->infohash, id, 4, -1);
+    dl->last_request_sent = time(NULL);
+}
+
+/* Handle an outbox message: deliver it, or forward it towards the peer
+   with the matching public key. */
+static void handle_outbox(p2pp_daemon_t *d, int from_fd,
+                          const uint8_t *buf, size_t len)
+{
+    size_t consumed = 0;
+    bencode_t *b = bencode_decode((const char *)buf, len, &consumed);
+    if (!b || b->type != BENCODE_DICT) { if (b) bencode_free(b); return; }
+
+    const bencode_t *from_b = bencode_dict_get(b, "from");
+    const bencode_t *to_b = bencode_dict_get(b, "to");
+    const bencode_t *ih_b = bencode_dict_get(b, "ih");
+    const bencode_t *id_b = bencode_dict_get(b, "id");
+    const bencode_t *ttl_b = bencode_dict_get(b, "ttl");
+    const bencode_t *addrs_b = bencode_dict_get(b, "addrs");
+
+    if (!to_b || to_b->type != BENCODE_STRING || to_b->u.string.len != 32 ||
+        !ih_b || ih_b->type != BENCODE_STRING || ih_b->u.string.len != 20) {
+        bencode_free(b);
+        return;
+    }
+
+    uint8_t to_pk[32], ih[20], id[16];
+    memcpy(to_pk, to_b->u.string.data, 32);
+    memcpy(ih, ih_b->u.string.data, 20);
+    if (id_b && id_b->type == BENCODE_STRING && id_b->u.string.len == 16)
+        memcpy(id, id_b->u.string.data, 16);
+    else
+        randombytes_buf(id, sizeof(id));
+
+    int ttl = (ttl_b && ttl_b->type == BENCODE_INT) ?
+        (int)ttl_b->u.integer : 0;
+
+    int for_us = memcmp(to_pk, d->identity_pk, 32) == 0;
+
+    if (!for_us) {
+        if (outbox_seen_recently(d, id)) {
+            bencode_free(b);
+            return;
+        }
+        outbox_seen_add(d, id);
+        if (ttl > 0) {
+            P2PP_DEBUG("outbox: forwarding towards %02x%02x",
+                       to_pk[0], to_pk[1]);
+            outbox_send(d, to_pk, ih, id, ttl - 1, from_fd);
+        }
+        bencode_free(b);
+        return;
+    }
+
+    /* Addressed to us: if we seed this torrent, connect back. */
+    int dl = find_download(d, ih);
+    if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].pieces) {
+        char addrs[512] = {0};
+        if (addrs_b && addrs_b->type == BENCODE_STRING &&
+            addrs_b->u.string.len < sizeof(addrs)) {
+            memcpy(addrs, addrs_b->u.string.data, addrs_b->u.string.len);
+            addrs[addrs_b->u.string.len] = '\0';
+        }
+        P2PP_INFO("outbox: request for %02x%02x..., connecting back",
+                  ih[0], ih[1]);
+        char *saveptr = NULL;
+        int tried = 0;
+        for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
+             tok = strtok_r(NULL, ",", &saveptr)) {
+            char ip[64];
+            int port = 0;
+            if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
+                port > 0 && port < 65536) {
+                p2pp_connect_peer(d, ip, (uint16_t)port, ih);
+                tried++;
+            }
+        }
+        if (from_b && from_b->type == BENCODE_STRING &&
+            from_b->u.string.len == 32)
+            P2PP_DEBUG("outbox: requested by %02x%02x",
+                       from_b->u.string.data[0], from_b->u.string.data[1]);
+    }
+    bencode_free(b);
+}
+
 /* Remember a torrent announced by a contact and notify listeners. */
 static void remember_announced(p2pp_daemon_t *d, const uint8_t pk[32],
                                const uint8_t ih[20], const char *name,
@@ -895,7 +1098,7 @@ emit:
             auto_dl && dl < 0) {
             P2PP_INFO("auto-downloading torrent from contact: %s",
                       name[0] ? name : "?");
-            start_infohash_download(d, ih, name, NULL);
+            start_infohash_download(d, ih, name, pk);
         }
     }
 }
@@ -995,6 +1198,12 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
         return;
     }
 
+    /* Handle outbox (store-and-forward) messages */
+    if (ext_id == P2PP_OUTBOX_EXT_ID) {
+        handle_outbox(d, fd, ext_buf, ext_len);
+        return;
+    }
+
     /* Handle metadata messages (ext_id matches peer's ut_metadata) */
     int dl = find_download(d, peer->infohash);
     if (dl < 0) return;
@@ -1082,7 +1291,7 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
 
                 p2pp_torrent_t *t = bt_torrent_parse_info(meta_data, meta_len);
                 if (t) {
-                    if (!download->contact_pk_valid)
+                    if (!download->profile_download)
                         strncpy(download->name, t->name ? t->name : "",
                                 sizeof(download->name) - 1);
                     download->total_size = t->total_size;
@@ -1097,7 +1306,8 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                     download->pieces = bt_piece_state_create(download->num_pieces);
                     strncpy(download->data_dir, d->config.data_dir,
                             sizeof(download->data_dir) - 1);
-                    if (download->contact_pk_valid) {
+                    if (download->profile_download &&
+                        download->contact_pk_valid) {
                         char phex[65];
                         for (int i = 0; i < 32; i++)
                             snprintf(phex + i * 2, 3, "%02x",
@@ -2362,9 +2572,14 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                 last_kick = now;
                 for (int i = 0; i < MAX_DOWNLOADS; i++) {
                     p2pp_download_t *dl = &d->downloads[i];
-                    if (dl->active && !dl->is_seed && dl->info &&
-                        dl->connected_peers > 0)
+                    if (!dl->active || dl->is_seed) continue;
+                    if (dl->info && dl->connected_peers > 0) {
                         kick_download_peers(d, dl->infohash);
+                    } else if (dl->request_pk_valid &&
+                               now - dl->last_request_sent >= 60) {
+                        /* Still no peers: ask the seeder to connect back. */
+                        outbox_request_torrent(d, dl);
+                    }
                 }
             }
         }
@@ -2537,6 +2752,8 @@ static int start_infohash_download(p2pp_daemon_t *d,
     if (contact_pk) {
         memcpy(dl->contact_pk, contact_pk, 32);
         dl->contact_pk_valid = 1;
+        memcpy(dl->request_pk, contact_pk, 32);
+        dl->request_pk_valid = 1;
     }
     dl->active = 1;
     dl->is_seed = 0;
@@ -2551,6 +2768,9 @@ static int start_infohash_download(p2pp_daemon_t *d,
                dht_event_callback, d);
     connect_announcers_for(d, infohash);
     kick_download_peers(d, infohash);
+
+    /* Ask the seeder to connect back (works for NATed seeders). */
+    outbox_request_torrent(d, dl);
     return 0;
 }
 
@@ -2571,7 +2791,11 @@ static void maybe_download_contact_profile(p2pp_daemon_t *d,
 
     char label[64];
     snprintf(label, sizeof(label), "profile (%s)", hex);
-    start_infohash_download(d, infohash, label, pk);
+    if (start_infohash_download(d, infohash, label, pk) == 0) {
+        int slot = find_download(d, infohash);
+        if (slot >= 0)
+            d->downloads[slot].profile_download = 1;
+    }
 }
 
 /* Parse a downloaded contact profile and adopt its display name. */
@@ -2635,12 +2859,41 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
     }
 
     int rc = start_infohash_download(d, infohash, NULL, NULL);
-    if (rc == 0 && (cb || ud)) {
+    if (rc == 0) {
         int slot = find_download(d, infohash);
         if (slot >= 0) {
             d->downloads[slot].progress_cb = cb;
             d->downloads[slot].progress_userdata = ud;
         }
+    }
+    return rc;
+}
+
+int p2pp_download_from(p2pp_daemon_t *d, const uint8_t seeder_pk[32],
+                       const char *magnet, p2pp_progress_cb *cb, void *ud)
+{
+    int rc = p2pp_download(d, magnet, cb, ud);
+    if (rc != 0 || !seeder_pk || !magnet)
+        return rc;
+
+    const char *ihs = strstr(magnet, "xt=urn:btih:");
+    if (!ihs) return rc;
+    ihs += 12;
+    uint8_t infohash[20];
+    for (int i = 0; i < 20; i++) {
+        unsigned int byte;
+        if (sscanf(ihs + i * 2, "%2x", &byte) != 1)
+            return rc;
+        infohash[i] = (uint8_t)byte;
+    }
+
+    int slot = find_download(d, infohash);
+    if (slot >= 0) {
+        p2pp_download_t *dl = &d->downloads[slot];
+        memcpy(dl->request_pk, seeder_pk, 32);
+        dl->request_pk_valid = 1;
+        if (!dl->is_seed)
+            outbox_request_torrent(d, dl);
     }
     return rc;
 }
@@ -3058,39 +3311,7 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
        without NAT hairpin) and the external address.  Other interfaces
        such as docker or VPN bridges are intentionally omitted. */
     char addrs[512];
-    size_t alen = 0;
-    addrs[0] = '\0';
-
-    {
-        int fd = socket(AF_INET, SOCK_DGRAM, 0);
-        if (fd >= 0) {
-            struct sockaddr_in dst;
-            memset(&dst, 0, sizeof(dst));
-            dst.sin_family = AF_INET;
-            dst.sin_port = htons(53);
-            inet_pton(AF_INET, "8.8.8.8", &dst.sin_addr);
-            if (connect(fd, (struct sockaddr *)&dst, sizeof(dst)) == 0) {
-                struct sockaddr_in me;
-                socklen_t mlen = sizeof(me);
-                if (getsockname(fd, (struct sockaddr *)&me, &mlen) == 0) {
-                    char ip[INET_ADDRSTRLEN];
-                    inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
-                    alen += (size_t)snprintf(addrs + alen,
-                                             sizeof(addrs) - alen,
-                                             "%s:%d", ip,
-                                             d->config.listen_port);
-                }
-            }
-            close(fd);
-        }
-    }
-
-    const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
-    if (ext && ext[0] && !strstr(addrs, ext)) {
-        alen += (size_t)snprintf(addrs + alen, sizeof(addrs) - alen,
-                                 "%s%s:%d", alen ? "," : "", ext,
-                                 d->config.listen_port);
-    }
+    build_local_addrs(d, addrs, sizeof(addrs));
 
     if (addrs[0])
         bencode_dict_insert(dict, "addrs",
