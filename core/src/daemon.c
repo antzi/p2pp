@@ -584,7 +584,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                    bt_peer_send_ext_handshake(peer, meta_size);
+                    bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
                     peer->needs_ext_hs = 0;
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
@@ -671,7 +671,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                    bt_peer_send_ext_handshake(peer, meta_size);
+                     bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
             } else {
@@ -687,6 +687,9 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             for (int m = 0; m < d->pending_msg_count; m++) {
                 p2pp_pending_msg_t *pm = &d->pending_msgs[m];
                 if (!pm->pending) continue;
+                if (!peer->remote_pk_valid) continue;
+                if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
+                    continue;
 
                 bencode_t *dict = bencode_new_dict();
                 bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
@@ -740,7 +743,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             }
             P2PP_INFO("sending post-MSE ext handshake (metadata_size=%zu)", meta_size);
             bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
-            bt_peer_send_ext_handshake(peer, meta_size);
+            bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
         }
 
         /* Handle incoming piece requests */
@@ -1534,6 +1537,8 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || peer->state < BT_STATE_BITFIELD) continue;
         if (!peer->extensions_enabled) continue;
+        if (!peer->remote_pk_valid) continue;
+        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0) continue;
 
         /* Build a bencoded message: d4:msg<text>4:from<32-byte pk>e */
         bencode_t *dict = bencode_new_dict();

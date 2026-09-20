@@ -72,7 +72,9 @@ int p2pp_parse_magnet(const char *magnet, uint8_t infohash_out[20],
 }
 
 int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
-                              size_t metadata_size, const char *our_extensions,
+                              size_t metadata_size,
+                              const uint8_t identity_pk[32],
+                              const char *our_extensions,
                               size_t *out_len)
 {
     /* BEP-10 extension handshake: bencoded dict with "m" dict
@@ -107,6 +109,11 @@ int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
     if (metadata_size > 0) {
         bencode_dict_insert(dict, "metadata_size",
                             bencode_new_int((int64_t)metadata_size));
+    }
+
+    if (identity_pk) {
+        bencode_dict_insert(dict, "p2pp_pk",
+                            bencode_new_string((const char *)identity_pk, 32));
     }
 
     size_t dict_len;

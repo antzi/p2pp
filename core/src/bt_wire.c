@@ -418,6 +418,13 @@ static int handle_message(p2pp_bt_peer_t *peer)
                             peer->ut_pex_id = (int)pex->u.integer;
                         }
                     }
+
+                    const bencode_t *pk = bencode_dict_get(b, "p2pp_pk");
+                    if (pk && pk->type == BENCODE_STRING && pk->u.string.len == 32) {
+                        memcpy(peer->remote_pk, pk->u.string.data, 32);
+                        peer->remote_pk_valid = 1;
+                    }
+
                     bencode_free(b);
                 }
                 P2PP_DEBUG("peer ext handshake: ut_metadata=%d ut_pex=%d",
@@ -639,13 +646,16 @@ void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
     peer->ext_userdata = userdata;
 }
 
-int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size)
+int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
+                               const uint8_t identity_pk[32])
 {
     uint8_t buf[1024];
     size_t out_len = 0;
 
     if (p2pp_ext_handshake_encode(buf, sizeof(buf), metadata_size,
-                                  "ut_metadata,ut_pex,chat", &out_len) < 0) {
+                                  identity_pk,
+                                  "ut_metadata,ut_pex,chat",
+                                  &out_len) < 0) {
         return -1;
     }
 

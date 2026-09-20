@@ -48,7 +48,9 @@ int p2pp_parse_magnet(const char *magnet, uint8_t infohash_out[20],
                       char *name_out, size_t name_len);
 
 int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
-                              size_t metadata_size, const char *our_extensions,
+                              size_t metadata_size,
+                              const uint8_t identity_pk[32],
+                              const char *our_extensions,
                               size_t *out_len);
 
 int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,

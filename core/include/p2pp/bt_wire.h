@@ -101,6 +101,10 @@ typedef struct {
     /* MSE state */
     p2pp_mse_peer_t mse;
     int needs_ext_hs;           /* need to send ext handshake after post-MSE BT handshake */
+
+    /* Remote identity (from extension handshake) */
+    uint8_t remote_pk[32];
+    int remote_pk_valid;
 } p2pp_bt_peer_t;
 
 p2pp_bt_peer_t *bt_peer_create(int fd, const uint8_t infohash[20],
@@ -127,7 +131,8 @@ int bt_peer_flush(p2pp_bt_peer_t *peer);
 void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
                               void *userdata);
 
-int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size);
+int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
+                               const uint8_t identity_pk[32]);
 int bt_peer_send_extended(p2pp_bt_peer_t *peer, uint8_t ext_id,
                           const uint8_t *data, size_t len);
 

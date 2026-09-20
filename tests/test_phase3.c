@@ -68,7 +68,7 @@ static void test_ext_handshake_encode_decode(void)
     TEST("BEP-10 ext handshake encode/decode");
     uint8_t buf[1024];
     size_t len;
-    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, NULL, &len) == 0);
+    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, NULL, NULL, &len) == 0);
     assert(len > 6);
     assert(buf[4] == 20);  /* extended message type */
     assert(buf[5] == 0);   /* ext_id 0 = extension handshake */
