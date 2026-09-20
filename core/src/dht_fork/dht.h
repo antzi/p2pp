@@ -34,6 +34,20 @@ dht_callback_t(void *closure, int event,
 #define DHT_EVENT_VALUES6 2
 #define DHT_EVENT_SEARCH_DONE 3
 #define DHT_EVENT_SEARCH_DONE6 4
+#define DHT_EVENT_MUTABLE_VALUE 5
+
+/* BEP-44 mutable item, delivered with DHT_EVENT_MUTABLE_VALUE.  The
+   value pointer is only valid for the duration of the callback. */
+typedef struct {
+    unsigned char target[20];
+    const unsigned char *salt;
+    int salt_len;
+    const unsigned char *value;
+    int value_len;
+    unsigned char k[32];
+    unsigned char sig[64];
+    long long seq;
+} dht_mutable_t;
 
 extern FILE *dht_debug;
 
@@ -45,6 +59,16 @@ int dht_periodic(const void *buf, size_t buflen,
                  dht_callback_t *callback, void *closure);
 int dht_search(const unsigned char *id, int port, int af,
                dht_callback_t *callback, void *closure);
+/* BEP-44 / BEP-46 mutable items. */
+int dht_get_mutable(const unsigned char *target,
+                    const unsigned char *salt, int salt_len,
+                    dht_callback_t *callback, void *closure);
+int dht_put_mutable(const unsigned char *salt, int salt_len,
+                    const unsigned char *value, int value_len,
+                    long long seq, const unsigned char *sk);
+/* Re-announce a previously stored mutable item to the closest nodes. */
+int dht_announce_mutable(const unsigned char *target,
+                         const unsigned char *salt, int salt_len);
 int dht_nodes(int af,
               int *good_return, int *dubious_return, int *cached_return,
               int *incoming_return);

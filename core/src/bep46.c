@@ -1,70 +1,111 @@
-#include "p2pp/bep44.h"
+#include "p2pp/bep46.h"
 #include "p2pp/log.h"
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <time.h>
+#include "dht_fork/dht.h"
 #include <stdlib.h>
 #include <string.h>
-#include <inttypes.h>
 #include <sodium.h>
 
-/* BEP-46: Updating Torrents via DHT Mutable Items
- * An author publishes their current infohash as a BEP-44 mutable item.
- * Consumers look up the author's public key to find the current torrent. */
+/* BEP-46: Updating Torrents via DHT Mutable Items.
+ * An author publishes their current infohash as a BEP-44 mutable item
+ * keyed by their public key.  Consumers look up the author's public key
+ * to find the current torrent. */
+
+#define MAX_PENDING_LOOKUPS 64
 
 typedef struct {
-    uint8_t infohash[20];
-    uint8_t author_pk[32];
-    uint64_t seq;
-    uint8_t sig[64];
-} bep46_record_t;
+    int used;
+    uint8_t target[20];
+    uint8_t pk[32];
+    p2pp_bep46_lookup_cb cb;
+    void *ud;
+    time_t deadline;
+} pending_lookup_t;
 
-int p2pp_bep46_publish(p2pp_bep44_t *store,
-                       const uint8_t author_sk[64],
+static pending_lookup_t pending[MAX_PENDING_LOOKUPS];
+
+static void dispatch_value(const unsigned char *target,
+                           const unsigned char *value, int value_len)
+{
+    if (!target || !value || value_len < 20) return;
+
+    for (int i = 0; i < MAX_PENDING_LOOKUPS; i++) {
+        if (!pending[i].used) continue;
+        if (memcmp(pending[i].target, target, 20) != 0) continue;
+
+        pending[i].cb(pending[i].ud, pending[i].pk, value, 1);
+        pending[i].used = 0;
+    }
+}
+
+void p2pp_bep46_on_mutable(const uint8_t target[20],
+                           const void *mutable_value)
+{
+    const dht_mutable_t *mv = mutable_value;
+    if (!mv) return;
+    dispatch_value(target, mv->value, mv->value_len);
+}
+
+static void bep46_dht_cb(void *closure, int event,
+                         const unsigned char *info_hash,
+                         const void *data, size_t data_len)
+{
+    (void)closure;
+    (void)data_len;
+
+    if (event != DHT_EVENT_MUTABLE_VALUE)
+        return;
+
+    const dht_mutable_t *mv = data;
+    if (!mv) return;
+    dispatch_value(info_hash, mv->value, mv->value_len);
+}
+
+int p2pp_bep46_publish(const uint8_t sk[64],
                        const uint8_t infohash[20],
                        uint64_t seq)
 {
-    uint8_t author_pk[32];
-    crypto_sign_ed25519_sk_to_pk(author_pk, author_sk);
-
-    /* Build value: d2:ih20:<infohash>e */
-    size_t vlen = 2 + 1 + 1 + 20 + 2 + 1 + 1; /* "d" + "2:ih" + 20 bytes + "e" */
-    uint8_t *v = malloc(vlen);
-    if (!v) return -1;
-
-    size_t pos = 0;
-    v[pos++] = 'd';
-    v[pos++] = '2';
-    v[pos++] = ':';
-    v[pos++] = 'i';
-    v[pos++] = 'h';
-    v[pos++] = '2';
-    v[pos++] = '0';
-    v[pos++] = ':';
-    memcpy(v + pos, infohash, 20);
-    pos += 20;
-    v[pos++] = 'e';
-
-    int ret = p2pp_bep44_put_mutable(store, author_sk, v, vlen, seq, NULL, 0);
-    free(v);
-
-    if (ret == 0) {
+    int rc = dht_put_mutable(NULL, 0, infohash, 20, (long long)seq, sk);
+    if (rc == 0) {
+        uint8_t pk[32];
+        crypto_sign_ed25519_sk_to_pk(pk, sk);
         P2PP_INFO("bep46 published infohash for key %02x%02x%02x%02x seq=%lu",
-                  author_pk[0], author_pk[1], author_pk[2], author_pk[3],
-                  (unsigned long)seq);
+                  pk[0], pk[1], pk[2], pk[3], (unsigned long)seq);
     }
-    return ret;
+    return rc;
 }
 
-int p2pp_bep46_lookup(p2pp_bep44_t *store,
-                      const uint8_t author_pk[32],
-                      uint8_t infohash_out[20])
+int p2pp_bep46_lookup(const uint8_t author_pk[32],
+                      p2pp_bep46_lookup_cb cb, void *ud)
 {
     uint8_t target[20];
-    uint8_t tmp[crypto_hash_sha256_BYTES];
-    crypto_hash_sha256(tmp, author_pk, 32);
-    memcpy(target, tmp, 20);
+    dht_hash(target, 20, author_pk, 32, NULL, 0, NULL, 0);
 
-    /* This would need to be async in a real implementation */
-    P2PP_WARN("bep46 lookup not fully implemented");
-    (void)store;
-    (void)infohash_out;
-    return -1;
+    int slot = -1;
+    for (int i = 0; i < MAX_PENDING_LOOKUPS; i++) {
+        if (pending[i].used &&
+            memcmp(pending[i].target, target, 20) == 0) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !pending[i].used)
+            slot = i;
+    }
+    if (slot < 0) return -1;
+
+    pending[slot].used = 1;
+    memcpy(pending[slot].target, target, 20);
+    memcpy(pending[slot].pk, author_pk, 32);
+    pending[slot].cb = cb;
+    pending[slot].ud = ud;
+    pending[slot].deadline = time(NULL) + 60;
+
+    if (dht_get_mutable(target, NULL, 0, bep46_dht_cb, NULL) != 0) {
+        pending[slot].used = 0;
+        return -1;
+    }
+    return 0;
 }

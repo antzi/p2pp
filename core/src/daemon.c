@@ -3,6 +3,7 @@
 #include "p2pp/event_loop.h"
 #include "p2pp/bootstrap.h"
 #include "p2pp/bep44.h"
+#include "p2pp/bep46.h"
 #include "p2pp/anti_censor.h"
 #include "p2pp/bt_wire.h"
 #include "p2pp/bt_pieces.h"
@@ -85,6 +86,9 @@ struct p2pp_daemon {
     uint8_t identity_seed[32];
 
     char profile_name[256];
+    uint8_t profile_infohash[20];
+    int profile_infohash_valid;
+    uint64_t profile_seq;
 
     p2pp_event_cb event_cb;
     void *event_userdata;
@@ -234,9 +238,54 @@ static void dht_event_callback(void *closure, int event,
         break;
     case DHT_EVENT_SEARCH_DONE6:
         break;
+    case DHT_EVENT_MUTABLE_VALUE:
+        if (data && data_len >= sizeof(dht_mutable_t))
+            p2pp_bep46_on_mutable(info_hash, data);
+        break;
     default:
         break;
     }
+}
+
+/* BEP-46 lookup result: we now know the contact's profile torrent.
+   Start a DHT peer search for it; when a peer connects and announces
+   the matching identity, queued messages are flushed. */
+static void on_contact_lookup(void *ud, const uint8_t pk[32],
+                              const uint8_t infohash[20], int found)
+{
+    p2pp_daemon_t *d = ud;
+    (void)pk;
+
+    if (!found) {
+        P2PP_WARN("contact lookup: no published infohash found");
+        return;
+    }
+
+    if (find_download(d, infohash) >= 0) {
+        P2PP_DEBUG("contact lookup: already searching %02x%02x...",
+                   infohash[0], infohash[1]);
+        return;
+    }
+
+    int slot = find_download_slot(d);
+    if (slot < 0) {
+        P2PP_WARN("contact lookup: no download slot");
+        return;
+    }
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    memset(dl, 0, sizeof(*dl));
+    memcpy(dl->infohash, infohash, 20);
+    snprintf(dl->name, sizeof(dl->name), "contact");
+    dl->active = 1;
+    dl->is_seed = 0;
+    dl->last_announce = time(NULL);
+    d->download_count++;
+
+    P2PP_INFO("contact profile resolved: %02x%02x... searching peers",
+              infohash[0], infohash[1]);
+
+    dht_search(infohash, 0, AF_INET, dht_event_callback, d);
 }
 
 /* UDP data ready: feed to DHT */
@@ -282,6 +331,8 @@ static void on_action_pipe(int fd, uint32_t events, void *userdata)
 
 /* Forward declarations */
 static void on_peer_data(int fd, uint32_t events, void *userdata);
+static void on_contact_lookup(void *ud, const uint8_t pk[32],
+                              const uint8_t infohash[20], int found);
 
 static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                              const uint8_t recipient_pk[32],
@@ -1236,6 +1287,11 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     P2PP_INFO("restored seed: %s (%02x%02x...) %d pieces",
                               dl->name, ih[0], ih[1], np);
 
+                    if (strcmp(dl->name, "profile") == 0) {
+                        memcpy(d->profile_infohash, ih, 20);
+                        d->profile_infohash_valid = 1;
+                    }
+
                     /* Re-announce to DHT */
                     dht_search(ih, d->config.listen_port, AF_INET,
                                dht_event_callback, d);
@@ -1408,6 +1464,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                         P2PP_INFO("re-searching peers: %02x%02x...",
                                   dl->infohash[0], dl->infohash[1]);
                     }
+                }
+
+                if (d->profile_infohash_valid) {
+                    d->profile_seq = (uint64_t)now;
+                    dht_put_mutable(NULL, 0, d->profile_infohash, 20,
+                                    (long long)now, d->identity_sk);
                 }
             }
         }
@@ -1584,6 +1646,9 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
             pm->msg[copy_len] = '\0';
             pm->pending = 1;
             P2PP_INFO("message queued for delivery (%d pending)", d->pending_msg_count);
+            /* No matching peer connected: discover the contact's address
+               through the DHT so a connection can be established. */
+            p2pp_bep46_lookup(recipient_pk, on_contact_lookup, d);
         } else {
             P2PP_WARN("message queue full, dropping message");
             return -1;
@@ -1889,8 +1954,20 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
             fprintf(pf, "e");
             fclose(pf);
 
-            p2pp_torrent_create(d, profile_file, "profile",
-                                magnet_out, magnet_len);
+            if (p2pp_torrent_create(d, profile_file, "profile",
+                                    magnet_out, magnet_len) == 0 &&
+                magnet_out && magnet_out[0]) {
+                uint8_t ih[20];
+                char pname[128];
+                if (p2pp_parse_magnet(magnet_out, ih, pname,
+                                      sizeof(pname)) == 0) {
+                    memcpy(d->profile_infohash, ih, 20);
+                    d->profile_infohash_valid = 1;
+                    d->profile_seq = seq;
+                    if (p2pp_bep46_publish(d->identity_sk, ih, seq) == 0)
+                        P2PP_INFO("profile infohash published (bep46)");
+                }
+            }
         }
     }
     return ret;

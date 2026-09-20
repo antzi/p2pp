@@ -14,6 +14,11 @@ add_executable(test_phase4 test_phase4.c)
 target_link_libraries(test_phase4 PRIVATE p2pp_core)
 add_test(NAME test_phase4 COMMAND test_phase4)
 
+add_executable(test_bep46 test_bep46.c)
+target_include_directories(test_bep46 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src)
+target_link_libraries(test_bep46 PRIVATE p2pp_core)
+add_test(NAME test_bep46 COMMAND test_bep46)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
