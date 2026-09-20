@@ -18,6 +18,7 @@
 
 #include "dht_fork/dht.h"
 #include "p2pp/bep46.h"
+#include "p2pp/bencode.h"
 
 static int failures = 0;
 
@@ -234,14 +235,39 @@ int main(void)
         memcpy(msg + i, peerid, 20); i += 20;
         i += snprintf(msg + i, sizeof(msg) - i, "6:target20:");
         memcpy(msg + i, target, 20); i += 20;
-        i += snprintf(msg + i, sizeof(msg) - i, "2:v20:");
+        i += snprintf(msg + i, sizeof(msg) - i, "1:v20:");
         memcpy(msg + i, value, 20); i += 20;
-        i += snprintf(msg + i, sizeof(msg) - i, "2:k32:");
+        i += snprintf(msg + i, sizeof(msg) - i, "1:k32:");
         memcpy(msg + i, pk, 32); i += 32;
         i += snprintf(msg + i, sizeof(msg) - i, "3:seqi1e3:sig64:");
         memcpy(msg + i, sig, 64); i += 64;
         i += snprintf(msg + i, sizeof(msg) - i,
                       "e1:q3:put1:t4:pppp1:y1:qe");
+        /* The message must be valid bencode with keys v and k. */
+        {
+            size_t consumed = 0;
+            bencode_t *root = bencode_decode(msg, (size_t)i, &consumed);
+            int ok = 0;
+            if (root && root->type == BENCODE_DICT) {
+                const bencode_t *a = bencode_dict_get(root, "a");
+                if (a && a->type == BENCODE_DICT) {
+                    const bencode_t *vb = bencode_dict_get(a, "v");
+                    const bencode_t *kb = bencode_dict_get(a, "k");
+                    const bencode_t *sb = bencode_dict_get(a, "sig");
+                    const bencode_t *qb = bencode_dict_get(a, "seq");
+                    if (vb && vb->type == BENCODE_STRING &&
+                        vb->u.string.len == 20 &&
+                        kb && kb->type == BENCODE_STRING &&
+                        kb->u.string.len == 32 &&
+                        sb && sb->type == BENCODE_STRING &&
+                        sb->u.string.len == 64 &&
+                        qb && qb->type == BENCODE_INT)
+                        ok = 1;
+                }
+            }
+            bencode_free(root);
+            CHECK(ok, "put message is valid bencode with v/k/sig/seq");
+        }
         feed(dht_fd, msg, (size_t)i, &peer);
         CHECK(1, "valid put accepted");
         /* Drain the put reply. */
@@ -271,7 +297,7 @@ int main(void)
             struct timeval tv = {1, 0};
             n = recv_timeout(peer_fd, resp, sizeof(resp), &tv);
             if (n <= 0) break;
-            if (memmem(resp, (size_t)n, "2:v20:", 6))
+            if (memmem(resp, (size_t)n, "1:v20:", 6))
                 have_value = 1;
             if (memmem(resp, (size_t)n, "3:sig64:", 8))
                 have_sig = 1;
@@ -280,6 +306,31 @@ int main(void)
         CHECK(n > 0, "get response received");
         CHECK(have_value, "get response contains value");
         CHECK(have_sig, "get response contains signature");
+
+        {
+            size_t consumed = 0;
+            bencode_t *root = bencode_decode(resp, (size_t)n, &consumed);
+            int ok = 0;
+            if (root && root->type == BENCODE_DICT) {
+                const bencode_t *r = bencode_dict_get(root, "r");
+                if (r && r->type == BENCODE_DICT) {
+                    const bencode_t *vb = bencode_dict_get(r, "v");
+                    const bencode_t *kb = bencode_dict_get(r, "k");
+                    const bencode_t *sb = bencode_dict_get(r, "sig");
+                    const bencode_t *qb = bencode_dict_get(r, "seq");
+                    if (vb && vb->type == BENCODE_STRING &&
+                        vb->u.string.len == 20 &&
+                        kb && kb->type == BENCODE_STRING &&
+                        kb->u.string.len == 32 &&
+                        sb && sb->type == BENCODE_STRING &&
+                        sb->u.string.len == 64 &&
+                        qb && qb->type == BENCODE_INT)
+                        ok = 1;
+                }
+            }
+            bencode_free(root);
+            CHECK(ok, "get response is valid bencode with v/k/sig/seq");
+        }
     }
 
     /* --- PUT with an invalid signature must be rejected --- */
@@ -292,9 +343,9 @@ int main(void)
         memcpy(msg + i, peerid, 20); i += 20;
         i += snprintf(msg + i, sizeof(msg) - i, "6:target20:");
         memcpy(msg + i, target, 20); i += 20;
-        i += snprintf(msg + i, sizeof(msg) - i, "2:v20:");
+        i += snprintf(msg + i, sizeof(msg) - i, "1:v20:");
         memcpy(msg + i, value, 20); i += 20;
-        i += snprintf(msg + i, sizeof(msg) - i, "2:k32:");
+        i += snprintf(msg + i, sizeof(msg) - i, "1:k32:");
         memcpy(msg + i, pk, 32); i += 32;
         i += snprintf(msg + i, sizeof(msg) - i, "3:seqi2e3:sig64:");
         memcpy(msg + i, bad, 64); i += 64;

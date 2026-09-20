@@ -3450,9 +3450,9 @@ send_put_mutable(const struct sockaddr *sa, int salen,
     if(i > 2048) goto fail;
     rc = snprintf(buf + i, 2048 - i, "6:target20:"); INC(i, rc, 2048);
     COPY(buf, i, target, 20, 2048);
-    rc = snprintf(buf + i, 2048 - i, "2:v%d:", value_len); INC(i, rc, 2048);
+    rc = snprintf(buf + i, 2048 - i, "1:v%d:", value_len); INC(i, rc, 2048);
     COPY(buf, i, value, value_len, 2048);
-    rc = snprintf(buf + i, 2048 - i, "2:k32:"); INC(i, rc, 2048);
+    rc = snprintf(buf + i, 2048 - i, "1:k32:"); INC(i, rc, 2048);
     COPY(buf, i, k, 32, 2048);
     rc = snprintf(buf + i, 2048 - i, "3:seqi%llde3:sig64:",
                   seq); INC(i, rc, 2048);
@@ -3486,10 +3486,10 @@ send_mutable_value(const struct sockaddr *sa, int salen,
     rc = snprintf(buf + i, 2048 - i, "d1:rd2:id20:"); INC(i, rc, 2048);
     COPY(buf, i, myid, 20, 2048);
     if(mi) {
-        rc = snprintf(buf + i, 2048 - i, "2:v%d:", mi->value_len);
+        rc = snprintf(buf + i, 2048 - i, "1:v%d:", mi->value_len);
         INC(i, rc, 2048);
         COPY(buf, i, mi->value, mi->value_len, 2048);
-        rc = snprintf(buf + i, 2048 - i, "2:k32:"); INC(i, rc, 2048);
+        rc = snprintf(buf + i, 2048 - i, "1:k32:"); INC(i, rc, 2048);
         COPY(buf, i, mi->k, 32, 2048);
         rc = snprintf(buf + i, 2048 - i, "3:seqi%llde3:sig64:",
                       mi->seq); INC(i, rc, 2048);
@@ -3789,7 +3789,7 @@ parse_message(const unsigned char *buf, int buflen,
         }
     }
 
-    p = dht_memmem(buf, buflen, "2:v", 3);
+    p = dht_memmem(buf, buflen, "1:v", 3);
     if(p) {
         long l;
         char *q;
@@ -3801,7 +3801,7 @@ parse_message(const unsigned char *buf, int buflen,
         }
     }
 
-    p = dht_memmem(buf, buflen, "2:k32:", 6);
+    p = dht_memmem(buf, buflen, "1:k32:", 6);
     if(p) {
         CHECK(p + 6, 32);
         memcpy(m->k, p + 6, 32);
