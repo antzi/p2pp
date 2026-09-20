@@ -62,6 +62,7 @@ THE SOFTWARE.
 
 #include "dht.h"
 #include "p2pp/bep44.h"
+#include "p2pp/log.h"
 #include <sodium.h>
 #include <openssl/sha.h>
 
@@ -1781,6 +1782,8 @@ queue_mutable_put(struct mutable_item *mi,
     pr->request_time = now.tv_sec;
 
     idx = pr - put_reqs;
+    P2PP_DEBUG("bep44: requesting write token for %02x%02x%02x%02x",
+               mi->target[0], mi->target[1], mi->target[2], mi->target[3]);
     {
         unsigned char tid[4];
         make_tid(tid, "tq", (unsigned short)idx);
@@ -2723,6 +2726,9 @@ dht_periodic(const void *buf, size_t buflen,
                     struct mutable_put_req *pr = &put_reqs[ttid];
                     if(m.token_len > 0) {
                         unsigned char tid[4];
+                        P2PP_DEBUG("bep44: got write token, sending put for %02x%02x%02x%02x",
+                                   pr->target[0], pr->target[1],
+                                   pr->target[2], pr->target[3]);
                         make_tid(tid, "tp", ttid);
                         send_put_mutable(from, fromlen, tid, 4, pr->target,
                                          pr->salt_len ? pr->salt : NULL,
@@ -2836,6 +2842,8 @@ dht_periodic(const void *buf, size_t buflen,
                               m.has_salt ? m.salt : NULL, m.salt_len);
             if(mi && mi->expires >= now.tv_sec) {
                 debugf("Sending mutable value.\n");
+                P2PP_DEBUG("bep44: serving mutable item %02x%02x%02x%02x",
+                           m.target[0], m.target[1], m.target[2], m.target[3]);
                 send_mutable_value(from, fromlen, m.tid, m.tid_len,
                                    mi, token, TOKEN_SIZE);
             } else {
@@ -2870,6 +2878,9 @@ dht_periodic(const void *buf, size_t buflen,
             }
             store_mutable_item(m.target, salt, m.salt_len,
                                m.v, m.v_len, m.seq, m.k, m.sig);
+            P2PP_DEBUG("bep44: stored mutable item %02x%02x%02x%02x seq=%lld",
+                       m.target[0], m.target[1], m.target[2], m.target[3],
+                       m.seq);
             send_peer_announced(from, fromlen, m.tid, m.tid_len);
             break;
         }

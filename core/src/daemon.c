@@ -1470,6 +1470,8 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     d->profile_seq = (uint64_t)now;
                     dht_put_mutable(NULL, 0, d->profile_infohash, 20,
                                     (long long)now, d->identity_sk);
+                    P2PP_DEBUG("bep46: re-announced profile infohash %02x%02x...",
+                               d->profile_infohash[0], d->profile_infohash[1]);
                 }
             }
         }
