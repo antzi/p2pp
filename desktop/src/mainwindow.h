@@ -45,6 +45,7 @@ private slots:
     void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
                             const QString &name, quint64 size);
     void onDownloadSelected();
+    void onCancelDownloadRequested(const QString &infohash);
     void onSeedingStatsUpdated(const QString &infohash, const QString &name,
                                uint64_t totalSize, uint32_t numPieces,
                                uint64_t bytesServed, int connectedPeers,

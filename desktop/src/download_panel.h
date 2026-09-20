@@ -26,6 +26,7 @@ public:
     void updateProgress(const QString &infohash, size_t downloaded, size_t total);
     void markComplete(const QString &infohash);
     void setStatus(const QString &status);
+    void removeDownload(const QString &infohash);
 
 signals:
     void cancelRequested(const QString &infohash);

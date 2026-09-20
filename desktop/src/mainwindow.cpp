@@ -149,6 +149,10 @@ void MainWindow::setupDaemon()
     /* Seeding tab signal */
     connect(m_seedingTab, &SeedingTab::removeTorrentRequested, this, &MainWindow::onRemoveTorrentRequested);
 
+    /* Downloads tab signals */
+    connect(m_downloadPanel, &DownloadPanel::cancelRequested, this, &MainWindow::onCancelDownloadRequested);
+    connect(m_coreThread, &CoreThread::torrentRemoved, m_downloadPanel, &DownloadPanel::removeDownload);
+
     m_coreThread->start();
 }
 
@@ -233,7 +237,23 @@ void MainWindow::onShareClicked()
 void MainWindow::startDownload(const QString &magnet, const QString &name)
 {
     if (magnet.isEmpty()) return;
-    m_downloadPanel->addDownload(magnet, name.isEmpty() ? magnet : name);
+
+    /* Key the download entry by infohash so progress updates match. */
+    char nm[256] = {0};
+    uint8_t ih[20] = {0};
+    QByteArray magnetUtf8 = magnet.toUtf8();
+    QString ihHex;
+    if (p2pp_parse_magnet(magnetUtf8.constData(), ih, nm, sizeof(nm)) == 0) {
+        ihHex = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(ih), 20).toHex());
+    }
+
+    QString display = name;
+    if (display.isEmpty())
+        display = nm[0] ? QString::fromUtf8(nm) : magnet;
+
+    if (!ihHex.isEmpty())
+        m_downloadPanel->addDownload(ihHex, display);
     m_tabs->setCurrentIndex(1);
 
     m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
@@ -257,6 +277,25 @@ void MainWindow::onDownloadClicked()
     if (p2pp_parse_magnet(magnetUtf8.constData(), ih, name_buf, sizeof(name_buf)) == 0 && name_buf[0])
         name = QString::fromUtf8(name_buf);
     startDownload(magnet, name);
+}
+
+void MainWindow::onCancelDownloadRequested(const QString &infohash)
+{
+    if (!m_coreThread) return;
+    QByteArray hex = infohash.toLatin1();
+    if (hex.size() < 40) return;
+    uint8_t ih[20];
+    for (int i = 0; i < 20; i++) {
+        bool ok = false;
+        ih[i] = (uint8_t)hex.mid(i * 2, 2).toUInt(&ok, 16);
+        if (!ok) return;
+    }
+    QByteArray ihBytes(reinterpret_cast<const char *>(ih), 20);
+    m_downloadPanel->removeDownload(infohash);
+    m_coreThread->postAction([ihBytes](p2pp_daemon_t *d) {
+        p2pp_daemon_remove_torrent(d,
+            reinterpret_cast<const uint8_t *>(ihBytes.constData()), 0);
+    });
 }
 
 void MainWindow::onTorrentAnnounced(const QByteArray &senderPk,

@@ -66,6 +66,8 @@ void DownloadPanel::updateProgress(const QString &infohash, size_t downloaded, s
         if (item->data(Qt::UserRole).toString() == infohash) {
             if (total > 0) {
                 int pct = static_cast<int>((downloaded * 100) / total);
+                QString base = it->name;
+                item->setText(tr("%1 — %2%").arg(base).arg(pct));
                 item->setStatusTip(tr("%1% (%2 / %3)")
                     .arg(pct)
                     .arg(downloaded)
@@ -106,4 +108,24 @@ void DownloadPanel::markComplete(const QString &infohash)
 void DownloadPanel::setStatus(const QString &status)
 {
     m_statusLabel->setText(status);
+}
+
+void DownloadPanel::removeDownload(const QString &infohash)
+{
+    m_downloads.remove(infohash);
+    for (int i = 0; i < m_list->count(); ++i) {
+        auto *item = m_list->item(i);
+        if (item->data(Qt::UserRole).toString() == infohash) {
+            delete m_list->takeItem(i);
+            break;
+        }
+    }
+    if (m_selectedHash == infohash) {
+        m_selectedHash.clear();
+        m_progress->setValue(0);
+        m_cancelBtn->setEnabled(false);
+    }
+    m_statusLabel->setText(m_downloads.isEmpty()
+        ? tr("No active downloads")
+        : tr("%1 active download(s)").arg(m_downloads.size()));
 }

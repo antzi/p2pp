@@ -2241,6 +2241,12 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
         }
     }
 
+    if (find_download(d, infohash) >= 0) {
+        P2PP_INFO("download already active for %02x%02x%02x%02x",
+                  infohash[0], infohash[1], infohash[2], infohash[3]);
+        return 0;
+    }
+
     int slot = find_download_slot(d);
     if (slot < 0) {
         P2PP_ERROR("no download slot available");
