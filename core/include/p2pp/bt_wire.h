@@ -60,6 +60,7 @@ typedef struct {
     int ut_pex_id;
     int ut_torrents_id;
     int ut_outbox_id;
+    int remote_conn_status;     /* 0 strict, 1 NAT with ports, 2 direct */
     p2pp_ext_msg_cb ext_cb;
     void *ext_userdata;
 
@@ -142,7 +143,8 @@ void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
                               void *userdata);
 
 int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
-                               const uint8_t identity_pk[32]);
+                               const uint8_t identity_pk[32],
+                               int conn_status);
 int bt_peer_send_extended(p2pp_bt_peer_t *peer, uint8_t ext_id,
                           const uint8_t *data, size_t len);
 

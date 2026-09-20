@@ -431,9 +431,14 @@ static int handle_message(p2pp_bt_peer_t *peer)
                     if (pk && pk->type == BENCODE_STRING && pk->u.string.len == 32) {
                         memcpy(peer->remote_pk, pk->u.string.data, 32);
                         peer->remote_pk_valid = 1;
-                        P2PP_INFO("peer %d reported identity %02x%02x%02x%02x", peer->fd,
+                        const bencode_t *conn = bencode_dict_get(b, "p2pp_conn");
+                        if (conn && conn->type == BENCODE_INT)
+                            peer->remote_conn_status = (int)conn->u.integer;
+                        P2PP_INFO("peer %d reported identity %02x%02x%02x%02x conn=%d",
+                                  peer->fd,
                                   peer->remote_pk[0], peer->remote_pk[1],
-                                  peer->remote_pk[2], peer->remote_pk[3]);
+                                  peer->remote_pk[2], peer->remote_pk[3],
+                                  peer->remote_conn_status);
                     }
 
                     bencode_free(b);
@@ -658,7 +663,8 @@ void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
 }
 
 int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
-                               const uint8_t identity_pk[32])
+                               const uint8_t identity_pk[32],
+                               int conn_status)
 {
     uint8_t buf[1024];
     size_t out_len = 0;
@@ -666,6 +672,7 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
     if (p2pp_ext_handshake_encode(buf, sizeof(buf), metadata_size,
                                   identity_pk,
                                   "ut_metadata,ut_pex,chat,torrents,outbox",
+                                  conn_status,
                                   &out_len) < 0) {
         return -1;
     }

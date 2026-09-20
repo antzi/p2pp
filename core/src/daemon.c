@@ -78,6 +78,7 @@ typedef struct {
 
 typedef struct {
     uint8_t recipient_pk[32];
+    uint8_t mid[16];
     char msg[1024];
     int pending;
 } p2pp_pending_msg_t;
@@ -177,6 +178,9 @@ struct p2pp_daemon {
     int auto_share_enabled;
     int auto_share_recursive;
     char auto_share_folder[1024];
+
+    /* 0 = strict NAT, 1 = NAT with opened ports, 2 = direct. */
+    int conn_status;
 
     /* Recently seen outbox message ids, to avoid forwarding loops. */
     struct {
@@ -804,7 +808,8 @@ static void maybe_download_contact_profile(p2pp_daemon_t *d,
 
 static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                              const uint8_t recipient_pk[32],
-                             const char *msg, size_t msg_len)
+                             const char *msg, size_t msg_len,
+                             const uint8_t mid[16])
 {
     if (!peer || !msg || msg_len == 0) return -1;
 
@@ -816,6 +821,8 @@ static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
         bencode_new_string((const char *)d->identity_pk, 32));
     bencode_dict_insert(dict, "to",
         bencode_new_string((const char *)recipient_pk, 32));
+    if (mid)
+        bencode_dict_insert(dict, "mid", bencode_new_string((const char *)mid, 16));
     bencode_dict_insert(dict, "text",
         bencode_new_string(msg, msg_len));
 
@@ -902,26 +909,34 @@ static int outbox_seen_recently(p2pp_daemon_t *d, const uint8_t id[16])
     return 0;
 }
 
-static void outbox_send(p2pp_daemon_t *d, const uint8_t to_pk[32],
-                        const uint8_t ih[20], const uint8_t id[16],
-                        int ttl, int skip_fd)
+/* Build and send an outbox message.  from_pk/addrs are the original
+   sender's, preserved when a node forwards someone else's request. */
+static void outbox_transmit(p2pp_daemon_t *d, const uint8_t to_pk[32],
+                            const uint8_t from_pk[32],
+                            const uint8_t *ih,
+                            const char *text, int text_len,
+                            const char *addrs,
+                            const uint8_t id[16], int ttl, int skip_fd)
 {
-    char addrs[512];
-    build_local_addrs(d, addrs, sizeof(addrs));
-
     bencode_t *dict = bencode_new_dict();
     if (!dict) return;
     bencode_dict_insert(dict, "from",
-        bencode_new_string((const char *)d->identity_pk, 32));
+        bencode_new_string((const char *)from_pk, 32));
     bencode_dict_insert(dict, "to",
         bencode_new_string((const char *)to_pk, 32));
-    bencode_dict_insert(dict, "ih", bencode_new_string((const char *)ih, 20));
     bencode_dict_insert(dict, "id", bencode_new_string((const char *)id, 16));
     bencode_dict_insert(dict, "ttl", bencode_new_int(ttl));
-    if (addrs[0])
-        bencode_dict_insert(dict, "addrs",
-                            bencode_new_string(addrs, strlen(addrs)));
-    bencode_dict_insert(dict, "type", bencode_new_string("req", 3));
+    if (ih) {
+        bencode_dict_insert(dict, "ih", bencode_new_string((const char *)ih, 20));
+        bencode_dict_insert(dict, "type", bencode_new_string("req", 3));
+        if (addrs && addrs[0])
+            bencode_dict_insert(dict, "addrs",
+                                bencode_new_string(addrs, strlen(addrs)));
+    } else {
+        bencode_dict_insert(dict, "text",
+                            bencode_new_string(text, (size_t)text_len));
+        bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
+    }
 
     size_t len = 0;
     char *enc = bencode_encode(dict, &len);
@@ -944,11 +959,23 @@ static void outbox_request_torrent(p2pp_daemon_t *d, p2pp_download_t *dl)
     if (!dl || !dl->request_pk_valid) return;
     uint8_t id[16];
     randombytes_buf(id, sizeof(id));
+    char addrs[512];
+    build_local_addrs(d, addrs, sizeof(addrs));
     P2PP_INFO("outbox: requesting %02x%02x... from %02x%02x",
               dl->infohash[0], dl->infohash[1],
               dl->request_pk[0], dl->request_pk[1]);
-    outbox_send(d, dl->request_pk, dl->infohash, id, 4, -1);
+    outbox_transmit(d, dl->request_pk, d->identity_pk, dl->infohash,
+                    NULL, 0, addrs, id, 4, -1);
     dl->last_request_sent = time(NULL);
+}
+
+/* Deliver a chat message to a peer we are not directly connected to. */
+static void outbox_send_message(p2pp_daemon_t *d, const uint8_t to_pk[32],
+                                const uint8_t mid[16],
+                                const char *text, size_t text_len)
+{
+    outbox_transmit(d, to_pk, d->identity_pk, NULL,
+                    text, (int)text_len, NULL, mid, 4, -1);
 }
 
 /* Handle an outbox message: deliver it, or forward it towards the peer
@@ -962,20 +989,23 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
 
     const bencode_t *from_b = bencode_dict_get(b, "from");
     const bencode_t *to_b = bencode_dict_get(b, "to");
+    const bencode_t *type_b = bencode_dict_get(b, "type");
     const bencode_t *ih_b = bencode_dict_get(b, "ih");
     const bencode_t *id_b = bencode_dict_get(b, "id");
     const bencode_t *ttl_b = bencode_dict_get(b, "ttl");
     const bencode_t *addrs_b = bencode_dict_get(b, "addrs");
+    const bencode_t *text_b = bencode_dict_get(b, "text");
 
     if (!to_b || to_b->type != BENCODE_STRING || to_b->u.string.len != 32 ||
-        !ih_b || ih_b->type != BENCODE_STRING || ih_b->u.string.len != 20) {
+        !from_b || from_b->type != BENCODE_STRING ||
+        from_b->u.string.len != 32) {
         bencode_free(b);
         return;
     }
 
-    uint8_t to_pk[32], ih[20], id[16];
+    uint8_t to_pk[32], from_pk[32], id[16];
     memcpy(to_pk, to_b->u.string.data, 32);
-    memcpy(ih, ih_b->u.string.data, 20);
+    memcpy(from_pk, from_b->u.string.data, 32);
     if (id_b && id_b->type == BENCODE_STRING && id_b->u.string.len == 16)
         memcpy(id, id_b->u.string.data, 16);
     else
@@ -983,6 +1013,25 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
 
     int ttl = (ttl_b && ttl_b->type == BENCODE_INT) ?
         (int)ttl_b->u.integer : 0;
+    int is_req = type_b && type_b->type == BENCODE_STRING &&
+        type_b->u.string.len == 3 &&
+        memcmp(type_b->u.string.data, "req", 3) == 0;
+    int is_msg = type_b && type_b->type == BENCODE_STRING &&
+        type_b->u.string.len == 3 &&
+        memcmp(type_b->u.string.data, "msg", 3) == 0;
+
+    uint8_t ih[20];
+    int have_ih = is_req && ih_b && ih_b->type == BENCODE_STRING &&
+        ih_b->u.string.len == 20;
+    if (have_ih)
+        memcpy(ih, ih_b->u.string.data, 20);
+
+    const char *text = NULL;
+    int text_len = 0;
+    if (is_msg && text_b && text_b->type == BENCODE_STRING) {
+        text = (const char *)text_b->u.string.data;
+        text_len = (int)text_b->u.string.len;
+    }
 
     int for_us = memcmp(to_pk, d->identity_pk, 32) == 0;
 
@@ -993,41 +1042,60 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
         }
         outbox_seen_add(d, id);
         if (ttl > 0) {
+            char addrs[512] = {0};
+            if (have_ih && addrs_b && addrs_b->type == BENCODE_STRING &&
+                addrs_b->u.string.len < sizeof(addrs)) {
+                memcpy(addrs, addrs_b->u.string.data, addrs_b->u.string.len);
+                addrs[addrs_b->u.string.len] = '\0';
+            }
             P2PP_DEBUG("outbox: forwarding towards %02x%02x",
                        to_pk[0], to_pk[1]);
-            outbox_send(d, to_pk, ih, id, ttl - 1, from_fd);
+            outbox_transmit(d, to_pk, from_pk,
+                            have_ih ? ih : NULL,
+                            text, text_len,
+                            addrs[0] ? addrs : NULL,
+                            id, ttl - 1, from_fd);
         }
         bencode_free(b);
         return;
     }
 
-    /* Addressed to us: if we seed this torrent, connect back. */
-    int dl = find_download(d, ih);
-    if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].pieces) {
-        char addrs[512] = {0};
-        if (addrs_b && addrs_b->type == BENCODE_STRING &&
-            addrs_b->u.string.len < sizeof(addrs)) {
-            memcpy(addrs, addrs_b->u.string.data, addrs_b->u.string.len);
-            addrs[addrs_b->u.string.len] = '\0';
-        }
-        P2PP_INFO("outbox: request for %02x%02x..., connecting back",
-                  ih[0], ih[1]);
-        char *saveptr = NULL;
-        int tried = 0;
-        for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
-             tok = strtok_r(NULL, ",", &saveptr)) {
-            char ip[64];
-            int port = 0;
-            if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
-                port > 0 && port < 65536) {
-                p2pp_connect_peer(d, ip, (uint16_t)port, ih);
-                tried++;
+    /* Addressed to us. */
+    if (have_ih) {
+        int dl = find_download(d, ih);
+        if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].pieces) {
+            char addrs[512] = {0};
+            if (addrs_b && addrs_b->type == BENCODE_STRING &&
+                addrs_b->u.string.len < sizeof(addrs)) {
+                memcpy(addrs, addrs_b->u.string.data, addrs_b->u.string.len);
+                addrs[addrs_b->u.string.len] = '\0';
+            }
+            P2PP_INFO("outbox: request for %02x%02x..., connecting back",
+                      ih[0], ih[1]);
+            char *saveptr = NULL;
+            int tried = 0;
+            for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
+                 tok = strtok_r(NULL, ",", &saveptr)) {
+                char ip[64];
+                int port = 0;
+                if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
+                    port > 0 && port < 65536) {
+                    p2pp_connect_peer(d, ip, (uint16_t)port, ih);
+                    tried++;
+                }
             }
         }
-        if (from_b && from_b->type == BENCODE_STRING &&
-            from_b->u.string.len == 32)
-            P2PP_DEBUG("outbox: requested by %02x%02x",
-                       from_b->u.string.data[0], from_b->u.string.data[1]);
+    } else if (text && text_len > 0) {
+        if (!outbox_seen_recently(d, id)) {
+            outbox_seen_add(d, id);
+            p2pp_event_t ev = {0};
+            ev.type = P2PP_EVENT_MESSAGE_RECEIVED;
+            memcpy(ev.u.message.sender_pk, from_pk, 32);
+            ev.u.message.msg = text;
+            ev.u.message.msg_len = (size_t)text_len;
+            emit_event(d, &ev);
+            P2PP_INFO("received chat message (%d bytes, via outbox)", text_len);
+        }
     }
     bencode_free(b);
 }
@@ -1133,6 +1201,16 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                 if (from_b && from_b->type == BENCODE_STRING &&
                     from_b->u.string.len == 32 &&
                     text_b && text_b->type == BENCODE_STRING) {
+
+                    const bencode_t *mid_b = bencode_dict_get(b, "mid");
+                    if (mid_b && mid_b->type == BENCODE_STRING &&
+                        mid_b->u.string.len == 16) {
+                        if (outbox_seen_recently(d, mid_b->u.string.data)) {
+                            bencode_free(b);
+                            return;
+                        }
+                        outbox_seen_add(d, mid_b->u.string.data);
+                    }
 
                     p2pp_event_t ev = {0};
                     ev.type = P2PP_EVENT_MESSAGE_RECEIVED;
@@ -1513,7 +1591,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                    bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
+                    bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
+                                              d->conn_status);
                     peer->needs_ext_hs = 0;
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
@@ -1600,7 +1679,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                     bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
+                     bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
+                                              d->conn_status);
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
             } else {
@@ -1622,7 +1702,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                 if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
                     continue;
                 if (send_chat_message(d, peer, pm->recipient_pk,
-                                      pm->msg, strlen(pm->msg)) == 0) {
+                                      pm->msg, strlen(pm->msg),
+                                      pm->mid) == 0) {
                     pm->pending = 0;
                     P2PP_INFO("delivered queued message %d", m);
                 }
@@ -1665,7 +1746,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             }
             P2PP_INFO("sending post-MSE ext handshake (metadata_size=%zu)", meta_size);
             bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
-            bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk);
+            bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
+                                              d->conn_status);
         }
 
         /* Handle incoming piece requests */
@@ -2143,9 +2225,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             if (ext_ip)
                 P2PP_INFO("UPnP: external IP = %s", ext_ip);
             d->upnp_next_refresh = time(NULL) + 1800;
+            if (ext_ip && ext_ip[0])
+                d->conn_status = 1;  /* NAT with opened incoming ports */
         } else {
             P2PP_WARN("UPnP: port mapping failed, may be behind strict NAT");
             d->upnp_next_refresh = INT_MAX;
+            d->conn_status = 0;
         }
     }
 
@@ -2903,6 +2988,9 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
 {
     if (!d || !recipient_pk || !msg || msg_len == 0) return -1;
 
+    uint8_t mid[16];
+    randombytes_buf(mid, sizeof(mid));
+
     /* Send immediately to a connected peer whose identity matches. */
     int sent = 0;
     for (int i = 0; i < MAX_PEERS; i++) {
@@ -2913,7 +3001,7 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
         if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
             continue;
 
-        if (send_chat_message(d, peer, recipient_pk, msg, msg_len) == 0) {
+        if (send_chat_message(d, peer, recipient_pk, msg, msg_len, mid) == 0) {
             sent = 1;
             break;
         }
@@ -2924,6 +3012,7 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
         if (d->pending_msg_count < MAX_MESSAGES) {
             p2pp_pending_msg_t *pm = &d->pending_msgs[d->pending_msg_count++];
             memcpy(pm->recipient_pk, recipient_pk, 32);
+            memcpy(pm->mid, mid, 16);
             size_t copy_len = msg_len < sizeof(pm->msg) - 1 ? msg_len : sizeof(pm->msg) - 1;
             memcpy(pm->msg, msg, copy_len);
             pm->msg[copy_len] = '\0';
@@ -2941,6 +3030,13 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
             }
             disc_connect_if_known(d, recipient_pk);
             p2pp_bep46_lookup(recipient_pk, on_contact_lookup, d);
+
+            /* Also deliver via the outbox, which reaches a recipient we
+               cannot connect to (strict NAT). */
+            P2PP_INFO("outbox: sending message to %02x%02x",
+                      recipient_pk[0], recipient_pk[1]);
+            outbox_send_message(d, recipient_pk, mid, msg, msg_len);
+            outbox_seen_add(d, mid);
         } else {
             P2PP_WARN("message queue full, dropping message");
             return -1;
@@ -3323,14 +3419,16 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
 
     bencode_dict_insert(dict, "port",
         bencode_new_int((int64_t)d->config.listen_port));
+    bencode_dict_insert(dict, "conn",
+        bencode_new_int((int64_t)d->conn_status));
 
     size_t len = 0;
     char *enc = bencode_encode(dict, &len);
     bencode_free(dict);
     if (!enc) return;
 
-    P2PP_DEBUG("bep46: publishing identity record addrs=%s",
-               addrs[0] ? addrs : "?");
+    P2PP_DEBUG("bep46: publishing identity record addrs=%s conn=%d",
+               addrs[0] ? addrs : "?", d->conn_status);
 
     dht_put_mutable(NULL, 0, (const unsigned char *)enc, (int)len,
                     (long long)seq, d->identity_sk);

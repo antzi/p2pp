@@ -68,7 +68,7 @@ static void test_ext_handshake_encode_decode(void)
     TEST("BEP-10 ext handshake encode/decode");
     uint8_t buf[1024];
     size_t len;
-    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, NULL, NULL, &len) == 0);
+    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, NULL, NULL, 0, &len) == 0);
     assert(len > 6);
     assert(buf[4] == 20);  /* extended message type */
     assert(buf[5] == 0);   /* ext_id 0 = extension handshake */
@@ -83,7 +83,7 @@ static void test_ext_handshake_encode_decode(void)
     /* Identity included when provided */
     uint8_t pk[32];
     for (int i = 0; i < 32; i++) pk[i] = (uint8_t)i;
-    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, pk, NULL, &len) == 0);
+    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, pk, NULL, 0, &len) == 0);
     size_t consumed = 0;
     bencode_t *dict = bencode_decode((const char *)buf + 6, len - 6, &consumed);
     assert(dict && dict->type == BENCODE_DICT);

@@ -43,16 +43,19 @@ typedef struct {
     int ut_pex;
     int torrents;
     int outbox;
+    int conn_status;
     int supports_extensions;
 } p2pp_peer_ext_t;
 
 int p2pp_parse_magnet(const char *magnet, uint8_t infohash_out[20],
                       char *name_out, size_t name_len);
 
+/* conn_status: 0 = strict NAT, 1 = NAT with opened ports, 2 = direct. */
 int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
                               size_t metadata_size,
                               const uint8_t identity_pk[32],
                               const char *our_extensions,
+                              int conn_status,
                               size_t *out_len);
 
 int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,
