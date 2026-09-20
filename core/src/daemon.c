@@ -1050,6 +1050,31 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
 
     /* Ensure data directory exists (recursive) and open log file early */
     mkdir(d->config.data_dir, 0755);
+
+    /* Keep the listen ports stable across restarts so DHT announcements
+       do not point at ports from a previous run. */
+    {
+        char ports_path[512];
+        snprintf(ports_path, sizeof(ports_path), "%s/ports",
+                 d->config.data_dir);
+        FILE *ppf = fopen(ports_path, "r");
+        if (ppf) {
+            int lp = 0, dp = 0;
+            if (fscanf(ppf, "%d %d", &lp, &dp) == 2 &&
+                lp > 0 && lp < 65536 && dp > 0 && dp < 65536) {
+                d->config.listen_port = lp;
+                d->config.dht_port = dp;
+            }
+            fclose(ppf);
+        } else {
+            ppf = fopen(ports_path, "w");
+            if (ppf) {
+                fprintf(ppf, "%d %d\n", d->config.listen_port,
+                        d->config.dht_port);
+                fclose(ppf);
+            }
+        }
+    }
     /* Try to create a subdirectory for logs if data_dir has no /p2pp suffix */
     p2pp_log_set_level(d->config.log_level);
     if (d->config.log_file[0]) {
