@@ -447,8 +447,9 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
         bencode_t *b = bencode_decode((const char *)ext_buf, ext_len, &consumed);
         if (b && b->type == BENCODE_DICT) {
             const bencode_t *type_b = bencode_dict_get(b, "type");
-            const char *type_str = type_b ? bencode_dict_get_string(b, "type", NULL) : NULL;
-            if (type_str && strcmp(type_str, "msg") == 0) {
+            if (type_b && type_b->type == BENCODE_STRING &&
+                type_b->u.string.len == 3 &&
+                memcmp(type_b->u.string.data, "msg", 3) == 0) {
                 const bencode_t *from_b = bencode_dict_get(b, "from");
                 const bencode_t *text_b = bencode_dict_get(b, "text");
                 if (from_b && from_b->type == BENCODE_STRING &&
@@ -705,6 +706,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             d->peers[i] = NULL;
             d->peer_count--;
             p2pp_event_loop_del(d->loop, fd);
+            continue;
     } else if (prev_state < BT_STATE_BITFIELD &&
                peer->state >= BT_STATE_BITFIELD) {
             /* Peer just sent us their handshake. */
