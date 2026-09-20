@@ -1242,10 +1242,13 @@ insert_search_node(const unsigned char *id,
 
     if(sr->numnodes < SEARCH_NODES)
         sr->numnodes++;
-    else if(sr->nodes[sr->numnodes - 1].replied)
+    else if(sr->type != SEARCH_GET_MUTABLE &&
+            sr->nodes[sr->numnodes - 1].replied)
         /* Search is full and the furthest node has already replied
            (has a token).  Don't push it out — the new unreplied node
-           will be discovered through other paths. */
+           will be discovered through other paths.  Mutable lookups do
+           not need tokens, so they may evict far replied nodes to
+           converge on the closest ones. */
         return NULL;
 
     for(j = sr->numnodes - 1; j > i; j--) {

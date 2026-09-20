@@ -2070,6 +2070,9 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
     bencode_free(dict);
     if (!enc) return;
 
+    P2PP_DEBUG("bep46: publishing identity record addrs=%s",
+               addrs[0] ? addrs : "?");
+
     dht_put_mutable(NULL, 0, (const unsigned char *)enc, (int)len,
                     (long long)seq, d->identity_sk);
     bencode_encode_free(enc);
