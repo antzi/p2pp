@@ -106,6 +106,19 @@ static void do_add_contact(void *ud)
     free(a);
 }
 
+static int g_publish = 0;
+
+static void do_publish(void *ud)
+{
+    p2pp_daemon_t *d = ud;
+    p2pp_daemon_set_profile_name(d, "TestBot");
+    char magnet[512] = {0};
+    if (p2pp_daemon_publish_profile(d, 1, magnet, sizeof(magnet)) == 0) {
+        printf("[PROFILE] %s\n", magnet);
+        fflush(stdout);
+    }
+}
+
 static const char *g_share_file = NULL;
 
 static void do_share(void *ud)
@@ -145,6 +158,7 @@ int main(int argc, char **argv)
         {"message", required_argument, 0, 'm'},
         {"duration", required_argument, 0, 't'},
         {"share", required_argument, 0, 's'},
+        {"publish", no_argument, 0, 'P'},
         {0, 0, 0, 0}
     };
     int c;
@@ -157,6 +171,7 @@ int main(int argc, char **argv)
         case 'm': message = optarg; break;
         case 't': duration = atoi(optarg); break;
         case 's': g_share_file = optarg; break;
+        case 'P': g_publish = 1; break;
         }
     }
 
@@ -206,6 +221,8 @@ int main(int argc, char **argv)
 
     if (g_share_file)
         p2pp_daemon_post(d, do_share, d);
+    if (g_publish)
+        p2pp_daemon_post(d, do_publish, d);
 
     if (have_peer && message) {
         static send_arg_t arg;

@@ -100,6 +100,10 @@ typedef struct {
     int times_completed;
     uint8_t *info_dict;
     size_t info_dict_len;
+    /* Set when this is a contact's profile torrent, to store it per
+       contact and keep a meaningful label. */
+    uint8_t contact_pk[32];
+    int contact_pk_valid;
 } p2pp_download_t;
 
 struct p2pp_daemon {
@@ -566,6 +570,12 @@ static void disc_announce(p2pp_daemon_t *d)
            (struct sockaddr *)&to, sizeof(to));
 }
 
+static void maybe_download_contact_profile(p2pp_daemon_t *d,
+                                           const uint8_t pk[32],
+                                           const uint8_t infohash[20]);
+static void apply_contact_profile(p2pp_daemon_t *d, const uint8_t pk[32],
+                                  const char *path);
+
 /* BEP-46 lookup result: the contact's published record holds their
    current profile infohash and (when known) their address.  Connect
    directly if an address is present, and also start a get_peers search
@@ -630,6 +640,10 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
     }
 
     start_peer_search(d, search_ih);
+
+    /* Fetch the contact's profile if we resolved its infohash. */
+    if (ih_valid)
+        maybe_download_contact_profile(d, pk, ih);
 }
 
 /* UDP data ready: feed to DHT */
@@ -679,6 +693,9 @@ static void on_disc_data(int fd, uint32_t events, void *userdata);
 static void on_contact_lookup(void *ud, const uint8_t pk[32],
                               const uint8_t *value, int value_len, int found);
 static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq);
+static void maybe_download_contact_profile(p2pp_daemon_t *d,
+                                           const uint8_t pk[32],
+                                           const uint8_t infohash[20]);
 
 static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                              const uint8_t recipient_pk[32],
@@ -739,6 +756,12 @@ static void send_torrent_announce(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
     }
 
     bencode_dict_insert(dict, "list", list);
+
+    /* Also advertise the profile torrent so contacts can fetch it. */
+    if (d->profile_infohash_valid)
+        bencode_dict_insert(dict, "profile",
+            bencode_new_string((const char *)d->profile_infohash, 20));
+
     bencode_dict_insert(dict, "type", bencode_new_string("torrents", 8));
 
     size_t len = 0;
@@ -895,6 +918,13 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                                        (const uint8_t *)ih->u.string.data,
                                        name, size);
                 }
+
+                /* Fetch the contact's profile automatically. */
+                const bencode_t *prof = bencode_dict_get(b, "profile");
+                if (prof && prof->type == BENCODE_STRING &&
+                    prof->u.string.len == 20)
+                    maybe_download_contact_profile(d, peer->remote_pk,
+                        (const uint8_t *)prof->u.string.data);
             }
         }
         if (b) bencode_free(b);
@@ -988,8 +1018,9 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
 
                 p2pp_torrent_t *t = bt_torrent_parse_info(meta_data, meta_len);
                 if (t) {
-                    strncpy(download->name, t->name ? t->name : "",
-                            sizeof(download->name) - 1);
+                    if (!download->contact_pk_valid)
+                        strncpy(download->name, t->name ? t->name : "",
+                                sizeof(download->name) - 1);
                     download->total_size = t->total_size;
 
                     uint32_t ps = t->piece_size > 0 ? t->piece_size : P2PP_PIECE_SIZE;
@@ -1002,9 +1033,25 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                     download->pieces = bt_piece_state_create(download->num_pieces);
                     strncpy(download->data_dir, d->config.data_dir,
                             sizeof(download->data_dir) - 1);
-                    snprintf(download->filepath, sizeof(download->filepath),
-                             "%s/%s", d->config.data_dir,
-                             download->name);
+                    if (download->contact_pk_valid) {
+                        char phex[65];
+                        for (int i = 0; i < 32; i++)
+                            snprintf(phex + i * 2, 3, "%02x",
+                                     download->contact_pk[i]);
+                        char pdir[600];
+                        snprintf(pdir, sizeof(pdir), "%s/profiles",
+                                 d->config.data_dir);
+                        mkdir(pdir, 0755);
+                        snprintf(download->filepath,
+                                 sizeof(download->filepath),
+                                 "%s/profiles/%s.profile",
+                                 d->config.data_dir, phex);
+                    } else {
+                        snprintf(download->filepath,
+                                 sizeof(download->filepath),
+                                 "%s/%s", d->config.data_dir,
+                                 download->name);
+                    }
 
                     /* Keep the info dict so progress can be persisted
                        and the download resumed after a restart. */
@@ -1461,6 +1508,11 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         ev.u.progress.downloaded =
                             (size_t)d->downloads[dl].total_size;
                         emit_event(d, &ev);
+
+                        if (d->downloads[dl].contact_pk_valid)
+                            apply_contact_profile(d,
+                                d->downloads[dl].contact_pk,
+                                d->downloads[dl].filepath);
                     }
                 }
             }
@@ -2377,6 +2429,102 @@ int p2pp_publish(p2pp_daemon_t *d, const char *path,
     return 0;
 }
 
+static int start_infohash_download(p2pp_daemon_t *d,
+                                   const uint8_t infohash[20],
+                                   const char *display_name,
+                                   const uint8_t contact_pk[32])
+{
+    if (find_download(d, infohash) >= 0) {
+        P2PP_INFO("download already active for %02x%02x%02x%02x",
+                  infohash[0], infohash[1], infohash[2], infohash[3]);
+        return 0;
+    }
+
+    int slot = find_download_slot(d);
+    if (slot < 0) {
+        P2PP_ERROR("no download slot available");
+        return -1;
+    }
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    memset(dl, 0, sizeof(*dl));
+    memcpy(dl->infohash, infohash, 20);
+    if (display_name && display_name[0])
+        snprintf(dl->name, sizeof(dl->name), "%s", display_name);
+    if (contact_pk) {
+        memcpy(dl->contact_pk, contact_pk, 32);
+        dl->contact_pk_valid = 1;
+    }
+    dl->active = 1;
+    dl->is_seed = 0;
+    d->download_count++;
+
+    P2PP_INFO("download started: %02x%02x%02x%02x (%s)",
+              infohash[0], infohash[1], infohash[2], infohash[3],
+              dl->name[0] ? dl->name : "?");
+
+    emit_download_started(d, dl);
+    dht_search(infohash, d->config.listen_port, AF_INET,
+               dht_event_callback, d);
+    connect_announcers_for(d, infohash);
+    kick_download_peers(d, infohash);
+    return 0;
+}
+
+/* Download a contact's profile torrent into a per-contact file. */
+static void maybe_download_contact_profile(p2pp_daemon_t *d,
+                                           const uint8_t pk[32],
+                                           const uint8_t infohash[20])
+{
+    if (!d || !pk || !infohash) return;
+    if (d->profile_infohash_valid &&
+        memcmp(infohash, d->profile_infohash, 20) == 0)
+        return;
+
+    char hex[17];
+    for (int i = 0; i < 8; i++)
+        snprintf(hex + i * 2, 3, "%02x", pk[i]);
+    hex[16] = '\0';
+
+    char label[64];
+    snprintf(label, sizeof(label), "profile (%s)", hex);
+    start_infohash_download(d, infohash, label, pk);
+}
+
+/* Parse a downloaded contact profile and adopt its display name. */
+static void apply_contact_profile(p2pp_daemon_t *d, const uint8_t pk[32],
+                                  const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    buf[n] = '\0';
+
+    const char *p = strstr(buf, "4:name");
+    if (!p) return;
+    p += 6;
+    char *q = NULL;
+    long len = strtol(p, &q, 10);
+    if (!q || *q != ':' || len <= 0 ||
+        (size_t)(q + 1 - buf) + (size_t)len > n)
+        return;
+
+    char name[256];
+    size_t nl = (size_t)len < sizeof(name) - 1 ? (size_t)len : sizeof(name) - 1;
+    memcpy(name, q + 1, nl);
+    name[nl] = '\0';
+    P2PP_INFO("contact profile: %s", name);
+
+    if (d->store) {
+        char cur[256] = {0};
+        if (p2pp_store_get_contact(d->store, pk, cur, sizeof(cur)) == 0 &&
+            cur[0] == '\0')
+            p2pp_store_add_contact(d->store, pk, name);
+    }
+}
+
 int p2pp_download(p2pp_daemon_t *d, const char *magnet,
                   p2pp_progress_cb *cb, void *ud)
 {
@@ -2403,44 +2551,15 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
         }
     }
 
-    if (find_download(d, infohash) >= 0) {
-        P2PP_INFO("download already active for %02x%02x%02x%02x",
-                  infohash[0], infohash[1], infohash[2], infohash[3]);
-        return 0;
+    int rc = start_infohash_download(d, infohash, NULL, NULL);
+    if (rc == 0 && (cb || ud)) {
+        int slot = find_download(d, infohash);
+        if (slot >= 0) {
+            d->downloads[slot].progress_cb = cb;
+            d->downloads[slot].progress_userdata = ud;
+        }
     }
-
-    int slot = find_download_slot(d);
-    if (slot < 0) {
-        P2PP_ERROR("no download slot available");
-        return -1;
-    }
-
-    p2pp_download_t *dl = &d->downloads[slot];
-    memset(dl, 0, sizeof(*dl));
-    memcpy(dl->infohash, infohash, 20);
-    dl->progress_cb = cb;
-    dl->progress_userdata = ud;
-    dl->active = 1;
-    dl->is_seed = 0;
-    d->download_count++;
-
-    P2PP_INFO("download started: %02x%02x%02x%02x...",
-              infohash[0], infohash[1], infohash[2], infohash[3]);
-
-    emit_download_started(d, dl);
-
-    /* Search DHT for peers */
-    dht_search(infohash, d->config.listen_port, AF_INET,
-               dht_event_callback, d);
-
-    /* If a contact announced this torrent, connect to them directly. */
-    connect_announcers_for(d, infohash);
-
-    /* If a peer is already connected for this torrent (e.g. a NATed
-       seed connected to us), start requesting from it right away. */
-    kick_download_peers(d, infohash);
-
-    return 0;
+    return rc;
 }
 
 int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
@@ -2980,6 +3099,9 @@ int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
         start_peer_search(d, ih);
     }
     disc_announce(d);
+
+    /* Resolve and fetch the contact's profile right away. */
+    p2pp_bep46_lookup(pk, on_contact_lookup, d);
     return 0;
 }
 
