@@ -2743,8 +2743,14 @@ dht_periodic(const void *buf, size_t buflen,
             } else if(tid_match(m.tid, "tp", &ttid)) {
                 debugf("Mutable put acknowledged.\n");
                 new_node(m.id, from, fromlen, 2);
-                if(ttid < DHT_MAX_PUT_REQS)
+                if(ttid < DHT_MAX_PUT_REQS) {
+                    P2PP_DEBUG("bep44: put acknowledged for %02x%02x%02x%02x",
+                               put_reqs[ttid].target[0],
+                               put_reqs[ttid].target[1],
+                               put_reqs[ttid].target[2],
+                               put_reqs[ttid].target[3]);
                     put_reqs[ttid].used = 0;
+                }
             } else {
                 debugf("Unexpected reply: ");
                 debug_printable(buf, buflen);
