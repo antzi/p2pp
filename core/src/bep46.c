@@ -30,7 +30,7 @@ static pending_lookup_t pending[MAX_PENDING_LOOKUPS];
 static void dispatch_value(const unsigned char *target,
                            const unsigned char *value, int value_len)
 {
-    if (!target || !value || value_len < 20) return;
+    if (!target || !value || value_len <= 0) return;
 
     for (int i = 0; i < MAX_PENDING_LOOKUPS; i++) {
         if (!pending[i].used) continue;
@@ -39,7 +39,7 @@ static void dispatch_value(const unsigned char *target,
         P2PP_INFO("bep46 lookup resolved for key %02x%02x%02x%02x",
                   pending[i].pk[0], pending[i].pk[1],
                   pending[i].pk[2], pending[i].pk[3]);
-        pending[i].cb(pending[i].ud, pending[i].pk, value, 1);
+        pending[i].cb(pending[i].ud, pending[i].pk, value, value_len, 1);
         pending[i].used = 0;
     }
 }

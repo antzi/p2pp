@@ -93,13 +93,15 @@ static uint8_t lookup_result[20];
 static int lookup_found = 0;
 
 static void on_lookup(void *ud, const uint8_t author_pk[32],
-                      const uint8_t infohash[20], int found)
+                      const uint8_t *value, int value_len, int found)
 {
     (void)ud;
     (void)author_pk;
     lookup_found = found;
-    if (found)
-        memcpy(lookup_result, infohash, 20);
+    if (found && value && value_len > 0) {
+        int n = value_len < 20 ? value_len : 20;
+        memcpy(lookup_result, value, (size_t)n);
+    }
 }
 
 /* jech/dht drops "martian" addresses such as 127.0.0.0/8, so the fake

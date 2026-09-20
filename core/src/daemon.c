@@ -25,6 +25,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#include <ifaddrs.h>
 #include <sodium.h>
 #include <openssl/sha.h>
 #include <sys/stat.h>
@@ -286,23 +287,67 @@ static void start_peer_search(p2pp_daemon_t *d, const uint8_t infohash[20])
     dht_search(infohash, 0, AF_INET, dht_event_callback, d);
 }
 
-/* BEP-46 lookup result: we now know the contact's profile torrent.
-   Start a DHT peer search for it; when a peer connects and announces
-   the matching identity, queued messages are flushed. */
+/* BEP-46 lookup result: the contact's published record holds their
+   current profile infohash and (when known) their address.  Connect
+   directly if an address is present, and also start a get_peers search
+   for the profile infohash as a fallback. */
 static void on_contact_lookup(void *ud, const uint8_t pk[32],
-                              const uint8_t infohash[20], int found)
+                              const uint8_t *value, int value_len, int found)
 {
     p2pp_daemon_t *d = ud;
     (void)pk;
 
-    if (!found) {
-        P2PP_WARN("contact lookup: no published infohash found");
+    if (!found || !value || value_len <= 0) {
+        P2PP_WARN("contact lookup: no published record found");
         return;
     }
 
-    P2PP_INFO("contact profile resolved: %02x%02x... searching peers",
-              infohash[0], infohash[1]);
-    start_peer_search(d, infohash);
+    uint8_t ih[20];
+    int ih_valid = 0;
+    char addrs[512] = {0};
+
+    size_t consumed = 0;
+    bencode_t *dict = bencode_decode((const char *)value, (size_t)value_len,
+                                     &consumed);
+    if (dict && dict->type == BENCODE_DICT) {
+        const bencode_t *ihb = bencode_dict_get(dict, "ih");
+        const bencode_t *ab = bencode_dict_get(dict, "addrs");
+        if (ihb && ihb->type == BENCODE_STRING && ihb->u.string.len == 20) {
+            memcpy(ih, ihb->u.string.data, 20);
+            ih_valid = 1;
+        }
+        if (ab && ab->type == BENCODE_STRING &&
+            ab->u.string.len < sizeof(addrs)) {
+            memcpy(addrs, ab->u.string.data, ab->u.string.len);
+            addrs[ab->u.string.len] = '\0';
+        }
+    }
+    bencode_free(dict);
+
+    P2PP_INFO("contact record: ih=%02x%02x addrs=%s",
+              ih_valid ? ih[0] : 0, ih_valid ? ih[1] : 0,
+              addrs[0] ? addrs : "?");
+
+    uint8_t search_ih[20];
+    if (ih_valid)
+        memcpy(search_ih, ih, 20);
+    else
+        identity_hash(pk, search_ih);
+
+    /* Try every advertised address; LAN addresses work without hairpin. */
+    char *saveptr = NULL;
+    for (char *tok = strtok_r(addrs, ",", &saveptr); tok;
+         tok = strtok_r(NULL, ",", &saveptr)) {
+        char ip[64];
+        int port = 0;
+        if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
+            port > 0 && port < 65536) {
+            P2PP_INFO("contact address %s:%d, connecting", ip, port);
+            p2pp_connect_peer(d, ip, (uint16_t)port, search_ih);
+        }
+    }
+
+    start_peer_search(d, search_ih);
 }
 
 /* UDP data ready: feed to DHT */
@@ -349,7 +394,8 @@ static void on_action_pipe(int fd, uint32_t events, void *userdata)
 /* Forward declarations */
 static void on_peer_data(int fd, uint32_t events, void *userdata);
 static void on_contact_lookup(void *ud, const uint8_t pk[32],
-                              const uint8_t infohash[20], int found);
+                              const uint8_t *value, int value_len, int found);
+static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq);
 
 static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                              const uint8_t recipient_pk[32],
@@ -1050,31 +1096,6 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
 
     /* Ensure data directory exists (recursive) and open log file early */
     mkdir(d->config.data_dir, 0755);
-
-    /* Keep the listen ports stable across restarts so DHT announcements
-       do not point at ports from a previous run. */
-    {
-        char ports_path[512];
-        snprintf(ports_path, sizeof(ports_path), "%s/ports",
-                 d->config.data_dir);
-        FILE *ppf = fopen(ports_path, "r");
-        if (ppf) {
-            int lp = 0, dp = 0;
-            if (fscanf(ppf, "%d %d", &lp, &dp) == 2 &&
-                lp > 0 && lp < 65536 && dp > 0 && dp < 65536) {
-                d->config.listen_port = lp;
-                d->config.dht_port = dp;
-            }
-            fclose(ppf);
-        } else {
-            ppf = fopen(ports_path, "w");
-            if (ppf) {
-                fprintf(ppf, "%d %d\n", d->config.listen_port,
-                        d->config.dht_port);
-                fclose(ppf);
-            }
-        }
-    }
     /* Try to create a subdirectory for logs if data_dir has no /p2pp suffix */
     p2pp_log_set_level(d->config.log_level);
     if (d->config.log_file[0]) {
@@ -1508,12 +1529,10 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     }
                 }
 
-                if (d->profile_infohash_valid) {
+                {
                     d->profile_seq = (uint64_t)now;
-                    dht_put_mutable(NULL, 0, d->profile_infohash, 20,
-                                    (long long)now, d->identity_sk);
-                    P2PP_DEBUG("bep46: re-announced profile infohash %02x%02x...",
-                               d->profile_infohash[0], d->profile_infohash[1]);
+                    publish_identity_item(d, (uint64_t)now);
+                    P2PP_DEBUG("bep46: re-announced identity record");
                 }
 
                 /* Advertise our listening address under our pk-derived
@@ -1991,6 +2010,69 @@ int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name)
     return 0;
 }
 
+/* Publish this node's current record as a BEP-46 mutable item keyed by
+   our identity.  Because the sequence number increases, consumers always
+   see the latest address even though the TCP port changes each start. */
+static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
+{
+    bencode_t *dict = bencode_new_dict();
+    if (!dict) return;
+
+    /* Reachable "ip:port" addresses, including LAN interfaces so peers
+       on the same network can connect without NAT hairpin. */
+    char addrs[512];
+    size_t alen = 0;
+    addrs[0] = '\0';
+
+    struct ifaddrs *ifa = NULL;
+    if (getifaddrs(&ifa) == 0) {
+        for (struct ifaddrs *p = ifa; p; p = p->ifa_next) {
+            if (!p->ifa_addr || p->ifa_addr->sa_family != AF_INET)
+                continue;
+            struct sockaddr_in *sin = (struct sockaddr_in *)p->ifa_addr;
+            uint32_t a = ntohl(sin->sin_addr.s_addr);
+            if ((a >> 24) == 127)
+                continue;
+            char ip[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &sin->sin_addr, ip, sizeof(ip));
+            if (strstr(addrs, ip))
+                continue;
+            alen += (size_t)snprintf(addrs + alen, sizeof(addrs) - alen,
+                                     "%s%s:%d", alen ? "," : "", ip,
+                                     d->config.listen_port);
+            if (alen >= sizeof(addrs)) break;
+        }
+        freeifaddrs(ifa);
+    }
+
+    const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
+    if (ext && ext[0] && !strstr(addrs, ext)) {
+        alen += (size_t)snprintf(addrs + alen, sizeof(addrs) - alen,
+                                 "%s%s:%d", alen ? "," : "", ext,
+                                 d->config.listen_port);
+    }
+
+    if (addrs[0])
+        bencode_dict_insert(dict, "addrs",
+                            bencode_new_string(addrs, strlen(addrs)));
+
+    if (d->profile_infohash_valid)
+        bencode_dict_insert(dict, "ih",
+            bencode_new_string((const char *)d->profile_infohash, 20));
+
+    bencode_dict_insert(dict, "port",
+        bencode_new_int((int64_t)d->config.listen_port));
+
+    size_t len = 0;
+    char *enc = bencode_encode(dict, &len);
+    bencode_free(dict);
+    if (!enc) return;
+
+    dht_put_mutable(NULL, 0, (const unsigned char *)enc, (int)len,
+                    (long long)seq, d->identity_sk);
+    bencode_encode_free(enc);
+}
+
 int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
                                 char *magnet_out, size_t magnet_len)
 {
@@ -2057,8 +2139,8 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
                     memcpy(d->profile_infohash, ih, 20);
                     d->profile_infohash_valid = 1;
                     d->profile_seq = seq;
-                    if (p2pp_bep46_publish(d->identity_sk, ih, seq) == 0)
-                        P2PP_INFO("profile infohash published (bep46)");
+                    publish_identity_item(d, seq);
+                    P2PP_INFO("profile record published (bep46)");
                 }
             }
         }

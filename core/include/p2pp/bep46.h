@@ -20,7 +20,8 @@ void p2pp_bep46_on_mutable(const uint8_t target[20],
 
 typedef void (*p2pp_bep46_lookup_cb)(void *ud,
                                      const uint8_t author_pk[32],
-                                     const uint8_t infohash[20],
+                                     const uint8_t *value,
+                                     int value_len,
                                      int found);
 
 /* Publish infohash under the author's key.  Returns 0 on success. */

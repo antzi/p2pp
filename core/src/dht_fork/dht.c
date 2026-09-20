@@ -1442,7 +1442,9 @@ search_step(struct search *sr, dht_callback_t *callback, void *closure)
     j = 0;
     for(i = 0; i < sr->numnodes; i++) {
         j += search_send_get_peers(sr, &sr->nodes[i]);
-        if(j >= DHT_INFLIGHT_QUERIES)
+        /* Mutable lookups query every known node at once so they
+           converge quickly; get_peers stays rate-limited. */
+        if(sr->type != SEARCH_GET_MUTABLE && j >= DHT_INFLIGHT_QUERIES)
             break;
     }
     sr->step_time = now.tv_sec;
