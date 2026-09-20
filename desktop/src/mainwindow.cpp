@@ -1,10 +1,9 @@
 #include "mainwindow.h"
-#include "download_panel.h"
 #include "message_panel.h"
 #include "share_dialog.h"
 #include "profile_tab.h"
 #include "contacts_tab.h"
-#include "seeding_tab.h"
+#include "torrents_tab.h"
 #include <QMenuBar>
 #include <QToolBar>
 #include <QStatusBar>
@@ -77,9 +76,9 @@ void MainWindow::setupUi()
 
     m_tabs->addTab(m_browsePage, tr("Browse"));
 
-    /* Downloads page */
-    m_downloadPanel = new DownloadPanel();
-    m_tabs->addTab(m_downloadPanel, tr("Downloads"));
+    /* Torrents page */
+    m_torrentsTab = new TorrentsTab();
+    m_tabs->addTab(m_torrentsTab, tr("Torrents"));
 
     /* Messages page */
     m_messagePanel = new MessagePanel();
@@ -94,10 +93,6 @@ void MainWindow::setupUi()
     m_tabs->addTab(m_contactsTab, tr("Contacts"));
     connect(m_contactsTab, &ContactsTab::contactsChanged,
             m_messagePanel, &MessagePanel::setContacts);
-
-    /* Seeding page */
-    m_seedingTab = new SeedingTab();
-    m_tabs->addTab(m_seedingTab, tr("Seeding"));
 
     setCentralWidget(m_tabs);
     statusBar()->showMessage(tr("Ready"));
@@ -132,8 +127,9 @@ void MainWindow::setupDaemon()
     connect(m_coreThread, &CoreThread::contactsLoaded, this, &MainWindow::onContactsLoaded);
     connect(m_coreThread, &CoreThread::seedingStatsUpdated, this, &MainWindow::onSeedingStatsUpdated);
     connect(m_coreThread, &CoreThread::dhtStatsUpdated, this, &MainWindow::onDhtStatsUpdated);
-    connect(m_coreThread, &CoreThread::torrentRemoved, m_seedingTab, &SeedingTab::removeTorrent);
+    connect(m_coreThread, &CoreThread::torrentRemoved, m_torrentsTab, &TorrentsTab::removeTorrent);
     connect(m_coreThread, &CoreThread::torrentAnnounced, this, &MainWindow::onTorrentAnnounced);
+    connect(m_coreThread, &CoreThread::downloadStarted, m_torrentsTab, &TorrentsTab::addTorrent);
 
     /* Profile tab signals */
     connect(m_profileTab, &ProfileTab::publishRequested, this, &MainWindow::onProfilePublishRequested);
@@ -146,16 +142,8 @@ void MainWindow::setupDaemon()
     /* Message panel signal */
     connect(m_messagePanel, &MessagePanel::sendMessageRequested, this, &MainWindow::onSendMessageRequested);
 
-    /* Seeding tab signal */
-    connect(m_seedingTab, &SeedingTab::removeTorrentRequested, this, &MainWindow::onRemoveTorrentRequested);
-
-    /* Downloads tab signals */
-    connect(m_coreThread, &CoreThread::downloadStarted, this,
-            [this](const QString &ih, const QString &name, quint64) {
-                m_downloadPanel->addDownload(ih, name);
-            });
-    connect(m_downloadPanel, &DownloadPanel::cancelRequested, this, &MainWindow::onCancelDownloadRequested);
-    connect(m_coreThread, &CoreThread::torrentRemoved, m_downloadPanel, &DownloadPanel::removeDownload);
+    /* Torrents tab signal */
+    connect(m_torrentsTab, &TorrentsTab::removeTorrentRequested, this, &MainWindow::onRemoveTorrentRequested);
 
     m_coreThread->start();
 }
@@ -196,12 +184,12 @@ void MainWindow::onPeerDisconnected(const QString &peerId)
 
 void MainWindow::onDownloadProgress(const QString &infohash, size_t downloaded, size_t total)
 {
-    m_downloadPanel->updateProgress(infohash, downloaded, total);
+    m_torrentsTab->updateProgress(infohash, downloaded, total);
 }
 
 void MainWindow::onDownloadComplete(const QString &infohash)
 {
-    m_downloadPanel->markComplete(infohash);
+    m_torrentsTab->markComplete(infohash);
     statusBar()->showMessage(tr("Download complete: %1").arg(infohash.left(8)));
 }
 
@@ -257,7 +245,7 @@ void MainWindow::startDownload(const QString &magnet, const QString &name)
         display = nm[0] ? QString::fromUtf8(nm) : magnet;
 
     if (!ihHex.isEmpty())
-        m_downloadPanel->addDownload(ihHex, display);
+        m_torrentsTab->addTorrent(ihHex, display);
     m_tabs->setCurrentIndex(1);
 
     m_coreThread->postAction([magnet](p2pp_daemon_t *d) {
@@ -281,25 +269,6 @@ void MainWindow::onDownloadClicked()
     if (p2pp_parse_magnet(magnetUtf8.constData(), ih, name_buf, sizeof(name_buf)) == 0 && name_buf[0])
         name = QString::fromUtf8(name_buf);
     startDownload(magnet, name);
-}
-
-void MainWindow::onCancelDownloadRequested(const QString &infohash)
-{
-    if (!m_coreThread) return;
-    QByteArray hex = infohash.toLatin1();
-    if (hex.size() < 40) return;
-    uint8_t ih[20];
-    for (int i = 0; i < 20; i++) {
-        bool ok = false;
-        ih[i] = (uint8_t)hex.mid(i * 2, 2).toUInt(&ok, 16);
-        if (!ok) return;
-    }
-    QByteArray ihBytes(reinterpret_cast<const char *>(ih), 20);
-    m_downloadPanel->removeDownload(infohash);
-    m_coreThread->postAction([ihBytes](p2pp_daemon_t *d) {
-        p2pp_daemon_remove_torrent(d,
-            reinterpret_cast<const uint8_t *>(ihBytes.constData()), 0);
-    });
 }
 
 void MainWindow::onTorrentAnnounced(const QByteArray &senderPk,
@@ -455,9 +424,10 @@ void MainWindow::onSeedingStatsUpdated(const QString &infohash, const QString &n
                                        uint64_t bytesServed, int connectedPeers,
                                        int timesCompleted)
 {
-    if (m_seedingTab)
-        m_seedingTab->updateStats(infohash, name, totalSize, numPieces,
-                                  bytesServed, connectedPeers, timesCompleted);
+    if (m_torrentsTab)
+        m_torrentsTab->updateSeedingStats(infohash, name, totalSize, numPieces,
+                                          bytesServed, connectedPeers,
+                                          timesCompleted);
 }
 
 void MainWindow::onDhtStatsUpdated(int good, int dubious, int cached, int incoming)

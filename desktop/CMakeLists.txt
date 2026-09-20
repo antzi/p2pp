@@ -12,11 +12,10 @@ add_executable(p2pp_desktop
     src/mainwindow.cpp
     src/core_thread.cpp
     src/share_dialog.cpp
-    src/download_panel.cpp
+    src/torrents_tab.cpp
     src/message_panel.cpp
     src/profile_tab.cpp
     src/contacts_tab.cpp
-    src/seeding_tab.cpp
 )
 
 target_include_directories(p2pp_desktop PRIVATE src)

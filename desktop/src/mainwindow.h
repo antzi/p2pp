@@ -10,12 +10,11 @@
 #include "core_thread.h"
 #include "p2pp_compat.h"
 
-class DownloadPanel;
 class MessagePanel;
 class ShareDialog;
 class ProfileTab;
 class ContactsTab;
-class SeedingTab;
+class TorrentsTab;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -45,7 +44,6 @@ private slots:
     void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
                             const QString &name, quint64 size);
     void onDownloadSelected();
-    void onCancelDownloadRequested(const QString &infohash);
     void onSeedingStatsUpdated(const QString &infohash, const QString &name,
                                uint64_t totalSize, uint32_t numPieces,
                                uint64_t bytesServed, int connectedPeers,
@@ -64,11 +62,10 @@ private:
     QPushButton *m_downloadBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
 
-    DownloadPanel *m_downloadPanel = nullptr;
+    TorrentsTab *m_torrentsTab = nullptr;
     MessagePanel *m_messagePanel = nullptr;
     ProfileTab *m_profileTab = nullptr;
     ContactsTab *m_contactsTab = nullptr;
-    SeedingTab *m_seedingTab = nullptr;
 
     CoreThread *m_coreThread = nullptr;
     QSharedPointer<p2pp_config_t> m_config;
