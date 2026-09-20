@@ -1,0 +1,1914 @@
+#include "p2pp/daemon.h"
+#include "p2pp/log.h"
+#include "p2pp/event_loop.h"
+#include "p2pp/bootstrap.h"
+#include "p2pp/bep44.h"
+#include "p2pp/anti_censor.h"
+#include "p2pp/bt_wire.h"
+#include "p2pp/bt_pieces.h"
+#include "p2pp/bt_create.h"
+#include "p2pp/bt_metadata.h"
+#include "p2pp/mse.h"
+#include "p2pp/pex.h"
+#include "p2pp/bencode.h"
+#include "p2pp/upnp.h"
+#include "p2pp/store.h"
+
+#include <stdlib.h>
+#include <limits.h>
+#include <string.h>
+#include <unistd.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/ioctl.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <sodium.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <inttypes.h>
+
+#include "dht_fork/dht.h"
+
+#define MAX_PEERS 256
+#define MAX_DOWNLOADS 64
+#define MAX_ACTIONS 256
+#define MAX_MESSAGES 256
+#define P2PP_PIECE_SIZE (256 * 1024)
+#define P2PP_CHAT_EXT_ID 3
+
+typedef struct {
+    uint8_t recipient_pk[32];
+    char msg[1024];
+    int pending;
+} p2pp_pending_msg_t;
+
+typedef struct {
+    uint8_t infohash[20];
+    char name[256];
+    char data_dir[256];
+    char filepath[1024];
+    p2pp_piece_state_t *pieces;
+    p2pp_pieces_info_t *info;
+    p2pp_progress_cb *progress_cb;
+    void *progress_userdata;
+    int is_seed;
+    int active;
+    uint64_t total_size;
+    uint32_t num_pieces;
+    p2pp_meta_fetch_t *meta_fetch;
+    time_t last_announce;
+    time_t seeded_since;
+    uint64_t bytes_served;
+    int connected_peers;
+    int times_completed;
+    uint8_t *info_dict;
+    size_t info_dict_len;
+} p2pp_download_t;
+
+struct p2pp_daemon {
+    p2pp_config_t config;
+    p2pp_event_loop_t *loop;
+    p2pp_bep44_t *bep44_store;
+    p2pp_bootstrap_ctx_t *bootstrap;
+    p2pp_store_t *store;
+
+    int udp_fd;
+    int tcp_fd;
+
+    uint8_t node_id[20];
+    uint8_t identity_pk[32];
+    uint8_t identity_sk[64];
+    uint8_t identity_seed[32];
+
+    char profile_name[256];
+
+    p2pp_event_cb event_cb;
+    void *event_userdata;
+
+    volatile int running;
+
+    p2pp_bt_peer_t *peers[MAX_PEERS];
+    int peer_count;
+
+    p2pp_download_t downloads[MAX_DOWNLOADS];
+    int download_count;
+
+    int mse_enabled;
+    p2pp_mse_state_t mse_state;
+
+    struct {
+        void (*fn)(void *userdata);
+        void *userdata;
+    } actions[MAX_ACTIONS];
+    volatile int action_head;
+    volatile int action_tail;
+    int action_pipe[2];
+
+    time_t dht_next_sleep;
+
+    p2pp_upnp_t *upnp;
+    time_t upnp_next_refresh;
+
+    p2pp_pending_msg_t pending_msgs[MAX_MESSAGES];
+    int pending_msg_count;
+};
+
+/* Global pointer for dht_sendto callback */
+static p2pp_daemon_t *g_daemon = NULL;
+
+static void emit_event(p2pp_daemon_t *d, const p2pp_event_t *ev)
+{
+    if (d->event_cb)
+        d->event_cb(ev, d->event_userdata);
+}
+
+static void signal_handler(int sig)
+{
+    (void)sig;
+}
+
+static int find_peer_slot(p2pp_daemon_t *d)
+{
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (!d->peers[i]) return i;
+    }
+    return -1;
+}
+
+static int find_download_slot(p2pp_daemon_t *d)
+{
+    for (int i = 0; i < MAX_DOWNLOADS; i++) {
+        if (!d->downloads[i].active) return i;
+    }
+    return -1;
+}
+
+static int find_download(p2pp_daemon_t *d, const uint8_t infohash[20])
+{
+    for (int i = 0; i < MAX_DOWNLOADS; i++) {
+        if (d->downloads[i].active &&
+            memcmp(d->downloads[i].infohash, infohash, 20) == 0)
+            return i;
+    }
+    return -1;
+}
+
+/* dht_sendto: required by jech/dht */
+int dht_sendto(int sockfd, const void *buf, int len, int flags,
+               const struct sockaddr *to, int tolen)
+{
+    (void)flags;
+    return sendto(sockfd, buf, len, 0, to, tolen);
+}
+
+int dht_blacklisted(const struct sockaddr *sa, int salen)
+{
+    (void)sa; (void)salen;
+    return 0;
+}
+
+void dht_hash(void *hash_return, int hash_size,
+              const void *v1, int len1,
+              const void *v2, int len2,
+              const void *v3, int len3)
+{
+    /* Simple hash for DHT tables — use SHA-256 truncated */
+    crypto_generichash_state state;
+    crypto_generichash_init(&state, NULL, 0, hash_size);
+    if (v1 && len1 > 0) crypto_generichash_update(&state, v1, len1);
+    if (v2 && len2 > 0) crypto_generichash_update(&state, v2, len2);
+    if (v3 && len3 > 0) crypto_generichash_update(&state, v3, len3);
+    crypto_generichash_final(&state, hash_return, hash_size);
+}
+
+int dht_random_bytes(void *buf, size_t size)
+{
+    randombytes_buf(buf, size);
+    return 0;
+}
+
+/* DHT callback: called when DHT finds peers or values */
+static void dht_event_callback(void *closure, int event,
+                                const unsigned char *info_hash,
+                                const void *data, size_t data_len)
+{
+    p2pp_daemon_t *d = closure;
+    (void)data; (void)data_len;
+
+    switch (event) {
+    case DHT_EVENT_VALUES: {
+        const unsigned char *peers = data;
+        int num_peers = (int)(data_len / 6);
+
+        /* Only connect to peers if we're downloading, not seeding */
+        int dl = find_download(d, info_hash);
+        if (dl < 0 || d->downloads[dl].is_seed) break;
+
+        P2PP_INFO("DHT: found %zu peers for download %02x%02x...",
+                  num_peers, info_hash[0], info_hash[1]);
+
+        for (int p = 0; p < num_peers; p++) {
+            uint32_t ip;
+            uint16_t port;
+            memcpy(&ip, peers + p * 6, 4);
+            memcpy(&port, peers + p * 6 + 4, 2);
+            port = ntohs(port);
+
+            char ipstr[INET_ADDRSTRLEN];
+            struct in_addr ia = { ip };
+            inet_ntop(AF_INET, &ia, ipstr, sizeof(ipstr));
+            P2PP_DEBUG("DHT peer: %s:%d", ipstr, port);
+
+            if (d->peer_count < MAX_PEERS) {
+                p2pp_connect_peer(d, ipstr, port, info_hash);
+            }
+        }
+        break;
+    }
+    case DHT_EVENT_SEARCH_DONE:
+        P2PP_INFO("DHT search done for %02x%02x", info_hash[0], info_hash[1]);
+        break;
+    case DHT_EVENT_SEARCH_DONE6:
+        break;
+    default:
+        break;
+    }
+}
+
+/* UDP data ready: feed to DHT */
+static void on_udp_data(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+    (void)events;
+
+    uint8_t buf[4097]; /* +1 for null terminator required by jech/dht */
+    struct sockaddr_in from;
+    socklen_t fromlen = sizeof(from);
+
+    ssize_t len = recvfrom(fd, buf, sizeof(buf) - 1, 0,
+                           (struct sockaddr *)&from, &fromlen);
+    if (len <= 0) return;
+    buf[len] = '\0'; /* jech/dht requires null-terminated buffer */
+
+    time_t tosleep = 0;
+    dht_periodic(buf, len, (struct sockaddr *)&from, fromlen,
+                 &tosleep, dht_event_callback, d);
+    d->dht_next_sleep = tosleep;
+}
+
+/* Action pipe readable: drain and execute queued actions */
+static void on_action_pipe(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+    (void)events;
+
+    /* Drain the pipe */
+    char drain[64];
+    while (read(fd, drain, sizeof(drain)) > 0) {}
+
+    /* Process all queued actions */
+    while (d->action_head != d->action_tail) {
+        int idx = d->action_tail % MAX_ACTIONS;
+        void (*fn)(void *) = d->actions[idx].fn;
+        void *ud = d->actions[idx].userdata;
+        d->action_tail++;
+        if (fn) fn(ud);
+    }
+}
+
+/* Forward declarations */
+static void on_peer_data(int fd, uint32_t events, void *userdata);
+
+/* Extension message callback for metadata exchange and chat */
+static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
+                            size_t ext_len, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+
+    /* Find peer by fd */
+    p2pp_bt_peer_t *peer = NULL;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (d->peers[i] && d->peers[i]->fd == fd) {
+            peer = d->peers[i];
+            break;
+        }
+    }
+    if (!peer) return;
+
+    /* Handle chat messages (ext_id == P2PP_CHAT_EXT_ID) */
+    if (ext_id == P2PP_CHAT_EXT_ID) {
+        size_t consumed = 0;
+        bencode_t *b = bencode_decode((const char *)ext_buf, ext_len, &consumed);
+        if (b && b->type == BENCODE_DICT) {
+            const bencode_t *type_b = bencode_dict_get(b, "type");
+            const char *type_str = type_b ? bencode_dict_get_string(b, "type", NULL) : NULL;
+            if (type_str && strcmp(type_str, "msg") == 0) {
+                const bencode_t *from_b = bencode_dict_get(b, "from");
+                const bencode_t *text_b = bencode_dict_get(b, "text");
+                if (from_b && from_b->type == BENCODE_STRING &&
+                    from_b->u.string.len == 32 &&
+                    text_b && text_b->type == BENCODE_STRING) {
+
+                    p2pp_event_t ev = {0};
+                    ev.type = P2PP_EVENT_MESSAGE_RECEIVED;
+                    memcpy(ev.u.message.sender_pk, from_b->u.string.data, 32);
+                    ev.u.message.msg = text_b->u.string.data;
+                    ev.u.message.msg_len = text_b->u.string.len;
+                    emit_event(d, &ev);
+
+                    P2PP_INFO("received chat message (%zu bytes)", text_b->u.string.len);
+                }
+            }
+        }
+        if (b) bencode_free(b);
+        return;
+    }
+
+    /* Handle metadata messages (ext_id matches peer's ut_metadata) */
+    int dl = find_download(d, peer->infohash);
+    if (dl < 0) return;
+    p2pp_download_t *download = &d->downloads[dl];
+
+    /* Serving metadata to remote peers (we're seeding, they want the info dict) */
+    if (download->is_seed && download->info_dict && download->info_dict_len > 0 &&
+        peer->ut_metadata_id > 0 && ext_id == (uint8_t)peer->ut_metadata_id) {
+
+        /* Parse the metadata request: d8:msg_typei0e5:piecei<index>ee */
+        size_t consumed = 0;
+        bencode_t *b = bencode_decode((const char *)ext_buf, ext_len, &consumed);
+        if (!b || b->type != BENCODE_DICT) { if (b) bencode_free(b); return; }
+
+        const bencode_t *msg_type_b = bencode_dict_get(b, "msg_type");
+        const bencode_t *piece_b = bencode_dict_get(b, "piece");
+        if (!msg_type_b || msg_type_b->type != BENCODE_INT ||
+            !piece_b || piece_b->type != BENCODE_INT) {
+            bencode_free(b);
+            return;
+        }
+
+        int msg_type = (int)msg_type_b->u.integer;
+        int piece_idx = (int)piece_b->u.integer;
+        bencode_free(b);
+
+        if (msg_type != 0) return; /* 0 = request */
+
+        /* BEP-9: metadata pieces are 16KB */
+        size_t piece_size = 16384;
+        size_t total = download->info_dict_len;
+        size_t offset = (size_t)piece_idx * piece_size;
+
+        if (offset >= total) {
+            P2PP_WARN("metadata request for out-of-range piece %d (total %zu)",
+                      piece_idx, total);
+            return;
+        }
+
+        size_t len = total - offset;
+        if (len > piece_size) len = piece_size;
+
+        /* BEP-9: response dict with "data" as bencoded string inside dict */
+        bencode_t *resp = bencode_new_dict();
+        bencode_dict_insert(resp, "msg_type", bencode_new_int(1));
+        bencode_dict_insert(resp, "piece", bencode_new_int(piece_idx));
+        bencode_dict_insert(resp, "total_size", bencode_new_int((int64_t)total));
+        bencode_dict_insert(resp, "data",
+            bencode_new_string(download->info_dict + offset, len));
+
+        size_t resp_dict_len = 0;
+        char *resp_encoded = bencode_encode(resp, &resp_dict_len);
+        bencode_free(resp);
+
+        if (resp_encoded) {
+            bt_peer_send_extended(peer, peer->ut_metadata_id,
+                                  (uint8_t *)resp_encoded, resp_dict_len);
+            bencode_encode_free(resp_encoded);
+        }
+
+        P2PP_DEBUG("served metadata piece %d (%zu bytes, total %zu)",
+                    piece_idx, len, total);
+        return;
+    }
+
+    if (!download->meta_fetch) return;
+
+    if (peer->ut_metadata_id > 0 && ext_id == (uint8_t)peer->ut_metadata_id) {
+        p2pp_meta_fetch_handle_data(download->meta_fetch, ext_buf, ext_len);
+
+        if (download->meta_fetch->state == META_STATE_COMPLETE) {
+            /* Metadata fully received, verify infohash */
+            uint8_t computed_ih[20];
+            if (p2pp_meta_fetch_verify(download->meta_fetch, computed_ih) == 0) {
+                P2PP_INFO("metadata verified for %02x%02x...",
+                          computed_ih[0], computed_ih[1]);
+
+                /* Parse the torrent info from metadata */
+                size_t meta_len = download->meta_fetch->metadata_received;
+                const uint8_t *meta_data = download->meta_fetch->metadata;
+
+                p2pp_torrent_t *t = bt_torrent_parse_info(meta_data, meta_len);
+                if (t) {
+                    strncpy(download->name, t->name ? t->name : "",
+                            sizeof(download->name) - 1);
+                    download->total_size = t->total_size;
+
+                    uint32_t ps = t->piece_size > 0 ? t->piece_size : P2PP_PIECE_SIZE;
+                    download->num_pieces = t->total_size > 0 ?
+                        (uint32_t)((t->total_size + ps - 1) / ps) : 0;
+
+                    download->info = bt_pieces_info_create(ps, t->total_size,
+                        (const uint8_t *)t->pieces, download->num_pieces);
+
+                    download->pieces = bt_piece_state_create(download->num_pieces);
+                    strncpy(download->data_dir, d->config.data_dir,
+                            sizeof(download->data_dir) - 1);
+                    snprintf(download->filepath, sizeof(download->filepath),
+                             "%s/%s", d->config.data_dir,
+                             download->name);
+
+                    P2PP_INFO("metadata parsed: %s (%"PRIu64" bytes, %u pieces)",
+                              download->name, (uint64_t)t->total_size,
+                              download->num_pieces);
+
+                    /* Now send interested and start requesting pieces */
+                    bt_peer_send_interested(peer, 1);
+
+                    for (uint32_t p = 0; p < download->num_pieces; p++) {
+                        uint32_t piece_len = ps;
+                        if ((uint64_t)p * ps + ps > t->total_size)
+                            piece_len = (uint32_t)(t->total_size - (uint64_t)p * ps);
+                        bt_peer_send_request(peer, p, 0, piece_len);
+                        break; /* request one at a time */
+                    }
+
+                    bt_torrent_destroy(t);
+                } else {
+                    P2PP_ERROR("failed to parse torrent info from metadata");
+                }
+            } else {
+                P2PP_WARN("metadata infohash mismatch");
+            }
+        } else if (download->meta_fetch->state == META_STATE_FETCHING) {
+            /* Still receiving metadata, request next piece */
+            uint32_t np = download->meta_fetch->num_pieces;
+            for (uint32_t p = 0; p < np; p++) {
+                size_t byte = p / 8;
+                int bit = 7 - (p % 8);
+                if (!(download->meta_fetch->have_pieces[byte] & (1 << bit))) {
+                    uint8_t req_buf[256];
+                    size_t req_len = 0;
+                    p2pp_ut_metadata_encode_request(req_buf, sizeof(req_buf),
+                                                    p, &req_len);
+                    bt_peer_send_extended(peer, peer->ut_metadata_id,
+                                          req_buf + 6, req_len - 6);
+        /* Update EPOLLOUT interest based on pending send data */
+        p2pp_event_loop_mod(d->loop, fd,
+            peer->send_len > 0 ? (P2PP_EV_READ | P2PP_EV_WRITE) : P2PP_EV_READ);
+        break;
+    }
+}
+        }
+    }
+}
+
+/* Try to initiate metadata fetch for a peer that just completed handshake */
+static void try_metadata_fetch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    int dl = find_download(d, peer->infohash);
+    if (dl < 0) return;
+    p2pp_download_t *download = &d->downloads[dl];
+
+    /* Only fetch if we don't have pieces yet (magnet-only download) */
+    if (download->pieces) return;
+    if (download->meta_fetch &&
+        download->meta_fetch->state != META_STATE_IDLE) return;
+
+    /* Only proceed if peer supports extensions (BEP-10: reserved[5] & 0x10) */
+    if (!(peer->reserved[5] & 0x10)) {
+        P2PP_DEBUG("peer does not support extensions, cannot fetch metadata");
+        return;
+    }
+
+    /* Create metadata fetch if needed */
+    if (!download->meta_fetch) {
+        download->meta_fetch = p2pp_meta_fetch_create(peer->infohash);
+    }
+
+    /* Set up extension callback */
+    bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
+
+    P2PP_INFO("metadata fetch prepared for peer");
+}
+
+/* Try to send metadata request once peer's ext handshake has been received */
+static void try_send_metadata_request(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    int dl = find_download(d, peer->infohash);
+    if (dl < 0) return;
+    p2pp_download_t *download = &d->downloads[dl];
+
+    if (!download->meta_fetch) return;
+    if (download->meta_fetch->state != META_STATE_IDLE) return;
+    if (!peer->ut_metadata_id) return;
+
+    download->meta_fetch->state = META_STATE_FETCHING;
+
+    /* Request piece 0 of metadata */
+    uint8_t req_buf[256];
+    size_t req_len = 0;
+    p2pp_ut_metadata_encode_request(req_buf, sizeof(req_buf), 0, &req_len);
+    bt_peer_send_extended(peer, peer->ut_metadata_id,
+                          req_buf + 6, req_len - 6);
+
+    P2PP_INFO("requesting metadata piece 0 (ut_metadata_id=%d)", peer->ut_metadata_id);
+}
+
+/* Peer data ready */
+static void on_peer_data(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || peer->fd != fd) continue;
+
+        /* Flush pending send data when socket is writable */
+        if (events & P2PP_EV_WRITE) {
+            bt_peer_flush(peer);
+        }
+
+        if (!(events & P2PP_EV_READ)) break;
+
+        int prev_state = peer->state;
+        int ret = bt_peer_handle_data(peer);
+        if (ret < 0) {
+            P2PP_INFO("peer disconnected fd=%d (state=%d prev=%d)", fd, peer->state, prev_state);
+
+            p2pp_event_t ev = {0};
+            ev.type = P2PP_EVENT_PEER_DISCONNECTED;
+            memcpy(ev.u.peer.peer_id, peer->peer_id, 20);
+            emit_event(d, &ev);
+
+            /* Track connected peers per torrent */
+            {
+                int dl = find_download(d, peer->infohash);
+                if (dl >= 0 && d->downloads[dl].connected_peers > 0)
+                    d->downloads[dl].connected_peers--;
+            }
+
+            bt_peer_destroy(peer);
+            d->peers[i] = NULL;
+            d->peer_count--;
+            p2pp_event_loop_del(d->loop, fd);
+    } else if (prev_state < BT_STATE_BITFIELD &&
+               peer->state >= BT_STATE_BITFIELD) {
+            /* Peer just sent us their handshake. */
+            int dl = find_download(d, peer->infohash);
+
+            if (peer->is_incoming) {
+                /* Respond with our handshake */
+                uint8_t our_peer_id[20];
+                memcpy(our_peer_id, "-p2pp", 5);
+                memcpy(our_peer_id + 5, d->identity_pk, 15);
+                bt_peer_send_handshake(peer, our_peer_id);
+
+                /* Set up extension callback and send ext handshake first
+                 * (BEP-10: ext handshake must be first after BT handshake) */
+                bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
+                if (peer->reserved[5] & 0x10) {
+                    size_t meta_size = 0;
+                    if (dl >= 0 && d->downloads[dl].is_seed &&
+                        d->downloads[dl].info_dict_len > 0) {
+                        meta_size = d->downloads[dl].info_dict_len;
+                    }
+                    bt_peer_send_ext_handshake(peer, meta_size);
+                    peer->needs_ext_hs = 0;
+                    P2PP_DEBUG("sent ext handshake (peer supports extensions)");
+                }
+
+                /* Then send bitfield if we're seeding this torrent */
+                if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].pieces) {
+                    uint32_t np = d->downloads[dl].num_pieces;
+                    size_t bf_len = (np + 7) / 8;
+                    uint8_t *bf = calloc(1, bf_len);
+                    if (bf) {
+                        for (uint32_t p = 0; p < np; p++) {
+                            if (bt_piece_state_has(d->downloads[dl].pieces, p))
+                                bf[p / 8] |= (1 << (7 - (p % 8)));
+                        }
+                        bt_peer_send_bitfield(peer, bf, bf_len);
+                        free(bf);
+                    }
+                    /* Unchoke the peer so they can request pieces */
+                    bt_peer_send_choke(peer, 0);
+                }
+
+                /* If magnet-only download, prepare metadata fetch from this peer */
+                if (dl >= 0 && !d->downloads[dl].pieces) {
+                    try_metadata_fetch(d, peer);
+                }
+            } else {
+                /* Outgoing peer: we already sent handshake, now send bitfield
+                 * if we're seeding, plus interested and first request */
+                if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].pieces) {
+                    uint32_t np = d->downloads[dl].num_pieces;
+                    size_t bf_len = (np + 7) / 8;
+                    uint8_t *bf = calloc(1, bf_len);
+                    if (bf) {
+                        for (uint32_t p = 0; p < np; p++) {
+                            if (bt_piece_state_has(d->downloads[dl].pieces, p))
+                                bf[p / 8] |= (1 << (7 - (p % 8)));
+                        }
+                        bt_peer_send_bitfield(peer, bf, bf_len);
+                        free(bf);
+                    }
+                    /* Unchoke the peer so they can request pieces */
+                    bt_peer_send_choke(peer, 0);
+                }
+
+                if (dl >= 0 && d->downloads[dl].pieces) {
+                    /* We have torrent info, request pieces directly */
+                    bt_peer_send_interested(peer, 1);
+                    uint32_t np = d->downloads[dl].num_pieces;
+                    for (uint32_t p = 0; p < np; p++) {
+                        if (!bt_piece_state_has(d->downloads[dl].pieces, p)) {
+                            uint32_t piece_len = P2PP_PIECE_SIZE;
+                            if ((uint64_t)p * P2PP_PIECE_SIZE +
+                                P2PP_PIECE_SIZE > d->downloads[dl].total_size)
+                                piece_len = (uint32_t)(d->downloads[dl].total_size -
+                                                       (uint64_t)p * P2PP_PIECE_SIZE);
+                            bt_peer_send_request(peer, p, 0, piece_len);
+                            break;
+                        }
+                    }
+                } else if (dl >= 0) {
+                    /* Magnet-only download: need to fetch metadata first */
+                    try_metadata_fetch(d, peer);
+                }
+            }
+
+            p2pp_event_t ev = {0};
+            ev.type = P2PP_EVENT_PEER_CONNECTED;
+            memcpy(ev.u.peer.peer_id, peer->peer_id, 20);
+            emit_event(d, &ev);
+
+            /* Track connected peers per torrent */
+            {
+                int dl = find_download(d, peer->infohash);
+                if (dl >= 0) d->downloads[dl].connected_peers++;
+            }
+
+            /* For outgoing peers, set up ext callback and send ext handshake.
+             * Incoming peers handle this in their block above. */
+            if (!peer->is_incoming) {
+                bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
+                if (peer->reserved[5] & 0x10) {
+                    size_t meta_size = 0;
+                    if (dl >= 0 && d->downloads[dl].is_seed &&
+                        d->downloads[dl].info_dict_len > 0) {
+                        meta_size = d->downloads[dl].info_dict_len;
+                    }
+                    bt_peer_send_ext_handshake(peer, meta_size);
+                    P2PP_DEBUG("sent ext handshake (peer supports extensions)");
+                }
+            } else {
+                /* Incoming: callback already set in incoming block above */
+                if (!(peer->reserved[5] & 0x10)) {
+                    P2PP_DEBUG("peer does not support extensions, skipping ext handshake");
+                }
+            }
+        }
+
+        /* After ext handshake received, send queued messages */
+        if (peer->extensions_enabled && peer->state >= BT_STATE_BITFIELD) {
+            for (int m = 0; m < d->pending_msg_count; m++) {
+                p2pp_pending_msg_t *pm = &d->pending_msgs[m];
+                if (!pm->pending) continue;
+
+                bencode_t *dict = bencode_new_dict();
+                bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
+                bencode_dict_insert(dict, "from",
+                    bencode_new_string((const char *)d->identity_pk, 32));
+                bencode_dict_insert(dict, "to",
+                    bencode_new_string((const char *)pm->recipient_pk, 32));
+                bencode_dict_insert(dict, "text",
+                    bencode_new_string(pm->msg, strlen(pm->msg)));
+
+                size_t dict_len = 0;
+                char *encoded = bencode_encode(dict, &dict_len);
+                bencode_free(dict);
+
+                if (encoded) {
+                    bt_peer_send_extended(peer, P2PP_CHAT_EXT_ID,
+                                          (const uint8_t *)encoded, dict_len);
+                    bencode_encode_free(encoded);
+                    pm->pending = 0;
+                    P2PP_INFO("delivered queued message %d", m);
+                }
+            }
+
+            /* Compact the queue */
+            int dst = 0;
+            for (int m = 0; m < d->pending_msg_count; m++) {
+                if (d->pending_msgs[m].pending) {
+                    if (dst != m)
+                        d->pending_msgs[dst] = d->pending_msgs[m];
+                    dst++;
+                }
+            }
+            d->pending_msg_count = dst;
+        }
+
+        /* After bt_peer_handle_data, check if ext handshake arrived
+         * and we need to send metadata request */
+        if (prev_state >= BT_STATE_BITFIELD && peer->ut_metadata_id &&
+            peer->state >= BT_STATE_BITFIELD) {
+            try_send_metadata_request(d, peer);
+        }
+
+        /* Post-MSE: send ext handshake now that we know peer supports extensions */
+        if (peer->needs_ext_hs) {
+            peer->needs_ext_hs = 0;
+            int dl = find_download(d, peer->infohash);
+            size_t meta_size = 0;
+            if (dl >= 0 && d->downloads[dl].is_seed &&
+                d->downloads[dl].info_dict_len > 0) {
+                meta_size = d->downloads[dl].info_dict_len;
+            }
+            P2PP_INFO("sending post-MSE ext handshake (metadata_size=%zu)", meta_size);
+            bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
+            bt_peer_send_ext_handshake(peer, meta_size);
+        }
+
+        /* Handle incoming piece requests */
+        if (peer->incoming_request.valid &&
+            peer->state >= BT_STATE_BITFIELD) {
+            uint32_t idx = peer->incoming_request.index;
+            uint32_t begin = peer->incoming_request.begin;
+            uint32_t length = peer->incoming_request.length;
+            peer->incoming_request.valid = 0;
+
+            int dl = find_download(d, peer->infohash);
+            if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].filepath[0]) {
+                FILE *f = fopen(d->downloads[dl].filepath, "rb");
+                if (f) {
+                    uint64_t offset = (uint64_t)idx * P2PP_PIECE_SIZE + begin;
+                    if (fseek(f, offset, SEEK_SET) == 0) {
+                        uint8_t *data = malloc(length);
+                        if (data) {
+                            if (fread(data, 1, length, f) == length) {
+                                P2PP_DEBUG("sending piece %u begin=%u len=%u",
+                                           idx, begin, length);
+                                bt_peer_send_piece(peer, idx, begin, data, length);
+                                d->downloads[dl].bytes_served += length;
+                            }
+                            free(data);
+                        }
+                    }
+                    fclose(f);
+                }
+            }
+        }
+
+        /* Flush any pending send data */
+        if (peer->send_len > 0) {
+            bt_peer_flush(peer);
+        }
+
+        /* Handle received piece data (downloading side) */
+        if (peer->incoming_piece.valid) {
+            uint32_t idx = peer->incoming_piece.index;
+            uint32_t begin = peer->incoming_piece.begin;
+            uint32_t blen = peer->incoming_piece.length;
+            uint8_t *data = peer->incoming_piece.data;
+            peer->incoming_piece.valid = 0;
+            peer->incoming_piece.data = NULL;
+
+            int dl = find_download(d, peer->infohash);
+            if (dl >= 0 && d->downloads[dl].pieces && d->downloads[dl].info) {
+                if (bt_write_piece(d->downloads[dl].info,
+                                   d->downloads[dl].filepath,
+                                   idx, data, blen) == 0) {
+                    bt_piece_state_set(d->downloads[dl].pieces, idx);
+                    P2PP_DEBUG("wrote piece %u (%u bytes)", idx, blen);
+
+                    /* Check if download is complete */
+                    if (bt_piece_state_all_have(d->downloads[dl].pieces)) {
+                        P2PP_INFO("download complete: %s, now seeding",
+                                  d->downloads[dl].name);
+                        d->downloads[dl].is_seed = 1;
+                        d->downloads[dl].seeded_since = time(NULL);
+                        d->downloads[dl].last_announce = time(NULL);
+
+                        /* Save to SQLite for persistence */
+                        {
+                            uint32_t np = d->downloads[dl].num_pieces;
+                            uint8_t have_bytes[256];
+                            memset(have_bytes, 0xff, sizeof(have_bytes));
+                            p2pp_store_save_torrent(d->store, d->downloads[dl].infohash,
+                                                    d->downloads[dl].name,
+                                                    d->downloads[dl].filepath,
+                                                    have_bytes, np,
+                                                    d->downloads[dl].info_dict,
+                                                    (int)d->downloads[dl].info_dict_len);
+                        }
+
+                        /* Announce to DHT as seed */
+                        dht_search(d->downloads[dl].infohash, d->config.listen_port,
+                                   AF_INET, dht_event_callback, d);
+
+                        p2pp_event_t ev = {0};
+                        ev.type = P2PP_EVENT_DOWNLOAD_COMPLETE;
+                        emit_event(d, &ev);
+                    }
+                }
+            }
+            free(data);
+
+            /* Request next piece */
+            if (dl >= 0 && d->downloads[dl].pieces) {
+                uint32_t np = d->downloads[dl].num_pieces;
+                for (uint32_t p = 0; p < np; p++) {
+                    if (!bt_piece_state_has(d->downloads[dl].pieces, p)) {
+                        uint32_t piece_len = P2PP_PIECE_SIZE;
+                        if ((uint64_t)p * P2PP_PIECE_SIZE +
+                            P2PP_PIECE_SIZE > d->downloads[dl].total_size)
+                            piece_len = (uint32_t)(d->downloads[dl].total_size -
+                                                   (uint64_t)p * P2PP_PIECE_SIZE);
+                        bt_peer_send_request(peer, p, 0, piece_len);
+                        break;
+                    }
+                }
+            }
+        }
+        break;
+    }
+}
+
+/* TCP accept */
+static void on_tcp_accept(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+    (void)events;
+
+    struct sockaddr_in addr;
+    socklen_t addrlen = sizeof(addr);
+    int client_fd = accept(d->tcp_fd, (struct sockaddr *)&addr, &addrlen);
+    if (client_fd < 0) return;
+
+    int slot = find_peer_slot(d);
+    if (slot < 0) {
+        P2PP_WARN("no peer slot available, rejecting");
+        close(client_fd);
+        return;
+    }
+
+    p2pp_bt_peer_t *peer = bt_peer_create(client_fd, NULL, 1);
+    if (!peer) {
+        close(client_fd);
+        return;
+    }
+
+    int flags = 1;
+    ioctl(client_fd, FIONBIO, &flags);
+
+    d->peers[slot] = peer;
+    d->peer_count++;
+
+    p2pp_event_loop_add(d->loop, client_fd, P2PP_EV_READ, on_peer_data, d);
+
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
+    P2PP_INFO("accepted peer from %s:%d (fd=%d)", ip, ntohs(addr.sin_port), client_fd);
+}
+
+p2pp_config_t *p2pp_config_default(void)
+{
+    p2pp_config_t *cfg = calloc(1, sizeof(*cfg));
+    if (!cfg) return NULL;
+    cfg->listen_port = p2pp_random_port(10000, 60000);
+    cfg->dht_port = p2pp_random_port(10000, 60000);
+    strncpy(cfg->data_dir, "/tmp/p2pp", sizeof(cfg->data_dir) - 1);
+    strncpy(cfg->db_path, "/tmp/p2pp/p2pp.db", sizeof(cfg->db_path) - 1);
+    strncpy(cfg->log_file, "/tmp/p2pp/p2pp.log", sizeof(cfg->log_file) - 1);
+    cfg->max_peers = 200;
+    cfg->log_level = P2PP_LOG_DEBUG;
+    cfg->use_tor = 0;
+    strncpy(cfg->tor_socks_addr, "127.0.0.1:9050",
+            sizeof(cfg->tor_socks_addr) - 1);
+    return cfg;
+}
+
+static int create_udp_socket(int port)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int create_tcp_socket(int port)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 16) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
+{
+    if (sodium_init() < 0) {
+        P2PP_FATAL("sodium_init failed");
+        return NULL;
+    }
+
+    p2pp_daemon_t *d = calloc(1, sizeof(*d));
+    if (!d) return NULL;
+
+    d->config = *config;
+    d->running = 0;
+
+    /* Ensure data directory exists (recursive) and open log file early */
+    mkdir(d->config.data_dir, 0755);
+    /* Try to create a subdirectory for logs if data_dir has no /p2pp suffix */
+    p2pp_log_set_level(d->config.log_level);
+    if (d->config.log_file[0]) {
+        /* Ensure parent directory of log file exists */
+        char log_dir[256];
+        strncpy(log_dir, d->config.log_file, sizeof(log_dir) - 1);
+        log_dir[sizeof(log_dir) - 1] = '\0';
+        char *last_slash = strrchr(log_dir, '/');
+        if (last_slash) {
+            *last_slash = '\0';
+            mkdir(log_dir, 0755);
+        }
+        p2pp_log_set_file(d->config.log_file);
+    }
+
+    d->loop = p2pp_event_loop_create();
+    if (!d->loop) goto fail;
+
+    d->bep44_store = p2pp_bep44_create(4096);
+    if (!d->bep44_store) goto fail;
+
+    d->store = p2pp_store_create(d->config.db_path);
+    if (!d->store) goto fail;
+
+    /* Generate node ID using BEP-42-like scheme */
+    uint8_t ip[4] = {0};
+    p2pp_compute_node_id(d->node_id, ip);
+
+    /* Load or generate identity */
+    {
+        char seed_path[512];
+        snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
+                 d->config.data_dir);
+
+        FILE *sf = fopen(seed_path, "rb");
+        if (sf) {
+            if (fread(d->identity_seed, 1, 32, sf) == 32) {
+                crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
+                                         d->identity_seed);
+                P2PP_INFO("identity loaded from %s", seed_path);
+            } else {
+                randombytes_buf(d->identity_seed, 32);
+                crypto_sign_keypair(d->identity_pk, d->identity_sk);
+            }
+            fclose(sf);
+        } else {
+            randombytes_buf(d->identity_seed, 32);
+            crypto_sign_keypair(d->identity_pk, d->identity_sk);
+            /* Save seed for persistence */
+            sf = fopen(seed_path, "wb");
+            if (sf) {
+                fwrite(d->identity_seed, 1, 32, sf);
+                fclose(sf);
+                P2PP_INFO("identity generated and saved to %s", seed_path);
+            }
+        }
+
+        /* Load profile name */
+        char name_path[512];
+        snprintf(name_path, sizeof(name_path), "%s/profile_name",
+                 d->config.data_dir);
+        FILE *nf = fopen(name_path, "r");
+        if (nf) {
+            if (fgets(d->profile_name, sizeof(d->profile_name), nf)) {
+                /* strip trailing newline */
+                size_t len = strlen(d->profile_name);
+                if (len > 0 && d->profile_name[len - 1] == '\n')
+                    d->profile_name[len - 1] = '\0';
+            }
+            fclose(nf);
+        }
+    }
+
+    /* Create action pipe for cross-thread posting */
+    if (pipe(d->action_pipe) < 0) {
+        P2PP_ERROR("pipe failed: %s", strerror(errno));
+        goto fail;
+    }
+    /* Set read end non-blocking */
+    int flags = fcntl(d->action_pipe[0], F_GETFL, 0);
+    fcntl(d->action_pipe[0], F_SETFL, flags | O_NONBLOCK);
+
+    g_daemon = d;
+
+    P2PP_INFO("daemon created, listen_port=%d dht_port=%d",
+              config->listen_port, config->dht_port);
+    return d;
+
+fail:
+    p2pp_daemon_destroy(d);
+    return NULL;
+}
+
+void p2pp_daemon_destroy(p2pp_daemon_t *d)
+{
+    if (!d) return;
+
+    /* Remove UPnP mappings */
+    if (d->upnp) {
+        p2pp_upnp_remove_mapping(d->upnp, d->config.listen_port, "TCP");
+        p2pp_upnp_remove_mapping(d->upnp, d->config.dht_port, "UDP");
+        p2pp_upnp_destroy(d->upnp);
+    }
+
+    dht_uninit();
+
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (d->peers[i]) {
+            bt_peer_destroy(d->peers[i]);
+            d->peers[i] = NULL;
+        }
+    }
+    for (int i = 0; i < MAX_DOWNLOADS; i++) {
+        if (d->downloads[i].active) {
+            bt_piece_state_destroy(d->downloads[i].pieces);
+            bt_pieces_info_destroy(d->downloads[i].info);
+            free(d->downloads[i].info_dict);
+            if (d->downloads[i].meta_fetch)
+                p2pp_meta_fetch_destroy(d->downloads[i].meta_fetch);
+            memset(&d->downloads[i], 0, sizeof(d->downloads[i]));
+        }
+    }
+    if (d->udp_fd > 0) close(d->udp_fd);
+    if (d->tcp_fd > 0) close(d->tcp_fd);
+    if (d->action_pipe[0] > 0) close(d->action_pipe[0]);
+    if (d->action_pipe[1] > 0) close(d->action_pipe[1]);
+    p2pp_event_loop_destroy(d->loop);
+    p2pp_bep44_destroy(d->bep44_store);
+    p2pp_bootstrap_destroy(d->bootstrap);
+    p2pp_store_destroy(d->store);
+    sodium_memzero(d->identity_sk, sizeof(d->identity_sk));
+    sodium_memzero(d->identity_seed, sizeof(d->identity_seed));
+    if (g_daemon == d) g_daemon = NULL;
+    free(d);
+}
+
+int p2pp_daemon_run(p2pp_daemon_t *d)
+{
+    P2PP_INFO("daemon starting");
+
+    d->udp_fd = create_udp_socket(d->config.dht_port);
+    if (d->udp_fd < 0) {
+        P2PP_ERROR("failed to create UDP socket on port %d", d->config.dht_port);
+        return -1;
+    }
+
+    d->tcp_fd = create_tcp_socket(d->config.listen_port);
+    if (d->tcp_fd < 0) {
+        P2PP_ERROR("failed to create TCP socket on port %d", d->config.listen_port);
+        return -1;
+    }
+
+    signal(SIGINT, signal_handler);
+    signal(SIGTERM, signal_handler);
+
+    d->running = 1;
+
+    /* jech/dht debug output suppressed — periodic status log provides DHT info */
+
+    /* UPnP: attempt to map external ports for NAT traversal */
+    d->upnp = p2pp_upnp_create();
+    d->upnp_next_refresh = 0;
+    if (d->upnp) {
+        P2PP_INFO("UPnP: discovering IGD...");
+        if (p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
+                                   "TCP", "p2pp TCP") == 0 &&
+            p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
+                                   "UDP", "p2pp DHT") == 0) {
+            P2PP_INFO("UPnP: NAT port mapping established");
+            const char *ext_ip = p2pp_upnp_external_ip(d->upnp);
+            if (ext_ip)
+                P2PP_INFO("UPnP: external IP = %s", ext_ip);
+            d->upnp_next_refresh = time(NULL) + 1800;
+        } else {
+            P2PP_WARN("UPnP: port mapping failed, may be behind strict NAT");
+            d->upnp_next_refresh = INT_MAX;
+        }
+    }
+
+    /* Initialize DHT */
+    int rc = dht_init(d->udp_fd, -1, d->node_id, (const unsigned char *)"p2pp");
+    if (rc < 0) {
+        P2PP_ERROR("dht_init failed: %d", rc);
+        return -1;
+    }
+    P2PP_INFO("DHT initialized, node_id=%02x%02x%02x%02x...",
+              d->node_id[0], d->node_id[1], d->node_id[2], d->node_id[3]);
+
+    /* Load persisted seeded torrents from SQLite */
+    {
+        uint8_t ih_list[64 * 20];
+        int ih_count = 0;
+        if (p2pp_store_list_torrents(d->store, ih_list, 64, &ih_count) == 0) {
+            for (int i = 0; i < ih_count; i++) {
+                uint8_t *ih = ih_list + i * 20;
+                char name[256] = {0};
+                char path[1024] = {0};
+                uint8_t have_bits[4096] = {0};
+                uint8_t info_dict_buf[65536] = {0};
+                int np = 0;
+                int idict_len = 0;
+                if (p2pp_store_load_torrent(d->store, ih, name, sizeof(name),
+                                            path, sizeof(path),
+                                            have_bits, &np,
+                                            info_dict_buf, &idict_len) == 0 && np > 0) {
+                    int slot = find_download_slot(d);
+                    if (slot < 0) continue;
+                    p2pp_download_t *dl = &d->downloads[slot];
+                    memset(dl, 0, sizeof(*dl));
+                    memcpy(dl->infohash, ih, 20);
+                    strncpy(dl->name, name, sizeof(dl->name) - 1);
+                    strncpy(dl->filepath, path, sizeof(dl->filepath) - 1);
+                    strncpy(dl->data_dir, d->config.data_dir, sizeof(dl->data_dir) - 1);
+                    dl->num_pieces = (uint32_t)np;
+                    dl->active = 1;
+                    dl->is_seed = 1;
+                    dl->last_announce = 0; /* will re-announce below */
+                    dl->seeded_since = time(NULL);
+
+                    /* Restore info_dict for BEP-9 metadata serving */
+                    if (idict_len > 0) {
+                        dl->info_dict = malloc((size_t)idict_len);
+                        if (dl->info_dict) {
+                            memcpy(dl->info_dict, info_dict_buf, (size_t)idict_len);
+                            dl->info_dict_len = (size_t)idict_len;
+                            P2PP_DEBUG("restored info_dict: %d bytes", idict_len);
+                        }
+                    }
+
+                    /* Get file size from disk */
+                    struct stat st;
+                    if (stat(dl->filepath, &st) == 0)
+                        dl->total_size = (uint64_t)st.st_size;
+
+                    /* Restore piece state */
+                    dl->pieces = bt_piece_state_create((uint32_t)np);
+                    if (dl->pieces) {
+                        int bytes = (np + 7) / 8;
+                        if (bytes > (int)sizeof(have_bits)) bytes = (int)sizeof(have_bits);
+                        for (int b = 0; b < bytes; b++) {
+                            for (int bit = 0; bit < 8; bit++) {
+                                if (have_bits[b] & (1 << (7 - bit))) {
+                                    uint32_t pidx = (uint32_t)b * 8 + (uint32_t)bit;
+                                    if (pidx < (uint32_t)np)
+                                        bt_piece_state_set(dl->pieces, pidx);
+                                }
+                            }
+                        }
+                    }
+
+                    d->download_count++;
+                    P2PP_INFO("restored seed: %s (%02x%02x...) %d pieces",
+                              dl->name, ih[0], ih[1], np);
+
+                    /* Re-announce to DHT */
+                    dht_search(ih, d->config.listen_port, AF_INET,
+                               dht_event_callback, d);
+                    dl->last_announce = time(NULL);
+                }
+            }
+        }
+    }
+
+    /* Bootstrap DHT by inserting hardcoded bootstrap nodes */
+    {
+        p2pp_bootstrap_config_t bcfg = {0};
+        p2pp_bootstrap_ctx_t *bctx = p2pp_bootstrap_create(&bcfg);
+        if (bctx) {
+            p2pp_bootstrap_node_t nodes[64];
+            int num_nodes = 0;
+            /* Always try to get hardcoded nodes, don't gate on try_connect */
+            p2pp_bootstrap_discover(bctx, nodes, &num_nodes, 64);
+
+            /* Also resolve hardcoded hosts directly and insert them */
+            static const char *bootstrap_hosts[] = {
+                "router.bittorrent.com",
+                "router.utorrent.com",
+                "dht.transmissionbt.com",
+                NULL
+            };
+            for (int h = 0; bootstrap_hosts[h]; h++) {
+                struct hostent *he = gethostbyname(bootstrap_hosts[h]);
+                if (!he || !he->h_addr_list[0]) continue;
+                struct in_addr addr;
+                memcpy(&addr, he->h_addr_list[0], sizeof(addr));
+
+                p2pp_bootstrap_node_t node = {0};
+                memcpy(node.ip, &addr.s_addr, 4);
+                node.port = 6881;
+                node.is_ipv6 = 0;
+
+                /* Check if already in list */
+                int dup = 0;
+                for (int i = 0; i < num_nodes; i++) {
+                    if (memcmp(nodes[i].ip, node.ip, 4) == 0) { dup = 1; break; }
+                }
+                if (!dup && num_nodes < 64)
+                    nodes[num_nodes++] = node;
+            }
+
+            P2PP_INFO("bootstrap: inserting %d nodes into DHT", num_nodes);
+            for (int i = 0; i < num_nodes; i++) {
+                struct sockaddr_in sa = {0};
+                sa.sin_family = AF_INET;
+                sa.sin_port = htons(nodes[i].port);
+                memcpy(&sa.sin_addr.s_addr, nodes[i].ip, 4);
+
+                uint8_t nid[20] = {0};
+                memcpy(nid, nodes[i].ip, 4);
+                nid[4] = (nodes[i].port >> 8) & 0xff;
+                nid[5] = nodes[i].port & 0xff;
+                for (int j = 6; j < 20; j++)
+                    nid[j] = (uint8_t)(j * 0x37 + nodes[i].ip[0]);
+
+                dht_insert_node(nid, (struct sockaddr *)&sa, sizeof(sa));
+                dht_ping_node((struct sockaddr *)&sa, sizeof(sa));
+            }
+            p2pp_bootstrap_destroy(bctx);
+        }
+    }
+
+    /* Register fds with event loop */
+    p2pp_event_loop_add(d->loop, d->tcp_fd, P2PP_EV_READ, on_tcp_accept, d);
+    p2pp_event_loop_add(d->loop, d->udp_fd, P2PP_EV_READ, on_udp_data, d);
+    p2pp_event_loop_add(d->loop, d->action_pipe[0], P2PP_EV_READ, on_action_pipe, d);
+
+    P2PP_INFO("daemon running, UDP=%d TCP=%d", d->udp_fd, d->tcp_fd);
+
+    while (d->running) {
+        int good, dubious, cached, incoming;
+        dht_nodes(AF_INET, &good, &dubious, &cached, &incoming);
+
+        int timeout = 100;
+        if (d->dht_next_sleep > 0 && d->dht_next_sleep < 10)
+            timeout = (int)(d->dht_next_sleep * 1000);
+        if (timeout < 10) timeout = 10;
+        if (timeout > 500) timeout = 500;
+
+        p2pp_event_loop_run(d->loop, timeout);
+
+        /* Periodic DHT maintenance */
+        time_t tosleep = 0;
+        dht_periodic(NULL, 0, NULL, 0, &tosleep, dht_event_callback, d);
+        d->dht_next_sleep = tosleep;
+
+        /* Periodically log DHT status (every 10 seconds) */
+        static time_t last_dht_log = 0;
+        if (time(NULL) - last_dht_log >= 10) {
+            last_dht_log = time(NULL);
+            P2PP_INFO("DHT nodes: good=%d dubious=%d cached=%d incoming=%d",
+                      good, dubious, cached, incoming);
+
+            /* Emit DHT stats event for UI */
+            {
+                p2pp_event_t ev = {0};
+                ev.type = P2PP_EVENT_DHT_STATS;
+                ev.u.dht.good = good;
+                ev.u.dht.dubious = dubious;
+                ev.u.dht.cached = cached;
+                ev.u.dht.incoming = incoming;
+                emit_event(d, &ev);
+            }
+            if (good + dubious + cached + incoming == 0) {
+                P2PP_WARN("DHT has no nodes, re-bootstrapping...");
+                static const char *re_hosts[] = {
+                    "router.bittorrent.com",
+                    "router.utorrent.com",
+                    "dht.transmissionbt.com",
+                    NULL
+                };
+                for (int h = 0; re_hosts[h]; h++) {
+                    struct hostent *he = gethostbyname(re_hosts[h]);
+                    if (!he || !he->h_addr_list[0]) continue;
+                    struct in_addr baddr;
+                    memcpy(&baddr, he->h_addr_list[0], sizeof(baddr));
+                    struct sockaddr_in sa = {0};
+                    sa.sin_family = AF_INET;
+                    sa.sin_port = htons(6881);
+                    memcpy(&sa.sin_addr.s_addr, &baddr.s_addr, 4);
+                    uint8_t nid[20] = {0};
+                    memcpy(nid, &baddr.s_addr, 4);
+                    nid[4] = 0x1A; nid[5] = 0xE1;
+                    for (int j = 6; j < 20; j++)
+                        nid[j] = (uint8_t)(j * 0x37 + ((uint8_t*)&baddr.s_addr)[0]);
+                    dht_insert_node(nid, (struct sockaddr *)&sa, sizeof(sa));
+                    dht_ping_node((struct sockaddr *)&sa, sizeof(sa));
+                }
+            }
+        }
+
+        /* Refresh UPnP mappings periodically (they typically expire in ~2h) */
+        if (d->upnp && time(NULL) >= d->upnp_next_refresh) {
+            P2PP_INFO("UPnP: refreshing port mappings");
+            p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
+                                   "TCP", "p2pp TCP");
+            p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
+                                   "UDP", "p2pp DHT");
+            d->upnp_next_refresh = time(NULL) + 1800;
+        }
+
+        /* Periodic re-announce / re-search (every 2 minutes) */
+        {
+            time_t now = time(NULL);
+            static time_t last_reannounce = 0;
+            if (now - last_reannounce >= 120) {
+                last_reannounce = now;
+                for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                    p2pp_download_t *dl = &d->downloads[i];
+                    if (!dl->active) continue;
+                    if (dl->is_seed && dl->pieces && now - dl->last_announce >= 120) {
+                        /* Re-announce seed to DHT */
+                        dht_search(dl->infohash, d->config.listen_port,
+                                   AF_INET, dht_event_callback, d);
+                        dl->last_announce = now;
+                        P2PP_INFO("re-announced seed: %02x%02x...",
+                                  dl->infohash[0], dl->infohash[1]);
+                    } else if (!dl->is_seed &&
+                               now - dl->last_announce >= 120) {
+                        /* Re-announce non-seed downloads to DHT */
+                        dht_search(dl->infohash, d->config.listen_port,
+                                   AF_INET, dht_event_callback, d);
+                        dl->last_announce = now;
+                        P2PP_INFO("re-searching peers: %02x%02x...",
+                                  dl->infohash[0], dl->infohash[1]);
+                    }
+                }
+            }
+        }
+
+        /* Emit seeding stats periodically (every 5 seconds) */
+        {
+            static time_t last_stats = 0;
+            time_t now = time(NULL);
+            if (now - last_stats >= 5) {
+                last_stats = now;
+                for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                    p2pp_download_t *dl = &d->downloads[i];
+                    if (dl->active && dl->is_seed && dl->pieces) {
+                        p2pp_event_t ev = {0};
+                        ev.type = P2PP_EVENT_SEEDING_STATS;
+                        memset(ev.u.seeding.infohash, 0, sizeof(ev.u.seeding.infohash));
+                        char hex[41] = {0};
+                        for (int j = 0; j < 20; j++)
+                            snprintf(hex + j * 2, 3, "%02x", dl->infohash[j]);
+                        strncpy(ev.u.seeding.infohash, hex, sizeof(ev.u.seeding.infohash) - 1);
+                        strncpy(ev.u.seeding.name, dl->name, sizeof(ev.u.seeding.name) - 1);
+                        ev.u.seeding.total_size = dl->total_size;
+                        ev.u.seeding.num_pieces = dl->num_pieces;
+                        ev.u.seeding.bytes_served = dl->bytes_served;
+                        ev.u.seeding.connected_peers = dl->connected_peers;
+                        ev.u.seeding.times_completed = dl->times_completed;
+                        ev.u.seeding.speed_bps = 0;
+                        emit_event(d, &ev);
+                    }
+                }
+            }
+        }
+    }
+
+    P2PP_INFO("daemon stopped");
+    return 0;
+}
+
+void p2pp_daemon_stop(p2pp_daemon_t *d)
+{
+    if (d) d->running = 0;
+}
+
+void p2pp_daemon_set_event_cb(p2pp_daemon_t *d, p2pp_event_cb cb, void *userdata)
+{
+    if (!d) return;
+    d->event_cb = cb;
+    d->event_userdata = userdata;
+}
+
+int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata)
+{
+    if (!d || !fn) return -1;
+
+    int head = d->action_head;
+    int next = (head + 1) % MAX_ACTIONS;
+    if (next == d->action_tail) {
+        P2PP_WARN("action queue full");
+        return -1;
+    }
+
+    d->actions[head].fn = fn;
+    d->actions[head].userdata = userdata;
+    __sync_synchronize();
+    d->action_head = next;
+
+    /* Wake up the event loop */
+    char one = 1;
+    write(d->action_pipe[1], &one, 1);
+    return 0;
+}
+
+int p2pp_publish(p2pp_daemon_t *d, const char *path,
+                 const p2pp_identity_t *author,
+                 char *magnet_out, size_t magnet_len)
+{
+    if (magnet_out && magnet_len > 0) magnet_out[0] = 0;
+
+    int rc = p2pp_torrent_create(d, path, NULL, magnet_out, magnet_len);
+    if (rc < 0) return -1;
+
+    /* TODO: sign and publish via BEP-44 mutable item */
+    return 0;
+}
+
+int p2pp_download(p2pp_daemon_t *d, const char *magnet,
+                  p2pp_progress_cb *cb, void *ud)
+{
+    if (!d || !magnet) return -1;
+
+    /* Parse infohash from magnet link */
+    uint8_t infohash[20] = {0};
+    const char *ih = strstr(magnet, "xt=urn:btih:");
+    if (!ih) {
+        P2PP_ERROR("invalid magnet link: %s", magnet);
+        return -1;
+    }
+    ih += 12;
+
+    /* Try hex encoding (40 chars) */
+    if (strlen(ih) >= 40) {
+        for (int i = 0; i < 20; i++) {
+            unsigned int byte;
+            if (sscanf(ih + i * 2, "%2x", &byte) != 1) {
+                P2PP_ERROR("invalid infohash hex");
+                return -1;
+            }
+            infohash[i] = (uint8_t)byte;
+        }
+    }
+
+    int slot = find_download_slot(d);
+    if (slot < 0) {
+        P2PP_ERROR("no download slot available");
+        return -1;
+    }
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    memset(dl, 0, sizeof(*dl));
+    memcpy(dl->infohash, infohash, 20);
+    dl->progress_cb = cb;
+    dl->progress_userdata = ud;
+    dl->active = 1;
+    dl->is_seed = 0;
+    d->download_count++;
+
+    P2PP_INFO("download started: %02x%02x%02x%02x...",
+              infohash[0], infohash[1], infohash[2], infohash[3]);
+
+    /* Search DHT for peers */
+    dht_search(infohash, d->config.listen_port, AF_INET,
+               dht_event_callback, d);
+
+    return 0;
+}
+
+int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
+                      const char *msg, size_t msg_len)
+{
+    if (!d || !recipient_pk || !msg || msg_len == 0) return -1;
+
+    /* Try to send immediately to any connected peer */
+    int sent = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || peer->state < BT_STATE_BITFIELD) continue;
+        if (!peer->extensions_enabled) continue;
+
+        /* Build a bencoded message: d4:msg<text>4:from<32-byte pk>e */
+        bencode_t *dict = bencode_new_dict();
+        bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
+        bencode_dict_insert(dict, "from",
+            bencode_new_string((const char *)d->identity_pk, 32));
+        bencode_dict_insert(dict, "to",
+            bencode_new_string((const char *)recipient_pk, 32));
+        bencode_dict_insert(dict, "text",
+            bencode_new_string(msg, msg_len));
+
+        size_t dict_len = 0;
+        char *encoded = bencode_encode(dict, &dict_len);
+        bencode_free(dict);
+
+        if (encoded) {
+            bt_peer_send_extended(peer, P2PP_CHAT_EXT_ID,
+                                  (const uint8_t *)encoded, dict_len);
+            bencode_encode_free(encoded);
+            sent = 1;
+            break;
+        }
+    }
+
+    if (!sent) {
+        /* Queue for later delivery when a peer connects */
+        if (d->pending_msg_count < MAX_MESSAGES) {
+            p2pp_pending_msg_t *pm = &d->pending_msgs[d->pending_msg_count++];
+            memcpy(pm->recipient_pk, recipient_pk, 32);
+            size_t copy_len = msg_len < sizeof(pm->msg) - 1 ? msg_len : sizeof(pm->msg) - 1;
+            memcpy(pm->msg, msg, copy_len);
+            pm->msg[copy_len] = '\0';
+            pm->pending = 1;
+            P2PP_INFO("message queued for delivery (%d pending)", d->pending_msg_count);
+        } else {
+            P2PP_WARN("message queue full, dropping message");
+            return -1;
+        }
+    }
+
+    return 0;
+}
+
+int p2pp_get_messages(p2pp_daemon_t *d, const uint8_t sender_pk[32],
+                      p2pp_message_cb *cb, void *ud)
+{
+    (void)d; (void)sender_pk; (void)cb; (void)ud;
+    return 0;
+}
+
+int p2pp_torrent_create(p2pp_daemon_t *d, const char *filepath,
+                        const char *name, char *magnet_out, size_t magnet_len)
+{
+    if (magnet_out && magnet_len > 0) magnet_out[0] = 0;
+
+    struct stat st;
+    if (stat(filepath, &st) < 0) {
+        P2PP_ERROR("stat failed: %s", filepath);
+        return -1;
+    }
+
+    p2pp_torrent_t *t = bt_torrent_create_single(name, filepath, st.st_size, 0);
+    if (!t) return -1;
+
+    if (bt_torrent_compute_pieces(t, filepath) < 0) {
+        bt_torrent_destroy(t);
+        return -1;
+    }
+
+    uint8_t infohash[20];
+    bt_torrent_infohash(t, infohash);
+
+    if (magnet_out && magnet_len > 0) {
+        bt_magnet_link(infohash, t->name, magnet_out, magnet_len);
+    }
+
+    /* Register as a seed */
+    int slot = find_download_slot(d);
+    if (slot >= 0) {
+        p2pp_download_t *dl = &d->downloads[slot];
+        memset(dl, 0, sizeof(*dl));
+        memcpy(dl->infohash, infohash, 20);
+        strncpy(dl->name, t->name ? t->name : "", sizeof(dl->name) - 1);
+        strncpy(dl->data_dir, d->config.data_dir, sizeof(dl->data_dir) - 1);
+        strncpy(dl->filepath, filepath, sizeof(dl->filepath) - 1);
+        dl->total_size = t->total_size;
+        dl->num_pieces = t->piece_size > 0 ? (uint32_t)((t->total_size + t->piece_size - 1) / t->piece_size) : 0;
+        dl->active = 1;
+        dl->is_seed = 1;
+        dl->last_announce = time(NULL);
+        dl->seeded_since = time(NULL);
+
+        /* Create pieces info from torrent */
+        uint32_t ps = t->piece_size > 0 ? t->piece_size : P2PP_PIECE_SIZE;
+        dl->info = bt_pieces_info_create(ps, t->total_size,
+                                          (const uint8_t *)t->pieces,
+                                          dl->num_pieces);
+        if (dl->info) {
+            /* Mark all pieces as have (we're seeding) */
+            dl->pieces = bt_piece_state_create(dl->num_pieces);
+            if (dl->pieces) {
+                for (uint32_t i = 0; i < dl->num_pieces; i++)
+                    bt_piece_state_set(dl->pieces, i);
+            }
+        }
+
+        d->download_count++;
+        P2PP_INFO("seeding torrent: %s (%02x%02x...) %"PRIu64" bytes, %u pieces",
+                  dl->name, infohash[0], infohash[1],
+                  (uint64_t)t->total_size, dl->num_pieces);
+
+        /* Store info dict (metadata) for BEP-9 serving */
+        {
+            size_t meta_len = 0;
+            char *meta = bt_torrent_encode_info(t, &meta_len);
+            if (meta && meta_len > 0) {
+                dl->info_dict = (uint8_t *)meta;
+                dl->info_dict_len = meta_len;
+                P2PP_DEBUG("stored metadata: %zu bytes for BEP-9 serving", meta_len);
+            }
+        }
+
+        /* Save to SQLite for persistence */
+        {
+            uint8_t have_bytes[256];
+            memset(have_bytes, 0xff, sizeof(have_bytes));
+            p2pp_store_save_torrent(d->store, infohash, dl->name,
+                                    dl->filepath, have_bytes, dl->num_pieces,
+                                    dl->info_dict, (int)dl->info_dict_len);
+        }
+
+        /* Announce to DHT */
+        dht_search(infohash, d->config.listen_port, AF_INET,
+                   dht_event_callback, d);
+    }
+
+    bt_torrent_destroy(t);
+    return 0;
+}
+
+int p2pp_torrent_seed(p2pp_daemon_t *d, const char *magnet,
+                      const char *data_dir, p2pp_progress_cb *cb, void *ud)
+{
+    if (!d || !magnet) return -1;
+
+    /* Parse infohash from magnet link */
+    uint8_t infohash[20] = {0};
+    const char *ih = strstr(magnet, "xt=urn:btih:");
+    if (!ih) return -1;
+    ih += 12;
+
+    if (strlen(ih) >= 40) {
+        for (int i = 0; i < 20; i++) {
+            unsigned int byte;
+            if (sscanf(ih + i * 2, "%2x", &byte) != 1) return -1;
+            infohash[i] = (uint8_t)byte;
+        }
+    }
+
+    int slot = find_download_slot(d);
+    if (slot < 0) return -1;
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    memset(dl, 0, sizeof(*dl));
+    memcpy(dl->infohash, infohash, 20);
+    strncpy(dl->data_dir, data_dir ? data_dir : d->config.data_dir,
+            sizeof(dl->data_dir) - 1);
+    dl->progress_cb = cb;
+    dl->progress_userdata = ud;
+    dl->active = 1;
+    dl->is_seed = 1;
+    d->download_count++;
+
+    /* Announce to DHT */
+    dht_search(infohash, d->config.listen_port, AF_INET,
+               dht_event_callback, d);
+
+    P2PP_INFO("seeding: %02x%02x%02x%02x...", infohash[0], infohash[1],
+              infohash[2], infohash[3]);
+    return 0;
+}
+
+int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled)
+{
+    d->mse_enabled = enabled;
+    if (enabled) {
+        mse_init(&d->mse_state);
+        mse_generate_keypair(&d->mse_state);
+    }
+    return 0;
+}
+
+int p2pp_get_peer_count(p2pp_daemon_t *d)
+{
+    return d->peer_count;
+}
+
+const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d)
+{
+    return d ? d->identity_pk : NULL;
+}
+
+int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
+                      const uint8_t infohash[20])
+{
+    int slot = find_peer_slot(d);
+    if (slot < 0) {
+        P2PP_ERROR("no peer slot available");
+        return -1;
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+    int flags = 1;
+    ioctl(fd, FIONBIO, &flags);
+
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(port);
+    inet_pton(AF_INET, ip, &addr.sin_addr);
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        if (errno != EINPROGRESS) {
+            close(fd);
+            return -1;
+        }
+    }
+
+    p2pp_bt_peer_t *peer = bt_peer_create(fd, infohash, 0);
+    if (!peer) {
+        close(fd);
+        return -1;
+    }
+
+    d->peers[slot] = peer;
+    d->peer_count++;
+
+    uint8_t our_peer_id[20];
+    randombytes_buf(our_peer_id, 20);
+    memcpy(our_peer_id, "-p2pp", 5);
+    bt_peer_send_handshake(peer, our_peer_id);
+    peer->state = BT_STATE_HANDSHAKE_RECV;
+
+    p2pp_event_loop_add(d->loop, fd, P2PP_EV_READ, on_peer_data, d);
+
+    P2PP_INFO("connecting to %s:%d (fd=%d)", ip, port, fd);
+    return 0;
+}
+
+int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)
+{
+    if (!d) return -1;
+
+    randombytes_buf(d->identity_seed, 32);
+    crypto_sign_keypair(d->identity_pk, d->identity_sk);
+
+    char seed_path[512];
+    snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
+             d->config.data_dir);
+    FILE *sf = fopen(seed_path, "wb");
+    if (!sf) {
+        P2PP_ERROR("failed to save identity seed: %s", seed_path);
+        return -1;
+    }
+    fwrite(d->identity_seed, 1, 32, sf);
+    fclose(sf);
+
+    P2PP_INFO("identity regenerated and saved to %s", seed_path);
+    return 0;
+}
+
+const char *p2pp_daemon_get_profile_name(const p2pp_daemon_t *d)
+{
+    return d ? d->profile_name : NULL;
+}
+
+int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name)
+{
+    if (!d) return -1;
+    strncpy(d->profile_name, name ? name : "", sizeof(d->profile_name) - 1);
+    d->profile_name[sizeof(d->profile_name) - 1] = '\0';
+
+    char name_path[512];
+    snprintf(name_path, sizeof(name_path), "%s/profile_name",
+             d->config.data_dir);
+    FILE *nf = fopen(name_path, "w");
+    if (nf) {
+        fprintf(nf, "%s", d->profile_name);
+        fclose(nf);
+    }
+    return 0;
+}
+
+int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
+                                char *magnet_out, size_t magnet_len)
+{
+    if (!d) return -1;
+    if (magnet_out && magnet_len > 0) magnet_out[0] = 0;
+
+    /* Build bencoded profile value: d4:name<name>2:pk32<sk>3:seqi<seq>e */
+    size_t name_len = strlen(d->profile_name);
+    size_t vlen = 8 + name_len + 4 + 32 + 8 + 20;
+    uint8_t *v = malloc(vlen);
+    if (!v) return -1;
+
+    size_t pos = 0;
+    v[pos++] = 'd';
+    v[pos++] = '4'; v[pos++] = ':';
+    v[pos++] = 'n'; v[pos++] = 'a'; v[pos++] = 'm'; v[pos++] = 'e';
+    char name_len_str[16];
+    int nls = snprintf(name_len_str, sizeof(name_len_str), "%zu", name_len);
+    memcpy(v + pos, name_len_str, nls); pos += nls;
+    v[pos++] = ':';
+    memcpy(v + pos, d->profile_name, name_len); pos += name_len;
+    v[pos++] = '2'; v[pos++] = ':';
+    v[pos++] = 'p'; v[pos++] = 'k';
+    v[pos++] = '3'; v[pos++] = '2'; v[pos++] = ':';
+    memcpy(v + pos, d->identity_pk, 32); pos += 32;
+    v[pos++] = 'e';
+
+    int ret = p2pp_bep44_put_mutable(d->bep44_store, d->identity_sk,
+                                      v, pos, seq, NULL, 0);
+    free(v);
+
+    if (ret == 0) {
+        P2PP_INFO("profile published (seq=%lu)", (unsigned long)seq);
+
+        /* Create a torrent for the profile so others can download it */
+        char profile_file[512];
+        snprintf(profile_file, sizeof(profile_file), "%s/profile.dat",
+                 d->config.data_dir);
+        FILE *pf = fopen(profile_file, "wb");
+        if (pf) {
+            fprintf(pf, "d4:name%zu:%s2:pk32:", name_len, d->profile_name);
+            fwrite(d->identity_pk, 1, 32, pf);
+            fprintf(pf, "e");
+            fclose(pf);
+
+            p2pp_torrent_create(d, profile_file, "profile",
+                                magnet_out, magnet_len);
+        }
+    }
+    return ret;
+}
+
+int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
+                            const char *name)
+{
+    if (!d || !d->store) return -1;
+    return p2pp_store_add_contact(d->store, pk, name);
+}
+
+int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32])
+{
+    if (!d || !d->store) return -1;
+    return p2pp_store_remove_contact(d->store, pk);
+}
+
+int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
+                              int max_count, int *out_count)
+{
+    if (!d || !d->store) { if (out_count) *out_count = 0; return -1; }
+
+    p2pp_store_contact_t *sc = calloc(max_count, sizeof(*sc));
+    if (!sc) { *out_count = 0; return -1; }
+
+    int store_count = 0;
+    int ret = p2pp_store_list_contacts(d->store, sc, max_count, &store_count);
+
+    for (int i = 0; i < store_count; i++) {
+        memcpy(contacts[i].pk, sc[i].pk, 32);
+        strncpy(contacts[i].name, sc[i].name, sizeof(contacts[i].name) - 1);
+    }
+    *out_count = store_count;
+
+    free(sc);
+    return ret;
+}

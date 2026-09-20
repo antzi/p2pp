@@ -1,0 +1,63 @@
+add_library(p2pp_core STATIC
+    src/daemon.c
+    src/log.c
+    src/event_loop.c
+    src/bencode.c
+    src/bep44.c
+    src/bep46.c
+    src/bootstrap.c
+    src/tor_bootstrap.c
+    src/anti_censor.c
+    src/dht_fork/dht.c
+    src/dht_fork/bep44.c
+    src/bt_wire.c
+    src/bt_metadata.c
+    src/bt_pieces.c
+    src/bt_create.c
+    src/bt_tracker.c
+    src/peer.c
+    src/mse.c
+    src/pex.c
+    src/peer_manager.c
+    src/rate_limit.c
+    src/store.c
+    src/auth.c
+    src/trust.c
+    src/revocation.c
+    src/local_disc.c
+    src/upnp.c
+)
+
+target_include_directories(p2pp_core
+    PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+        $<INSTALL_INTERFACE:include/p2pp>
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+target_link_libraries(p2pp_core
+    PUBLIC
+        sqlite3_lib
+        sodium
+    PRIVATE
+        ${CMAKE_DL_LIBS}
+        m
+        miniupnpc
+        OpenSSL::Crypto
+)
+
+if(UNIX AND NOT APPLE)
+    target_link_libraries(p2pp_core PRIVATE pthread rt)
+endif()
+
+if(APPLE)
+    target_link_libraries(p2pp_core PRIVATE pthread)
+endif()
+
+target_compile_definitions(p2pp_core PUBLIC P2PP_STATIC)
+
+if(NOT P2PP_NO_INSTALL_CORE)
+    install(TARGETS p2pp_core ARCHIVE DESTINATION lib)
+    install(DIRECTORY include/p2pp DESTINATION include)
+endif()

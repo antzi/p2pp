@@ -1,0 +1,140 @@
+#include "core_thread.h"
+#include <cstring>
+
+CoreThread::CoreThread(const p2pp_config_t *config, QObject *parent)
+    : QThread(parent)
+{
+    std::memcpy(&m_config, config, sizeof(m_config));
+}
+
+CoreThread::~CoreThread()
+{
+    requestStop();
+    wait(5000);
+}
+
+void CoreThread::requestStop()
+{
+    QMutexLocker lock(&m_mutex);
+    if (m_daemon)
+        p2pp_daemon_stop(m_daemon);
+}
+
+void CoreThread::postAction(std::function<void(p2pp_daemon_t *)> action)
+{
+    QMutexLocker lock(&m_mutex);
+    if (!m_daemon || !m_daemonReady) return;
+
+    auto *wrapper = new ActionWrapper{this, std::move(action)};
+    p2pp_daemon_post(m_daemon, actionTrampoline, wrapper);
+}
+
+void CoreThread::actionTrampoline(void *userdata)
+{
+    auto *wrapper = static_cast<ActionWrapper *>(userdata);
+    if (wrapper->self->m_daemon)
+        wrapper->fn(wrapper->self->m_daemon);
+    delete wrapper;
+}
+
+void CoreThread::run()
+{
+    m_daemon = p2pp_daemon_create(&m_config);
+    if (!m_daemon) {
+        emit errorOccurred(QStringLiteral("Failed to create daemon"));
+        return;
+    }
+
+    p2pp_daemon_set_event_cb(m_daemon, eventCallback, this);
+
+    const uint8_t *pk = p2pp_daemon_get_identity_pk(m_daemon);
+    if (pk) {
+        m_identityPkHex = QByteArray(reinterpret_cast<const char *>(pk), 32).toHex();
+    }
+
+    const char *pname = p2pp_daemon_get_profile_name(m_daemon);
+    if (pname)
+        m_profileName = QString::fromUtf8(pname);
+
+    {
+        QMutexLocker lock(&m_mutex);
+        m_daemonReady = true;
+    }
+    emit daemonReady();
+
+    /* Load contacts and emit to UI */
+    {
+        p2pp_contact_t contacts[64];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(m_daemon, contacts, 64, &count) == 0 && count > 0) {
+            QVector<QPair<QByteArray, QString>> list;
+            list.reserve(count);
+            for (int i = 0; i < count; i++) {
+                QByteArray pk(reinterpret_cast<const char *>(contacts[i].pk), 32);
+                QString name = QString::fromUtf8(contacts[i].name);
+                list.append(qMakePair(pk, name));
+            }
+            emit contactsLoaded(list);
+        }
+    }
+
+    p2pp_daemon_run(m_daemon);
+
+    {
+        QMutexLocker lock(&m_mutex);
+        m_daemonReady = false;
+    }
+
+    p2pp_daemon_destroy(m_daemon);
+    m_daemon = nullptr;
+}
+
+void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
+{
+    auto *self = static_cast<CoreThread *>(userdata);
+
+    switch (event->type) {
+    case P2PP_EVENT_PEER_CONNECTED:
+        emit self->peerConnected(
+            QString::fromLatin1(event->u.peer.peer_id, 20).toUtf8().toHex());
+        break;
+    case P2PP_EVENT_PEER_DISCONNECTED:
+        emit self->peerDisconnected(
+            QString::fromLatin1(event->u.peer.peer_id, 20).toUtf8().toHex());
+        break;
+    case P2PP_EVENT_DOWNLOAD_COMPLETE:
+        emit self->downloadComplete(
+            QByteArray(reinterpret_cast<const char *>(event->u.progress.infohash), 20).toHex());
+        break;
+    case P2PP_EVENT_DOWNLOAD_PROGRESS:
+        emit self->downloadProgress(
+            QByteArray(reinterpret_cast<const char *>(event->u.progress.infohash), 20).toHex(),
+            event->u.progress.downloaded,
+            event->u.progress.total);
+        break;
+    case P2PP_EVENT_MESSAGE_RECEIVED:
+        emit self->messageReceived(
+            QByteArray(reinterpret_cast<const char *>(event->u.message.sender_pk), 32),
+            QString::fromUtf8(event->u.message.msg, event->u.message.msg_len));
+        break;
+    case P2PP_EVENT_SEEDING_STATS:
+        emit self->seedingStatsUpdated(
+            QString::fromUtf8(event->u.seeding.infohash),
+            QString::fromUtf8(event->u.seeding.name),
+            event->u.seeding.total_size,
+            event->u.seeding.num_pieces,
+            event->u.seeding.bytes_served,
+            event->u.seeding.connected_peers,
+            event->u.seeding.times_completed);
+        break;
+    case P2PP_EVENT_DHT_STATS:
+        emit self->dhtStatsUpdated(
+            event->u.dht.good, event->u.dht.dubious,
+            event->u.dht.cached, event->u.dht.incoming);
+        break;
+    case P2PP_EVENT_ERROR:
+        emit self->errorOccurred(
+            QString::fromUtf8(event->u.error.error ? event->u.error.error : "unknown"));
+        break;
+    }
+}

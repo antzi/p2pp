@@ -1,0 +1,133 @@
+#ifndef P2PP_DAEMON_H
+#define P2PP_DAEMON_H
+
+#include <stdint.h>
+#include <stddef.h>
+
+typedef struct p2pp_daemon p2pp_daemon_t;
+typedef struct p2pp_config p2pp_config_t;
+typedef struct p2pp_identity p2pp_identity_t;
+
+typedef enum {
+    P2PP_EVENT_PEER_CONNECTED,
+    P2PP_EVENT_PEER_DISCONNECTED,
+    P2PP_EVENT_DOWNLOAD_COMPLETE,
+    P2PP_EVENT_DOWNLOAD_PROGRESS,
+    P2PP_EVENT_MESSAGE_RECEIVED,
+    P2PP_EVENT_SEEDING_STATS,
+    P2PP_EVENT_DHT_STATS,
+    P2PP_EVENT_ERROR,
+} p2pp_event_type_t;
+
+typedef struct {
+    p2pp_event_type_t type;
+    union {
+        struct { char peer_id[40]; } peer;
+        struct { char infohash[40]; size_t downloaded; size_t total; } progress;
+        struct { uint8_t sender_pk[32]; const char *msg; size_t msg_len; } message;
+        struct {
+            char infohash[40];
+            char name[256];
+            uint64_t total_size;
+            uint32_t num_pieces;
+            uint64_t bytes_served;
+            int connected_peers;
+            int times_completed;
+            double speed_bps;
+        } seeding;
+        struct {
+            int good;
+            int dubious;
+            int cached;
+            int incoming;
+        } dht;
+        struct { const char *error; } error;
+    } u;
+} p2pp_event_t;
+
+typedef void (*p2pp_event_cb)(const p2pp_event_t *event, void *userdata);
+typedef void (*p2pp_progress_cb)(size_t downloaded, size_t total, void *userdata);
+typedef void (*p2pp_message_cb)(const uint8_t *sender_pk, const char *msg,
+                                size_t msg_len, void *userdata);
+
+typedef struct {
+    uint8_t pk[32];
+    char name[256];
+} p2pp_contact_t;
+
+struct p2pp_config {
+    int listen_port;
+    int dht_port;
+    char data_dir[256];
+    char db_path[256];
+    char log_file[256];
+    int max_peers;
+    int log_level;
+    int use_tor;
+    char tor_socks_addr[64];
+};
+
+p2pp_config_t *p2pp_config_default(void);
+
+p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config);
+void p2pp_daemon_destroy(p2pp_daemon_t *d);
+
+int p2pp_daemon_run(p2pp_daemon_t *d);
+void p2pp_daemon_stop(p2pp_daemon_t *d);
+
+void p2pp_daemon_set_event_cb(p2pp_daemon_t *d, p2pp_event_cb cb, void *userdata);
+
+int p2pp_publish(p2pp_daemon_t *d, const char *path,
+                 const p2pp_identity_t *author,
+                 char *magnet_out, size_t magnet_len);
+
+int p2pp_download(p2pp_daemon_t *d, const char *magnet,
+                  p2pp_progress_cb *cb, void *ud);
+
+int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
+                      const char *msg, size_t msg_len);
+
+int p2pp_get_messages(p2pp_daemon_t *d, const uint8_t sender_pk[32],
+                      p2pp_message_cb *cb, void *ud);
+
+p2pp_identity_t *p2pp_identity_create(void);
+p2pp_identity_t *p2pp_identity_load(const char *path, const char *password);
+int p2pp_identity_save(const p2pp_identity_t *id, const char *path,
+                       const char *password);
+void p2pp_identity_destroy(p2pp_identity_t *id);
+const uint8_t *p2pp_identity_get_pk(const p2pp_identity_t *id);
+
+int p2pp_trust_author(p2pp_daemon_t *d, const uint8_t pk[32], const char *name);
+int p2pp_block_author(p2pp_daemon_t *d, const uint8_t pk[32]);
+
+int p2pp_torrent_create(p2pp_daemon_t *d, const char *filepath,
+                        const char *name, char *magnet_out, size_t magnet_len);
+
+int p2pp_torrent_seed(p2pp_daemon_t *d, const char *magnet,
+                      const char *data_dir, p2pp_progress_cb *cb, void *ud);
+
+int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled);
+
+int p2pp_get_peer_count(p2pp_daemon_t *d);
+
+const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d);
+
+int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
+                      const uint8_t infohash[20]);
+
+int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata);
+
+int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d);
+
+const char *p2pp_daemon_get_profile_name(const p2pp_daemon_t *d);
+int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name);
+int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
+                                char *magnet_out, size_t magnet_len);
+
+int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
+                            const char *name);
+int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32]);
+int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
+                              int max_count, int *out_count);
+
+#endif

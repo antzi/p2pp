@@ -1,0 +1,134 @@
+#ifndef P2PP_BT_WIRE_H
+#define P2PP_BT_WIRE_H
+
+#include "p2pp/mse.h"
+#include <stdint.h>
+#include <stddef.h>
+#include <time.h>
+
+#define P2PP_BT_MSG_CHOKE       0
+#define P2PP_BT_MSG_UNCHOKE     1
+#define P2PP_BT_MSG_INTERESTED  2
+#define P2PP_BT_MSG_NOT_INTER   3
+#define P2PP_BT_MSG_HAVE        4
+#define P2PP_BT_MSG_BITFIELD    5
+#define P2PP_BT_MSG_REQUEST     6
+#define P2PP_BT_MSG_PIECE       7
+#define P2PP_BT_MSG_CANCEL      8
+#define P2PP_BT_MSG_EXTENDED    20
+
+#define P2PP_BT_HANDSHAKE_LEN   68
+#define P2PP_BT_BLOCK_SIZE      16384
+#define P2PP_BT_PIECE_HASH_LEN  20
+
+typedef void (*p2pp_ext_msg_cb)(int fd, uint8_t ext_id, const uint8_t *ext_buf,
+                                size_t ext_len, void *userdata);
+
+typedef enum {
+    BT_STATE_CONNECTING,
+    BT_STATE_HANDSHAKE_SEND,
+    BT_STATE_HANDSHAKE_RECV,
+    BT_STATE_MSE_DH,
+    BT_STATE_MSE_INFOHASH,
+    BT_STATE_BITFIELD,
+    BT_STATE_IDLE,
+    BT_STATE_TRANSFER,
+    BT_STATE_DONE,
+    BT_STATE_ERROR,
+} bt_peer_state_t;
+
+typedef struct {
+    int fd;
+    bt_peer_state_t state;
+    uint8_t infohash[20];
+    uint8_t peer_id[20];
+    uint8_t reserved[8];
+
+    int am_choking;
+    int am_interested;
+    int peer_choking;
+    int peer_interested;
+
+    uint8_t *bitfield;
+    size_t bitfield_len;
+    size_t num_pieces;
+
+    /* Extension protocol state */
+    int extensions_enabled;
+    int peer_supports_extensions;
+    int ut_metadata_id;
+    int ut_pex_id;
+    p2pp_ext_msg_cb ext_cb;
+    void *ext_userdata;
+
+    /* Outgoing request queue */
+    struct {
+        uint32_t index;
+        uint32_t begin;
+        uint32_t length;
+    } pending_request;
+
+    /* Pending incoming request from peer */
+    struct {
+        int valid;
+        uint32_t index;
+        uint32_t begin;
+        uint32_t length;
+    } incoming_request;
+
+    /* Pending received piece data */
+    struct {
+        int valid;
+        uint32_t index;
+        uint32_t begin;
+        uint8_t *data;
+        uint32_t length;
+    } incoming_piece;
+
+    /* Receive buffer */
+    uint8_t *recv_buf;
+    size_t recv_len;
+    size_t recv_cap;
+
+    /* Send buffer */
+    uint8_t *send_buf;
+    size_t send_len;
+    size_t send_cap;
+
+    time_t last_activity;
+    int is_incoming;
+
+    /* MSE state */
+    p2pp_mse_peer_t mse;
+    int needs_ext_hs;           /* need to send ext handshake after post-MSE BT handshake */
+} p2pp_bt_peer_t;
+
+p2pp_bt_peer_t *bt_peer_create(int fd, const uint8_t infohash[20],
+                                int is_incoming);
+void bt_peer_destroy(p2pp_bt_peer_t *peer);
+
+int bt_peer_send_handshake(p2pp_bt_peer_t *peer, const uint8_t our_peer_id[20]);
+int bt_peer_handle_data(p2pp_bt_peer_t *peer);
+int bt_peer_send_choke(p2pp_bt_peer_t *peer, int choke);
+int bt_peer_send_interested(p2pp_bt_peer_t *peer, int interested);
+int bt_peer_send_have(p2pp_bt_peer_t *peer, uint32_t piece);
+int bt_peer_send_bitfield(p2pp_bt_peer_t *peer, const uint8_t *bf, size_t len);
+int bt_peer_send_request(p2pp_bt_peer_t *peer, uint32_t index,
+                         uint32_t begin, uint32_t length);
+int bt_peer_send_piece(p2pp_bt_peer_t *peer, uint32_t index,
+                       uint32_t begin, const uint8_t *data, uint32_t len);
+int bt_peer_send_cancel(p2pp_bt_peer_t *peer, uint32_t index,
+                        uint32_t begin, uint32_t length);
+
+int bt_peer_has_piece(const p2pp_bt_peer_t *peer, uint32_t piece);
+
+int bt_peer_flush(p2pp_bt_peer_t *peer);
+
+void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
+                              void *userdata);
+
+int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size);
+int bt_peer_send_extended(p2pp_bt_peer_t *peer, uint8_t ext_id,
+                          const uint8_t *data, size_t len);
+
+#endif

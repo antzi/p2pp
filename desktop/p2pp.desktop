@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=P2P Media Share
+GenericName=P2P Media Sharing
+Comment=Share and download files via peer-to-peer BitTorrent DHT
+Exec=p2pp_desktop
+Icon=p2pp
+Terminal=false
+Categories=Network;FileTransfer;
+Keywords=p2p;bittorrent;dht;share;download;

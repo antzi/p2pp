@@ -1,0 +1,63 @@
+#ifndef P2PP_CORE_THREAD_H
+#define P2PP_CORE_THREAD_H
+
+#include <QThread>
+#include <QMutex>
+#include <functional>
+#include <QVector>
+#include <QPair>
+#include <QByteArray>
+#include <QString>
+#include "p2pp_compat.h"
+
+class CoreThread : public QThread {
+    Q_OBJECT
+public:
+    explicit CoreThread(const p2pp_config_t *config, QObject *parent = nullptr);
+    ~CoreThread() override;
+
+    void requestStop();
+    bool isDaemonReady() const { return m_daemonReady; }
+    QByteArray identityPkHex() const { return m_identityPkHex; }
+    QString profileName() const { return m_profileName; }
+
+    void postAction(std::function<void(p2pp_daemon_t *)> action);
+
+signals:
+    void peerConnected(const QString &peerId);
+    void peerDisconnected(const QString &peerId);
+    void downloadProgress(const QString &infohash, size_t downloaded, size_t total);
+    void downloadComplete(const QString &infohash);
+    void messageReceived(const QByteArray &senderPk, const QString &msg);
+    void errorOccurred(const QString &error);
+    void daemonReady();
+    void profilePublished(const QString &magnet);
+    void identityRegenerated(const QString &newPkHex);
+    void contactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts);
+    void seedingStatsUpdated(const QString &infohash, const QString &name,
+                             uint64_t totalSize, uint32_t numPieces,
+                             uint64_t bytesServed, int connectedPeers,
+                             int timesCompleted);
+    void dhtStatsUpdated(int good, int dubious, int cached, int incoming);
+
+protected:
+    void run() override;
+
+private:
+    static void eventCallback(const p2pp_event_t *event, void *userdata);
+    static void actionTrampoline(void *userdata);
+
+    struct ActionWrapper {
+        CoreThread *self;
+        std::function<void(p2pp_daemon_t *)> fn;
+    };
+
+    p2pp_daemon_t *m_daemon = nullptr;
+    p2pp_config_t m_config;
+    bool m_daemonReady = false;
+    QByteArray m_identityPkHex;
+    QString m_profileName;
+    QMutex m_mutex;
+};
+
+#endif

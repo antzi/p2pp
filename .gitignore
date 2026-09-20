@@ -1,0 +1,27 @@
+# Build outputs
+build/
+CMakeFiles/
+*.o
+*.a
+*.so
+
+# Generated packages
+dist/
+
+# Local runtime data
+*.db
+identity.seed
+state.db
+
+# Test artifacts
+/tmp/p2pp*
+testfile.bin
+
+# Personal / local-only files
+contact_ids.txt
+magnet.txt
+~/
+
+# Editor / OS
+*.swp
+.DS_Store
