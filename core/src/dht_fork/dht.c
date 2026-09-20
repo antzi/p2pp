@@ -1555,7 +1555,8 @@ dht_search(const unsigned char *id, int port, int af,
 
     sr = searches;
     while(sr) {
-        if(sr->af == af && id_cmp(sr->id, id) == 0)
+        if(sr->af == af && sr->type == SEARCH_GET_PEERS &&
+           id_cmp(sr->id, id) == 0)
             break;
         sr = sr->next;
     }
@@ -1601,6 +1602,7 @@ dht_search(const unsigned char *id, int port, int af,
     }
 
     sr->port = port;
+    sr->type = SEARCH_GET_PEERS;
 
     insert_search_bucket(b, sr);
 
