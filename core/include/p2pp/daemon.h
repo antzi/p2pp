@@ -68,6 +68,7 @@ typedef void (*p2pp_message_cb)(const uint8_t *sender_pk, const char *msg,
 typedef struct {
     uint8_t pk[32];
     char name[256];
+    int auto_download;
 } p2pp_contact_t;
 
 /* A torrent announced by a contact. */
@@ -161,6 +162,15 @@ int p2pp_daemon_get_profile_magnet(p2pp_daemon_t *d, char *magnet_out,
 int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],
                             const char *name);
 int p2pp_daemon_remove_contact(p2pp_daemon_t *d, const uint8_t pk[32]);
+int p2pp_daemon_set_contact_auto_download(p2pp_daemon_t *d,
+                                          const uint8_t pk[32], int enabled);
+
+/* Automatically share every file in a folder (optionally recursing). */
+int p2pp_daemon_set_auto_share(p2pp_daemon_t *d, int enabled,
+                               const char *folder, int recursive);
+int p2pp_daemon_get_auto_share(p2pp_daemon_t *d, int *enabled,
+                               char *folder, size_t folder_len,
+                               int *recursive);
 int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
                               int max_count, int *out_count);
 

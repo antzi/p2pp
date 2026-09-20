@@ -10,9 +10,9 @@
 #include <QTextEdit>
 #include <QComboBox>
 #include <QVector>
-#include <QPair>
 #include <QByteArray>
 #include <QString>
+#include "contact_entry.h"
 
 class MessagePanel : public QWidget {
     Q_OBJECT
@@ -22,7 +22,7 @@ public:
     void addIncomingMessage(const QByteArray &senderPk, const QString &msg);
     void addOutgoingMessage(const QString &recipientName, const QString &msg);
     void setStatus(const QString &status);
-    void setContacts(const QVector<QPair<QByteArray, QString>> &contacts);
+    void setContacts(const QVector<ContactEntry> &contacts);
 
 signals:
     void sendMessageRequested(const QByteArray &recipientPk, const QString &msg);
@@ -37,7 +37,7 @@ private:
     QPushButton *m_sendBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
 
-    QVector<QPair<QByteArray, QString>> m_contacts;
+    QVector<ContactEntry> m_contacts;
 };
 
 #endif

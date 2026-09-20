@@ -7,8 +7,8 @@
 #include <QPushButton>
 #include <QLabel>
 #include <QVector>
-#include <QPair>
 #include <QByteArray>
+#include "contact_entry.h"
 
 class CoreThread;
 
@@ -19,27 +19,33 @@ public:
 
     void setCoreThread(CoreThread *core) { m_core = core; }
     void onDaemonReady();
-    void onContactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts);
+    void onContactsLoaded(const QVector<ContactEntry> &contacts);
 
 signals:
     void addContactRequested(const QByteArray &pk, const QString &name);
     void removeContactRequested(const QByteArray &pk);
-    void contactsChanged(const QVector<QPair<QByteArray, QString>> &contacts);
+    void editContactRequested(const QByteArray &pk, const QString &name,
+                              bool autoDownload);
+    void contactsChanged(const QVector<ContactEntry> &contacts);
 
 private slots:
     void onAddClicked();
     void onRemoveClicked();
+    void onEditClicked();
 
 private:
+    void refreshList();
+
     CoreThread *m_core;
     QListWidget *m_list = nullptr;
     QLineEdit *m_pkEdit = nullptr;
     QLineEdit *m_nameEdit = nullptr;
     QPushButton *m_addBtn = nullptr;
     QPushButton *m_removeBtn = nullptr;
+    QPushButton *m_editBtn = nullptr;
     QLabel *m_statusLabel = nullptr;
 
-    QVector<QPair<QByteArray, QString>> m_contacts;
+    QVector<ContactEntry> m_contacts;
 };
 
 #endif

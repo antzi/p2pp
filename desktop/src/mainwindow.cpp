@@ -4,6 +4,7 @@
 #include "profile_tab.h"
 #include "contacts_tab.h"
 #include "torrents_tab.h"
+#include "settings_dialog.h"
 #include <QMenuBar>
 #include <QToolBar>
 #include <QStatusBar>
@@ -48,6 +49,9 @@ void MainWindow::setupUi()
     auto *toolsMenu = menuBar()->addMenu(tr("&Tools"));
     auto *downloadAction = toolsMenu->addAction(tr("Add &Download..."));
     connect(downloadAction, &QAction::triggered, this, &MainWindow::onDownloadClicked);
+    toolsMenu->addSeparator();
+    auto *settingsAction = toolsMenu->addAction(tr("&Settings..."));
+    connect(settingsAction, &QAction::triggered, this, &MainWindow::onSettingsClicked);
 
     m_tabs = new QTabWidget(this);
 
@@ -139,6 +143,7 @@ void MainWindow::setupDaemon()
     /* Contacts tab signals */
     connect(m_contactsTab, &ContactsTab::addContactRequested, this, &MainWindow::onAddContactRequested);
     connect(m_contactsTab, &ContactsTab::removeContactRequested, this, &MainWindow::onRemoveContactRequested);
+    connect(m_contactsTab, &ContactsTab::editContactRequested, this, &MainWindow::onEditContactRequested);
 
     /* Message panel signal */
     connect(m_messagePanel, &MessagePanel::sendMessageRequested, this, &MainWindow::onSendMessageRequested);
@@ -172,6 +177,23 @@ void MainWindow::onDaemonReady()
                     QMetaObject::invokeMethod(profileTab, [m, profileTab]() {
                         profileTab->onProfileLoaded(m);
                     });
+            }
+        });
+
+        /* Cache the auto-share settings for the Settings dialog. */
+        m_coreThread->postAction([this](p2pp_daemon_t *d) {
+            int en = 0, rec = 0;
+            char folder[1024] = {0};
+            if (p2pp_daemon_get_auto_share(d, &en, folder, sizeof(folder),
+                                           &rec) == 0) {
+                QString f = QString::fromUtf8(folder);
+                QMetaObject::invokeMethod(this,
+                    [this, en, f, rec]() {
+                        m_autoShareEnabled = en != 0;
+                        m_autoShareFolder = f;
+                        m_autoShareRecursive = rec != 0;
+                        m_autoShareLoaded = true;
+                    }, Qt::QueuedConnection);
             }
         });
     }
@@ -382,7 +404,7 @@ void MainWindow::onIdentityRegenerated(const QString &newPkHex)
     Q_UNUSED(newPkHex);
 }
 
-void MainWindow::onContactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts)
+void MainWindow::onContactsLoaded(const QVector<ContactEntry> &contacts)
 {
     m_contactsTab->onContactsLoaded(contacts);
 }
@@ -404,6 +426,48 @@ void MainWindow::onRemoveContactRequested(const QByteArray &pk)
         p2pp_daemon_remove_contact(d,
             reinterpret_cast<const uint8_t *>(pk.constData()));
     });
+}
+
+void MainWindow::onEditContactRequested(const QByteArray &pk,
+                                        const QString &name, bool autoDownload)
+{
+    if (!m_coreThread) return;
+    QByteArray nameUtf8 = name.toUtf8();
+    m_coreThread->postAction([pk, nameUtf8, autoDownload](p2pp_daemon_t *d) {
+        p2pp_daemon_add_contact(d,
+            reinterpret_cast<const uint8_t *>(pk.constData()),
+            nameUtf8.constData());
+        p2pp_daemon_set_contact_auto_download(d,
+            reinterpret_cast<const uint8_t *>(pk.constData()),
+            autoDownload ? 1 : 0);
+    });
+    m_coreThread->refreshContacts();
+}
+
+void MainWindow::onSettingsClicked()
+{
+    if (!m_coreThread) return;
+
+    SettingsDialog dlg(this);
+    dlg.setValues(m_autoShareEnabled, m_autoShareFolder,
+                  m_autoShareRecursive);
+
+    connect(&dlg, &SettingsDialog::settingsAccepted, this,
+            [this](bool enabled, const QString &folder, bool recursive) {
+                m_autoShareEnabled = enabled;
+                m_autoShareFolder = folder;
+                m_autoShareRecursive = recursive;
+                m_autoShareLoaded = true;
+                if (!m_coreThread) return;
+                QByteArray f = folder.toUtf8();
+                m_coreThread->postAction([enabled, f, recursive](p2pp_daemon_t *d) {
+                    p2pp_daemon_set_auto_share(d, enabled ? 1 : 0,
+                                               f.constData(),
+                                               recursive ? 1 : 0);
+                });
+            });
+
+    dlg.exec();
 }
 
 void MainWindow::onSendMessageRequested(const QByteArray &recipientPk, const QString &msg)

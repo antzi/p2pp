@@ -9,6 +9,7 @@
 #include <QByteArray>
 #include <QString>
 #include "p2pp_compat.h"
+#include "contact_entry.h"
 
 class CoreThread : public QThread {
     Q_OBJECT
@@ -23,6 +24,9 @@ public:
 
     void postAction(std::function<void(p2pp_daemon_t *)> action);
 
+    /* Re-emit the contact list (e.g. after editing a contact). */
+    void refreshContacts();
+
 signals:
     void peerConnected(const QString &peerId);
     void peerDisconnected(const QString &peerId);
@@ -35,7 +39,7 @@ signals:
     void profilePublished(const QString &magnet);
     void profileLoaded(const QString &magnet);
     void identityRegenerated(const QString &newPkHex);
-    void contactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts);
+    void contactsLoaded(const QVector<ContactEntry> &contacts);
     void seedingStatsUpdated(const QString &infohash, const QString &name,
                              uint64_t totalSize, uint32_t numPieces,
                              uint64_t bytesServed, int connectedPeers,
@@ -51,6 +55,7 @@ protected:
 private:
     static void eventCallback(const p2pp_event_t *event, void *userdata);
     static void actionTrampoline(void *userdata);
+    void emitContacts();
 
     struct ActionWrapper {
         CoreThread *self;

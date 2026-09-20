@@ -5,6 +5,32 @@ CoreThread::CoreThread(const p2pp_config_t *config, QObject *parent)
     : QThread(parent)
 {
     std::memcpy(&m_config, config, sizeof(m_config));
+    qRegisterMetaType<QVector<ContactEntry>>("QVector<ContactEntry>");
+}
+
+void CoreThread::emitContacts()
+{
+    if (!m_daemon) return;
+    p2pp_contact_t contacts[64];
+    int count = 0;
+    if (p2pp_daemon_list_contacts(m_daemon, contacts, 64, &count) != 0)
+        return;
+
+    QVector<ContactEntry> list;
+    list.reserve(count);
+    for (int i = 0; i < count; i++) {
+        ContactEntry e;
+        e.pk = QByteArray(reinterpret_cast<const char *>(contacts[i].pk), 32);
+        e.name = QString::fromUtf8(contacts[i].name);
+        e.autoDownload = contacts[i].auto_download != 0;
+        list.append(e);
+    }
+    emit contactsLoaded(list);
+}
+
+void CoreThread::refreshContacts()
+{
+    postAction([this](p2pp_daemon_t *) { emitContacts(); });
 }
 
 CoreThread::~CoreThread()
@@ -63,20 +89,7 @@ void CoreThread::run()
     emit daemonReady();
 
     /* Load contacts and emit to UI */
-    {
-        p2pp_contact_t contacts[64];
-        int count = 0;
-        if (p2pp_daemon_list_contacts(m_daemon, contacts, 64, &count) == 0 && count > 0) {
-            QVector<QPair<QByteArray, QString>> list;
-            list.reserve(count);
-            for (int i = 0; i < count; i++) {
-                QByteArray pk(reinterpret_cast<const char *>(contacts[i].pk), 32);
-                QString name = QString::fromUtf8(contacts[i].name);
-                list.append(qMakePair(pk, name));
-            }
-            emit contactsLoaded(list);
-        }
-    }
+    emitContacts();
 
     p2pp_daemon_run(m_daemon);
 

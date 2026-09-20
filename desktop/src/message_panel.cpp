@@ -45,14 +45,14 @@ MessagePanel::MessagePanel(QWidget *parent)
     });
 }
 
-void MessagePanel::setContacts(const QVector<QPair<QByteArray, QString>> &contacts)
+void MessagePanel::setContacts(const QVector<ContactEntry> &contacts)
 {
     m_contacts = contacts;
     m_recipientCombo->clear();
     for (const auto &c : m_contacts) {
-        QString display = c.second;
+        QString display = c.name;
         if (display.isEmpty())
-            display = QString::fromUtf8(c.first.toHex().left(16)) + "...";
+            display = QString::fromUtf8(c.pk.toHex().left(16)) + "...";
         m_recipientCombo->addItem(display);
     }
 }
@@ -64,8 +64,8 @@ void MessagePanel::addIncomingMessage(const QByteArray &senderPk, const QString 
     /* Try to resolve sender name from contacts */
     QString senderName;
     for (const auto &c : m_contacts) {
-        if (c.first == senderPk) {
-            senderName = c.second;
+        if (c.pk == senderPk) {
+            senderName = c.name;
             break;
         }
     }
@@ -107,8 +107,8 @@ void MessagePanel::onSendClicked()
     QString msg = m_messageInput->text().trimmed();
     if (msg.isEmpty()) return;
 
-    QByteArray recipientPk = m_contacts[index].first;
-    QString recipientName = m_contacts[index].second;
+    QByteArray recipientPk = m_contacts[index].pk;
+    QString recipientName = m_contacts[index].name;
     if (recipientName.isEmpty())
         recipientName = QString::fromUtf8(recipientPk.toHex().left(16));
 

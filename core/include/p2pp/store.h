@@ -10,6 +10,7 @@ typedef struct p2pp_store p2pp_store_t;
 typedef struct {
     uint8_t pk[32];
     char name[256];
+    int auto_download;
 } p2pp_store_contact_t;
 
 p2pp_store_t *p2pp_store_create(const char *path);
@@ -38,6 +39,10 @@ int p2pp_store_list_torrents(p2pp_store_t *store, uint8_t *infohashes,
 int p2pp_store_add_contact(p2pp_store_t *store, const uint8_t pk[32],
                            const char *name);
 int p2pp_store_remove_contact(p2pp_store_t *store, const uint8_t pk[32]);
+int p2pp_store_set_contact_auto_download(p2pp_store_t *store,
+                                         const uint8_t pk[32], int enabled);
+int p2pp_store_get_contact_auto_download(p2pp_store_t *store,
+                                         const uint8_t pk[32], int *enabled);
 int p2pp_store_list_contacts(p2pp_store_t *store,
                              p2pp_store_contact_t *contacts,
                              int max_count, int *out_count);

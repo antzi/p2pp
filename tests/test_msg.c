@@ -103,6 +103,8 @@ static void do_add_contact(void *ud)
 {
     add_contact_arg_t *a = ud;
     p2pp_daemon_add_contact(a->d, a->pk, "peer");
+    if (getenv("MSG_AUTO_DL_CONTACT"))
+        p2pp_daemon_set_contact_auto_download(a->d, a->pk, 1);
     free(a);
 }
 
@@ -120,6 +122,17 @@ static void do_publish(void *ud)
 }
 
 static const char *g_share_file = NULL;
+
+static void do_autoshare(void *ud)
+{
+    p2pp_daemon_t *d = ud;
+    const char *folder = getenv("MSG_AUTOSHARE_FOLDER");
+    if (folder && folder[0]) {
+        p2pp_daemon_set_auto_share(d, 1, folder, 1);
+        printf("[AUTOSHARE] %s\n", folder);
+        fflush(stdout);
+    }
+}
 
 static void do_share(void *ud)
 {
@@ -221,6 +234,8 @@ int main(int argc, char **argv)
 
     if (g_share_file)
         p2pp_daemon_post(d, do_share, d);
+    if (getenv("MSG_AUTOSHARE_FOLDER"))
+        p2pp_daemon_post(d, do_autoshare, d);
     if (g_publish)
         p2pp_daemon_post(d, do_publish, d);
 

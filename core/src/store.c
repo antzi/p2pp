@@ -72,8 +72,18 @@ p2pp_store_t *p2pp_store_create(const char *path)
         "CREATE TABLE IF NOT EXISTS contacts ("
         "  pk BLOB PRIMARY KEY,"
         "  name TEXT NOT NULL DEFAULT '',"
+        "  auto_download INTEGER NOT NULL DEFAULT 0,"
         "  added_at INTEGER NOT NULL"
         ")");
+
+    /* Add auto_download column for existing databases. */
+    {
+        char *alter_err = NULL;
+        sqlite3_exec(store->db,
+            "ALTER TABLE contacts ADD COLUMN auto_download INTEGER NOT NULL DEFAULT 0",
+            NULL, NULL, &alter_err);
+        if (alter_err) sqlite3_free(alter_err);
+    }
 
     P2PP_INFO("store opened: %s", path);
     return store;
@@ -270,8 +280,9 @@ int p2pp_store_add_contact(p2pp_store_t *store, const uint8_t pk[32],
                            const char *name)
 {
     sqlite3_stmt *stmt;
-    const char *sql = "INSERT OR REPLACE INTO contacts (pk, name, added_at) "
-                      "VALUES (?, ?, ?)";
+    const char *sql =
+        "INSERT INTO contacts (pk, name, added_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(pk) DO UPDATE SET name = excluded.name";
 
     if (sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL) != SQLITE_OK)
         return -1;
@@ -285,6 +296,44 @@ int p2pp_store_add_contact(p2pp_store_t *store, const uint8_t pk[32],
     if (ret == 0)
         P2PP_INFO("contact added: %02x%02x%02x%02x", pk[0], pk[1], pk[2], pk[3]);
     return ret;
+}
+
+int p2pp_store_set_contact_auto_download(p2pp_store_t *store,
+                                         const uint8_t pk[32], int enabled)
+{
+    sqlite3_stmt *stmt;
+    const char *sql = "UPDATE contacts SET auto_download = ? WHERE pk = ?";
+
+    if (sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL) != SQLITE_OK)
+        return -1;
+
+    sqlite3_bind_int(stmt, 1, enabled ? 1 : 0);
+    sqlite3_bind_blob(stmt, 2, pk, 32, SQLITE_TRANSIENT);
+
+    int ret = sqlite3_step(stmt) == SQLITE_DONE ? 0 : -1;
+    sqlite3_finalize(stmt);
+    return ret;
+}
+
+int p2pp_store_get_contact_auto_download(p2pp_store_t *store,
+                                         const uint8_t pk[32], int *enabled)
+{
+    sqlite3_stmt *stmt;
+    const char *sql = "SELECT auto_download FROM contacts WHERE pk = ?";
+
+    if (sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL) != SQLITE_OK)
+        return -1;
+
+    sqlite3_bind_blob(stmt, 1, pk, 32, SQLITE_TRANSIENT);
+
+    if (sqlite3_step(stmt) != SQLITE_ROW) {
+        sqlite3_finalize(stmt);
+        return -1;
+    }
+
+    if (enabled) *enabled = sqlite3_column_int(stmt, 0);
+    sqlite3_finalize(stmt);
+    return 0;
 }
 
 int p2pp_store_remove_contact(p2pp_store_t *store, const uint8_t pk[32])
@@ -306,7 +355,8 @@ int p2pp_store_list_contacts(p2pp_store_t *store,
                              int max_count, int *out_count)
 {
     sqlite3_stmt *stmt;
-    const char *sql = "SELECT pk, name FROM contacts ORDER BY added_at DESC LIMIT ?";
+    const char *sql = "SELECT pk, name, auto_download FROM contacts "
+                      "ORDER BY added_at DESC LIMIT ?";
 
     if (sqlite3_prepare_v2(store->db, sql, -1, &stmt, NULL) != SQLITE_OK) {
         *out_count = 0;
@@ -325,6 +375,7 @@ int p2pp_store_list_contacts(p2pp_store_t *store,
                 strncpy(contacts[count].name, name, sizeof(contacts[count].name) - 1);
             else
                 contacts[count].name[0] = '\0';
+            contacts[count].auto_download = sqlite3_column_int(stmt, 2);
             count++;
         }
     }

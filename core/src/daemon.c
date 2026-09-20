@@ -26,6 +26,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <ifaddrs.h>
+#include <dirent.h>
 #include <sodium.h>
 #include <openssl/sha.h>
 #include <sys/stat.h>
@@ -164,6 +165,11 @@ struct p2pp_daemon {
     p2pp_announced_rec_t announced[MAX_ANNOUNCED];
     int announced_count;
     time_t announced_next_share;
+
+    /* Automatically share files from a folder. */
+    int auto_share_enabled;
+    int auto_share_recursive;
+    char auto_share_folder[1024];
 };
 
 /* Global pointer for dht_sendto callback */
@@ -570,11 +576,17 @@ static void disc_announce(p2pp_daemon_t *d)
            (struct sockaddr *)&to, sizeof(to));
 }
 
+static void auto_share_scan(p2pp_daemon_t *d);
+static void auto_share_load(p2pp_daemon_t *d);
 static void maybe_download_contact_profile(p2pp_daemon_t *d,
                                            const uint8_t pk[32],
                                            const uint8_t infohash[20]);
 static void apply_contact_profile(p2pp_daemon_t *d, const uint8_t pk[32],
                                   const char *path);
+static int start_infohash_download(p2pp_daemon_t *d,
+                                   const uint8_t infohash[20],
+                                   const char *display_name,
+                                   const uint8_t contact_pk[32]);
 
 /* BEP-46 lookup result: the contact's published record holds their
    current profile infohash and (when known) their address.  Connect
@@ -833,6 +845,16 @@ emit:
         int dl = find_download(d, ih);
         if (dl >= 0 && !d->downloads[dl].is_seed)
             connect_announcers_for(d, ih);
+
+        /* Auto-download everything this contact shares, if enabled. */
+        int auto_dl = 0;
+        if (d->store &&
+            p2pp_store_get_contact_auto_download(d->store, pk, &auto_dl) == 0 &&
+            auto_dl && dl < 0) {
+            P2PP_INFO("auto-downloading torrent from contact: %s",
+                      name[0] ? name : "?");
+            start_infohash_download(d, ih, name, NULL);
+        }
     }
 }
 
@@ -1725,6 +1747,8 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
             }
             fclose(nf);
         }
+
+        auto_share_load(d);
     }
 
     /* Create action pipe for cross-thread posting */
@@ -2270,6 +2294,16 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                                             dl->info_dict,
                                             (int)dl->info_dict_len);
                 }
+            }
+        }
+
+        /* Scan the auto-share folder for new files (30s). */
+        {
+            static time_t last_autoshare = 0;
+            time_t now = time(NULL);
+            if (d->auto_share_enabled && now - last_autoshare >= 30) {
+                last_autoshare = now;
+                auto_share_scan(d);
             }
         }
 
@@ -2868,6 +2902,96 @@ int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name)
     return 0;
 }
 
+/* Auto-share: create and seed a torrent for a file, unless we already
+   share that exact path. */
+static void auto_share_add_file(p2pp_daemon_t *d, const char *path)
+{
+    size_t dirlen = strlen(d->config.data_dir);
+    if (dirlen > 0 && strncmp(path, d->config.data_dir, dirlen) == 0)
+        return;
+
+    for (int i = 0; i < MAX_DOWNLOADS; i++) {
+        if (d->downloads[i].active &&
+            strcmp(d->downloads[i].filepath, path) == 0)
+            return;
+    }
+
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    if (!base[0] || base[0] == '.') return;
+
+    char magnet[512] = {0};
+    if (p2pp_torrent_create(d, path, base, magnet, sizeof(magnet)) == 0)
+        P2PP_INFO("auto-shared: %s", base);
+}
+
+static void auto_share_scan_dir(p2pp_daemon_t *d, const char *dir, int depth)
+{
+    if (depth > 8) return;
+    DIR *dp = opendir(dir);
+    if (!dp) return;
+
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+
+        char path[1280];
+        snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
+
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (d->auto_share_recursive)
+                auto_share_scan_dir(d, path, depth + 1);
+        } else if (S_ISREG(st.st_mode) && st.st_size > 0) {
+            auto_share_add_file(d, path);
+        }
+    }
+    closedir(dp);
+}
+
+static void auto_share_scan(p2pp_daemon_t *d)
+{
+    if (!d->auto_share_enabled || !d->auto_share_folder[0])
+        return;
+    auto_share_scan_dir(d, d->auto_share_folder, 0);
+}
+
+static void auto_share_save(p2pp_daemon_t *d)
+{
+    char path[600];
+    snprintf(path, sizeof(path), "%s/autoshare.conf", d->config.data_dir);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "enabled=%d\nrecursive=%d\nfolder=%s\n",
+            d->auto_share_enabled ? 1 : 0,
+            d->auto_share_recursive ? 1 : 0,
+            d->auto_share_folder);
+    fclose(f);
+}
+
+static void auto_share_load(p2pp_daemon_t *d)
+{
+    char path[600];
+    snprintf(path, sizeof(path), "%s/autoshare.conf", d->config.data_dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return;
+    char line[1200];
+    while (fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r'))
+            line[--n] = '\0';
+        if (strncmp(line, "enabled=", 8) == 0)
+            d->auto_share_enabled = atoi(line + 8);
+        else if (strncmp(line, "recursive=", 10) == 0)
+            d->auto_share_recursive = atoi(line + 10);
+        else if (strncmp(line, "folder=", 7) == 0)
+            snprintf(d->auto_share_folder,
+                     sizeof(d->auto_share_folder), "%s", line + 7);
+    }
+    fclose(f);
+}
+
 /* Publish this node's current record as a BEP-46 mutable item keyed by
    our identity.  Because the sequence number increases, consumers always
    see the latest address even though the TCP port changes each start. */
@@ -3142,9 +3266,45 @@ int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
     for (int i = 0; i < store_count; i++) {
         memcpy(contacts[i].pk, sc[i].pk, 32);
         strncpy(contacts[i].name, sc[i].name, sizeof(contacts[i].name) - 1);
+        contacts[i].name[sizeof(contacts[i].name) - 1] = '\0';
+        contacts[i].auto_download = sc[i].auto_download;
     }
     *out_count = store_count;
 
     free(sc);
     return ret;
+}
+
+int p2pp_daemon_set_contact_auto_download(p2pp_daemon_t *d,
+                                          const uint8_t pk[32], int enabled)
+{
+    if (!d || !d->store || !pk) return -1;
+    return p2pp_store_set_contact_auto_download(d->store, pk, enabled);
+}
+
+int p2pp_daemon_set_auto_share(p2pp_daemon_t *d, int enabled,
+                               const char *folder, int recursive)
+{
+    if (!d) return -1;
+    d->auto_share_enabled = enabled ? 1 : 0;
+    d->auto_share_recursive = recursive ? 1 : 0;
+    if (folder)
+        snprintf(d->auto_share_folder, sizeof(d->auto_share_folder),
+                 "%s", folder);
+    auto_share_save(d);
+    if (d->auto_share_enabled)
+        auto_share_scan(d);
+    return 0;
+}
+
+int p2pp_daemon_get_auto_share(p2pp_daemon_t *d, int *enabled,
+                               char *folder, size_t folder_len,
+                               int *recursive)
+{
+    if (!d) return -1;
+    if (enabled) *enabled = d->auto_share_enabled;
+    if (recursive) *recursive = d->auto_share_recursive;
+    if (folder && folder_len > 0)
+        snprintf(folder, folder_len, "%s", d->auto_share_folder);
+    return 0;
 }

@@ -12,6 +12,7 @@ add_executable(p2pp_desktop
     src/mainwindow.cpp
     src/core_thread.cpp
     src/share_dialog.cpp
+    src/settings_dialog.cpp
     src/torrents_tab.cpp
     src/message_panel.cpp
     src/profile_tab.cpp

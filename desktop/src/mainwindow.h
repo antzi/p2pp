@@ -36,9 +36,12 @@ private slots:
     void onProfileRegenerateRequested();
     void onProfilePublished(const QString &magnet);
     void onIdentityRegenerated(const QString &newPkHex);
-    void onContactsLoaded(const QVector<QPair<QByteArray, QString>> &contacts);
+    void onContactsLoaded(const QVector<ContactEntry> &contacts);
     void onAddContactRequested(const QByteArray &pk, const QString &name);
     void onRemoveContactRequested(const QByteArray &pk);
+    void onEditContactRequested(const QByteArray &pk, const QString &name,
+                                bool autoDownload);
+    void onSettingsClicked();
     void onSendMessageRequested(const QByteArray &recipientPk, const QString &msg);
     void onRemoveTorrentRequested(const QString &infohash);
     void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
@@ -71,6 +74,10 @@ private:
     QSharedPointer<p2pp_config_t> m_config;
     int m_peerCount = 0;
     int m_dhtGood = 0;
+    bool m_autoShareEnabled = false;
+    bool m_autoShareRecursive = false;
+    QString m_autoShareFolder;
+    bool m_autoShareLoaded = false;
 };
 
 #endif
