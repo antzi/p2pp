@@ -380,6 +380,56 @@ static void disc_connect_pending(p2pp_daemon_t *d, const uint8_t pk[32],
     }
 }
 
+/* Look up a fresh LAN beacon for a peer. */
+static int disc_lookup(p2pp_daemon_t *d, const uint8_t pk[32],
+                       struct in_addr *ip, uint16_t *port)
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < d->disc_count; i++) {
+        if (memcmp(d->disc_peers[i].pk, pk, 32) != 0) continue;
+        if (now - d->disc_peers[i].last_seen > 60) return 0;
+        *ip = d->disc_peers[i].ip;
+        *port = d->disc_peers[i].port;
+        return 1;
+    }
+    return 0;
+}
+
+/* Do we already have a connected peer for this torrent? */
+static int have_peer_for_infohash(p2pp_daemon_t *d,
+                                  const uint8_t infohash[20])
+{
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && memcmp(peer->infohash, infohash, 20) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Connect to contacts that announced this torrent so a download can
+   start immediately on the LAN without relying on DHT hairpin. */
+static void connect_announcers_for(p2pp_daemon_t *d,
+                                   const uint8_t infohash[20])
+{
+    if (have_peer_for_infohash(d, infohash))
+        return;
+
+    for (int i = 0; i < d->announced_count; i++) {
+        if (memcmp(d->announced[i].infohash, infohash, 20) != 0)
+            continue;
+        struct in_addr ip;
+        uint16_t port;
+        if (!disc_lookup(d, d->announced[i].contact_pk, &ip, &port))
+            continue;
+        char ipstr[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &ip, ipstr, sizeof(ipstr));
+        P2PP_INFO("announcer %s:%u has %02x%02x..., connecting",
+                  ipstr, port, infohash[0], infohash[1]);
+        p2pp_connect_peer(d, ipstr, port, infohash);
+    }
+}
+
 /* Connect to a peer we already heard on the LAN, if the entry is fresh. */
 static void disc_connect_if_known(p2pp_daemon_t *d, const uint8_t pk[32])
 {
@@ -697,6 +747,11 @@ emit:
         emit_event(d, &ev);
         P2PP_INFO("contact announced torrent: %s (%02x%02x...)",
                   name[0] ? name : "?", ih[0], ih[1]);
+
+        /* If we are already downloading this torrent, connect now. */
+        int dl = find_download(d, ih);
+        if (dl >= 0 && !d->downloads[dl].is_seed)
+            connect_announcers_for(d, ih);
     }
 }
 
@@ -830,21 +885,25 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
         size_t len = total - offset;
         if (len > piece_size) len = piece_size;
 
-        /* BEP-9: response dict with "data" as bencoded string inside dict */
+        /* BEP-9: dict followed by the raw metadata piece. */
         bencode_t *resp = bencode_new_dict();
         bencode_dict_insert(resp, "msg_type", bencode_new_int(1));
         bencode_dict_insert(resp, "piece", bencode_new_int(piece_idx));
         bencode_dict_insert(resp, "total_size", bencode_new_int((int64_t)total));
-        bencode_dict_insert(resp, "data",
-            bencode_new_string(download->info_dict + offset, len));
 
         size_t resp_dict_len = 0;
         char *resp_encoded = bencode_encode(resp, &resp_dict_len);
         bencode_free(resp);
 
         if (resp_encoded) {
-            bt_peer_send_extended(peer, peer->ut_metadata_id,
-                                  (uint8_t *)resp_encoded, resp_dict_len);
+            uint8_t *out = malloc(resp_dict_len + len);
+            if (out) {
+                memcpy(out, resp_encoded, resp_dict_len);
+                memcpy(out + resp_dict_len, download->info_dict + offset, len);
+                bt_peer_send_extended(peer, peer->ut_metadata_id,
+                                      out, resp_dict_len + len);
+                free(out);
+            }
             bencode_encode_free(resp_encoded);
         }
 
@@ -1276,6 +1335,29 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                     bt_piece_state_set(d->downloads[dl].pieces, idx);
                     P2PP_DEBUG("wrote piece %u (%u bytes)", idx, blen);
 
+                    /* Report progress */
+                    {
+                        uint32_t np = d->downloads[dl].num_pieces;
+                        uint64_t done = 0;
+                        for (uint32_t p = 0; p < np; p++) {
+                            if (!bt_piece_state_has(d->downloads[dl].pieces, p))
+                                continue;
+                            uint64_t off = (uint64_t)p * P2PP_PIECE_SIZE;
+                            uint64_t plen = P2PP_PIECE_SIZE;
+                            if (off + plen > d->downloads[dl].total_size)
+                                plen = d->downloads[dl].total_size - off;
+                            done += plen;
+                        }
+                        p2pp_event_t pev = {0};
+                        pev.type = P2PP_EVENT_DOWNLOAD_PROGRESS;
+                        memcpy(pev.u.progress.infohash,
+                               d->downloads[dl].infohash, 20);
+                        pev.u.progress.downloaded = (size_t)done;
+                        pev.u.progress.total =
+                            (size_t)d->downloads[dl].total_size;
+                        emit_event(d, &pev);
+                    }
+
                     /* Check if download is complete */
                     if (bt_piece_state_all_have(d->downloads[dl].pieces)) {
                         P2PP_INFO("download complete: %s, now seeding",
@@ -1303,6 +1385,12 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
 
                         p2pp_event_t ev = {0};
                         ev.type = P2PP_EVENT_DOWNLOAD_COMPLETE;
+                        memcpy(ev.u.progress.infohash,
+                               d->downloads[dl].infohash, 20);
+                        ev.u.progress.total =
+                            (size_t)d->downloads[dl].total_size;
+                        ev.u.progress.downloaded =
+                            (size_t)d->downloads[dl].total_size;
                         emit_event(d, &ev);
                     }
                 }
@@ -1953,6 +2041,11 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                         start_peer_search(d, ih);
                     }
                 }
+                /* Retry downloads whose announcer may be reachable. */
+                for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                    if (d->downloads[i].active && !d->downloads[i].is_seed)
+                        connect_announcers_for(d, d->downloads[i].infohash);
+                }
             }
         }
 
@@ -2118,6 +2211,9 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
     /* Search DHT for peers */
     dht_search(infohash, d->config.listen_port, AF_INET,
                dht_event_callback, d);
+
+    /* If a contact announced this torrent, connect to them directly. */
+    connect_announcers_for(d, infohash);
 
     return 0;
 }

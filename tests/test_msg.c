@@ -14,9 +14,23 @@
 static atomic_int g_received = 0;
 static char g_received_text[512];
 
+typedef struct {
+    p2pp_daemon_t *d;
+    char magnet[512];
+} dl_arg_t;
+
+static void do_download(void *ud)
+{
+    dl_arg_t *a = ud;
+    printf("[DOWNLOAD] %s\n", a->magnet);
+    fflush(stdout);
+    p2pp_download(a->d, a->magnet, NULL, NULL);
+    free(a);
+}
+
 static void on_event(const p2pp_event_t *event, void *ud)
 {
-    (void)ud;
+    p2pp_daemon_t *d = ud;
     if (event->type == P2PP_EVENT_MESSAGE_RECEIVED) {
         size_t n = event->u.message.msg_len;
         if (n >= sizeof(g_received_text)) n = sizeof(g_received_text) - 1;
@@ -31,6 +45,31 @@ static void on_event(const p2pp_event_t *event, void *ud)
             snprintf(ih + i * 2, 3, "%02x", event->u.announced.infohash[i]);
         printf("[ANNOUNCE] %s %s %llu\n", ih, event->u.announced.name,
                (unsigned long long)event->u.announced.size);
+        fflush(stdout);
+
+        static char downloaded[64][41];
+        static int downloaded_count = 0;
+        int already = 0;
+        for (int i = 0; i < downloaded_count; i++)
+            if (strcmp(downloaded[i], ih) == 0) { already = 1; break; }
+
+        if (getenv("MSG_AUTO_DOWNLOAD") && d && !already &&
+            downloaded_count < 64) {
+            snprintf(downloaded[downloaded_count++], 41, "%s", ih);
+            dl_arg_t *a = malloc(sizeof(*a));
+            if (a) {
+                a->d = d;
+                snprintf(a->magnet, sizeof(a->magnet),
+                         "magnet:?xt=urn:btih:%s&dn=%s", ih,
+                         event->u.announced.name);
+                p2pp_daemon_post(d, do_download, a);
+            }
+        }
+    } else if (event->type == P2PP_EVENT_DOWNLOAD_COMPLETE) {
+        char ih[41];
+        for (int i = 0; i < 20; i++)
+            snprintf(ih + i * 2, 3, "%02x", (unsigned char)event->u.progress.infohash[i]);
+        printf("[COMPLETE] %s\n", ih);
         fflush(stdout);
     }
 }
@@ -133,7 +172,7 @@ int main(int argc, char **argv)
     free(cfg);
     if (!d) { fprintf(stderr, "daemon create failed\n"); return 1; }
 
-    p2pp_daemon_set_event_cb(d, on_event, NULL);
+    p2pp_daemon_set_event_cb(d, on_event, d);
 
     const uint8_t *pk = p2pp_daemon_get_identity_pk(d);
     char pk_hex[65];
