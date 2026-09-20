@@ -1338,6 +1338,8 @@ search_send_get_peers(struct search *sr, struct search_node *n)
 
     if(sr->type == SEARCH_GET_MUTABLE) {
         debugf("Sending get (mutable).\n");
+        P2PP_DEBUG("bep44: sending get for %02x%02x%02x%02x (%d nodes in search)",
+                   sr->id[0], sr->id[1], sr->id[2], sr->id[3], sr->numnodes);
         make_tid(tid, "mg", sr->tid);
         send_get_mutable((struct sockaddr*)&n->ss, n->sslen, tid, 4, sr->id,
                          sr->salt_len ? sr->salt : NULL, sr->salt_len,
@@ -1708,6 +1710,8 @@ dht_get_mutable(const unsigned char *target,
 
     search_step(sr, callback, closure);
     search_time = now.tv_sec;
+    P2PP_DEBUG("bep44: mutable lookup for %02x%02x%02x%02x started (%d nodes)",
+               target[0], target[1], target[2], target[3], sr->numnodes);
     return 0;
 }
 
@@ -2664,6 +2668,9 @@ dht_periodic(const void *buf, size_t buflen,
                                           sr->salt_len) == 0 &&
                        id_cmp(kt, sr->id) == 0)
                         kt_ok = 1;
+                    P2PP_DEBUG("bep44: get reply v=%d sig=%d seq=%lld kt=%d nodes=%d",
+                               m.v_len, m.has_sig, m.has_seq ? m.seq : -1,
+                               kt_ok, m.nodes_len / 26);
                     if(m.v_len > 0 && m.has_sig && plen > 0 && kt_ok &&
                        crypto_sign_ed25519_verify_detached(
                            m.sig, payload, plen, m.k) == 0 &&
