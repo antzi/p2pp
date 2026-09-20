@@ -184,6 +184,48 @@ static int find_peer_slot(p2pp_daemon_t *d)
     return -1;
 }
 
+static int find_download(p2pp_daemon_t *d, const uint8_t infohash[20]);
+
+/* Ask a peer to send the next piece we are missing.  Works for peers
+   that connected to us as well, which is how a seed behind a strict NAT
+   serves leechers: the NATed seed connects out, the leecher uses the
+   same connection to request pieces. */
+static void kick_peer_download(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    int dl = find_download(d, peer->infohash);
+    if (dl < 0) return;
+    p2pp_download_t *download = &d->downloads[dl];
+    if (download->is_seed || !download->pieces || !download->info)
+        return;
+    if (peer->state < BT_STATE_BITFIELD)
+        return;
+
+    bt_peer_send_interested(peer, 1);
+    for (uint32_t p = 0; p < download->num_pieces; p++) {
+        if (bt_piece_state_has(download->pieces, p))
+            continue;
+        uint32_t piece_len = P2PP_PIECE_SIZE;
+        if ((uint64_t)p * P2PP_PIECE_SIZE + P2PP_PIECE_SIZE >
+            download->total_size)
+            piece_len = (uint32_t)(download->total_size -
+                                   (uint64_t)p * P2PP_PIECE_SIZE);
+        bt_peer_send_request(peer, p, 0, piece_len);
+        break;
+    }
+}
+
+static void kick_download_peers(p2pp_daemon_t *d, const uint8_t infohash[20])
+{
+    int dl = find_download(d, infohash);
+    if (dl < 0 || !d->downloads[dl].info || d->downloads[dl].is_seed)
+        return;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && memcmp(peer->infohash, infohash, 20) == 0)
+            kick_peer_download(d, peer);
+    }
+}
+
 static void emit_download_started(p2pp_daemon_t *d, const p2pp_download_t *dl)
 {
     p2pp_event_t ev = {0};
@@ -260,12 +302,17 @@ static void dht_event_callback(void *closure, int event,
         const unsigned char *peers = data;
         int num_peers = (int)(data_len / 6);
 
-        /* Only connect to peers if we're downloading, not seeding */
         int dl = find_download(d, info_hash);
-        if (dl < 0 || d->downloads[dl].is_seed) break;
+        if (dl < 0) break;
 
-        P2PP_INFO("DHT: found %zu peers for download %02x%02x...",
-                  num_peers, info_hash[0], info_hash[1]);
+        /* We connect both when downloading and when seeding: a seed
+           behind a strict NAT cannot be reached by leechers, so it has
+           to connect out to them and serve over that connection. */
+        int is_seed = d->downloads[dl].is_seed;
+
+        P2PP_INFO("DHT: found %zu peers for %s %02x%02x...",
+                  num_peers, is_seed ? "seed" : "download",
+                  info_hash[0], info_hash[1]);
 
         for (int p = 0; p < num_peers; p++) {
             uint32_t ip;
@@ -279,9 +326,9 @@ static void dht_event_callback(void *closure, int event,
             inet_ntop(AF_INET, &ia, ipstr, sizeof(ipstr));
             P2PP_DEBUG("DHT peer: %s:%d", ipstr, port);
 
-            if (d->peer_count < MAX_PEERS) {
-                p2pp_connect_peer(d, ipstr, port, info_hash);
-            }
+            if (d->peer_count >= MAX_PEERS) break;
+            if (is_seed && d->downloads[dl].connected_peers >= 8) break;
+            p2pp_connect_peer(d, ipstr, port, info_hash);
         }
         break;
     }
@@ -973,16 +1020,9 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                               download->name, (uint64_t)t->total_size,
                               download->num_pieces);
 
-                    /* Now send interested and start requesting pieces */
-                    bt_peer_send_interested(peer, 1);
-
-                    for (uint32_t p = 0; p < download->num_pieces; p++) {
-                        uint32_t piece_len = ps;
-                        if ((uint64_t)p * ps + ps > t->total_size)
-                            piece_len = (uint32_t)(t->total_size - (uint64_t)p * ps);
-                        bt_peer_send_request(peer, p, 0, piece_len);
-                        break; /* request one at a time */
-                    }
+                    /* Start requesting from every connected peer for
+                       this torrent (including one that connected to us). */
+                    kick_download_peers(d, download->infohash);
 
                     bt_torrent_destroy(t);
                 } else {
@@ -2181,6 +2221,22 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             }
         }
 
+        /* Nudge active downloads that have connected peers (10s), so a
+           NATed seed that connected to us keeps serving pieces. */
+        {
+            static time_t last_kick = 0;
+            time_t now = time(NULL);
+            if (now - last_kick >= 10) {
+                last_kick = now;
+                for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                    p2pp_download_t *dl = &d->downloads[i];
+                    if (dl->active && !dl->is_seed && dl->info &&
+                        dl->connected_peers > 0)
+                        kick_download_peers(d, dl->infohash);
+                }
+            }
+        }
+
         /* Keep connections to contacts so announcements can flow (30s). */
         {
             static time_t last_contact_connect = 0;
@@ -2379,6 +2435,10 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
 
     /* If a contact announced this torrent, connect to them directly. */
     connect_announcers_for(d, infohash);
+
+    /* If a peer is already connected for this torrent (e.g. a NATed
+       seed connected to us), start requesting from it right away. */
+    kick_download_peers(d, infohash);
 
     return 0;
 }
