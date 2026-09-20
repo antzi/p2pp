@@ -79,6 +79,18 @@ static void test_ext_handshake_encode_decode(void)
     assert(ext.supports_extensions == 1);
     assert(ext.ut_metadata == 1);
     assert(ext.ut_pex == 2);
+
+    /* Identity included when provided */
+    uint8_t pk[32];
+    for (int i = 0; i < 32; i++) pk[i] = (uint8_t)i;
+    assert(p2pp_ext_handshake_encode(buf, sizeof(buf), 0, pk, NULL, &len) == 0);
+    size_t consumed = 0;
+    bencode_t *dict = bencode_decode((const char *)buf + 6, len - 6, &consumed);
+    assert(dict && dict->type == BENCODE_DICT);
+    const bencode_t *pk_b = bencode_dict_get(dict, "p2pp_pk");
+    assert(pk_b && pk_b->type == BENCODE_STRING && pk_b->u.string.len == 32);
+    assert(memcmp(pk_b->u.string.data, pk, 32) == 0);
+    bencode_free(dict);
     PASS();
 }
 

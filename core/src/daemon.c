@@ -283,6 +283,34 @@ static void on_action_pipe(int fd, uint32_t events, void *userdata)
 /* Forward declarations */
 static void on_peer_data(int fd, uint32_t events, void *userdata);
 
+static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
+                             const uint8_t recipient_pk[32],
+                             const char *msg, size_t msg_len)
+{
+    if (!peer || !msg || msg_len == 0) return -1;
+
+    bencode_t *dict = bencode_new_dict();
+    if (!dict) return -1;
+
+    bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
+    bencode_dict_insert(dict, "from",
+        bencode_new_string((const char *)d->identity_pk, 32));
+    bencode_dict_insert(dict, "to",
+        bencode_new_string((const char *)recipient_pk, 32));
+    bencode_dict_insert(dict, "text",
+        bencode_new_string(msg, msg_len));
+
+    size_t dict_len = 0;
+    char *encoded = bencode_encode(dict, &dict_len);
+    bencode_free(dict);
+    if (!encoded) return -1;
+
+    int rc = bt_peer_send_extended(peer, P2PP_CHAT_EXT_ID,
+                                   (const uint8_t *)encoded, dict_len);
+    bencode_encode_free(encoded);
+    return rc;
+}
+
 /* Extension message callback for metadata exchange and chat */
 static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                             size_t ext_len, void *userdata)
@@ -687,29 +715,19 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             for (int m = 0; m < d->pending_msg_count; m++) {
                 p2pp_pending_msg_t *pm = &d->pending_msgs[m];
                 if (!pm->pending) continue;
-                if (!peer->remote_pk_valid) continue;
-                if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
-                    continue;
 
-                bencode_t *dict = bencode_new_dict();
-                bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
-                bencode_dict_insert(dict, "from",
-                    bencode_new_string((const char *)d->identity_pk, 32));
-                bencode_dict_insert(dict, "to",
-                    bencode_new_string((const char *)pm->recipient_pk, 32));
-                bencode_dict_insert(dict, "text",
-                    bencode_new_string(pm->msg, strlen(pm->msg)));
-
-                size_t dict_len = 0;
-                char *encoded = bencode_encode(dict, &dict_len);
-                bencode_free(dict);
-
-                if (encoded) {
-                    bt_peer_send_extended(peer, P2PP_CHAT_EXT_ID,
-                                          (const uint8_t *)encoded, dict_len);
-                    bencode_encode_free(encoded);
-                    pm->pending = 0;
-                    P2PP_INFO("delivered queued message %d", m);
+                if (peer->remote_pk_valid) {
+                    if (memcmp(peer->remote_pk, pm->recipient_pk, 32) != 0)
+                        continue;
+                    if (send_chat_message(d, peer, pm->recipient_pk,
+                                          pm->msg, strlen(pm->msg)) == 0) {
+                        pm->pending = 0;
+                        P2PP_INFO("delivered queued message %d", m);
+                    }
+                } else {
+                    /* Fire-and-forget; leave in queue until identity confirmed */
+                    send_chat_message(d, peer, pm->recipient_pk,
+                                      pm->msg, strlen(pm->msg));
                 }
             }
 
@@ -1533,34 +1551,27 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
 
     /* Try to send immediately to any connected peer */
     int sent = 0;
+    p2pp_bt_peer_t *fallback_peer = NULL;
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || peer->state < BT_STATE_BITFIELD) continue;
         if (!peer->extensions_enabled) continue;
-        if (!peer->remote_pk_valid) continue;
-        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0) continue;
 
-        /* Build a bencoded message: d4:msg<text>4:from<32-byte pk>e */
-        bencode_t *dict = bencode_new_dict();
-        bencode_dict_insert(dict, "type", bencode_new_string("msg", 3));
-        bencode_dict_insert(dict, "from",
-            bencode_new_string((const char *)d->identity_pk, 32));
-        bencode_dict_insert(dict, "to",
-            bencode_new_string((const char *)recipient_pk, 32));
-        bencode_dict_insert(dict, "text",
-            bencode_new_string(msg, msg_len));
-
-        size_t dict_len = 0;
-        char *encoded = bencode_encode(dict, &dict_len);
-        bencode_free(dict);
-
-        if (encoded) {
-            bt_peer_send_extended(peer, P2PP_CHAT_EXT_ID,
-                                  (const uint8_t *)encoded, dict_len);
-            bencode_encode_free(encoded);
-            sent = 1;
-            break;
+        if (peer->remote_pk_valid) {
+            if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
+                continue;
+            if (send_chat_message(d, peer, recipient_pk, msg, msg_len) == 0) {
+                sent = 1;
+                break;
+            }
+        } else if (!fallback_peer) {
+            fallback_peer = peer;
         }
+    }
+
+    if (!sent && fallback_peer) {
+        /* Best-effort attempt even without confirmed identity */
+        send_chat_message(d, fallback_peer, recipient_pk, msg, msg_len);
     }
 
     if (!sent) {

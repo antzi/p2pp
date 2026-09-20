@@ -423,6 +423,9 @@ static int handle_message(p2pp_bt_peer_t *peer)
                     if (pk && pk->type == BENCODE_STRING && pk->u.string.len == 32) {
                         memcpy(peer->remote_pk, pk->u.string.data, 32);
                         peer->remote_pk_valid = 1;
+                        P2PP_INFO("peer %d reported identity %02x%02x%02x%02x", peer->fd,
+                                  peer->remote_pk[0], peer->remote_pk[1],
+                                  peer->remote_pk[2], peer->remote_pk[3]);
                     }
 
                     bencode_free(b);
