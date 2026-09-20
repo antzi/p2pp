@@ -16,6 +16,7 @@ typedef enum {
     P2PP_EVENT_MESSAGE_RECEIVED,
     P2PP_EVENT_SEEDING_STATS,
     P2PP_EVENT_DHT_STATS,
+    P2PP_EVENT_TORRENT_REMOVED,
     P2PP_EVENT_ERROR,
 } p2pp_event_type_t;
 
@@ -41,6 +42,7 @@ typedef struct {
             int cached;
             int incoming;
         } dht;
+        struct { char infohash[41]; } removed;
         struct { const char *error; } error;
     } u;
 } p2pp_event_t;
@@ -105,6 +107,12 @@ int p2pp_torrent_create(p2pp_daemon_t *d, const char *filepath,
 
 int p2pp_torrent_seed(p2pp_daemon_t *d, const char *magnet,
                       const char *data_dir, p2pp_progress_cb *cb, void *ud);
+
+/* Stop seeding/downloading a torrent and forget it.  If delete_file is
+   non-zero the underlying file is removed from disk (never done for the
+   generated profile torrent).  Returns 0 on success. */
+int p2pp_daemon_remove_torrent(p2pp_daemon_t *d, const uint8_t infohash[20],
+                               int delete_file);
 
 int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled);
 

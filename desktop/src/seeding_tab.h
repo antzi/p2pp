@@ -20,8 +20,17 @@ public:
                      uint64_t bytesServed, int connectedPeers,
                      int timesCompleted);
 
+    void removeTorrent(const QString &infohash);
+
+signals:
+    void removeTorrentRequested(const QString &infohash);
+
+private slots:
+    void onRemoveClicked();
+
 private:
     QTableWidget *m_table;
+    QPushButton *m_removeBtn;
     QMap<QString, int> m_rowMap;
     int m_nextRow = 0;
 };

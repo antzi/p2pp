@@ -39,6 +39,7 @@ signals:
                              uint64_t bytesServed, int connectedPeers,
                              int timesCompleted);
     void dhtStatsUpdated(int good, int dubious, int cached, int incoming);
+    void torrentRemoved(const QString &infohash);
 
 protected:
     void run() override;

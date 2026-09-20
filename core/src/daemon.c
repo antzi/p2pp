@@ -1971,6 +1971,17 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
             fprintf(pf, "e");
             fclose(pf);
 
+            /* Drop any previous profile torrent so we do not keep
+               seeding an outdated profile. */
+            for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                if (d->downloads[i].active &&
+                    strcmp(d->downloads[i].name, "profile") == 0) {
+                    uint8_t old_ih[20];
+                    memcpy(old_ih, d->downloads[i].infohash, 20);
+                    p2pp_daemon_remove_torrent(d, old_ih, 0);
+                }
+            }
+
             if (p2pp_torrent_create(d, profile_file, "profile",
                                     magnet_out, magnet_len) == 0 &&
                 magnet_out && magnet_out[0]) {
@@ -1988,6 +1999,62 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
         }
     }
     return ret;
+}
+
+int p2pp_daemon_remove_torrent(p2pp_daemon_t *d, const uint8_t infohash[20],
+                               int delete_file)
+{
+    if (!d || !infohash) return -1;
+
+    int slot = find_download(d, infohash);
+    if (slot < 0) return -1;
+
+    p2pp_download_t *dl = &d->downloads[slot];
+    char path[1024];
+    char name[256];
+    snprintf(path, sizeof(path), "%s", dl->filepath);
+    snprintf(name, sizeof(name), "%s", dl->name);
+
+    int was_profile = d->profile_infohash_valid &&
+        memcmp(d->profile_infohash, infohash, 20) == 0;
+
+    /* Disconnect peers that belong to this torrent. */
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && memcmp(peer->infohash, infohash, 20) == 0) {
+            bt_peer_destroy(peer);
+            d->peers[i] = NULL;
+            if (d->peer_count > 0) d->peer_count--;
+        }
+    }
+
+    bt_piece_state_destroy(dl->pieces);
+    bt_pieces_info_destroy(dl->info);
+    free(dl->info_dict);
+    if (dl->meta_fetch)
+        p2pp_meta_fetch_destroy(dl->meta_fetch);
+    memset(dl, 0, sizeof(*dl));
+
+    if (d->download_count > 0) d->download_count--;
+
+    p2pp_store_remove_torrent(d->store, infohash);
+    if (was_profile) d->profile_infohash_valid = 0;
+
+    P2PP_INFO("removed torrent %s (%02x%02x...)",
+              name[0] ? name : "?", infohash[0], infohash[1]);
+
+    {
+        p2pp_event_t ev = {0};
+        ev.type = P2PP_EVENT_TORRENT_REMOVED;
+        for (int j = 0; j < 20; j++)
+            snprintf(ev.u.removed.infohash + j * 2, 3, "%02x", infohash[j]);
+        emit_event(d, &ev);
+    }
+
+    if (delete_file && path[0] && strcmp(name, "profile") != 0)
+        unlink(path);
+
+    return 0;
 }
 
 int p2pp_daemon_add_contact(p2pp_daemon_t *d, const uint8_t pk[32],

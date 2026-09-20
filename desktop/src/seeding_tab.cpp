@@ -21,8 +21,57 @@ SeedingTab::SeedingTab(QWidget *parent)
     m_table->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->verticalHeader()->setVisible(false);
     layout->addWidget(m_table);
+
+    auto *btnRow = new QHBoxLayout();
+    btnRow->addStretch();
+    m_removeBtn = new QPushButton(tr("Remove Selected"));
+    m_removeBtn->setEnabled(false);
+    connect(m_removeBtn, &QPushButton::clicked, this, &SeedingTab::onRemoveClicked);
+    btnRow->addWidget(m_removeBtn);
+    layout->addLayout(btnRow);
+
+    connect(m_table, &QTableWidget::itemSelectionChanged, this, [this]() {
+        m_removeBtn->setEnabled(m_table->currentRow() >= 0);
+    });
+}
+
+void SeedingTab::onRemoveClicked()
+{
+    int row = m_table->currentRow();
+    if (row < 0) return;
+    auto *item = m_table->item(row, 6);
+    if (!item) return;
+    QString infohash = item->text();
+    if (infohash.isEmpty()) return;
+
+    if (QMessageBox::question(this, tr("Remove Torrent"),
+            tr("Stop seeding and remove this torrent from the list?"),
+            QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes)
+        return;
+
+    removeTorrent(infohash);
+    emit removeTorrentRequested(infohash);
+}
+
+void SeedingTab::removeTorrent(const QString &infohash)
+{
+    if (!m_rowMap.contains(infohash)) return;
+    int row = m_rowMap[infohash];
+    m_table->removeRow(row);
+    m_rowMap.remove(infohash);
+
+    /* Rebuild row indices for entries below the removed one. */
+    QMap<QString, int> updated;
+    for (auto it = m_rowMap.begin(); it != m_rowMap.end(); ++it) {
+        int r = it.value();
+        if (r > row) r--;
+        updated.insert(it.key(), r);
+    }
+    m_rowMap = updated;
+    m_nextRow = m_rowMap.size();
 }
 
 static QString formatSize(uint64_t bytes)

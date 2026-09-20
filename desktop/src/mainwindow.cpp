@@ -131,6 +131,7 @@ void MainWindow::setupDaemon()
     connect(m_coreThread, &CoreThread::contactsLoaded, this, &MainWindow::onContactsLoaded);
     connect(m_coreThread, &CoreThread::seedingStatsUpdated, this, &MainWindow::onSeedingStatsUpdated);
     connect(m_coreThread, &CoreThread::dhtStatsUpdated, this, &MainWindow::onDhtStatsUpdated);
+    connect(m_coreThread, &CoreThread::torrentRemoved, m_seedingTab, &SeedingTab::removeTorrent);
 
     /* Profile tab signals */
     connect(m_profileTab, &ProfileTab::publishRequested, this, &MainWindow::onProfilePublishRequested);
@@ -142,6 +143,9 @@ void MainWindow::setupDaemon()
 
     /* Message panel signal */
     connect(m_messagePanel, &MessagePanel::sendMessageRequested, this, &MainWindow::onSendMessageRequested);
+
+    /* Seeding tab signal */
+    connect(m_seedingTab, &SeedingTab::removeTorrentRequested, this, &MainWindow::onRemoveTorrentRequested);
 
     m_coreThread->start();
 }
@@ -325,6 +329,24 @@ void MainWindow::onSendMessageRequested(const QByteArray &recipientPk, const QSt
         p2pp_send_message(d,
             reinterpret_cast<const uint8_t *>(pk.constData()),
             msgBytes.constData(), msgBytes.size());
+    });
+}
+
+void MainWindow::onRemoveTorrentRequested(const QString &infohash)
+{
+    if (!m_coreThread) return;
+    QByteArray hex = infohash.toLatin1();
+    if (hex.size() < 40) return;
+    uint8_t ih[20];
+    for (int i = 0; i < 20; i++) {
+        bool ok = false;
+        ih[i] = (uint8_t)hex.mid(i * 2, 2).toUInt(&ok, 16);
+        if (!ok) return;
+    }
+    QByteArray ihBytes(reinterpret_cast<const char *>(ih), 20);
+    m_coreThread->postAction([ihBytes](p2pp_daemon_t *d) {
+        p2pp_daemon_remove_torrent(d,
+            reinterpret_cast<const uint8_t *>(ihBytes.constData()), 0);
     });
 }
 

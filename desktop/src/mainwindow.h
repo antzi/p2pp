@@ -41,6 +41,7 @@ private slots:
     void onAddContactRequested(const QByteArray &pk, const QString &name);
     void onRemoveContactRequested(const QByteArray &pk);
     void onSendMessageRequested(const QByteArray &recipientPk, const QString &msg);
+    void onRemoveTorrentRequested(const QString &infohash);
     void onSeedingStatsUpdated(const QString &infohash, const QString &name,
                                uint64_t totalSize, uint32_t numPieces,
                                uint64_t bytesServed, int connectedPeers,
