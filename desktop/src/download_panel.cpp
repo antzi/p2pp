@@ -40,12 +40,26 @@ DownloadPanel::DownloadPanel(QWidget *parent)
 
 void DownloadPanel::addDownload(const QString &infohash, const QString &name)
 {
+    QString display = name.isEmpty() ? infohash : name;
+    auto it = m_downloads.find(infohash);
+    if (it != m_downloads.end()) {
+        it->name = display;
+        for (int i = 0; i < m_list->count(); ++i) {
+            auto *item = m_list->item(i);
+            if (item->data(Qt::UserRole).toString() == infohash) {
+                item->setText(display);
+                break;
+            }
+        }
+        return;
+    }
+
     DownloadItem item;
     item.infohash = infohash;
-    item.name = name.isEmpty() ? infohash : name;
+    item.name = display;
     m_downloads.insert(infohash, item);
 
-    auto *listItem = new QListWidgetItem(item.name);
+    auto *listItem = new QListWidgetItem(display);
     listItem->setData(Qt::UserRole, infohash);
     listItem->setData(Qt::StatusTipRole, tr("0%"));
     m_list->addItem(listItem);

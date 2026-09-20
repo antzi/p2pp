@@ -102,6 +102,12 @@ void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
         emit self->peerDisconnected(
             QString::fromLatin1(event->u.peer.peer_id, 20).toUtf8().toHex());
         break;
+    case P2PP_EVENT_DOWNLOAD_STARTED:
+        emit self->downloadStarted(
+            QString::fromUtf8(event->u.dl.infohash),
+            QString::fromUtf8(event->u.dl.name),
+            event->u.dl.total);
+        break;
     case P2PP_EVENT_DOWNLOAD_COMPLETE:
         emit self->downloadComplete(
             QByteArray(reinterpret_cast<const char *>(event->u.progress.infohash), 20).toHex());

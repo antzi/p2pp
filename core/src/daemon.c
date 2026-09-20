@@ -184,6 +184,17 @@ static int find_peer_slot(p2pp_daemon_t *d)
     return -1;
 }
 
+static void emit_download_started(p2pp_daemon_t *d, const p2pp_download_t *dl)
+{
+    p2pp_event_t ev = {0};
+    ev.type = P2PP_EVENT_DOWNLOAD_STARTED;
+    for (int j = 0; j < 20; j++)
+        snprintf(ev.u.dl.infohash + j * 2, 3, "%02x", dl->infohash[j]);
+    snprintf(ev.u.dl.name, sizeof(ev.u.dl.name), "%s", dl->name);
+    ev.u.dl.total = dl->total_size;
+    emit_event(d, &ev);
+}
+
 static int find_download_slot(p2pp_daemon_t *d)
 {
     for (int i = 0; i < MAX_DOWNLOADS; i++) {
@@ -948,6 +959,16 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                              "%s/%s", d->config.data_dir,
                              download->name);
 
+                    /* Keep the info dict so progress can be persisted
+                       and the download resumed after a restart. */
+                    if (!download->info_dict) {
+                        download->info_dict = malloc(meta_len);
+                        if (download->info_dict) {
+                            memcpy(download->info_dict, meta_data, meta_len);
+                            download->info_dict_len = meta_len;
+                        }
+                    }
+
                     P2PP_INFO("metadata parsed: %s (%"PRIu64" bytes, %u pieces)",
                               download->name, (uint64_t)t->total_size,
                               download->num_pieces);
@@ -971,24 +992,21 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                 P2PP_WARN("metadata infohash mismatch");
             }
         } else if (download->meta_fetch->state == META_STATE_FETCHING) {
-            /* Still receiving metadata, request next piece */
+            /* Still receiving metadata, request the next missing piece */
             uint32_t np = download->meta_fetch->num_pieces;
             for (uint32_t p = 0; p < np; p++) {
                 size_t byte = p / 8;
                 int bit = 7 - (p % 8);
-                if (!(download->meta_fetch->have_pieces[byte] & (1 << bit))) {
-                    uint8_t req_buf[256];
-                    size_t req_len = 0;
-                    p2pp_ut_metadata_encode_request(req_buf, sizeof(req_buf),
-                                                    p, &req_len);
-                    bt_peer_send_extended(peer, peer->ut_metadata_id,
-                                          req_buf + 6, req_len - 6);
-        /* Update EPOLLOUT interest based on pending send data */
-        p2pp_event_loop_mod(d->loop, fd,
-            peer->send_len > 0 ? (P2PP_EV_READ | P2PP_EV_WRITE) : P2PP_EV_READ);
-        break;
-    }
-}
+                if (download->meta_fetch->have_pieces[byte] & (1 << bit))
+                    continue;
+                uint8_t req_buf[256];
+                size_t req_len = 0;
+                p2pp_ut_metadata_encode_request(req_buf, sizeof(req_buf),
+                                                p, &req_len);
+                bt_peer_send_extended(peer, peer->ut_metadata_id,
+                                      req_buf + 6, req_len - 6);
+                break;
+            }
         }
     }
 }
@@ -1792,7 +1810,6 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     strncpy(dl->data_dir, d->config.data_dir, sizeof(dl->data_dir) - 1);
                     dl->num_pieces = (uint32_t)np;
                     dl->active = 1;
-                    dl->is_seed = 1;
                     dl->last_announce = 0; /* will re-announce below */
                     dl->seeded_since = time(NULL);
 
@@ -1827,9 +1844,66 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                         }
                     }
 
-                    /* Older shares may lack the stored info dict, which
-                       is needed to serve metadata to downloaders.
-                       Rebuild it from the file when it still matches. */
+                    /* Determine whether this torrent is complete. */
+                    int have_count = 0;
+                    {
+                        int bytes = (np + 7) / 8;
+                        if (bytes > (int)sizeof(have_bits))
+                            bytes = (int)sizeof(have_bits);
+                        for (int b = 0; b < bytes; b++)
+                            for (int bit = 0; bit < 8; bit++)
+                                if ((have_bits[b] & (1 << (7 - bit))) &&
+                                    (uint32_t)(b * 8 + bit) < (uint32_t)np)
+                                    have_count++;
+                    }
+                    dl->is_seed = (have_count >= np);
+
+                    /* Use the torrent metadata for the real size and the
+                       piece info (needed to resume an incomplete download). */
+                    if (dl->info_dict) {
+                        p2pp_torrent_t *t = bt_torrent_parse_info(
+                            dl->info_dict, dl->info_dict_len);
+                        if (t) {
+                            uint32_t ps = t->piece_size > 0 ?
+                                t->piece_size : P2PP_PIECE_SIZE;
+                            dl->total_size = t->total_size;
+                            dl->num_pieces = t->total_size > 0 ?
+                                (uint32_t)((t->total_size + ps - 1) / ps) : 0;
+                            dl->info = bt_pieces_info_create(ps, t->total_size,
+                                (const uint8_t *)t->pieces,
+                                dl->num_pieces);
+                            bt_torrent_destroy(t);
+                        }
+                    }
+
+                    d->download_count++;
+
+                    if (!dl->is_seed) {
+                        /* Resume an interrupted download. */
+                        P2PP_INFO("resuming download: %s (%02x%02x...) %d/%d pieces",
+                                  dl->name, ih[0], ih[1], have_count, np);
+                        dht_search(ih, 0, AF_INET, dht_event_callback, d);
+                        connect_announcers_for(d, ih);
+                        emit_download_started(d, dl);
+                        {
+                            uint64_t piece_sz = dl->num_pieces ?
+                                (dl->total_size + dl->num_pieces - 1) /
+                                    dl->num_pieces : 0;
+                            uint64_t done = (uint64_t)have_count * piece_sz;
+                            if (done > dl->total_size) done = dl->total_size;
+                            p2pp_event_t pev = {0};
+                            pev.type = P2PP_EVENT_DOWNLOAD_PROGRESS;
+                            memcpy(pev.u.progress.infohash, ih, 20);
+                            pev.u.progress.downloaded = (size_t)done;
+                            pev.u.progress.total = (size_t)dl->total_size;
+                            emit_event(d, &pev);
+                        }
+                        dl->last_announce = time(NULL);
+                        continue;
+                    }
+
+                    /* Complete torrent: make sure we can serve metadata.
+                       Older shares may lack the stored info dict. */
                     if (!dl->info_dict && dl->filepath[0]) {
                         struct stat st2;
                         if (stat(dl->filepath, &st2) == 0 && st2.st_size > 0) {
@@ -1867,7 +1941,6 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                                   dl->name, ih[0], ih[1]);
                     }
 
-                    d->download_count++;
                     P2PP_INFO("restored seed: %s (%02x%02x...) %d pieces",
                               dl->name, ih[0], ih[1], np);
 
@@ -2075,6 +2148,36 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             }
         }
 
+        /* Persist in-progress downloads so they survive restarts. */
+        {
+            static time_t last_dl_save = 0;
+            time_t now = time(NULL);
+            if (now - last_dl_save >= 5) {
+                last_dl_save = now;
+                for (int i = 0; i < MAX_DOWNLOADS; i++) {
+                    p2pp_download_t *dl = &d->downloads[i];
+                    if (!dl->active || dl->is_seed || !dl->pieces ||
+                        !dl->info_dict || dl->num_pieces == 0)
+                        continue;
+                    uint8_t have_bytes[256];
+                    int bytes = ((int)dl->num_pieces + 7) / 8;
+                    if (bytes > (int)sizeof(have_bytes))
+                        bytes = (int)sizeof(have_bytes);
+                    memset(have_bytes, 0, sizeof(have_bytes));
+                    for (uint32_t p = 0; p < dl->num_pieces; p++) {
+                        if (bt_piece_state_has(dl->pieces, p) &&
+                            (int)(p / 8) < bytes)
+                            have_bytes[p / 8] |= (1 << (7 - (p % 8)));
+                    }
+                    p2pp_store_save_torrent(d->store, dl->infohash, dl->name,
+                                            dl->filepath, have_bytes,
+                                            (int)dl->num_pieces,
+                                            dl->info_dict,
+                                            (int)dl->info_dict_len);
+                }
+            }
+        }
+
         /* Keep connections to contacts so announcements can flow (30s). */
         {
             static time_t last_contact_connect = 0;
@@ -2264,6 +2367,8 @@ int p2pp_download(p2pp_daemon_t *d, const char *magnet,
 
     P2PP_INFO("download started: %02x%02x%02x%02x...",
               infohash[0], infohash[1], infohash[2], infohash[3]);
+
+    emit_download_started(d, dl);
 
     /* Search DHT for peers */
     dht_search(infohash, d->config.listen_port, AF_INET,

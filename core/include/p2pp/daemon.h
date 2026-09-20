@@ -18,6 +18,7 @@ typedef enum {
     P2PP_EVENT_DHT_STATS,
     P2PP_EVENT_TORRENT_REMOVED,
     P2PP_EVENT_TORRENT_ANNOUNCED,
+    P2PP_EVENT_DOWNLOAD_STARTED,
     P2PP_EVENT_ERROR,
 } p2pp_event_type_t;
 
@@ -44,6 +45,11 @@ typedef struct {
             int incoming;
         } dht;
         struct { char infohash[41]; } removed;
+        struct {
+            char infohash[41];
+            char name[256];
+            uint64_t total;
+        } dl;
         struct {
             uint8_t sender_pk[32];
             uint8_t infohash[20];

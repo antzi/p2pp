@@ -150,6 +150,10 @@ void MainWindow::setupDaemon()
     connect(m_seedingTab, &SeedingTab::removeTorrentRequested, this, &MainWindow::onRemoveTorrentRequested);
 
     /* Downloads tab signals */
+    connect(m_coreThread, &CoreThread::downloadStarted, this,
+            [this](const QString &ih, const QString &name, quint64) {
+                m_downloadPanel->addDownload(ih, name);
+            });
     connect(m_downloadPanel, &DownloadPanel::cancelRequested, this, &MainWindow::onCancelDownloadRequested);
     connect(m_coreThread, &CoreThread::torrentRemoved, m_downloadPanel, &DownloadPanel::removeDownload);
 

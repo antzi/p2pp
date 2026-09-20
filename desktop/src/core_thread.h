@@ -26,6 +26,7 @@ public:
 signals:
     void peerConnected(const QString &peerId);
     void peerDisconnected(const QString &peerId);
+    void downloadStarted(const QString &infohash, const QString &name, quint64 total);
     void downloadProgress(const QString &infohash, size_t downloaded, size_t total);
     void downloadComplete(const QString &infohash);
     void messageReceived(const QByteArray &senderPk, const QString &msg);
