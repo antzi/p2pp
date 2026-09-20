@@ -43,6 +43,26 @@
 #define P2PP_PIECE_SIZE (256 * 1024)
 #define P2PP_CHAT_EXT_ID 3
 
+/* Lightweight LAN discovery: peers multicast their identity + current
+   TCP port so same-network contacts can connect directly, regardless of
+   the randomly chosen port or NAT. */
+#define P2PP_DISC_PORT 45999
+#define P2PP_DISC_GROUP "239.192.72.80"
+#define P2PP_DISC_MAX 64
+
+typedef struct {
+    uint8_t pk[32];
+    struct in_addr ip;
+    uint16_t port;
+    time_t last_seen;
+} p2pp_disc_peer_t;
+
+typedef struct {
+    char magic[8];
+    uint8_t pk[32];
+    uint16_t port;
+} __attribute__((packed)) p2pp_disc_pkt_t;
+
 typedef struct {
     uint8_t recipient_pk[32];
     char msg[1024];
@@ -121,6 +141,11 @@ struct p2pp_daemon {
 
     p2pp_pending_msg_t pending_msgs[MAX_MESSAGES];
     int pending_msg_count;
+
+    int disc_fd;
+    time_t disc_next_announce;
+    p2pp_disc_peer_t disc_peers[P2PP_DISC_MAX];
+    int disc_count;
 };
 
 /* Global pointer for dht_sendto callback */
@@ -287,6 +312,105 @@ static void start_peer_search(p2pp_daemon_t *d, const uint8_t infohash[20])
     dht_search(infohash, 0, AF_INET, dht_event_callback, d);
 }
 
+/* Remember a LAN peer we heard about. */
+static void disc_remember(p2pp_daemon_t *d, const uint8_t pk[32],
+                          struct in_addr ip, uint16_t port)
+{
+    for (int i = 0; i < d->disc_count; i++) {
+        if (memcmp(d->disc_peers[i].pk, pk, 32) == 0) {
+            d->disc_peers[i].ip = ip;
+            d->disc_peers[i].port = port;
+            d->disc_peers[i].last_seen = time(NULL);
+            return;
+        }
+    }
+    if (d->disc_count < P2PP_DISC_MAX) {
+        p2pp_disc_peer_t *p = &d->disc_peers[d->disc_count++];
+        memcpy(p->pk, pk, 32);
+        p->ip = ip;
+        p->port = port;
+        p->last_seen = time(NULL);
+    }
+}
+
+/* If a pending message targets this peer, connect to it right away. */
+static void disc_connect_pending(p2pp_daemon_t *d, const uint8_t pk[32],
+                                 struct in_addr ip, uint16_t port)
+{
+    for (int i = 0; i < d->pending_msg_count; i++) {
+        if (!d->pending_msgs[i].pending) continue;
+        if (memcmp(d->pending_msgs[i].recipient_pk, pk, 32) != 0) continue;
+
+        char ipstr[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &ip, ipstr, sizeof(ipstr));
+        uint8_t ih[20];
+        identity_hash(pk, ih);
+        P2PP_INFO("LAN discovery: %s:%u, connecting", ipstr, port);
+        p2pp_connect_peer(d, ipstr, port, ih);
+        return;
+    }
+}
+
+/* Connect to a peer we already heard on the LAN, if the entry is fresh. */
+static void disc_connect_if_known(p2pp_daemon_t *d, const uint8_t pk[32])
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < d->disc_count; i++) {
+        if (memcmp(d->disc_peers[i].pk, pk, 32) != 0) continue;
+        if (now - d->disc_peers[i].last_seen > 60) return;
+
+        char ipstr[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &d->disc_peers[i].ip, ipstr, sizeof(ipstr));
+        uint8_t ih[20];
+        identity_hash(pk, ih);
+        P2PP_INFO("LAN discovery: %s:%u, connecting",
+                  ipstr, d->disc_peers[i].port);
+        p2pp_connect_peer(d, ipstr, d->disc_peers[i].port, ih);
+        return;
+    }
+}
+
+static void on_disc_data(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+    (void)events;
+
+    p2pp_disc_pkt_t pkt;
+    struct sockaddr_in from;
+    socklen_t fromlen = sizeof(from);
+    ssize_t n = recvfrom(fd, &pkt, sizeof(pkt), 0,
+                         (struct sockaddr *)&from, &fromlen);
+    if (n != (ssize_t)sizeof(pkt)) return;
+    if (memcmp(pkt.magic, "P2PPD1", 6) != 0) return;
+    if (memcmp(pkt.pk, d->identity_pk, 32) == 0) return;
+
+    uint16_t port = (uint16_t)ntohs(pkt.port);
+    if (port == 0) return;
+
+    disc_remember(d, pkt.pk, from.sin_addr, port);
+    disc_connect_pending(d, pkt.pk, from.sin_addr, port);
+}
+
+static void disc_announce(p2pp_daemon_t *d)
+{
+    if (d->disc_fd < 0) return;
+
+    p2pp_disc_pkt_t pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    memcpy(pkt.magic, "P2PPD1", 6);
+    memcpy(pkt.pk, d->identity_pk, 32);
+    pkt.port = htons((uint16_t)d->config.listen_port);
+
+    struct sockaddr_in to;
+    memset(&to, 0, sizeof(to));
+    to.sin_family = AF_INET;
+    to.sin_port = htons(P2PP_DISC_PORT);
+    inet_pton(AF_INET, P2PP_DISC_GROUP, &to.sin_addr);
+
+    sendto(d->disc_fd, &pkt, sizeof(pkt), 0,
+           (struct sockaddr *)&to, sizeof(to));
+}
+
 /* BEP-46 lookup result: the contact's published record holds their
    current profile infohash and (when known) their address.  Connect
    directly if an address is present, and also start a get_peers search
@@ -393,6 +517,7 @@ static void on_action_pipe(int fd, uint32_t events, void *userdata)
 
 /* Forward declarations */
 static void on_peer_data(int fd, uint32_t events, void *userdata);
+static void on_disc_data(int fd, uint32_t events, void *userdata);
 static void on_contact_lookup(void *ud, const uint8_t pk[32],
                               const uint8_t *value, int value_len, int found);
 static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq);
@@ -1222,6 +1347,7 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
     }
     if (d->udp_fd > 0) close(d->udp_fd);
     if (d->tcp_fd > 0) close(d->tcp_fd);
+    if (d->disc_fd > 0) close(d->disc_fd);
     if (d->action_pipe[0] > 0) close(d->action_pipe[0]);
     if (d->action_pipe[1] > 0) close(d->action_pipe[1]);
     p2pp_event_loop_destroy(d->loop);
@@ -1248,6 +1374,38 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
     if (d->tcp_fd < 0) {
         P2PP_ERROR("failed to create TCP socket on port %d", d->config.listen_port);
         return -1;
+    }
+
+    /* LAN discovery socket (multicast) */
+    d->disc_fd = -1;
+    {
+        int dfd = socket(AF_INET, SOCK_DGRAM, 0);
+        if (dfd >= 0) {
+            int reuse = 1;
+            setsockopt(dfd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+            struct sockaddr_in addr;
+            memset(&addr, 0, sizeof(addr));
+            addr.sin_family = AF_INET;
+            addr.sin_addr.s_addr = htonl(INADDR_ANY);
+            addr.sin_port = htons(P2PP_DISC_PORT);
+            if (bind(dfd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+                struct ip_mreq mreq;
+                inet_pton(AF_INET, P2PP_DISC_GROUP, &mreq.imr_multiaddr);
+                mreq.imr_interface.s_addr = INADDR_ANY;
+                setsockopt(dfd, IPPROTO_IP, IP_ADD_MEMBERSHIP,
+                           &mreq, sizeof(mreq));
+                int flags = fcntl(dfd, F_GETFL, 0);
+                fcntl(dfd, F_SETFL, flags | O_NONBLOCK);
+                d->disc_fd = dfd;
+                p2pp_event_loop_add(d->loop, dfd, P2PP_EV_READ,
+                                    on_disc_data, d);
+                disc_announce(d);
+                d->disc_next_announce = time(NULL) + 10;
+                P2PP_INFO("LAN discovery enabled on port %d", P2PP_DISC_PORT);
+            } else {
+                close(dfd);
+            }
+        }
     }
 
     signal(SIGINT, signal_handler);
@@ -1492,6 +1650,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     dht_ping_node((struct sockaddr *)&sa, sizeof(sa));
                 }
             }
+        }
+
+        /* Announce ourselves on the LAN so contacts can connect directly. */
+        if (d->disc_fd >= 0 && time(NULL) >= d->disc_next_announce) {
+            disc_announce(d);
+            d->disc_next_announce = time(NULL) + 10;
         }
 
         /* Refresh UPnP mappings periodically (they typically expire in ~2h) */
@@ -1751,6 +1915,7 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
                 identity_hash(recipient_pk, ih);
                 start_peer_search(d, ih);
             }
+            disc_connect_if_known(d, recipient_pk);
             p2pp_bep46_lookup(recipient_pk, on_contact_lookup, d);
         } else {
             P2PP_WARN("message queue full, dropping message");
