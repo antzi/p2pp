@@ -182,6 +182,11 @@ struct p2pp_daemon {
     /* 0 = strict NAT, 1 = NAT with opened ports, 2 = direct. */
     int conn_status;
 
+    /* Last published connectivity, to detect roaming/NAT changes. */
+    char published_addrs[512];
+    int published_conn;
+    int published_valid;
+
     /* Recently seen outbox message ids, to avoid forwarding loops. */
     struct {
         uint8_t id[16];
@@ -675,6 +680,7 @@ static void disc_announce(p2pp_daemon_t *d)
 
 static void auto_share_scan(p2pp_daemon_t *d);
 static void auto_share_load(p2pp_daemon_t *d);
+static void maybe_republish_on_network_change(p2pp_daemon_t *d);
 static void maybe_download_contact_profile(p2pp_daemon_t *d,
                                            const uint8_t pk[32],
                                            const uint8_t infohash[20]);
@@ -2229,7 +2235,7 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                 d->conn_status = 1;  /* NAT with opened incoming ports */
         } else {
             P2PP_WARN("UPnP: port mapping failed, may be behind strict NAT");
-            d->upnp_next_refresh = INT_MAX;
+            d->upnp_next_refresh = time(NULL) + 300;  /* retry later */
             d->conn_status = 0;
         }
     }
@@ -2555,11 +2561,17 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         /* Refresh UPnP mappings periodically (they typically expire in ~2h) */
         if (d->upnp && time(NULL) >= d->upnp_next_refresh) {
             P2PP_INFO("UPnP: refreshing port mappings");
-            p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
-                                   "TCP", "p2pp TCP");
-            p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
-                                   "UDP", "p2pp DHT");
-            d->upnp_next_refresh = time(NULL) + 1800;
+            int ok = (p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
+                                            "TCP", "p2pp TCP") == 0 &&
+                      p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
+                                            "UDP", "p2pp DHT") == 0);
+            const char *e = p2pp_upnp_external_ip(d->upnp);
+            int new_conn = (ok && e && e[0]) ? 1 : 0;
+            if (new_conn != d->conn_status) {
+                P2PP_INFO("UPnP: connectivity status now %d", new_conn);
+                d->conn_status = new_conn;
+            }
+            d->upnp_next_refresh = time(NULL) + (ok ? 1800 : 300);
         }
 
         /* Periodic re-announce / re-search (every 2 minutes) */
@@ -2635,6 +2647,16 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                                             dl->info_dict,
                                             (int)dl->info_dict_len);
                 }
+            }
+        }
+
+        /* Republish the identity record if the network changed (30s). */
+        {
+            static time_t last_net_check = 0;
+            time_t now = time(NULL);
+            if (now - last_net_check >= 30) {
+                last_net_check = now;
+                maybe_republish_on_network_change(d);
             }
         }
 
@@ -3413,6 +3435,10 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
         bencode_dict_insert(dict, "addrs",
                             bencode_new_string(addrs, strlen(addrs)));
 
+    snprintf(d->published_addrs, sizeof(d->published_addrs), "%s", addrs);
+    d->published_conn = d->conn_status;
+    d->published_valid = 1;
+
     if (d->profile_infohash_valid)
         bencode_dict_insert(dict, "ih",
             bencode_new_string((const char *)d->profile_infohash, 20));
@@ -3433,6 +3459,40 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
     dht_put_mutable(NULL, 0, (const unsigned char *)enc, (int)len,
                     (long long)seq, d->identity_sk);
     bencode_encode_free(enc);
+}
+
+/* Republish the identity record when the network changes (roaming
+   between Wi-Fi and mobile, VPN up/down, NAT mapping gained/lost). */
+static void maybe_republish_on_network_change(p2pp_daemon_t *d)
+{
+    char addrs[512];
+    build_local_addrs(d, addrs, sizeof(addrs));
+
+    int conn = d->conn_status;
+    const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
+    if (conn == 1 && (!ext || !ext[0]))
+        conn = 0;
+
+    int addr_changed = !d->published_valid ||
+        strcmp(addrs, d->published_addrs) != 0;
+    int conn_changed = !d->published_valid || conn != d->published_conn;
+
+    if (!addr_changed && !conn_changed)
+        return;
+
+    P2PP_INFO("network change: addrs=%s conn=%d (was conn=%d)",
+              addrs[0] ? addrs : "?", conn,
+              d->published_valid ? d->published_conn : -1);
+
+    d->conn_status = conn;
+    uint64_t seq = (uint64_t)time(NULL);
+    d->profile_seq = seq;
+    publish_identity_item(d, seq);
+
+    /* Re-announce our identity hash so contacts can find the new address. */
+    uint8_t pkh[20];
+    identity_hash(d->identity_pk, pkh);
+    dht_search(pkh, d->config.listen_port, AF_INET, dht_event_callback, d);
 }
 
 int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
