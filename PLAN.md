@@ -1,19 +1,25 @@
-# p2pp — P2P Media Sharing Daemon
+# Peeria — Product & Engineering Plan
 
-A background daemon (C) that participates in the BitTorrent Mainline DHT network (BEP-5) with BEP-44 extensions for metadata storage, and uses the BitTorrent wire protocol for file transfer. Cryptographic author authentication for published media. Platform-specific GUIs: Qt6 desktop app and Android app.
+> **Your people. Your media. Your network — nobody else's.**
+
+Peeria is a free, independent, **censorship‑free** peer‑to‑peer social network, media‑sharing and messaging application. It has no central service provider and no account gatekeepers: identity is an Ed25519 key pair, content is discovered and exchanged over the BitTorrent DHT and direct peer connections, and everything published is cached across peers and can be mirrored on user‑run **Peeria Node** backup servers. See [README.md](README.md) and [BRANDING.md](BRANDING.md) for the product description and brand identity.
+
+The GitHub repository keeps its working name **p2pp** for continuity; the product brand is **Peeria**.
 
 ## Project Status
 
-**Phase 1–4 (core daemon): COMPLETE** — all unit tests passing (bencode 5, phase2 17, phase3 12, phase4 15).
+**Phases 1–5 (core engine + Qt 6 Widgets desktop): COMPLETE** — all unit tests passing (bencode 5, phase2 17, phase3 12, phase4 15) plus integration harnesses.
 
-**Phase 5 (Qt6 desktop app): COMPLETE** — builds and links against the core library.
+The running Linux desktop app now supports: contacts & profiles (BEP‑46 identity record with address and connectivity status), messaging (queueing, identity verification, outbox relay, deduplication), torrent sharing between contacts, auto‑share folders, per‑contact auto‑download, profile auto‑fetch, persistent/resumable downloads, strict‑NAT connect‑back via the outbox, LAN discovery, UPnP, and automatic re‑publishing of the identity record on network changes.
 
-**Phase 6 (Android app): NOT STARTED** — `android/` contains only empty stub directories.
+**Next:** the Peeria multi‑platform programme below (Qt 6 Quick/QML UI everywhere, Peeria Node headless server, Windows/macOS, Android, iOS).
 
 **Integration verification:**
 - MSE/PE initiator test (`test_mse_initiator` + `run_mse_test.sh`): **PASS** — full MSE key exchange → BT handshake → ext handshake → BEP-9 metadata fetch → piece download works end-to-end.
 - Two-daemon sharing test (`test_sharing` + `run_sharing_test.sh`): **PASS** — torrent creation, magnet exchange, DHT/direct connect, BT handshake, peer connection, file transfer.
-- External BT clients: connect, exchange ext handshake (ut_metadata, ut_pex) — after the hex-buffer overflow fix, no crash.
+- `test_bep46`: BEP‑44 official test vectors, signed put/get, wire lookup. **PASS**
+- `test_msg`: two‑process LAN discovery, contact chat and torrent auto‑download. **PASS**
+- External BT clients (BitComet, Deluge, libtorrent, µTorrent): connect, exchange ext handshake, metadata and pieces.
 
 ---
 
@@ -23,7 +29,9 @@ A background daemon (C) that participates in the BitTorrent Mainline DHT network
 |----------|--------|
 | BEP-44 approach | Fork `jech/dht`, add BEP-44 natively (Option B) |
 | Persistence | SQLite (bundled amalgamation) |
-| GUI | Qt6 desktop + Android (NDK/JNI) |
+| GUI | **Qt 6 Quick/QML everywhere** (Linux/Windows/macOS desktop, Android, iOS) — shared QML module over the C core; existing Qt 6 Widgets app retained during transition |
+| Headless server | **Peeria Node** (`p2ppd`): same core, config + CLI + local JSON‑RPC/WebSocket API + embedded Web UI; backup‑all mode |
+| Brand | **Peeria** — *"Your people. Your media. Your network — nobody else's."* (repo name stays `p2pp`) |
 | Build system | CMake |
 | Crypto | libsodium (Ed25519 + SHA-256, crypto_kdf, crypto_kx, crypto_generichash, crypto_secretbox) + OpenSSL (SHA-1 for BT, BN for DH) |
 | Event loop | epoll (Linux, fd-indexed, level-triggered), poll fallback |
@@ -38,9 +46,12 @@ A background daemon (C) that participates in the BitTorrent Mainline DHT network
 ## Project Structure
 
 ```
-p2pp/
+p2pp/                               (Peeria — repository name kept)
 ├── CMakeLists.txt
-├── PLAN.md
+├── README.md                       (Peeria description & quick start)
+├── BRANDING.md                     (brand identity, tagline, messaging, naming)
+├── PLAN.md                         (this plan)
+├── INSTALL.md
 ├── cmake/
 │   └── dependencies.cmake
 ├── core/
@@ -97,31 +108,28 @@ p2pp/
 │       ├── upnp.c
 │       ├── mse.c
 │       └── log.c
-├── desktop/
+├── desktop/                       (existing Qt 6 Widgets app; transition to QML)
 │   ├── CMakeLists.txt
 │   ├── p2pp.desktop
 │   ├── p2pp.svg
 │   └── src/
 │       ├── main.cpp
-│       ├── mainwindow.cpp
-│       ├── mainwindow.h
-│       ├── core_thread.cpp
-│       ├── core_thread.h
-│       ├── share_dialog.cpp
-│       ├── share_dialog.h
-│       ├── contacts_tab.cpp
-│       ├── contacts_tab.h
-│       ├── download_panel.cpp
-│       ├── download_panel.h
-│       ├── seeding_tab.cpp
-│       ├── seeding_tab.h
-│       ├── profile_tab.cpp
-│       ├── profile_tab.h
-│       ├── message_panel.cpp
-│       ├── message_panel.h
+│       ├── mainwindow.{cpp,h}
+│       ├── core_thread.{cpp,h}
+│       ├── contact_entry.h
+│       ├── share_dialog.{cpp,h}
+│       ├── settings_dialog.{cpp,h}
+│       ├── contacts_tab.{cpp,h}
+│       ├── torrents_tab.{cpp,h}   (combined downloads + seeding)
+│       ├── profile_tab.{cpp,h}
+│       ├── message_panel.{cpp,h}
 │       └── p2pp_compat.h          (extern "C" wrapper)
-├── android/
-│   └── app/src/                   (stub — empty, Phase 6 not started)
+├── qml/                           (planned) shared Qt Quick/QML UI module:
+│                                  Theme, AppShell, pages, components, models bridge
+├── server/                        (planned) p2ppd headless daemon + Peeria Node
+│                                  config/CLI, JSON-RPC/WebSocket API, embedded Web UI
+├── android/                       (planned — Phase 9)
+│   └── app/src/                   (empty stubs today)
 ├── debian/                        (packaging for Ubuntu 24.04 + 26.04)
 ├── third_party/
 │   ├── sqlite3/
@@ -396,7 +404,7 @@ Layer 5: Local/Offline (survives shutdowns)
 | Tox | Custom DHT + NaCl | Yes | NaCl keys | Text, files, calls | Desktop | Moderate |
 | Resilio Sync | Modified BT | Yes | Read/write keys | Any file (sync) | All | Moderate |
 
-**Gap**: No existing app combines BT DHT for content discovery + cryptographic author authentication + media sharing + social features in a fully P2P daemon. This is p2pp's differentiation.
+**Gap**: No existing app combines BT DHT for content discovery + cryptographic author authentication + media sharing + social/messaging features in a fully P2P app, independent of any service provider. This is **Peeria's** differentiation.
 
 ---
 
@@ -452,36 +460,69 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
   - ✅ Contacts tab, seeding tab, profile tab
   - ✅ `.desktop` entry, icon, Debian packaging (prevents Qt autogen output issues)
 
-### Phase 6: Android App ⬜
-37. ⬜ Android project setup (Gradle + NDK)
-38. ⬜ JNI bridge (jni_bridge.c)
-39. ⬜ P2PPService (Foreground Service)
-40. ⬜ MainActivity with tabs (Browse, Share, Messages)
-41. ⬜ ViewModel + StateFlow for UI state
+### Phase 6: Peeria Desktop UX (Qt 6 Quick/QML) ⬜
+- Shared QML module: `Theme` singleton (dark‑first + light mode, teal accent, spacing/typography tokens), `AppShell` (left navigation rail on desktop, bottom tab bar on mobile), reusable components (`MediaCard`, `ChatBubble`, `TransferRow`, `ContactRow`, `Avatar`, `Toast`, `EmptyState`).
+- C++ bridge over `libp2pp`: `AppController` + `QAbstractListModel`s for Feed, Torrents, Contacts, Conversations, Settings and Network, driven by the existing `CoreThread`/event API.
+- Pages: **Feed** (contacts' shared media with preview/player), **Messages** (conversation list + chat thread, delivery states), **People** (contacts, connectivity badges, edit dialog, auto‑download), **Transfers** (unified downloads + seeding with progress/speed/peers), **Profile** (identity, shared profile magnet, own content), **Settings** (auto‑share folder + subfolders, theme, notifications, network/outbox).
+- Availability/replica indicators ("held by N peers"), pin/keep, cache controls.
+- Onboarding, search, desktop shortcuts, toasts; optional ffmpeg thumbnails; media viewer.
+- Linux package; existing Widgets app kept behind a build flag during transition.
+
+### Phase 7: Peeria Node — headless server (`p2ppd`) ⬜
+- New `server/` target built on the same core: config file, CLI, structured logs, systemd unit; Linux server build.
+- Local **JSON‑RPC over Unix socket / WebSocket** mirroring the daemon APIs and events, plus an embedded **Web UI** (localhost by default) using the shared design tokens.
+- **Personal backup mode:** automatically cache and seed all published data from contacts/the swarm, pin selected items, show what it holds and storage usage. Installer scripts for VPS/NAS/Raspberry Pi.
+- Content stays available as long as at least one peer holds a copy; a Peeria Node makes erasure very hard.
+
+### Phase 8: Windows + macOS desktop ⬜
+- Core portability: event loop abstraction beyond Linux `epoll` (kqueue for macOS/iOS/BSD, IOCP/select for Windows), Winsock, path/config dirs, dependency build.
+- Qt Quick shell builds on both; packaging (MSI/NSIS, notarized `.dmg`); CI matrix.
+
+### Phase 9: Android ⬜
+- Qt for Android project reusing the QML module; foreground service hosting the core; storage/notification permissions, share intent, bottom tab navigation, adaptive layout; APK/AAB.
+
+### Phase 10: iOS ⬜
+- Qt for iOS build; foreground‑first scope with limited background refresh (documented iOS constraints), permissions, TestFlight/App Store.
+
+### Cross‑cutting tracks
+
+**Branding & rename to Peeria**
+- Product copy in README/BRANDING and all UI surfaces; rename window titles, icons, `.desktop`, packages, data dir (`~/.peeria`, migrating `~/.p2pp`), app/bundle IDs. Wire identifiers (`p2pp_pk`, `P2PPD1`, `-p2pp`, extension names) may stay for backward compatibility or be renamed together before public launch.
+
+**Content availability & caching**
+- Replica/availability tracking ("held by N peers"), pinning/keep, cache size and policy settings, caching contacts' media, Peeria Node backup‑all, UI indicators. Core promise: published content remains available while at least one peer holds a copy.
+
+**Privacy (demand‑driven, later)**
+- Identity already uses Ed25519 key pairs. Optional future features: end‑to‑end encrypted 1:1 chats (X25519/Ed25519 with libsodium), encrypted storage on backup nodes, metadata minimization. Hooks reserved; implemented when users ask for it.
 
 ### Recent Fixes / Hardening (post-phase work)
-- **BEP-9 metadata serving**: response now encodes the info-dict as a proper `"data"` bencode string key inside the dict (was: raw bytes appended after the dict, which real clients rejected).
-- **MSE test use-after-free**: initiator copied `data_ptr` after `bencode_free` — moved the copy before the free.
-- **Stack buffer overflow** (`bt_wire.c` ext-handshake hex dump): `char hex[256]` overflowed with ~181-byte real-client ext handshakes (`n=128` × 3 chars = 384 bytes) → crash with external BT clients. Capped to 64 bytes / 193-byte buffer.
-- **EPOLLOUT busy loop**: peers were registered with `EPOLLIN|EPOLLOUT` from the start, so epoll fired EPOLLOUT continuously (socket always writable). Now registered `EPOLLIN` only; `EPOLLOUT` is added via `EPOLL_CTL_MOD` only while `send_len > 0` and removed when drained.
-- **MSE/PE state machine**: several state/flow fixes (post-MSE handshake parsing, infohash block min-len, key derivation, leftover-buffer preservation).
-- **DHT announce fixes**: 3 root causes (node-state reset on re-announce, response-node ordering, search-node reply bookkeeping) to make announces stick.
+- **BEP-9 metadata serving**: served in the standard wire format (dict followed by the raw metadata piece); an earlier inline `data` key broke downloads.
+- **BEP-44/46 imports**: SHA‑1 mutable targets, valid bencode keys (`1:v`/`1:k`), token‑authenticated `put`, iterative lookup with node eviction; official BEP‑44 test vectors.
+- **Messaging**: identity (`p2pp_pk`) in extension handshake, LAN discovery, LAN contact connect, reliable non‑blocking connect flush, use‑after‑free on peer teardown fixed (ASan‑verified), `SIGPIPE` ignored, duplicate sends removed, 16‑byte message ids with dedupe.
+- **NAT traversal**: outbox store‑and‑forward relay (`req` connect‑back for torrents + `msg` for chat, TTL forwarding, dedupe), seeds connect to DHT peers and to contacts, connectivity status (strict NAT / NAT open ports / direct) announced in ext handshake and identity record, identity record republished on network changes, UPnP retry.
+- **Persistence & transfers**: in‑progress downloads saved and resumed, speed/availability, info dict stored and rebuilt when missing, combined Torrents tab, working remove (infohash hex no longer truncated).
+- **MSE/PE, DHT announce and peer stack** fixes retained from earlier phases.
+- **MSE test use-after-free** and **stack buffer overflow** in ext‑handshake debug logging fixed.
 
 ---
 
 ## Known Remaining Work
 
-High priority:
-- Test with real BT clients on the DHT (announce/re-announce lifetime, seeding behavior).
-- Verify ext-handshake interplay when peer advertises `ut_pex` we don't yet act on peer-side PEX beyond announce.
-- Decide uTP (libutp) vs TCP-only transport.
-- Traffic padding on live flows (framework present, tuning needed).
+High priority (programme):
+- Phase 6: QML desktop UI and bridge models (next).
+- Phase 7: `p2ppd` + Peeria Node backup mode + Web UI/API.
+- Phases 8–10: Windows/macOS portability, Android, iOS.
+- Content availability/caching (replica tracking, pin/keep) and branding rename to Peeria.
 
-Android:
-- Entire Phase 6 (empty stubs).
+Core hardening:
+- Test with real BT clients on the DHT (announce lifetime, seeding behavior).
+- Decide uTP (libutp) vs TCP‑only transport.
+- Traffic padding on live flows (framework present, tuning needed).
+- DHT mailbox polling (offline message pickup) if wanted; today's outbox requires at least one live connection.
+- Optional PEX processing beyond announce.
 
 Polish:
-- EPOLLOUT/EPOLLIN diagnostics should be moved behind TRACE level (still fires a lot on active flows).
+- Move EPOLLOUT/EPOLLIN diagnostics behind TRACE.
 - Sweep for remaining fixed-size stack buffers in debug/hex paths.
 
 ---
@@ -521,12 +562,15 @@ Polish:
 
 - Core library: ~200-400KB
 - Qt desktop app: ~5-10MB (with Qt libs)
-- Android APK: ~2-5MB (Phase 6)
+- Peeria Node (headless): ~1-2MB (no Qt)
+- Android/iOS app: ~10-20MB with Qt runtime (Phase 9–10)
 
 ## Packaging
 
-- Debian packages built for Ubuntu 24.04 and 26.04 (`.deb`) via `build_deb.sh` / `build_deb_inner.sh`
-  (miniupnpc API v17 vs v21 handled by `#if MINIUPNPC_API_VERSION >= 18` compat shim)
+- **Linux desktop:** Debian packages built for Ubuntu 24.04 and 26.04 (`.deb`) via `build_deb.sh` / `build_deb_inner.sh`; AppImage/Flatpak planned (miniupnpc API v17 vs v21 handled by `#if MINIUPNPC_API_VERSION >= 18` compat shim)
+- **Peeria Node:** tarball + systemd unit (Phase 7)
+- **Windows:** MSI/NSIS; **macOS:** notarized `.dmg` (Phase 8)
+- **Android:** APK/AAB; **iOS:** TestFlight/App Store (Phases 9–10)
 
 ## Test Suites
 
@@ -536,12 +580,15 @@ Polish:
 | `test_phase2` | BT wire, MSE, pieces, torrent create, PEX, magnet | ✅ 17 tests |
 | `test_phase3` | metadata, magnet parse, BEP-44, auth, trust | ✅ 12 tests |
 | `test_phase4` | peer mgr, rate limit, store, mDNS | ✅ 15 tests |
+| `test_bep46` | BEP-44 vectors, signed put/get, mutable lookup over the wire | ✅ |
 | `test_sharing` | integration: two daemons share/download | ✅ |
 | `test_mse_initiator` | integration: MSE client fetches metadata + piece | ✅ |
+| `test_msg` | two-process LAN discovery, chat, torrent auto-download | ✅ |
 
 Run with: `ctest --test-dir build` (unit) or `tests/run_mse_test.sh` / `tests/run_sharing_test.sh` (integration).
 
 ## Repository
 
-- GitHub: `git@github.com:antzi/p2pp.git` (private, main branch)
+- GitHub: `git@github.com:antzi/p2pp.git` (private; default/working branch `master`; repository name kept `p2pp`, product brand **Peeria**)
+- Docs: [README.md](README.md) · [BRANDING.md](BRANDING.md) · [INSTALL.md](INSTALL.md)
 - LICENSE at repo root
