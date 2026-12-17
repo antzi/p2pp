@@ -1,0 +1,133 @@
+#ifndef PEERIA_APP_CONTROLLER_H
+#define PEERIA_APP_CONTROLLER_H
+
+#include <QObject>
+#include <QHash>
+#include <QString>
+#include <QVector>
+#include "core_thread.h"
+#include "p2pp_compat.h"
+#include "torrent_model.h"
+#include "contact_model.h"
+#include "feed_model.h"
+#include "conversation_model.h"
+
+/* Bridges the C core daemon (through CoreThread) to the QML user interface. */
+class AppController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString identityPkHex READ identityPkHex NOTIFY identityPkHexChanged)
+    Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
+    Q_PROPERTY(QString profileMagnet READ profileMagnet NOTIFY profileMagnetChanged)
+    Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
+    Q_PROPERTY(QString autoShareFolder READ autoShareFolder NOTIFY autoShareChanged)
+    Q_PROPERTY(bool autoShareRecursive READ autoShareRecursive NOTIFY autoShareChanged)
+    Q_PROPERTY(int dhtGood READ dhtGood NOTIFY networkStatsChanged)
+    Q_PROPERTY(int peerCount READ peerCount NOTIFY networkStatsChanged)
+    Q_PROPERTY(QString currentPeerPk READ currentPeerPk NOTIFY currentPeerChanged)
+    Q_PROPERTY(QString currentPeerName READ currentPeerName NOTIFY currentPeerChanged)
+    Q_PROPERTY(int unreadTotal READ unreadTotal NOTIFY unreadTotalChanged)
+    Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
+
+public:
+    explicit AppController(QObject *parent = nullptr);
+    ~AppController() override;
+
+    TorrentModel *torrents() const { return m_torrents; }
+    ContactModel *contacts() const { return m_contacts; }
+    FeedModel *feed() const { return m_feed; }
+    ConversationModel *conversation() const { return m_conversation; }
+
+    QString identityPkHex() const { return m_identityPkHex; }
+    QString profileName() const { return m_profileName; }
+    QString profileMagnet() const { return m_profileMagnet; }
+    bool autoShareEnabled() const { return m_autoShareEnabled; }
+    QString autoShareFolder() const { return m_autoShareFolder; }
+    bool autoShareRecursive() const { return m_autoShareRecursive; }
+    int dhtGood() const { return m_dhtGood; }
+    int peerCount() const { return m_peerCount; }
+    QString currentPeerPk() const { return m_currentPeerPk; }
+    QString currentPeerName() const { return m_currentPeerName; }
+    int unreadTotal() const { return m_unreadTotal; }
+    bool daemonReady() const { return m_daemonReady; }
+
+    Q_INVOKABLE void shareFile(const QString &path, const QString &name);
+    Q_INVOKABLE void addDownloadMagnet(const QString &magnet);
+    Q_INVOKABLE void downloadFromFeed(const QString &infohash);
+    Q_INVOKABLE void removeTorrent(const QString &infohash);
+
+    Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
+    Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
+    Q_INVOKABLE void removeContact(const QString &pkHex);
+
+    Q_INVOKABLE void selectConversation(const QString &pkHex);
+    Q_INVOKABLE void sendMessage(const QString &text);
+
+    Q_INVOKABLE void updateProfileName(const QString &name);
+    Q_INVOKABLE void publishProfile();
+    Q_INVOKABLE void regenerateIdentity();
+    Q_INVOKABLE void setAutoShare(bool enabled, const QString &folder, bool recursive);
+    Q_INVOKABLE void copyText(const QString &text);
+
+signals:
+    void identityPkHexChanged();
+    void profileNameChanged();
+    void profileMagnetChanged();
+    void autoShareChanged();
+    void networkStatsChanged();
+    void currentPeerChanged();
+    void unreadTotalChanged();
+    void daemonReadyChanged();
+    void toastRequested(const QString &message);
+    void shareResult(const QString &magnet, const QString &error);
+    void conversationReset();
+
+private slots:
+    void onDaemonReady();
+    void onContactsLoaded(const QVector<ContactEntry> &contacts);
+    void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
+                            const QString &name, quint64 size);
+    void onMessageReceived(const QByteArray &senderPk, const QString &msg);
+    void onPeerConnected(const QString &peerId);
+    void onPeerDisconnected(const QString &peerId);
+    void onDhtStatsUpdated(int good, int dubious, int cached, int incoming);
+    void onErrorOccurred(const QString &error);
+
+private:
+    struct StoredMessage {
+        QString peerPkHex;
+        QString text;
+        QString timestamp;
+        bool outgoing = false;
+    };
+
+    void rebuildConversation();
+    void updateUnreadTotal();
+    void toast(const QString &message) { emit toastRequested(message); }
+    static QString cleanDisplayName(const QString &pkHex, const QString &name);
+
+    TorrentModel *m_torrents = nullptr;
+    ContactModel *m_contacts = nullptr;
+    FeedModel *m_feed = nullptr;
+    ConversationModel *m_conversation = nullptr;
+    CoreThread *m_core = nullptr;
+
+    QHash<QString, QString> m_contactNames;
+    QVector<StoredMessage> m_messages;
+    QHash<QString, int> m_unread;
+
+    QString m_identityPkHex;
+    QString m_profileName;
+    QString m_profileMagnet;
+    bool m_autoShareEnabled = false;
+    QString m_autoShareFolder;
+    bool m_autoShareRecursive = false;
+    int m_dhtGood = 0;
+    int m_peerCount = 0;
+    QString m_currentPeerPk;
+    QString m_currentPeerName;
+    int m_unreadTotal = 0;
+    bool m_daemonReady = false;
+    uint64_t m_profileSeq = 0;
+};
+
+#endif

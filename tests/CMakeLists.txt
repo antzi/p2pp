@@ -27,3 +27,27 @@ target_link_libraries(test_msg PRIVATE p2pp_core pthread)
 
 add_executable(test_mse_initiator test_mse_initiator.c)
 target_link_libraries(test_mse_initiator PRIVATE p2pp_core pthread)
+
+if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
+    find_package(Qt6 QUIET COMPONENTS Core)
+    if(TARGET Qt6::Core)
+        add_executable(test_peeria_models
+            test_peeria_models.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/torrent_model.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/contact_model.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/feed_model.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/conversation_model.cpp
+        )
+        set_target_properties(test_peeria_models PROPERTIES
+            AUTOMOC ON
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+        )
+        target_include_directories(test_peeria_models PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/src
+        )
+        target_link_libraries(test_peeria_models PRIVATE Qt6::Core p2pp_core)
+        add_test(NAME test_peeria_models COMMAND test_peeria_models)
+    endif()
+endif()

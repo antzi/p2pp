@@ -9,6 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(cmake/dependencies.cmake)
 
 option(P2PP_NO_DESKTOP "Build only the core daemon library (no Qt6 GUI)" OFF)
+option(P2PP_QML_UI "Build the Peeria Qt Quick/QML desktop application" ON)
 
 add_subdirectory(core)
 
@@ -17,18 +18,34 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(tests)
 
     if(NOT P2PP_NO_DESKTOP)
-        find_package(Qt6 COMPONENTS Widgets)
-        if(Qt6_FOUND)
+        find_package(Qt6 QUIET COMPONENTS Widgets)
+        if(TARGET Qt6::Widgets)
             add_subdirectory(desktop)
         else()
-            message(FATAL_ERROR
-                "Qt6 Widgets not found - the p2pp desktop application cannot be built.\n"
-                "Install the Qt6 development packages, e.g. on Debian/Ubuntu:\n"
-                "    sudo apt install qt6-base-dev\n"
-                "or build without the GUI with -DP2PP_NO_DESKTOP=ON.")
+            message(WARNING
+                "Qt6 Widgets not found - the legacy p2pp Widgets desktop app is skipped. "
+                "Install qt6-base-dev or build without the GUI with -DP2PP_NO_DESKTOP=ON.")
+        endif()
+
+        if(P2PP_QML_UI)
+            find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml)
+            if(TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND TARGET Qt6::Qml)
+                add_subdirectory(desktop-qml)
+            else()
+                message(WARNING
+                    "Qt6 Quick/QuickControls2 not found - the Peeria QML desktop app is skipped.\n"
+                    "On Debian/Ubuntu install: sudo apt install qt6-declarative-dev "
+                    "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
+                    "qml6-module-qtquick-layouts qml6-module-qtquick-window "
+                    "qml6-module-qtquick-templates qt6-svg-plugins")
+            endif()
         endif()
 
         install(FILES desktop/p2pp.desktop DESTINATION share/applications)
         install(FILES desktop/p2pp.svg DESTINATION share/icons/hicolor/scalable/apps)
+        if(TARGET peeria_desktop)
+            install(FILES desktop-qml/peeria.desktop DESTINATION share/applications)
+            install(FILES desktop-qml/peeria.svg DESTINATION share/icons/hicolor/scalable/apps)
+        endif()
     endif()
 endif()

@@ -1,7 +1,9 @@
-# Installing p2pp
+# Installing Peeria
 
-p2pp is a peer-to-peer media sharing daemon with a Qt6 desktop GUI. This guide
-covers prerequisites and installation on Linux (Ubuntu/Debian).
+Peeria (repository name `p2pp`) is an independent, censorship-free
+peer-to-peer social, media-sharing and messaging app with a Qt 6 Quick/QML
+desktop GUI and a C core. This guide covers prerequisites and installation on
+Linux (Ubuntu/Debian).
 
 ---
 
@@ -22,6 +24,13 @@ sudo apt install -y \
     libminiupnpc-dev \
     libcurl4-openssl-dev \
     qt6-base-dev \
+    qt6-declarative-dev \
+    qml6-module-qtquick-controls \
+    qml6-module-qtquick-dialogs \
+    qml6-module-qtquick-layouts \
+    qml6-module-qtquick-window \
+    qml6-module-qtquick-templates \
+    qt6-svg-plugins \
     tor
 ```
 
@@ -34,7 +43,9 @@ sudo apt install -y \
 | `libssl-dev` | SHA-1 (BitTorrent wire), big-number math for MSE/PE |
 | `libminiupnpc-dev` | UPnP/NAT port mapping |
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) |
-| `qt6-base-dev` | Qt6 Widgets GUI (desktop app) |
+| `qt6-base-dev` | Qt 6 Widgets GUI (legacy `p2pp_desktop`) |
+| `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
+| `qt6-svg-plugins` | SVG icon rendering for the QML UI |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; only needed to build `.deb` packages |
 
@@ -72,15 +83,20 @@ cmake -S . -B build \
     -DCMAKE_INSTALL_PREFIX=/usr
 ```
 
-> If the desktop build fails with `Qt6 Widgets not found`, install
-> `qt6-base-dev` (see prerequisites) or pass `-DP2PP_NO_DESKTOP=ON` to build
-> the core daemon and tests without the GUI.
+> If the Peeria QML app is skipped with `Qt6 Quick/QuickControls2 not found`,
+> install `qt6-declarative-dev` and the `qml6-module-qtquick-*` packages above
+> (or pass `-DP2PP_QML_UI=OFF`). If the legacy Widgets app is skipped with
+> `Qt6 Widgets not found`, install `qt6-base-dev`. Pass `-DP2PP_NO_DESKTOP=ON`
+> to build the core and tests without any GUI.
 
 | Binary | Purpose |
 |--------|---------|
-| `build/desktop/p2pp_desktop` | Qt6 desktop GUI (daemon embedded) |
+| `build/desktop-qml/peeria_desktop` | Peeria Qt 6 Quick/QML desktop app (daemon embedded) |
+| `build/desktop/p2pp_desktop` | legacy Qt 6 Widgets desktop app |
+| `build/tests/test_peeria_models` | QML bridge model unit tests |
 | `build/tests/test_bencode` | unit tests |
 | `build/tests/test_phase2` .. `test_phase4` | unit tests |
+| `build/tests/test_bep46` | BEP-44/46 unit tests |
 | `build/tests/test_sharing` | integration test harness |
 | `build/tests/test_mse_initiator` | MSE/PE client simulator |
 
@@ -132,21 +148,25 @@ sudo apt install ./dist/p2pp_0.1.0_amd64.deb
 ## 5. Run
 
 ```bash
-# Desktop GUI
+# Peeria (Qt 6 Quick/QML desktop app)
+./build/desktop-qml/peeria_desktop
+
+# Legacy Qt 6 Widgets app
 ./build/desktop/p2pp_desktop
 ```
 
 On first run the daemon will:
 
-1. Create a data directory (`~/.p2pp/`) with your identity key and SQLite store.
+1. Create a data directory (`~/.peeria/`, copying any existing `~/.p2pp/`
+   data on first launch) with your identity key and SQLite store.
 2. Discover the NAT gateway via UPnP and map the listen/DHT ports.
 3. Bootstrap into the BitTorrent Mainline DHT (hardcoded nodes → cached nodes
    → Tor bootstrap as last resort).
 4. Restore torrents you previously seeded/downloaded.
 
 Data persists across restarts:
-- identity: `~/.p2pp/identity.seed`
-- state: `~/.p2pp/state.db`
+- identity: `~/.peeria/identity.seed`
+- state: `~/.peeria/state.db`
 
 ---
 

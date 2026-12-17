@@ -1,0 +1,250 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "components"
+import "pages"
+
+ApplicationWindow {
+    id: window
+    visible: true
+    width: 1180
+    height: 760
+    minimumWidth: 720
+    minimumHeight: 540
+    title: "Peeria"
+    color: theme.bg
+
+    property int currentPage: 0
+    readonly property bool compact: width < 900
+    readonly property var navModel: [
+        { label: "Feed", icon: "feed", page: 0 },
+        { label: "Messages", icon: "messages", page: 1 },
+        { label: "People", icon: "people", page: 2 },
+        { label: "Transfers", icon: "transfers", page: 3 },
+        { label: "Profile", icon: "profile", page: 4 },
+        { label: "Settings", icon: "settings", page: 5 }
+    ]
+
+    function goToPage(index) {
+        window.currentPage = index;
+    }
+
+    Item {
+        anchors.fill: parent
+
+        RowLayout {
+            anchors.fill: parent
+            anchors.bottomMargin: window.compact ? 64 : 0
+            spacing: 0
+
+            Rectangle {
+                visible: !window.compact
+                Layout.fillHeight: true
+                Layout.preferredWidth: 232
+                color: theme.surface
+
+                Rectangle {
+                    anchors.right: parent.right
+                    width: 1
+                    height: parent.height
+                    color: theme.border
+                }
+
+                ColumnLayout {
+                    anchors.fill: parent
+                    anchors.leftMargin: 14
+                    anchors.rightMargin: 14
+                    anchors.topMargin: 18
+                    anchors.bottomMargin: 14
+                    spacing: 4
+
+                    RowLayout {
+                        Layout.leftMargin: 6
+                        Layout.bottomMargin: 16
+                        spacing: 10
+
+                        Rectangle {
+                            width: 34
+                            height: 34
+                            radius: 10
+                            color: theme.accent
+                            Icon {
+                                anchors.centerIn: parent
+                                name: "peeria"
+                                size: 21
+                                color: theme.onAccent
+                            }
+                        }
+                        ColumnLayout {
+                            spacing: 0
+                            Text {
+                                text: "Peeria"
+                                color: theme.text
+                                font.pixelSize: 18
+                                font.weight: Font.Bold
+                            }
+                            Text {
+                                text: "Your people. Your network."
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                            }
+                        }
+                    }
+
+                    Repeater {
+                        model: window.navModel.slice(0, 5)
+                        delegate: NavItem {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 40
+                            iconName: modelData.icon
+                            label: modelData.label
+                            badge: modelData.page === 1 ? app.unreadTotal : 0
+                            active: window.currentPage === modelData.page
+                            onClicked: window.goToPage(modelData.page)
+                        }
+                    }
+
+                    Item { Layout.fillHeight: true }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 76
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: 12
+                            spacing: 4
+
+                            RowLayout {
+                                spacing: 7
+                                Rectangle {
+                                    width: 8
+                                    height: 8
+                                    radius: 4
+                                    color: app.dhtGood > 0 ? theme.green : theme.amber
+                                }
+                                Text {
+                                    text: app.dhtGood > 0 ? "Connected to peers" : "Connecting…"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Text {
+                                text: app.dhtGood + " DHT nodes · " + app.peerCount
+                                      + (app.peerCount === 1 ? " peer" : " peers")
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                            }
+                            Text {
+                                visible: app.identityPkHex.length > 0
+                                text: "You · " + app.identityPkHex.substring(0, 10) + "…"
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                font.family: "monospace"
+                            }
+                        }
+                    }
+
+                    NavItem {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
+                        Layout.topMargin: 4
+                        iconName: "settings"
+                        label: "Settings"
+                        active: window.currentPage === 5
+                        onClicked: window.goToPage(5)
+                    }
+                }
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                FeedPage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 0
+                }
+                MessagesPage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 1
+                }
+                PeoplePage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 2
+                    onMessageRequested: function(pkHex) {
+                        app.selectConversation(pkHex);
+                        window.goToPage(1);
+                    }
+                }
+                TransfersPage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 3
+                }
+                ProfilePage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 4
+                }
+                SettingsPage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 5
+                }
+            }
+        }
+
+        Rectangle {
+            visible: window.compact
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 64
+            color: theme.surface
+
+            Rectangle {
+                anchors.top: parent.top
+                width: parent.width
+                height: 1
+                color: theme.border
+            }
+
+            RowLayout {
+                anchors.fill: parent
+                spacing: 0
+
+                Repeater {
+                    model: window.navModel
+                    delegate: NavItem {
+                        Layout.fillWidth: true
+                        Layout.fillHeight: true
+                        compact: true
+                        iconName: modelData.icon
+                        label: modelData.label
+                        badge: modelData.page === 1 ? app.unreadTotal : 0
+                        active: window.currentPage === modelData.page
+                        onClicked: window.goToPage(modelData.page)
+                    }
+                }
+            }
+        }
+
+        Toast {
+            id: toast
+            anchors.horizontalCenter: parent.horizontalCenter
+            anchors.bottom: parent.bottom
+            anchors.bottomMargin: window.compact ? 78 : 22
+            z: 100
+        }
+    }
+
+    Connections {
+        target: app
+        function onToastRequested(message) {
+            toast.show(message);
+        }
+    }
+}

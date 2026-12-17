@@ -12,13 +12,16 @@ The GitHub repository keeps its working name **p2pp** for continuity; the produc
 
 The running Linux desktop app now supports: contacts & profiles (BEP‑46 identity record with address and connectivity status), messaging (queueing, identity verification, outbox relay, deduplication), torrent sharing between contacts, auto‑share folders, per‑contact auto‑download, profile auto‑fetch, persistent/resumable downloads, strict‑NAT connect‑back via the outbox, LAN discovery, UPnP, and automatic re‑publishing of the identity record on network changes.
 
-**Next:** the Peeria multi‑platform programme below (Qt 6 Quick/QML UI everywhere, Peeria Node headless server, Windows/macOS, Android, iOS).
+**Phase 6 (Peeria desktop Qt 6 Quick/QML UX): IN PROGRESS** — walking skeleton complete: `peeria_desktop` builds and runs with Feed, Messages, People, Transfers, Profile and Settings pages wired to the real core through the C++ bridge (`AppController` + list models); `test_peeria_models` passing; data directory migrated to `~/.peeria`.
+
+**Next:** finish Phase 6 polish (media previews, availability indicators, notifications, packaging), then the rest of the Peeria multi‑platform programme below (Peeria Node headless server, Windows/macOS, Android, iOS).
 
 **Integration verification:**
 - MSE/PE initiator test (`test_mse_initiator` + `run_mse_test.sh`): **PASS** — full MSE key exchange → BT handshake → ext handshake → BEP-9 metadata fetch → piece download works end-to-end.
 - Two-daemon sharing test (`test_sharing` + `run_sharing_test.sh`): **PASS** — torrent creation, magnet exchange, DHT/direct connect, BT handshake, peer connection, file transfer.
 - `test_bep46`: BEP‑44 official test vectors, signed put/get, wire lookup. **PASS**
 - `test_msg`: two‑process LAN discovery, contact chat and torrent auto‑download. **PASS**
+- `test_peeria_models`: Torrent/Contact/Feed/Conversation models roles, updates and refresh preservation. **PASS**
 - External BT clients (BitComet, Deluge, libtorrent, µTorrent): connect, exchange ext handshake, metadata and pieces.
 
 ---
@@ -108,7 +111,7 @@ p2pp/                               (Peeria — repository name kept)
 │       ├── upnp.c
 │       ├── mse.c
 │       └── log.c
-├── desktop/                       (existing Qt 6 Widgets app; transition to QML)
+├── desktop/                       (Qt 6 Widgets app; legacy, kept during transition)
 │   ├── CMakeLists.txt
 │   ├── p2pp.desktop
 │   ├── p2pp.svg
@@ -124,8 +127,26 @@ p2pp/                               (Peeria — repository name kept)
 │       ├── profile_tab.{cpp,h}
 │       ├── message_panel.{cpp,h}
 │       └── p2pp_compat.h          (extern "C" wrapper)
-├── qml/                           (planned) shared Qt Quick/QML UI module:
-│                                  Theme, AppShell, pages, components, models bridge
+├── desktop-qml/                   (Peeria Qt 6 Quick/QML desktop app — target peeria_desktop)
+│   ├── CMakeLists.txt
+│   ├── peeria.desktop
+│   ├── peeria.svg
+│   └── src/
+│       ├── main.cpp
+│       ├── app_controller.{cpp,h}
+│       ├── torrent_model.{cpp,h}
+│       ├── contact_model.{cpp,h}
+│       ├── feed_model.{cpp,h}
+│       ├── conversation_model.{cpp,h}
+│       ├── theme.h                (design tokens exposed to QML)
+│       └── peeria_util.h
+├── qml/                           shared Qt Quick/QML UI module:
+│   ├── Main.qml                   adaptive shell (desktop rail / compact bottom tabs)
+│   ├── components/                Icon, AppButton, AppTextField, Toggle, Avatar,
+│   │                              EmptyState, NavItem, Toast, PageHeader
+│   ├── dialogs/                   ShareDialog, AddDownloadDialog, ContactDialog
+│   └── pages/                     FeedPage, MessagesPage, PeoplePage,
+│                                  TransfersPage, ProfilePage, SettingsPage
 ├── server/                        (planned) p2ppd headless daemon + Peeria Node
 │                                  config/CLI, JSON-RPC/WebSocket API, embedded Web UI
 ├── android/                       (planned — Phase 9)
@@ -460,13 +481,12 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
   - ✅ Contacts tab, seeding tab, profile tab
   - ✅ `.desktop` entry, icon, Debian packaging (prevents Qt autogen output issues)
 
-### Phase 6: Peeria Desktop UX (Qt 6 Quick/QML) ⬜
-- Shared QML module: `Theme` singleton (dark‑first + light mode, teal accent, spacing/typography tokens), `AppShell` (left navigation rail on desktop, bottom tab bar on mobile), reusable components (`MediaCard`, `ChatBubble`, `TransferRow`, `ContactRow`, `Avatar`, `Toast`, `EmptyState`).
-- C++ bridge over `libp2pp`: `AppController` + `QAbstractListModel`s for Feed, Torrents, Contacts, Conversations, Settings and Network, driven by the existing `CoreThread`/event API.
-- Pages: **Feed** (contacts' shared media with preview/player), **Messages** (conversation list + chat thread, delivery states), **People** (contacts, connectivity badges, edit dialog, auto‑download), **Transfers** (unified downloads + seeding with progress/speed/peers), **Profile** (identity, shared profile magnet, own content), **Settings** (auto‑share folder + subfolders, theme, notifications, network/outbox).
-- Availability/replica indicators ("held by N peers"), pin/keep, cache controls.
-- Onboarding, search, desktop shortcuts, toasts; optional ffmpeg thumbnails; media viewer.
-- Linux package; existing Widgets app kept behind a build flag during transition.
+### Phase 6: Peeria Desktop UX (Qt 6 Quick/QML) 🚧 IN PROGRESS
+- ✅ Shared QML module (`qml/`): dark‑first `Theme` tokens (teal accent), `AppShell` (left navigation rail on desktop, bottom tab bar on compact widths), reusable components (`Icon`, `AppButton`, `AppTextField`, `Toggle`, `Avatar`, `EmptyState`, `NavItem`, `Toast`, `PageHeader`) and dialogs (`ShareDialog`, `AddDownloadDialog`, `ContactDialog`).
+- ✅ C++ bridge over `libp2pp` (`desktop-qml/`): `AppController` + `QAbstractListModel`s (`TorrentModel`, `ContactModel`, `FeedModel`, `ConversationModel`), driven by the existing `CoreThread`/event API; `test_peeria_models` CTest.
+- ✅ Pages: **Feed** (contacts' shared media + download), **Messages** (conversation list, unread badges, chat thread), **People** (contacts, add/edit/remove, auto‑download), **Transfers** (unified downloads + seeding with progress/peers/uploaded), **Profile** (identity, display name, publish profile + magnet, regenerate), **Settings** (auto‑share folder + subfolders, network stats, appearance/about).
+- ✅ Peeria branding in app: title/strings, `~/.peeria` data dir with migration from `~/.p2pp`, `peeria.desktop` + icon; existing Widgets app retained alongside.
+- ⬜ Remaining: media previews/thumbnails + viewer, availability/replica indicators ("held by N peers"), pin/keep & cache controls, search, onboarding, desktop shortcuts, tray/notifications, delivery states in Messages, Linux packaging for Peeria (`.deb`/AppImage/Flatpak).
 
 ### Phase 7: Peeria Node — headless server (`p2ppd`) ⬜
 - New `server/` target built on the same core: config file, CLI, structured logs, systemd unit; Linux server build.
