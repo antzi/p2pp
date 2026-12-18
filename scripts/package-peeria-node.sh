@@ -1,0 +1,160 @@
+#!/usr/bin/env bash
+# Build Linux packages for Peeria Node (headless server p2ppd):
+#   - peeria-node_<version>_<arch>.deb
+#   - peeria-node_<version>_linux_<arch>.tar.gz
+#
+# Usage: scripts/package-peeria-node.sh [BUILD_DIR] [OUT_DIR]
+#   BUILD_DIR defaults to ./build and must contain server/p2ppd
+#   OUT_DIR   defaults to ./dist
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${1:-$REPO_ROOT/build}"
+OUT_DIR="${2:-$REPO_ROOT/dist}"
+BIN="$BUILD_DIR/server/p2ppd"
+
+if [ ! -x "$BIN" ]; then
+    echo "Error: $BIN not found or not executable. Build p2ppd first." >&2
+    exit 1
+fi
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "Error: dpkg-deb is required (Debian/Ubuntu)." >&2
+    exit 1
+fi
+
+VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
+VERSION="${VERSION:-0.1.0}"
+ARCH="$(dpkg --print-architecture)"
+case "$ARCH" in
+    amd64) UNAME_ARCH="x86_64" ;;
+    arm64) UNAME_ARCH="aarch64" ;;
+    armhf) UNAME_ARCH="armv7l" ;;
+    *) UNAME_ARCH="$(uname -m)" ;;
+esac
+
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-node-deb.XXXXXX")"
+TARSTAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-node-tar.XXXXXX")"
+cleanup() { rm -rf "$STAGE" "$TARSTAGE"; }
+trap cleanup EXIT
+
+mkdir -p "$OUT_DIR"
+
+# ------------------------------------------------------------------ .deb ----
+mkdir -p "$STAGE/DEBIAN" \
+         "$STAGE/usr/bin" \
+         "$STAGE/usr/lib/systemd/system" \
+         "$STAGE/etc/peeria-node" \
+         "$STAGE/usr/share/doc/peeria-node"
+
+install -m 0755 "$BIN" "$STAGE/usr/bin/p2ppd"
+
+cat > "$STAGE/usr/lib/systemd/system/peeria-node.service" <<'EOF'
+[Unit]
+Description=Peeria Node (headless P2P server)
+Documentation=https://github.com/antzi/p2pp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=peeria-node
+ConfigurationDirectory=peeria-node
+ExecStart=/usr/bin/p2ppd --config /etc/peeria-node/node.conf
+Restart=on-failure
+RestartSec=5
+# Optional: override environment variables in /etc/peeria-node/peeria-node.env
+# EnvironmentFile=-/etc/peeria-node/peeria-node.env
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/peeria-node
+AmbientCapabilities=
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > "$STAGE/etc/peeria-node/node.conf" <<'EOF'
+# Peeria Node configuration (/etc/peeria-node/node.conf)
+# Edit and restart the service: sudo systemctl restart peeria-node
+
+data_dir=/var/lib/peeria-node
+listen_port=6881
+dht_port=6881
+http_bind=0.0.0.0
+http_port=8787
+name=Peeria Node
+backup_all=true
+# Share files placed in /var/lib/peeria-node/shared (optional):
+# auto_share=/var/lib/peeria-node/shared
+# auto_share_recursive=true
+# Require an API token for the Web UI and /api/* (recommended on public hosts):
+# api_token=change-me
+# Enable UPnP discovery if this host is behind a home router (off by default):
+# upnp=false
+EOF
+printf '/etc/peeria-node/node.conf\n' > "$STAGE/DEBIAN/conffiles"
+chmod 0644 "$STAGE/DEBIAN/conffiles"
+
+if [ -f "$REPO_ROOT/server/README.md" ]; then
+    install -m 0644 "$REPO_ROOT/server/README.md" "$STAGE/usr/share/doc/peeria-node/README.md"
+fi
+if [ -f "$REPO_ROOT/README.md" ]; then
+    install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/peeria-node/PROJECT_README.md"
+fi
+
+DEPS=""
+declare -A SEEN_DEPS=()
+add_dep() {
+    local pkg="$1"
+    [ -n "$pkg" ] || return 0
+    pkg="${pkg%%:*}"
+    [ -n "${SEEN_DEPS[$pkg]:-}" ] && return 0
+    SEEN_DEPS[$pkg]=1
+    DEPS="${DEPS:+$DEPS, }$pkg"
+}
+if command -v ldd >/dev/null 2>&1; then
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        pkg="$(dpkg -S "$lib" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
+        [ -n "$pkg" ] && add_dep "$pkg"
+    done < <(ldd "$BIN" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
+fi
+add_dep ca-certificates
+
+cat > "$STAGE/DEBIAN/control" <<EOF
+Package: peeria-node
+Version: $VERSION
+Architecture: $ARCH
+Maintainer: antzi <agiokov@gmail.com>
+Depends: $DEPS
+Recommends: curl, tor
+Section: net
+Priority: optional
+Homepage: https://github.com/antzi/p2pp
+Description: Peeria Node — headless peer-to-peer backup and media server.
+ Runs the Peeria core without a GUI, with a JSON HTTP API and embedded Web UI,
+ auto-share folder seeding, backup-all mirroring of contacts' media, persistent
+ message log, and Docker/VM deployment support.
+EOF
+chmod 0644 "$STAGE/DEBIAN/control"
+find "$STAGE" -type d -exec chmod 0755 {} +
+
+OUT_DEB="$OUT_DIR/peeria-node_${VERSION}_${ARCH}.deb"
+dpkg-deb --build --root-owner-group "$STAGE" "$OUT_DEB" >/dev/null
+
+# --------------------------------------------------------------- tar.gz -----
+TARDIR="$TARSTAGE/peeria-node-${VERSION}-linux-${UNAME_ARCH}"
+mkdir -p "$TARDIR"
+install -m 0755 "$BIN" "$TARDIR/p2ppd"
+install -m 0644 "$STAGE/usr/lib/systemd/system/peeria-node.service" "$TARDIR/peeria-node.service.example"
+install -m 0644 "$STAGE/etc/peeria-node/node.conf" "$TARDIR/node.conf.example"
+[ -f "$REPO_ROOT/server/README.md" ] && install -m 0644 "$REPO_ROOT/server/README.md" "$TARDIR/README.md"
+[ -f "$REPO_ROOT/docker-compose.yml" ] && install -m 0644 "$REPO_ROOT/docker-compose.yml" "$TARDIR/docker-compose.yml.example"
+OUT_TAR="$OUT_DIR/peeria-node_${VERSION}_linux_${UNAME_ARCH}.tar.gz"
+tar -C "$TARSTAGE" -czf "$OUT_TAR" "$(basename "$TARDIR")"
+
+echo "$OUT_DEB"
+echo "$OUT_TAR"

@@ -1,7 +1,7 @@
 services:
   peeria-node:
     build: .
-    image: peeria-node:latest
+    image: antzi/peeria-node:latest
     container_name: peeria-node
     restart: unless-stopped
     ports:

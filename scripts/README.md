@@ -1,0 +1,178 @@
+# Peeria scripts and deployment helpers
+
+This folder contains installation, deployment and release tooling for Peeria
+(desktop app and headless **Peeria Node**).
+
+```
+scripts/
+├── install-peeria-node.sh      One-command VM/server installer (uses sudo)
+├── package-peeria-desktop.sh   Build Linux .deb for the Qt 6 Quick/QML desktop app
+├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
+├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
+└── README.md
+```
+
+The GitHub Actions workflow **`.github/workflows/release.yml`** automates tag
+releases: it builds the Linux packages, pushes the Docker image to Docker Hub,
+and attaches the artifacts to the GitHub Release.
+
+---
+
+## Install Peeria Node on a VM/server
+
+`scripts/install-peeria-node.sh` is intended to be run on a fresh Ubuntu/Debian
+server. It uses `sudo` internally for privileged steps (or you can run it as
+root), and is safe to re-run.
+
+```sh
+git clone https://github.com/antzi/p2pp.git   # or copy your checkout to the server
+cd p2pp
+chmod +x scripts/install-peeria-node.sh
+./scripts/install-peeria-node.sh
+```
+
+What the script does:
+
+1. Installs system dependencies with `sudo apt-get`: `ca-certificates`, `curl`,
+   `openssl`, Docker Engine (`docker.io`), and the Docker Compose v2 plugin if
+   missing. Enables the Docker service.
+2. Creates the deployment directory (default `/opt/peeria-node`) with:
+   - `docker-compose.yml` (image, ports, volumes, healthcheck)
+   - `.env.example` (documented example variables)
+   - `.env` (mode 600; generated API token and current settings preserved on
+     re-runs)
+   - `shared/` (read-only inside the container for auto-share/seed files)
+3. Builds the container image from the repository source and tags it
+   `antzi/peeria-node:latest` (and `:0.1.0` from `CMakeLists.txt`). If the
+   repository checkout is not present or `--pull` is passed, it pulls the
+   published image `antzi/peeria-node:latest` from Docker Hub instead.
+4. Opens the local firewall when `ufw` or `firewalld` is active:
+   `8787/tcp` (Web UI/API), `6881/tcp` (peer wire), `6881/udp` (DHT).
+   Remember to also open these ports in your cloud provider security group or
+   router if applicable.
+5. Starts the container with Docker Compose and waits for `/api/health`.
+6. Prints the Web UI URL, generated API token, data/shared paths and useful
+   commands.
+
+### Common options
+
+```sh
+./scripts/install-peeria-node.sh --help
+
+# custom directories/ports/name
+./scripts/install-peeria-node.sh \
+  --dir /srv/peeria-node \
+  --name "Backup Node" \
+  --http-port 8787 \
+  --listen-port 6881 --dht-port 6881
+
+# use the Docker Hub image instead of building from source
+./scripts/install-peeria-node.sh --pull
+
+# skip firewall changes, disable backup-all mirroring
+./scripts/install-peeria-node.sh --no-firewall --no-backup-all
+```
+
+The script also honours `PEERIA_INSTALL_DIR`, `PEERIA_IMAGE`, `PEERIA_NAME`,
+`PEERIA_API_TOKEN`, `PEERIA_HTTP_PORT`, `PEERIA_HTTP_BIND`,
+`PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_BACKUP_ALL` and
+`PEERIA_AUTO_SHARE_RECURSIVE`. Precedence: CLI flags > environment > `.env` >
+defaults.
+
+### After installation
+
+- Web UI: `http://<server-ip>:8787/` — enter the API token printed by the
+  script (also stored in `/opt/peeria-node/.env`).
+- Put files to share in `/opt/peeria-node/shared` (make them readable, e.g.
+  `chmod -R a+rX /opt/peeria-node/shared`); they are auto-shared because
+  `PEERIA_AUTO_SHARE=/shared` and `PEERIA_BACKUP_ALL=1` by default.
+- Logs: `sudo docker compose -f /opt/peeria-node/docker-compose.yml --env-file /opt/peeria-node/.env logs -f`
+- Update: re-run the installer (or `... pull && ... up -d`).
+- Data is stored in the Docker volume `peeria-node-data` (`/data` in the
+  container): identity, SQLite state, profile, posts, messages log.
+
+### Docker Hub image
+
+The image is published at **Docker Hub → `antzi/peeria-node`**:
+
+```sh
+docker pull antzi/peeria-node:latest
+docker pull antzi/peeria-node:0.1.0
+```
+
+---
+
+## Release binaries
+
+Release artifacts are published to **GitHub Releases** for tags `vX.Y.Z`.
+The automated workflow builds the Linux artifacts below; distribution formats
+for the remaining platforms are planned for their respective phases.
+
+| Target platform | Distribution format | Status |
+|---|---|---|
+| Linux desktop (Ubuntu/Debian) | `.deb` (`peeria_<version>_<arch>.deb`) | Built by `scripts/package-peeria-desktop.sh` / CI |
+| Linux headless server (Peeria Node) | `.deb` (`peeria-node_<version>_<arch>.deb`), `.tar.gz` (`peeria-node_<version>_linux_<arch>.tar.gz`), Docker image `antzi/peeria-node` | Built by `scripts/package-peeria-node.sh` + Docker publish |
+| Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
+| macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |
+| Android | `.apk` (sideload) and `.aab` (Play Store) | Planned (Phase 9) |
+| iOS | `.ipa` via TestFlight / App Store | Planned (Phase 10) |
+
+### Cut a release (automated)
+
+1. Set the new version in `CMakeLists.txt` (`project(p2pp VERSION x.y.z ...)`)
+   and update docs as needed.
+2. Commit and tag:
+   ```sh
+   git tag -a v0.1.0 -m "Peeria 0.1.0"
+   git push origin v0.1.0
+   ```
+3. The `Release` workflow runs:
+   - builds `peeria_desktop` and `p2ppd`;
+   - packages `dist/peeria_<version>_<arch>.deb`,
+     `dist/peeria-node_<version>_<arch>.deb` and
+     `dist/peeria-node_<version>_linux_<arch>.tar.gz`;
+   - builds and pushes `antzi/peeria-node:<version>` and
+     `antzi/peeria-node:latest` to Docker Hub;
+   - creates the GitHub Release `v<version>` and uploads all files.
+
+GitHub repository secrets required for Docker Hub publishing:
+- `DOCKERHUB_USERNAME` = `antzi`
+- `DOCKERHUB_TOKEN` = a Docker Hub access token with Read & Write permission
+
+### Cut a release locally (Linux)
+
+```sh
+# builds p2ppd + desktop if the Qt 6 Quick/QML toolchain is installed,
+# writes packages to ./dist
+./scripts/release.sh 0.1.0
+
+# also build and push Docker Hub image (docker login required)
+./scripts/release.sh 0.1.0 --docker
+
+# also create/update GitHub release and upload ./dist/* (gh auth required)
+./scripts/release.sh 0.1.0 --upload
+
+# server-only artifacts (no Qt required)
+./scripts/release.sh 0.1.0 --skip-desktop
+```
+
+### Installing the Linux packages
+
+```sh
+# Desktop app (Ubuntu/Debian with Qt 6 QML runtime packages from the .deb Depends)
+sudo apt install ./dist/peeria_0.1.0_amd64.deb
+
+# Headless server as a systemd service
+sudo apt install ./dist/peeria-node_0.1.0_amd64.deb
+sudo systemctl enable --now peeria-node
+sudo editor /etc/peeria-node/node.conf   # set api_token, auto_share, etc.
+sudo systemctl restart peeria-node
+```
+
+Or extract the server tarball and run it directly:
+
+```sh
+tar -xzf peeria-node_0.1.0_linux_x86_64.tar.gz
+cd peeria-node-0.1.0-linux-x86_64
+./p2ppd --help
+```

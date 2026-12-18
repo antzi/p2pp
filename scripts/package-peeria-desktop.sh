@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Build a Debian/Ubuntu .deb package for the Peeria desktop app (Qt 6 Quick/QML).
+#
+# Usage: scripts/package-peeria-desktop.sh [BUILD_DIR] [OUT_DIR]
+#   BUILD_DIR defaults to ./build and must contain desktop-qml/peeria_desktop
+#   OUT_DIR   defaults to ./dist
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR="${1:-$REPO_ROOT/build}"
+OUT_DIR="${2:-$REPO_ROOT/dist}"
+BIN="$BUILD_DIR/desktop-qml/peeria_desktop"
+
+if [ ! -x "$BIN" ]; then
+    echo "Error: $BIN not found or not executable. Build peeria_desktop first." >&2
+    exit 1
+fi
+if ! command -v dpkg-deb >/dev/null 2>&1; then
+    echo "Error: dpkg-deb is required (Debian/Ubuntu)." >&2
+    exit 1
+fi
+
+VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
+VERSION="${VERSION:-0.1.0}"
+ARCH="$(dpkg --print-architecture)"
+STAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-deb.XXXXXX")"
+cleanup() { rm -rf "$STAGE"; }
+trap cleanup EXIT
+
+mkdir -p "$OUT_DIR"
+mkdir -p "$STAGE/DEBIAN" \
+         "$STAGE/usr/bin" \
+         "$STAGE/usr/share/applications" \
+         "$STAGE/usr/share/icons/hicolor/scalable/apps" \
+         "$STAGE/usr/share/doc/peeria"
+
+install -m 0755 "$BIN" "$STAGE/usr/bin/peeria_desktop"
+install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$STAGE/usr/share/applications/peeria.desktop"
+install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/peeria.svg"
+[ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/peeria/README.md"
+[ -f "$REPO_ROOT/BRANDING.md" ] && install -m 0644 "$REPO_ROOT/BRANDING.md" "$STAGE/usr/share/doc/peeria/BRANDING.md"
+[ -f "$REPO_ROOT/LICENSE" ] && install -m 0644 "$REPO_ROOT/LICENSE" "$STAGE/usr/share/doc/peeria/copyright"
+
+# Runtime library dependencies from ldd; QML modules are loaded at runtime and
+# are not visible to ldd, so list the required QML packages explicitly.
+DEPS=""
+declare -A SEEN_DEPS=()
+add_dep() {
+    local pkg="$1"
+    [ -n "$pkg" ] || return 0
+    pkg="${pkg%%:*}"
+    [ -n "${SEEN_DEPS[$pkg]:-}" ] && return 0
+    SEEN_DEPS[$pkg]=1
+    DEPS="${DEPS:+$DEPS, }$pkg"
+}
+
+if command -v ldd >/dev/null 2>&1; then
+    while IFS= read -r lib; do
+        [ -n "$lib" ] || continue
+        pkg="$(dpkg -S "$lib" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
+        [ -n "$pkg" ] && add_dep "$pkg"
+    done < <(ldd "$BIN" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
+fi
+for pkg in \
+    qml6-module-qtquick \
+    qml6-module-qtquick-controls \
+    qml6-module-qtquick-dialogs \
+    qml6-module-qtquick-layouts \
+    qml6-module-qtquick-window \
+    qml6-module-qtquick-templates \
+    qml6-module-qtmultimedia \
+    qt6-svg-plugins
+do
+    if dpkg -s "$pkg" >/dev/null 2>&1; then
+        add_dep "$pkg"
+    fi
+done
+
+cat > "$STAGE/DEBIAN/control" <<EOF
+Package: peeria
+Version: $VERSION
+Architecture: $ARCH
+Maintainer: antzi <agiokov@gmail.com>
+Depends: $DEPS
+Recommends: tor
+Section: net
+Priority: optional
+Homepage: https://github.com/antzi/p2pp
+Description: Peeria — Your people. Your media. Your network — nobody else's.
+ Peeria is an independent, censorship-free peer-to-peer social network,
+ media-sharing and messaging desktop application. It combines a social feed
+ of posts with inline image/video/audio previews, private messaging, contacts
+ and a full BitTorrent client, with no central service provider. Built with a
+ C core (libp2pp) and Qt 6 Quick/QML.
+EOF
+
+chmod 0644 "$STAGE/DEBIAN/control"
+find "$STAGE" -type d -exec chmod 0755 {} +
+
+OUT="$OUT_DIR/peeria_${VERSION}_${ARCH}.deb"
+dpkg-deb --build --root-owner-group "$STAGE" "$OUT" >/dev/null
+echo "$OUT"

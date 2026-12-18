@@ -32,13 +32,27 @@ NAS, Raspberry Pi or a Docker container.
 - Serves a local **Web UI** at `http://127.0.0.1:8787/` and a JSON API for
   scripting/automation.
 
-## Run with Docker (recommended for a VM)
+## One-command VM install (recommended)
+
+From a clone of the repository on an Ubuntu/Debian server run:
 
 ```sh
-docker build -t peeria-node:latest .
+./scripts/install-peeria-node.sh
+```
 
-mkdir -p shared
-export PEERIA_API_TOKEN="$(openssl rand -hex 24)"   # optional but recommended if the port is public
+The script uses `sudo` to install Docker/Compose and dependencies, writes
+`/opt/peeria-node/docker-compose.yml`, `/opt/peeria-node/.env.example` and a
+mode-600 `/opt/peeria-node/.env` with a generated API token, builds the image
+from source, opens UFW/firewalld ports when active, starts the container and
+waits for `/api/health`. Run `./scripts/install-peeria-node.sh --help` for
+options, or `--pull` to use the published Docker Hub image instead of building.
+See [../scripts/README.md](../scripts/README.md) for full details.
+
+## Run with Docker (manual)
+
+Published image: **Docker Hub `antzi/peeria-node`** (`:latest` and version tags).
+
+```sh
 docker run -d --name peeria-node \
   --restart unless-stopped \
   -p 8787:8787 \
@@ -47,13 +61,14 @@ docker run -d --name peeria-node \
   -e PEERIA_BACKUP_ALL=1 \
   -e PEERIA_AUTO_SHARE=/shared \
   -e PEERIA_AUTO_SHARE_RECURSIVE=1 \
-  -e PEERIA_API_TOKEN="$PEERIA_API_TOKEN" \
+  -e PEERIA_API_TOKEN="$(openssl rand -hex 24)" \
   -v peeria-data:/data \
-  -v "$PWD/shared:/shared/:ro" \
-  peeria-node:latest
+  -v "$PWD/shared:/shared:ro" \
+  antzi/peeria-node:latest
 ```
 
-Or use `docker-compose.yml` from the repository root:
+Or build locally with `docker build -t antzi/peeria-node:latest .` and use
+`docker-compose.yml` from the repository root:
 
 ```sh
 mkdir -p shared

@@ -9,6 +9,19 @@ Item {
     implicitHeight: 210
     implicitWidth: 320
 
+    AudioOutput {
+        id: audioOut
+        volume: 0.9
+    }
+
+    MediaPlayer {
+        id: player
+        source: root.source
+        audioOutput: audioOut
+        videoOutput: videoOut
+        autoPlay: false
+    }
+
     Rectangle {
         anchors.fill: parent
         color: "#000000"
@@ -17,17 +30,15 @@ Item {
         border.color: theme.border
         clip: true
 
-        Video {
-            id: video
+        VideoOutput {
+            id: videoOut
             anchors.fill: parent
             anchors.bottomMargin: 34
-            source: root.source
             fillMode: VideoOutput.PreserveAspectFit
-            autoPlay: false
         }
 
         Rectangle {
-            visible: video.playbackState !== MediaPlayer.PlayingState
+            visible: player.playbackState !== MediaPlayer.PlayingState
             anchors.centerIn: parent
             anchors.verticalCenterOffset: -16
             width: 54
@@ -45,7 +56,7 @@ Item {
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: video.play()
+                onClicked: player.play()
             }
         }
 
@@ -67,7 +78,7 @@ Item {
                     Layout.preferredHeight: 22
                     Text {
                         anchors.centerIn: parent
-                        text: video.playbackState === MediaPlayer.PlayingState ? "❚❚" : "▶"
+                        text: player.playbackState === MediaPlayer.PlayingState ? "❚❚" : "▶"
                         color: theme.text
                         font.pixelSize: 12
                     }
@@ -75,10 +86,10 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            if (video.playbackState === MediaPlayer.PlayingState)
-                                video.pause();
+                            if (player.playbackState === MediaPlayer.PlayingState)
+                                player.pause();
                             else
-                                video.play();
+                                player.play();
                         }
                     }
                 }
@@ -93,7 +104,7 @@ Item {
                         radius: 2
                         color: "#55FFFFFF"
                         Rectangle {
-                            width: parent.width * (video.duration > 0 ? Math.min(1, video.position / video.duration) : 0)
+                            width: parent.width * (player.duration > 0 ? Math.min(1, player.position / player.duration) : 0)
                             height: parent.height
                             radius: 2
                             color: theme.accent
@@ -103,8 +114,8 @@ Item {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
-                            if (video.duration > 0)
-                                video.seek((mouseX / width) * video.duration);
+                            if (player.duration > 0)
+                                player.position = (mouseX / width) * player.duration;
                         }
                     }
                 }
@@ -117,7 +128,7 @@ Item {
                             var r = s % 60;
                             return m + ":" + (r < 10 ? "0" : "") + r;
                         }
-                        return fmt(video.position) + " / " + fmt(video.duration);
+                        return fmt(player.position) + " / " + fmt(player.duration);
                     }
                     color: theme.text
                     font.pixelSize: 10

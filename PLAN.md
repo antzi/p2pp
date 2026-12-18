@@ -157,6 +157,13 @@ p2pp/                               (Peeria — repository name kept)
 │   └── src/                       main, config, json, node, http_server, api
 ├── Dockerfile                     multi-stage Peeria Node image (Ubuntu 24.04, non-root, healthcheck)
 ├── docker-compose.yml             VM deployment example (ports 8787/6881, /data + /shared)
+├── scripts/                       install/release tooling:
+│   ├── install-peeria-node.sh     sudo installer (Docker/Compose, config/env, build, run, firewall)
+│   ├── package-peeria-desktop.sh  Linux desktop .deb packaging
+│   ├── package-peeria-node.sh     Linux server .deb + .tar.gz packaging
+│   ├── release.sh                 local release builder (+ optional Docker/gh upload)
+│   └── README.md                  install/release instructions & platform formats
+├── .github/workflows/release.yml  tag-triggered CI release (Linux artifacts + Docker Hub push)
 ├── android/                       (planned — Phase 9)
 │   └── app/src/                   (empty stubs today)
 ├── debian/                        (packaging for Ubuntu 24.04 + 26.04)
@@ -502,7 +509,8 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 - ✅ Local **JSON HTTP API** + embedded dependency-free dark **Web UI** (served at `/`, localhost by default): identity/profile publish, network stats, activity, transfers/add magnet/share file/remove, **Feed posts** (composer with text + attached files, inline images with zoom lightbox, inline video/audio players, text previews, attachments), contacts (add/remove/auto-download), messages with embedded media (local persistent log), auto-share folder settings, backup-all toggle; optional `X-Peeria-Token` / `?token=` auth; `/api/health`, `/api/posts`, `/api/media/<infohash>` (Range streaming), `/api/files`.
 - ✅ Core additions for the server/feed: `p2pp_daemon_list_torrents` (progress/upload stats + local file paths), `p2pp_daemon_list_announced.last_seen`, post descriptor auto-fetch on announcement, immediate seed announcements to connected contacts, `p2pp_config.skip_upnp`, host-installed signal handlers preserved.
 - ✅ **Personal backup node:** `--backup-all`/`PEERIA_BACKUP_ALL` mirrors all contact shares (auto-download), auto-share folder seeding, persistent state across restarts; content stays available as long as at least one peer holds a copy.
-- ✅ **Docker image:** multi-stage `Dockerfile` (Ubuntu 24.04 build, non-root runtime user, tini, healthcheck, `/data` volume, ports 8787/6881) and `docker-compose.yml` for VM deployment; docs + API reference in `server/README.md`.
+- ✅ **Docker image:** multi-stage `Dockerfile` (Ubuntu 24.04 build, non-root runtime user, tini, healthcheck, `/data` volume, ports 8787/6881), published on Docker Hub as `antzi/peeria-node` (`:latest` / version tags); `docker-compose.yml` for VM deployment; docs + API reference in `server/README.md`.
+- ✅ **Server installer & release automation:** `scripts/install-peeria-node.sh` (sudo: dependencies, Docker/Compose, config + `.env.example`/`.env`, build, run, UFW/firewalld), `scripts/package-peeria-desktop.sh`/`package-peeria-node.sh` (`.deb`/`.tar.gz`), `scripts/release.sh`, and `.github/workflows/release.yml` (tag releases: GitHub release assets + Docker Hub push). Platform format table (Linux now; Windows `.msi`, macOS `.dmg`, Android `.apk`/`.aab`, iOS `.ipa` planned) in `scripts/README.md`.
 - ⬜ Remaining: WebSocket/SSE push events, Unix socket API, systemd unit + tarball/installer scripts for VPS/NAS/Raspberry Pi, storage/pin management UI (keep/drop policies), HTTPS reverse-proxy documentation.
 
 ### Phase 8: Windows + macOS desktop ⬜

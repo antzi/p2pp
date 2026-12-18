@@ -182,15 +182,46 @@ cmake --build build --target p2ppd -j"$(nproc)"
 ./build/server/p2ppd --data-dir ~/.peeria --http-bind 127.0.0.1 --http-port 8787
 ```
 
-Or deploy the Docker image on a VM:
+### One-command VM/server install
+
+On an Ubuntu/Debian VM, from a checkout of this repository run:
 
 ```bash
-docker build -t peeria-node:latest .
+./scripts/install-peeria-node.sh
+```
+
+The script uses `sudo` internally to install system packages (including
+Docker Engine + Compose v2 when missing), creates `/opt/peeria-node/` with
+`docker-compose.yml`, `.env.example` and a generated `.env` (mode 600, random
+API token), builds the container from source (or pulls the Docker Hub image
+with `--pull`), opens UFW/firewalld ports `8787/tcp`, `6881/tcp` and `6881/udp`
+when a local firewall is active, starts the container and waits for its health
+check. See `./scripts/install-peeria-node.sh --help` for options (`--dir`,
+`--name`, `--token`, ports, `--no-firewall`, `--no-backup-all`, `--pull`).
+Put files to seed in `/opt/peeria-node/shared` (chmod a+r). Full details:
+[scripts/README.md](scripts/README.md).
+
+The published Docker Hub image is `antzi/peeria-node`:
+
+```bash
+docker pull antzi/peeria-node:latest
+# or deploy the repo compose file directly:
 docker compose up -d --build      # Web UI/API on port 8787, peer/DHT on 6881
 ```
 
 See [server/README.md](server/README.md) for configuration options, the HTTP
 API, volumes (`/data`, `/shared`) and how to test the node with the desktop app.
+
+### Releasing binaries
+
+`./scripts/release.sh [VERSION]` builds the current Linux distribution
+artifacts (`peeria_<version>_<arch>.deb`, `peeria-node_<version>_<arch>.deb`,
+`peeria-node_<version>_linux_<arch>.tar.gz`) into `dist/`. Pushing a tag
+`vX.Y.Z` runs `.github/workflows/release.yml`, which builds the Linux packages,
+pushes `antzi/peeria-node:<version>` and `:latest` to Docker Hub and creates a
+GitHub Release with the binaries attached. Formats for Windows (`.msi`),
+macOS (`.dmg`), Android (`.apk`/`.aab`) and iOS (`.ipa`) are planned for their
+respective porting phases; see [scripts/README.md](scripts/README.md).
 
 ---
 

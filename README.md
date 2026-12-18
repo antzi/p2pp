@@ -43,6 +43,8 @@ desktop-qml/   Peeria Qt 6 Quick/QML desktop app + C++ bridge/models (peeria_des
 qml/           shared Qt Quick/QML UI module (theme tokens, shell, components, pages, dialogs)
 Dockerfile     multi-stage Peeria Node container image (Ubuntu 24.04, non-root, healthcheck)
 docker-compose.yml  ready-to-deploy VM/container setup
+scripts/       install/helper scripts: VM installer, .deb/tarball packaging, release builder
+.github/       CI workflows (tag releases build Linux packages + push Docker Hub image)
 android/       (planned) Android application
 tests/         unit and integration tests
 ```
@@ -64,7 +66,9 @@ cmake --build build -j$(nproc)
 - Core + headless Peeria Node only (no Qt): `cmake -S . -B build -DP2PP_NO_DESKTOP=ON && cmake --build build --target p2ppd`
 - Skip the QML desktop app: `cmake -S . -B build -DP2PP_QML_UI=OFF`
 - Data directory: `~/.peeria` (existing `~/.p2pp` data is copied over on first run).
-- Docker deployment (VM/NAS): `docker compose up -d --build` → Web UI on `http://<host>:8787/`. See [server/README.md](server/README.md) for configuration, API and testing with the desktop app.
+- One-command server install (Ubuntu/Debian VM): `./scripts/install-peeria-node.sh` (uses `sudo` to install Docker/Compose, writes `/opt/peeria-node/docker-compose.yml`, `.env.example`, `.env`, builds/starts the container and opens UFW/firewalld when active). Options and details: [scripts/README.md](scripts/README.md).
+- Docker Hub image: `docker pull antzi/peeria-node:latest` (also `:0.1.0`). `docker compose up -d --build` in the repo root also works → Web UI on `http://<host>:8787/`. See [server/README.md](server/README.md) for configuration, API and testing with the desktop app.
+- Release packages: `./scripts/release.sh [VERSION]` builds Linux `.deb`/`.tar.gz` artifacts; pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` to build packages, push the Docker Hub image and attach binaries to the GitHub Release. See [scripts/README.md](scripts/README.md).
 - More detail, packaging (`.deb` via Docker) and troubleshooting: see [INSTALL.md](INSTALL.md).
 
 ---
