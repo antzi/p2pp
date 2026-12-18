@@ -46,7 +46,10 @@ mode-600 `/opt/peeria-node/.env` with a generated API token, builds the image
 from source, opens UFW/firewalld ports when active, starts the container and
 waits for `/api/health`. Run `./scripts/install-peeria-node.sh --help` for
 options, or `--pull` to use the published Docker Hub image instead of building.
-See [../scripts/README.md](../scripts/README.md) for full details.
+Pass `--companion --public-host node.example.com` to enable the companion SSH
+gateway (writes `docker-compose.companion.yml`, publishes the SSH/tunnel ports
+and opens them in the firewall). See
+[../scripts/README.md](../scripts/README.md) for full details.
 
 ## Run with Docker (manual)
 
@@ -74,6 +77,10 @@ Or build locally with `docker build -t antzi/peeria-node:latest .` and use
 mkdir -p shared
 export PEERIA_API_TOKEN="$(openssl rand -hex 24)"
 docker compose up -d --build
+
+# with the companion SSH gateway (ports 2222/tcp + 16881/tcp):
+PEERIA_PUBLIC_HOST=node.example.com \
+  docker compose -f docker-compose.yml -f docker-compose.companion.yml up -d --build
 ```
 
 Open `http://<vm-ip>:8787/` (or use an SSH tunnel
@@ -135,6 +142,8 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)
 --mailbox-ttl-hours N   Encrypted offline mailbox item TTL in hours (default: 72)
 --mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)
+--ssh-max-sessions N    Managed sshd MaxSessions limit (default: 4)
+--ssh-idle-timeout N    Managed sshd idle timeout in seconds (default: 90)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -147,7 +156,8 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
-`PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`.
+`PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
+`PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`.
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -194,10 +204,11 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish the profile |
 | POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}` or `{"backup_all":true}` | Update auto-share folder or backup mode |
 | POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`) | Explicitly connect to a contact at a known endpoint (LAN or forwarded/tunnel address) |
-| GET | `/api/companion/status` | — | Companion gateway, pairing, SSH/tunnel status and suggested tunnel command |
+| GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
-| POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant |
+| POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant; repeated calls add another parent device key (up to 16) |
 | POST | `/api/companion/unpair` | `{}` | Revoke the parent pairing, clear authorized_keys and terminate active SSH sessions |
+| POST | `/api/companion/devices/revoke` | `{"fingerprint":"<64 hex>"}` or `{"ssh_public_key":"ssh-ed25519 …"}` | Node admin API: revoke one registered parent device key (cannot revoke the last key) and restart sshd |
 | GET | `/api/companion/mirror` | — | Parent-only mirror index: mirrored posts/re-shares, media, bytes used and quota |
 | POST | `/api/companion/mirror/media/<infohash>?name=<file>` | raw file bytes body | Upload parent media to the mirror; verifies content matches `<infohash>` and seeds it |
 | POST | `/api/companion/mirror/posts` | raw signed post descriptor JSON body (v3 with `sig`) | Mirror a parent-authored signed post/re-share after verifying signature, author, media availability and quota |
@@ -206,6 +217,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/companion/control/heartbeat` | `{}` (signed headers) | Signed parent heartbeat/presence; updates `presence.online`/`last_seen` |
 | POST | `/api/companion/control/poll` | `{"limit":N}` (signed headers) | Fetch sealed mailbox envelopes for the parent |
 | POST | `/api/companion/control/ack` | `{"ids":["…"]}` (signed headers) | Acknowledge/remove delivered mailbox items |
+| POST | `/api/companion/control/status` | `{}` (signed headers) | Signed parent status snapshot: companion devices/limits, mirror, presence and mailbox |
+| POST | `/api/companion/control/revoke` | `{"fingerprint":"<64 hex>"}` or `{"ssh_public_key":"ssh-ed25519 …"}` (signed headers) | Signed parent request to revoke one registered device key (cannot revoke the last key) |
 
 ### Feed posts and embedded media
 
@@ -274,19 +287,28 @@ Security model:
 - Node keeps its own Ed25519 identity; the parent signs a delegated companion
   grant (`peeria-companion-grant-v1`, verified by the node with libsodium).
   The node never stores the parent's private key.
-- Pairing registers one dedicated `ssh-ed25519` public key. The managed
-  `sshd` config disables passwords, PTY, agent/X11/stream-local forwarding and
-  interactive commands, allows only restricted TCP forwarding, and restricts
-  the key via `authorized_keys` to `permitlisten="0.0.0.0:<tunnel_port>"` plus
+- Pairing registers dedicated `ssh-ed25519` device keys under one parent
+  identity. The managed `sshd` config disables passwords, PTY,
+  agent/X11/stream-local forwarding and interactive commands, allows only
+  restricted TCP forwarding, and restricts every key via `authorized_keys` to
+  `permitlisten="0.0.0.0:<tunnel_port>"` plus
   `permitopen="127.0.0.1:<http_port>"` (local forward only to the node’s own
   loopback control API).
-- Unpairing clears `authorized_keys` and restarts sshd so active tunnels are
-  terminated immediately.
+- Multiple parent devices are supported through repeated signed pairings
+  (up to 16 device keys per node). Each device gets a SHA-256 fingerprint in
+  `/api/companion/status` and can be revoked individually by the parent (signed
+  control API) or the node admin (Web UI / token API). The last key cannot be
+  revoked; unpair instead. Revocation restarts sshd and drops active sessions.
+- The managed sshd applies `MaxSessions` (`--ssh-max-sessions`, default 4) and
+  an idle timeout (`--ssh-idle-timeout`, default 90s via
+  `ClientAliveInterval`/`ClientAliveCountMax`).
+- Unpairing clears all `authorized_keys` and restarts sshd so active tunnels
+  are terminated immediately.
 - Standard SSH forwarding is TCP-only; DHT is UDP. The parent's identity record
   can advertise the tunnel endpoint via `--advertise-addrs HOST:PORT`, so
   contacts that resolve the BEP-46 record connect to the tunneled TCP endpoint.
-- One parent identity and one allocated tunnel port per node in M1;
-  multi-device/multi-tunnel management is planned for M4.
+  One tunnel port is allocated per node; multiple parent devices can share it
+  for failover and use their own SSH control local forward concurrently.
 
 ### Quick setup
 
@@ -312,7 +334,7 @@ scripts/peeria-companion.py pair \
   --node-url http://node.example.com:8787 --token "$TOKEN"
 
 # start the parent's local p2ppd/desktop on port 6881, then open the tunnel:
-scripts/peeria-companion.py tunnel --local-port 6881
+scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787
 ```
 
 `pair` creates `~/.peeria/companion_ed25519` (dedicated SSH key) and saves
@@ -327,8 +349,8 @@ ssh -N -T -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes \
 Without the helper script, the API flow is:
 
 1. `POST /api/companion/pair/start` → returns `node_pk`, `nonce`, `expires_at`,
-   `ssh` and `tunnel` connection details, and advertised capabilities
-   (`mirror`, `tunnel`).
+   `ssh`, `tunnel` and `control` connection details, and advertised
+   capabilities (`mailbox`, `mirror`, `tunnel`).
 2. Parent signs the canonical grant string (capabilities sorted
    alphabetically, comma-separated):
    ```text
@@ -347,9 +369,11 @@ Without the helper script, the API flow is:
 5. Contacts discover/connect to `node.example.com:<tunnel_port>` (or use
    `POST /api/peers/connect` for an explicit endpoint in tests).
 
-The Web UI Settings page shows companion status, parent key, SSH/tunnel
-endpoints, host key fingerprint, the suggested SSH command, and a button to
-create a pairing request or unpair/revoke the parent.
+The Web UI Settings page shows companion status, parent key, capabilities,
+authorized device fingerprints with per-device revoke, SSH limits/endpoints,
+host key fingerprint, parent presence, sealed mailbox count, parent mirror
+posts with unpin controls, the suggested SSH command, and buttons to create a
+pairing request or unpair/revoke the parent.
 
 ### Parent-only signed posts and mirroring (Phase 7.5 M2)
 
@@ -460,6 +484,41 @@ Encrypted mailbox:
   `mailbox` polls, decrypts sealed payloads with the parent identity seed
   (via libsodium), prints them, and with `--ack` acknowledges delivery.
 
+### Companion hardening and operations (Phase 7.5 M4)
+
+- **Multi-device parent keys:** repeating signed pairing with another
+  `ssh_public_key` adds a device key to the same parent identity (up to 16).
+  `/api/companion/status` lists each key as
+  `{"fingerprint":"<sha256 hex of normalized ssh-ed25519 line>","label":"peeria-parent"}`
+  and exposes `limits`. Older single-key `pairing.conf` files load
+  transparently.
+- **Device revocation:** the parent can revoke a non-last device through the
+  signed control API (`POST /api/companion/control/revoke` with
+  `fingerprint` or `ssh_public_key`); the node admin can revoke via
+  `POST /api/companion/devices/revoke` or the Web UI. Revocation rewrites
+  `authorized_keys`, restarts sshd and terminates active sessions.
+- **Limits / quotas:** managed sshd `MaxSessions` and idle timeout
+  (`--ssh-max-sessions`/`--ssh-idle-timeout`), mirror quota
+  (`--mirror-quota-mb`), mailbox TTL/quota (`--mailbox-ttl-hours`/
+  `--mailbox-max-items`), and a bounded control-nonce replay cache
+  (10-minute window, max 4096 entries).
+- **Signed status:** `POST /api/companion/control/status` returns the paired
+  parent a status snapshot (devices, limits, mirror, presence, mailbox) over
+  the SSH-forwarded control channel without the node API token.
+- **Parent helper:** `scripts/peeria-companion.py devices` lists devices and
+  `revoke-device --fingerprint HEX` (or `--key PATH` /
+  `--ssh-public-key LINE`) revokes one over the signed control channel.
+- **Operations:** `docker-compose.companion.yml` is an optional compose
+  override (publishes 2222/tcp + 16881/tcp, forces companion mode and disables
+  auto-share/backup-all). `scripts/install-peeria-node.sh --companion
+  --public-host HOST` writes it alongside the base compose file and opens the
+  companion firewall ports. The generated `.env`/`.env.example` include
+  `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`,
+  `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS` and
+  `PEERIA_MIRROR_QUOTA_MB`.
+- Note: optional UDP/DHT reachability through the node and mobile parent-app
+  tunnel reuse remain future extensions (later phases).
+
 ## Multi-peer test harness
 
 For repeatable multi-peer scenarios (feed posts, media auto-fetch, reactions,
@@ -467,8 +526,8 @@ re-shares, embedded messages, restart/offline queueing), use the headless
 multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
 
 ```sh
-# Run every scenario (also part of ctest as test_multi_peer; the companion
-# scenario also runs as test_companion_ssh when sshd is available)
+# Run every scenario (also part of ctest as test_multi_peer; SSH scenarios
+# also run as test_companion_* / test_parent_mirror when sshd is available)
 ./scripts/run-multi-peer-tests.sh
 
 # Focused debugging run, keeping node data dirs and logs
@@ -476,6 +535,9 @@ multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
 
 # SSH companion/NAT scenario (needs openssh-server/sshd + ssh client)
 ./scripts/run-multi-peer-tests.sh --scenario companion --keep
+
+# Companion hardening scenario (multi-device keys, sshd limits, revocation)
+./scripts/run-multi-peer-tests.sh --scenario hardening --keep
 ```
 
 It starts several isolated `p2ppd` nodes on unique ports/data directories and
@@ -490,7 +552,11 @@ and unpin cleanup (`test_parent_mirror` when OpenSSH is available). The
 `mailbox` scenario tests SSH-forwarded signed control requests, heartbeat/
 presence, replay/timestamp/identity rejection, sealed mailbox message/event
 envelopes with parent-side libsodium decryption, dedupe/quota/acks, restart
-persistence and unpair clearing (`test_companion_mailbox`).
+persistence and unpair clearing (`test_companion_mailbox`). The `hardening`
+scenario tests multi-device pairings, sshd `MaxSessions`/idle config, signed
+control status/fingerprint revocation, admin API revocation, last-device
+rejection, session termination on revoke and unpair cleanup
+(`test_companion_hardening`).
 
 ## Testing with the desktop app
 

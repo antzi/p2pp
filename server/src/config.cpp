@@ -137,6 +137,10 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseInt(value, cfg.mailbox_ttl_hours)) { error = "invalid mailbox_ttl_hours"; return false; }
     } else if (key == "mailbox_max_items") {
         if (!parseInt(value, cfg.mailbox_max_items)) { error = "invalid mailbox_max_items"; return false; }
+    } else if (key == "ssh_max_sessions") {
+        if (!parseInt(value, cfg.ssh_max_sessions)) { error = "invalid ssh_max_sessions"; return false; }
+    } else if (key == "ssh_idle_timeout") {
+        if (!parseInt(value, cfg.ssh_idle_timeout)) { error = "invalid ssh_idle_timeout"; return false; }
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -264,6 +268,8 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (!envInt("PEERIA_MIRROR_QUOTA_MB", cfg.mirror_quota_mb, error)) return false;
     if (!envInt("PEERIA_MAILBOX_TTL_HOURS", cfg.mailbox_ttl_hours, error)) return false;
     if (!envInt("PEERIA_MAILBOX_MAX_ITEMS", cfg.mailbox_max_items, error)) return false;
+    if (!envInt("PEERIA_SSH_MAX_SESSIONS", cfg.ssh_max_sessions, error)) return false;
+    if (!envInt("PEERIA_SSH_IDLE_TIMEOUT", cfg.ssh_idle_timeout, error)) return false;
     return true;
 }
 
@@ -440,6 +446,14 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             if (missing || !parseInt(value, cfg.mailbox_max_items)) { error = "invalid --mailbox-max-items"; return false; }
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "ssh-max-sessions", value, missing)) {
+            if (missing || !parseInt(value, cfg.ssh_max_sessions)) { error = "invalid --ssh-max-sessions"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "ssh-idle-timeout", value, missing)) {
+            if (missing || !parseInt(value, cfg.ssh_idle_timeout)) { error = "invalid --ssh-idle-timeout"; return false; }
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -513,6 +527,8 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
     if (cfg.mailbox_ttl_hours < 1) { error = "mailbox TTL must be at least 1 hour"; return false; }
     if (cfg.mailbox_max_items < 1) { error = "mailbox max items must be at least 1"; return false; }
+    if (cfg.ssh_max_sessions < 1 || cfg.ssh_max_sessions > 64) { error = "ssh_max_sessions out of range"; return false; }
+    if (cfg.ssh_idle_timeout < 15 || cfg.ssh_idle_timeout > 3600) { error = "ssh_idle_timeout out of range"; return false; }
     if (cfg.companion_enabled &&
         (cfg.ssh_port == cfg.listen_port || cfg.ssh_port == cfg.http_port ||
          cfg.tunnel_port == cfg.listen_port || cfg.tunnel_port == cfg.http_port ||
@@ -555,6 +571,8 @@ void printServerUsage(const char *prog)
         "  --mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)\n"
         "  --mailbox-ttl-hours N   Encrypted offline mailbox item TTL in hours (default: 72)\n"
         "  --mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)\n"
+        "  --ssh-max-sessions N    Managed sshd MaxSessions limit (default: 4)\n"
+        "  --ssh-idle-timeout N    Managed sshd idle timeout in seconds (default: 90)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"

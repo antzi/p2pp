@@ -1004,6 +1004,37 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, "{\"ok\":true,\"acked\":" + std::to_string(acked) +
                                  ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
+    if (path == "/api/companion/control/status") {
+        return jsonResponse(200, "{\"ok\":true,\"companion\":" +
+                                 node.companionStatusJson() +
+                                 ",\"mirror\":" + node.mirrorStatusJson() +
+                                 ",\"presence\":" + node.companionPresenceJson() +
+                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
+    }
+    if (path == "/api/companion/control/revoke") {
+        const std::string selector = body.getString(
+            "fingerprint",
+            body.getString("ssh_public_key", body.getString("ssh_key", "")));
+        bool removed = false;
+        std::string err;
+        if (!node.companionRevokeDevice(selector, removed, err))
+            return jsonError(400, err);
+        return jsonResponse(200, "{\"ok\":true,\"removed\":" +
+                                 std::string(removed ? "true" : "false") +
+                                 ",\"companion\":" + node.companionStatusJson() + "}\n");
+    }
+    if (path == "/api/companion/devices/revoke") {
+        const std::string selector = body.getString(
+            "fingerprint",
+            body.getString("ssh_public_key", body.getString("ssh_key", "")));
+        bool removed = false;
+        std::string err;
+        if (!node.companionRevokeDevice(selector, removed, err))
+            return jsonError(400, err);
+        return jsonResponse(200, "{\"ok\":true,\"removed\":" +
+                                 std::string(removed ? "true" : "false") +
+                                 ",\"companion\":" + node.companionStatusJson() + "}\n");
+    }
 
     if (path == "/api/contacts/remove") {
         const std::string pk_hex = lower(body.getString("pk", body.getString("public_key")));

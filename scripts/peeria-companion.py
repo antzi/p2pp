@@ -7,6 +7,8 @@ Examples:
     peeria-companion.py tunnel --local-port 6881 --control-port 18787
     peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
     peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
+    peeria-companion.py devices --node-url http://127.0.0.1:18787
+    peeria-companion.py revoke-device --node-url http://127.0.0.1:18787 --fingerprint HEX
 
 Requires Python stdlib + openssl/ssh-keygen/ssh CLI; mailbox decryption uses the
 system libsodium runtime via ctypes.
@@ -419,6 +421,63 @@ def cmd_mailbox(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_devices(args: argparse.Namespace) -> int:
+    profile = {}
+    profile_path = Path(args.profile).expanduser()
+    if profile_path.exists():
+        profile = load_profile(profile_path)
+    node_url = args.node_url or profile.get("node_url", "")
+    if not node_url:
+        die("--node-url is required when no companion profile exists")
+    identity = resolve_identity(args, profile)
+    data = control_request(node_url, identity, "/api/companion/control/status", {})
+    companion = data.get("companion", {})
+    print(json.dumps({
+        "paired": companion.get("paired", False),
+        "parent_pk": companion.get("parent_pk", ""),
+        "capabilities": companion.get("capabilities", []),
+        "devices": companion.get("devices", []),
+        "limits": companion.get("limits", {}),
+        "presence": data.get("presence", {}),
+        "mailbox": data.get("mailbox", {}),
+    }, indent=2))
+    return 0
+
+
+def read_ssh_public_key(path: Path) -> str:
+    pub_path = path if str(path).endswith(".pub") else Path(str(path) + ".pub")
+    try:
+        text = pub_path.read_text(encoding="utf-8").strip().splitlines()[0]
+    except (OSError, IndexError) as exc:
+        die(f"cannot read SSH public key {pub_path}: {exc}")
+    parts = text.split()
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        die(f"unexpected SSH public key format in {pub_path}")
+    return f"{parts[0]} {parts[1]}"
+
+
+def cmd_revoke_device(args: argparse.Namespace) -> int:
+    profile = {}
+    profile_path = Path(args.profile).expanduser()
+    if profile_path.exists():
+        profile = load_profile(profile_path)
+    node_url = args.node_url or profile.get("node_url", "")
+    if not node_url:
+        die("--node-url is required when no companion profile exists")
+    identity = resolve_identity(args, profile)
+    if args.fingerprint:
+        body = {"fingerprint": args.fingerprint.strip().lower()}
+    elif args.ssh_public_key:
+        body = {"ssh_public_key": args.ssh_public_key.strip()}
+    elif args.key:
+        body = {"ssh_public_key": read_ssh_public_key(Path(args.key).expanduser())}
+    else:
+        die("provide --fingerprint, --key or --ssh-public-key")
+    data = control_request(node_url, identity, "/api/companion/control/revoke", body)
+    print(json.dumps(data, indent=2))
+    return 0
+
+
 def cmd_tunnel(args: argparse.Namespace) -> int:
     profile = {}
     if not args.host:
@@ -517,6 +576,25 @@ def main() -> int:
     m.add_argument("--ack", action="store_true",
                    help="acknowledge/remove decrypted items after printing")
     m.set_defaults(func=cmd_mailbox)
+
+    d = sub.add_parser("devices", parents=[common],
+                       help="list authorized parent SSH devices via signed control API")
+    d.add_argument("--identity", default="",
+                   help="parent identity.seed (default from profile or ~/.peeria)")
+    d.set_defaults(func=cmd_devices)
+
+    r = sub.add_parser("revoke-device", parents=[common],
+                       help="revoke a parent device SSH key via signed control API")
+    r.add_argument("--identity", default="",
+                   help="parent identity.seed (default from profile or ~/.peeria)")
+    rgroup = r.add_mutually_exclusive_group(required=True)
+    rgroup.add_argument("--fingerprint", default="",
+                        help="device SHA-256 fingerprint from 'devices'")
+    rgroup.add_argument("--key", default="",
+                        help="path to another device's SSH private/public key")
+    rgroup.add_argument("--ssh-public-key", default="",
+                        help="full ssh-ed25519 public key line to revoke")
+    r.set_defaults(func=cmd_revoke_device)
 
     args = parser.parse_args()
     if args.command == "pair" and not args.node_url:

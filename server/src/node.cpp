@@ -478,6 +478,19 @@ void Node::resetCompanionPresence()
     m_parent_last_heartbeat = 0;
 }
 
+bool Node::companionRevokeDevice(const std::string &key_or_fingerprint,
+                                 bool &removed, std::string &error)
+{
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    bool ok = m_companion->revokeDeviceKey(key_or_fingerprint, removed, error);
+    if (ok && removed)
+        addActivity("companion", "Parent device SSH key revoked");
+    return ok;
+}
+
 std::string Node::companionPresenceJson()
 {
     std::lock_guard<std::mutex> lock(m_presence_mutex);

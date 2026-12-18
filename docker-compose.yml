@@ -11,7 +11,9 @@ services:
       # BitTorrent peer wire and DHT (forward these on your VM firewall/router too)
       - "6881:6881/tcp"
       - "6881:6881/udp"
-      # Companion gateway (Phase 7.5): uncomment when PEERIA_COMPANION=1
+      # Companion gateway (Phase 7.5): enable via the override file instead of
+      # editing this one: docker compose -f docker-compose.yml
+      #   -f docker-compose.companion.yml up -d
       # - "2222:2222/tcp"    # managed OpenSSH gateway (parent connects here)
       # - "16881:16881/tcp"  # allocated parent reverse-tunnel port
     environment:
@@ -33,6 +35,8 @@ services:
       # PEERIA_SSH_BIND: "0.0.0.0"
       # PEERIA_SSH_PORT: "2222"
       # PEERIA_TUNNEL_PORT: "16881"
+      # PEERIA_SSH_MAX_SESSIONS: "4"
+      # PEERIA_SSH_IDLE_TIMEOUT: "90"
     volumes:
       - peeria-data:/data
       - ./shared:/shared

@@ -52,8 +52,14 @@ Scenarios:
   encrypted message and parent post reaction/stats events, dedupe, quota
   eviction, partial acks, restart persistence, and unpair clearing presence/
   mailbox (CMake registers this as `test_companion_mailbox` when OpenSSH is
-  found). `all` includes `companion`, `mirror` and `mailbox` when `sshd` is
-  found.
+  found).
+- `hardening` — Phase 7.5 M4: multiple parent device SSH keys under one grant,
+  sshd `MaxSessions`/idle config, signed control status with device
+  fingerprints, revocation by fingerprint via the signed control API and the
+  node admin API, active session termination after revocation, last-device and
+  unknown-key rejection, and unpair clearing all device keys (CMake registers
+  this as `test_companion_hardening` when OpenSSH is found). `all` includes
+  `companion`, `mirror`, `mailbox` and `hardening` when `sshd` is found.
 
 ## Harness API (`harness.py`)
 
@@ -106,12 +112,15 @@ The harness roles map directly to the Phase 7.5 companion-node tests:
 - **parent** — runs with `--no-lan-discovery` and `--advertise-addrs`, so the
   only path from contact to parent is through the companion tunnel
 - **companion** — runs `--companion` with managed sshd, a restricted
-  `permitlisten` reverse-tunnel port and parent-only signed post mirroring
-  (`mirror` scenario) including re-shares
+  `permitlisten` reverse-tunnel port, parent-only signed post mirroring
+  (`mirror` scenario) including re-shares, encrypted offline mailbox/control
+  channel (`mailbox` scenario) and multi-device SSH limits/revocation
+  (`hardening` scenario)
 - **contact-a / contact-b** — direct peers; in `companion`, the contact uses
   `POST /api/peers/connect` to reach the parent via the tunnel endpoint
 - **observer** — unconnected peer used for isolation and security checks
 
-Future harness extensions will add a Docker/network-isolation profile for
-containerized NAT/SSH tests without changing the `PeerNode` HTTP helpers. The
-parent-side pairing/tunnel helper is `scripts/peeria-companion.py`.
+The parent-side helper is `scripts/peeria-companion.py` (`pair`, `tunnel
+--control-port`, `heartbeat`, `mailbox`, `devices`, `revoke-device`). Future
+harness extensions will add a Docker/network-isolation profile for
+containerized NAT/SSH tests without changing the `PeerNode` HTTP helpers.

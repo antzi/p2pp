@@ -99,6 +99,17 @@ bool isHex64(const std::string &s)
     return true;
 }
 
+std::string sshKeyFingerprint(const std::string &normalized_key)
+{
+    if (sodium_init() < 0)
+        return std::string();
+    uint8_t hash[crypto_hash_sha256_BYTES];
+    crypto_hash_sha256(hash,
+                       reinterpret_cast<const unsigned char *>(normalized_key.data()),
+                       normalized_key.size());
+    return hexEncode(hash, sizeof(hash));
+}
+
 std::string readFileLimited(const std::string &path, size_t max_bytes = 1024 * 1024)
 {
     std::ifstream f(path, std::ios::binary);
@@ -532,7 +543,7 @@ bool Companion::ensureHostKeyLocked(std::string &error)
 bool Companion::loadPairingLocked()
 {
     m_parent_pk_hex.clear();
-    m_ssh_public_key.clear();
+    m_ssh_public_keys.clear();
     m_capabilities = "tunnel";
     m_paired_at = 0;
     m_expires_at = 0;
@@ -541,7 +552,7 @@ bool Companion::loadPairingLocked()
     if (!f)
         return true;
     std::string line;
-    std::string ssh_raw;
+    std::vector<std::string> ssh_raws;
     while (std::getline(f, line)) {
         if (!line.empty() && line.back() == '\r')
             line.pop_back();
@@ -553,7 +564,7 @@ bool Companion::loadPairingLocked()
         if (key == "parent_pk")
             m_parent_pk_hex = lower(val);
         else if (key == "ssh_public_key")
-            ssh_raw = val;
+            ssh_raws.push_back(val);
         else if (key == "capabilities")
             m_capabilities = val;
         else if (key == "paired_at")
@@ -564,10 +575,22 @@ bool Companion::loadPairingLocked()
     if (m_parent_pk_hex.empty()) {
         return true;
     }
-    if (!isHex64(m_parent_pk_hex) ||
-        !normalizeSshPublicKey(ssh_raw, m_ssh_public_key)) {
+    if (!isHex64(m_parent_pk_hex)) {
         m_parent_pk_hex.clear();
-        m_ssh_public_key.clear();
+        m_ssh_public_keys.clear();
+        m_last_error = "invalid persisted companion pairing";
+        return false;
+    }
+    for (const std::string &raw : ssh_raws) {
+        std::string normalized;
+        if (!normalizeSshPublicKey(raw, normalized))
+            continue;
+        if (std::find(m_ssh_public_keys.begin(), m_ssh_public_keys.end(), normalized) ==
+            m_ssh_public_keys.end())
+            m_ssh_public_keys.push_back(normalized);
+    }
+    if (m_ssh_public_keys.empty()) {
+        m_parent_pk_hex.clear();
         m_last_error = "invalid persisted companion pairing";
         return false;
     }
@@ -580,7 +603,7 @@ bool Companion::loadPairingLocked()
 
     if (m_expires_at > 0 && m_expires_at < nowUnix()) {
         m_parent_pk_hex.clear();
-        m_ssh_public_key.clear();
+        m_ssh_public_keys.clear();
         m_capabilities = "tunnel";
         m_paired_at = 0;
         m_expires_at = 0;
@@ -598,9 +621,10 @@ bool Companion::savePairingLocked(std::string &error) const
     }
     std::ostringstream out;
     out << "version=1\n"
-        << "parent_pk=" << m_parent_pk_hex << "\n"
-        << "ssh_public_key=" << m_ssh_public_key << "\n"
-        << "capabilities=" << m_capabilities << "\n"
+        << "parent_pk=" << m_parent_pk_hex << "\n";
+    for (const std::string &key : m_ssh_public_keys)
+        out << "ssh_public_key=" << key << "\n";
+    out << "capabilities=" << m_capabilities << "\n"
         << "paired_at=" << m_paired_at << "\n"
         << "expires_at=" << m_expires_at << "\n";
     return writeFileAtomic(path, out.str(), 0600, error);
@@ -610,11 +634,14 @@ bool Companion::writeAuthorizedKeysLocked(std::string &error) const
 {
     std::string content;
     if (!m_parent_pk_hex.empty()) {
-        content = "restrict,port-forwarding,permitlisten=\"0.0.0.0:" +
-                  std::to_string(m_cfg.tunnel_port) +
-                  "\",permitopen=\"127.0.0.1:" +
-                  std::to_string(m_cfg.http_port) + "\" " +
-                  m_ssh_public_key + " peeria-parent\n";
+        const std::string opts =
+            "restrict,port-forwarding,permitlisten=\"0.0.0.0:" +
+            std::to_string(m_cfg.tunnel_port) +
+            "\",permitopen=\"127.0.0.1:" +
+            std::to_string(m_cfg.http_port) + "\" ";
+        for (const std::string &key : m_ssh_public_keys) {
+            content += opts + key + " peeria-parent\n";
+        }
     }
     return writeFileAtomic(authorizedKeysPath(), content, 0600, error);
 }
@@ -643,11 +670,12 @@ bool Companion::writeSshdConfigLocked(std::string &error) const
         << "AllowTcpForwarding yes\n"
         << "GatewayPorts clientspecified\n"
         << "ForceCommand /bin/false\n"
-        << "ClientAliveInterval 30\n"
+        << "ClientAliveInterval "
+        << std::max(5, m_cfg.ssh_idle_timeout / 3) << "\n"
         << "ClientAliveCountMax 3\n"
         << "LoginGraceTime 20\n"
         << "MaxStartups 10:30:60\n"
-        << "MaxSessions 4\n"
+        << "MaxSessions " << m_cfg.ssh_max_sessions << "\n"
         << "LogLevel VERBOSE\n";
     if (!m_sshd_session_path.empty() &&
         m_sshd_session_path != "/usr/lib/openssh/sshd-session")
@@ -885,6 +913,18 @@ std::string Companion::statusJson() const
     out << "]"
         << ",\"paired_at\":" << m_paired_at
         << ",\"expires_at\":" << m_expires_at
+        << ",\"devices\":[";
+    bool first_dev = true;
+    for (const std::string &key : m_ssh_public_keys) {
+        if (!first_dev) out << ",";
+        first_dev = false;
+        out << "{\"fingerprint\":" << quote(sshKeyFingerprint(key))
+            << ",\"label\":\"peeria-parent\"}";
+    }
+    out << "]"
+        << ",\"limits\":{\"max_sessions\":" << m_cfg.ssh_max_sessions
+        << ",\"idle_timeout_seconds\":" << m_cfg.ssh_idle_timeout
+        << "}"
         << ",\"ssh\":{\"bind\":" << quote(m_cfg.ssh_bind)
         << ",\"port\":" << m_cfg.ssh_port
         << ",\"host\":" << quote(m_cfg.public_host)
@@ -1031,8 +1071,17 @@ bool Companion::completePairing(const peeria::json::Value &body, std::string &er
         return false;
     }
 
+    if (m_parent_pk_hex.empty())
+        m_ssh_public_keys.clear();
     m_parent_pk_hex = parent_pk;
-    m_ssh_public_key = ssh_key;
+    if (std::find(m_ssh_public_keys.begin(), m_ssh_public_keys.end(), ssh_key) ==
+        m_ssh_public_keys.end()) {
+        if (m_ssh_public_keys.size() >= 16) {
+            error = "maximum number of companion device keys reached (16)";
+            return false;
+        }
+        m_ssh_public_keys.push_back(ssh_key);
+    }
     m_capabilities = caps;
     m_paired_at = issued_at;
     m_expires_at = expires_at;
@@ -1043,10 +1092,64 @@ bool Companion::completePairing(const peeria::json::Value &body, std::string &er
         return false;
     if (!writeAuthorizedKeysLocked(error))
         return false;
-    if (!restartSshdLocked(error))
-        return false;
+    if (!sshdAliveLocked()) {
+        if (!startSshdLocked(error))
+            return false;
+    }
     m_last_error.clear();
-    P2PP_INFO("companion paired with parent %s", parent_pk.substr(0, 8).c_str());
+    P2PP_INFO("companion paired with parent %s (%zu device key(s))",
+              parent_pk.substr(0, 8).c_str(), m_ssh_public_keys.size());
+    return true;
+}
+
+bool Companion::revokeDeviceKey(const std::string &key_or_fingerprint,
+                                bool &removed, std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    removed = false;
+    if (!m_cfg.companion_enabled) {
+        error = "companion mode is not enabled";
+        return false;
+    }
+    const std::string selector = trim(key_or_fingerprint);
+    const std::string selector_lower = lower(selector);
+    auto it = m_ssh_public_keys.end();
+    if (isHex64(selector_lower)) {
+        for (auto candidate = m_ssh_public_keys.begin();
+             candidate != m_ssh_public_keys.end(); ++candidate) {
+            if (sshKeyFingerprint(*candidate) == selector_lower) {
+                it = candidate;
+                break;
+            }
+        }
+    } else {
+        std::string normalized;
+        if (!normalizeSshPublicKey(selector, normalized)) {
+            error = "provide a valid ssh-ed25519 public key line or 64-hex SHA-256 fingerprint";
+            return false;
+        }
+        it = std::find(m_ssh_public_keys.begin(), m_ssh_public_keys.end(), normalized);
+    }
+    if (it == m_ssh_public_keys.end()) {
+        error = "device key not found";
+        return false;
+    }
+    if (m_ssh_public_keys.size() <= 1) {
+        error = "cannot revoke the last device key; unpair to revoke all access";
+        return false;
+    }
+    m_ssh_public_keys.erase(it);
+    removed = true;
+    if (!savePairingLocked(error))
+        return false;
+    if (!writeAuthorizedKeysLocked(error))
+        return false;
+    if (sshdAliveLocked() || m_started) {
+        if (!restartSshdLocked(error))
+            return false;
+    }
+    P2PP_INFO("companion device key revoked (%zu remaining)",
+              m_ssh_public_keys.size());
     return true;
 }
 
@@ -1179,6 +1282,17 @@ bool Companion::verifyControlRequest(const std::string &method,
         error = "invalid control request signature";
         return false;
     }
+    /* Bound the replay cache even for an authenticated parent that sends many
+       unique requests inside the 10-minute window (evict oldest first). */
+    constexpr size_t kMaxControlNonces = 4096;
+    while (m_control_nonces.size() >= kMaxControlNonces) {
+        auto oldest = m_control_nonces.begin();
+        for (auto it = m_control_nonces.begin(); it != m_control_nonces.end(); ++it) {
+            if (it->second < oldest->second)
+                oldest = it;
+        }
+        m_control_nonces.erase(oldest);
+    }
     m_control_nonces[nonce] = now;
     return true;
 }
@@ -1191,7 +1305,7 @@ bool Companion::unpair(std::string &error)
         return false;
     }
     m_parent_pk_hex.clear();
-    m_ssh_public_key.clear();
+    m_ssh_public_keys.clear();
     m_capabilities = "tunnel";
     m_paired_at = 0;
     m_expires_at = 0;

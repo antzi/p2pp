@@ -1341,6 +1341,30 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         esc(c.parent_pk || "") + '</b></div>';
       html += '<div class="kv"><span>Capabilities</span><b>' +
         esc((c.capabilities || []).join(", ") || "—") + '</b></div>';
+      const devices = c.devices || [];
+      html += '<div class="kv"><span>Authorized SSH devices</span><b>' +
+        esc(String(devices.length)) + '</b></div>';
+      if (devices.length) {
+        html += '<div style="margin-top:6px; display:flex; flex-direction:column; gap:6px">';
+        devices.forEach(function (d) {
+          const fp = String(d.fingerprint || "");
+          html += '<div class="row-between" style="gap:8px">' +
+            '<span class="mono small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' +
+            esc(fp) + '">' + esc(String(d.label || "peeria-parent")) + ' · ' +
+            esc(fp.slice(0, 16)) + '…</span>' +
+            (devices.length > 1
+              ? '<button class="btn small danger" data-action="companion-revoke-device" data-fingerprint="' +
+                esc(fp) + '">Revoke</button>'
+              : '') +
+            '</div>';
+        });
+        html += '</div>';
+      }
+    }
+    if (c.limits) {
+      html += '<div class="kv"><span>SSH limits</span><b>' +
+        esc(String(c.limits.max_sessions || "")) + ' session(s) · idle ' +
+        esc(String(c.limits.idle_timeout_seconds || "")) + 's</b></div>';
     }
     html += '<div class="kv"><span>SSH gateway</span><b>' +
       esc((ssh.user || "") + "@" + (ssh.host || "") + ":" + (ssh.port || "")) + ' · ' +
@@ -1356,6 +1380,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     html += '<div class="kv"><span>Offline mailbox</span><b>' +
       esc(String(mb.count || 0)) + (mb.max_items ? " / " + esc(String(mb.max_items)) : "") +
       ' sealed item(s)</b></div>';
+    const mirror = state.mirror || {};
+    html += '<div class="kv"><span>Parent mirror</span><b>' +
+      esc(fmtSize(Number(mirror.bytes_used) || 0)) +
+      (mirror.quota_bytes ? " / " + esc(fmtSize(Number(mirror.quota_bytes))) : " · unlimited") +
+      ' · ' + esc(String((mirror.posts || []).length)) + ' post(s) · ' +
+      esc(String((mirror.media || []).length)) + ' media</b></div>';
+    if ((mirror.posts || []).length) {
+      html += '<div style="margin-top:8px; display:flex; flex-direction:column; gap:6px">';
+      mirror.posts.slice(0, 20).forEach(function (p) {
+        html += '<div class="row-between" style="gap:8px">' +
+          '<span class="mono small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          esc(p.id || p.infohash || "") + '</span>' +
+          '<button class="btn small danger" data-action="mirror-unpin" data-post-id="' +
+          esc(p.id || "") + '">Unpin</button></div>';
+      });
+      if (mirror.posts.length > 20)
+        html += '<div class="hint" style="margin:0">… and ' + esc(String(mirror.posts.length - 20)) + ' more</div>';
+      html += '<div><button class="btn small danger" data-action="mirror-unpin" data-all="1">Unpin all mirrored parent content</button></div></div>';
+    }
     if (ssh.host_key_fingerprint)
       html += '<div class="kv"><span>Host key</span><b class="mono" style="font-size:11px">' +
         esc(ssh.host_key_fingerprint) + '</b></div>';
@@ -1662,6 +1705,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           await refresh();
         } catch (e) { showToast(e.message || "Unpair failed", true); }
       }
+    } else if (action === "companion-revoke-device") {
+      const fp = el.getAttribute("data-fingerprint") || "";
+      if (!fp) return;
+      if (!confirm("Revoke this parent device SSH key? Its active tunnels will be terminated.")) return;
+      try {
+        await postJson("/api/companion/devices/revoke", { fingerprint: fp });
+        showToast("Parent device SSH key revoked");
+        await refresh();
+      } catch (e) { showToast(e.message || "Revoke failed", true); }
+    } else if (action === "mirror-unpin") {
+      const all = el.getAttribute("data-all") === "1";
+      const postId = el.getAttribute("data-post-id") || "";
+      if (all && !confirm("Unpin all mirrored parent posts and media?")) return;
+      try {
+        await postJson("/api/companion/mirror/unpin",
+                       all ? { all: true } : { post_id: postId });
+        showToast(all ? "All mirrored parent content unpinned" : "Mirrored post unpinned");
+        await refresh();
+      } catch (e) { showToast(e.message || "Unpin failed", true); }
     }
   });
 

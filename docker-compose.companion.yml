@@ -1,0 +1,23 @@
+# Optional override enabling the Peeria Node companion SSH gateway.
+# Usage:
+#   PEERIA_PUBLIC_HOST=node.example.com \
+#     docker compose -f docker-compose.yml -f docker-compose.companion.yml up -d
+services:
+  peeria-node:
+    ports:
+      - "${PEERIA_SSH_PORT:-2222}:${PEERIA_SSH_PORT:-2222}/tcp"
+      - "${PEERIA_TUNNEL_PORT:-16881}:${PEERIA_TUNNEL_PORT:-16881}/tcp"
+    environment:
+      PEERIA_COMPANION: "1"
+      PEERIA_SSH_BIND: "${PEERIA_SSH_BIND:-0.0.0.0}"
+      PEERIA_SSH_PORT: "${PEERIA_SSH_PORT:-2222}"
+      PEERIA_TUNNEL_PORT: "${PEERIA_TUNNEL_PORT:-16881}"
+      PEERIA_PUBLIC_HOST: "${PEERIA_PUBLIC_HOST:?set PEERIA_PUBLIC_HOST to the node public host/IP}"
+      PEERIA_BACKUP_ALL: "0"
+      PEERIA_AUTO_SHARE: ""
+      PEERIA_AUTO_SHARE_RECURSIVE: "0"
+      PEERIA_SSH_MAX_SESSIONS: "${PEERIA_SSH_MAX_SESSIONS:-4}"
+      PEERIA_SSH_IDLE_TIMEOUT: "${PEERIA_SSH_IDLE_TIMEOUT:-90}"
+      PEERIA_MAILBOX_TTL_HOURS: "${PEERIA_MAILBOX_TTL_HOURS:-72}"
+      PEERIA_MAILBOX_MAX_ITEMS: "${PEERIA_MAILBOX_MAX_ITEMS:-500}"
+      PEERIA_MIRROR_QUOTA_MB: "${PEERIA_MIRROR_QUOTA_MB:-0}"

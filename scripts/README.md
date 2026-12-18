@@ -10,7 +10,7 @@ scripts/
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
-├── peeria-companion.py         Pair a parent identity with a companion node + open its SSH tunnel
+├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke + SSH tunnel
 └── README.md
 ```
 
@@ -39,11 +39,12 @@ media post, reactions/stats, re-share, message media and observer isolation),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
 unpair revocation), `mirror` (signed parent-only post/re-share mirroring,
-media uploads, unpin cleanup, non-parent non-retention) and `mailbox` (SSH
+media uploads, unpin cleanup, non-parent non-retention), `mailbox` (SSH
 control channel, presence heartbeat, encrypted offline mailbox with decrypt/
-ack). `companion`, `mirror` and `mailbox` require `openssh-server`/`sshd` +
-`ssh` client + `openssl` (mailbox decrypt uses the libsodium runtime via
-ctypes).
+ack) and `hardening` (multi-device parent keys, sshd session/idle limits,
+fingerprint/device revocation, last-key rejection). `companion`, `mirror`,
+`mailbox` and `hardening` require `openssh-server`/`sshd` + `ssh` client +
+`openssl` (mailbox decrypt uses the libsodium runtime via ctypes).
 
 ## Companion SSH gateway helper
 
@@ -63,6 +64,11 @@ scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787
 # Presence heartbeat and encrypted offline mailbox (through the SSH local forward)
 scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
 scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
+
+# Multi-device management for the same parent identity
+scripts/peeria-companion.py devices --node-url http://127.0.0.1:18787
+scripts/peeria-companion.py revoke-device --node-url http://127.0.0.1:18787 \
+  --fingerprint <sha256-hex-from-devices>
 ```
 
 The node side requires OpenSSH server (`--companion`, `--ssh-bind 0.0.0.0`,
@@ -92,6 +98,7 @@ What the script does:
    missing. Enables the Docker service.
 2. Creates the deployment directory (default `/opt/peeria-node`) with:
    - `docker-compose.yml` (image, ports, volumes, healthcheck)
+   - `docker-compose.companion.yml` (optional companion SSH gateway override)
    - `.env.example` (documented example variables)
    - `.env` (mode 600; generated API token and current settings preserved on
      re-runs)
@@ -101,9 +108,10 @@ What the script does:
    repository checkout is not present or `--pull` is passed, it pulls the
    published image `antzi/peeria-node:latest` from Docker Hub instead.
 4. Opens the local firewall when `ufw` or `firewalld` is active:
-   `8787/tcp` (Web UI/API), `6881/tcp` (peer wire), `6881/udp` (DHT).
-   Remember to also open these ports in your cloud provider security group or
-   router if applicable.
+   `8787/tcp` (Web UI/API), `6881/tcp` (peer wire), `6881/udp` (DHT); in
+   companion mode also `2222/tcp` (SSH gateway) and `16881/tcp` (parent
+   reverse tunnel). Remember to also open these ports in your cloud provider
+   security group or router if applicable.
 5. Starts the container with Docker Compose and waits for `/api/health`.
 6. Prints the Web UI URL, generated API token, data/shared paths and useful
    commands.
@@ -125,13 +133,20 @@ What the script does:
 
 # skip firewall changes, disable backup-all mirroring
 ./scripts/install-peeria-node.sh --no-firewall --no-backup-all
+
+# enable the companion SSH gateway (parent tunnel + signed control channel)
+./scripts/install-peeria-node.sh --companion --public-host node.example.com \
+  --ssh-port 2222 --tunnel-port 16881
 ```
 
 The script also honours `PEERIA_INSTALL_DIR`, `PEERIA_IMAGE`, `PEERIA_NAME`,
 `PEERIA_API_TOKEN`, `PEERIA_HTTP_PORT`, `PEERIA_HTTP_BIND`,
-`PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_BACKUP_ALL` and
-`PEERIA_AUTO_SHARE_RECURSIVE`. Precedence: CLI flags > environment > `.env` >
-defaults.
+`PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_BACKUP_ALL`,
+`PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_COMPANION`, `PEERIA_PUBLIC_HOST`,
+`PEERIA_SSH_PORT` and `PEERIA_TUNNEL_PORT`. Companion mode uses the generated
+`docker-compose.companion.yml` override (sets `PEERIA_COMPANION=1`, disables
+auto-share/backup-all, publishes SSH/tunnel ports). Precedence: CLI flags >
+environment > `.env` > defaults.
 
 ### After installation
 
@@ -140,7 +155,7 @@ defaults.
 - Put files to share in `/opt/peeria-node/shared` (make them readable, e.g.
   `chmod -R a+rX /opt/peeria-node/shared`); they are auto-shared because
   `PEERIA_AUTO_SHARE=/shared` and `PEERIA_BACKUP_ALL=1` by default.
-- Logs: `sudo docker compose -f /opt/peeria-node/docker-compose.yml --env-file /opt/peeria-node/.env logs -f`
+- Logs: `sudo docker compose -f /opt/peeria-node/docker-compose.yml [ -f /opt/peeria-node/docker-compose.companion.yml ] --env-file /opt/peeria-node/.env logs -f`
 - Update: re-run the installer (or `... pull && ... up -d`).
 - Data is stored in the Docker volume `peeria-node-data` (`/data` in the
   container): identity, SQLite state, profile, posts, messages log.

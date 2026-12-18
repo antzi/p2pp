@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <sys/types.h>
+#include <vector>
 
 #include "config.h"
 
@@ -38,6 +39,11 @@ public:
     std::string parentPkHex() const;
     bool hasCapability(const std::string &capability) const;
     bool isPaired() const;
+
+    /* Revoke one registered parent device key by ssh-ed25519 line or SHA-256
+       fingerprint (signed control API / node admin API). */
+    bool revokeDeviceKey(const std::string &key_or_fingerprint, bool &removed,
+                         std::string &error);
 
     /* Verify a signed parent control/request (SSH-forwarded control channel). */
     bool verifyControlRequest(const std::string &method, const std::string &path,
@@ -80,7 +86,7 @@ private:
 
     /* Pairing state (persisted in pairing.conf). */
     std::string m_parent_pk_hex;
-    std::string m_ssh_public_key; /* normalized: "ssh-ed25519 <base64>" */
+    std::vector<std::string> m_ssh_public_keys; /* normalized: "ssh-ed25519 <base64>" */
     std::string m_capabilities = "tunnel";
     long long m_paired_at = 0;
     long long m_expires_at = 0;

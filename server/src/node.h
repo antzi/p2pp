@@ -191,6 +191,8 @@ public:
     std::string mailboxStatusJson();
     std::string mailboxPollJson(size_t limit);
     bool mailboxAck(const std::vector<std::string> &ids, size_t &acked);
+    bool companionRevokeDevice(const std::string &key_or_fingerprint, bool &removed,
+                               std::string &error);
 
     bool companionEnabled() const { return m_cfg.companion_enabled; }
     std::string companionParentPk() const;

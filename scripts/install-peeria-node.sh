@@ -27,6 +27,10 @@ EXT_DHT_PORT="${PEERIA_DHT_PORT:-}"
 EXT_BACKUP_ALL="${PEERIA_BACKUP_ALL:-}"
 EXT_RECURSIVE="${PEERIA_AUTO_SHARE_RECURSIVE:-}"
 EXT_INSTALL_DIR="${PEERIA_INSTALL_DIR:-}"
+EXT_COMPANION="${PEERIA_COMPANION:-}"
+EXT_PUBLIC_HOST="${PEERIA_PUBLIC_HOST:-}"
+EXT_SSH_PORT="${PEERIA_SSH_PORT:-}"
+EXT_TUNNEL_PORT="${PEERIA_TUNNEL_PORT:-}"
 
 # CLI overrides (empty/unset = not given).
 OPT_DIR=""
@@ -41,6 +45,10 @@ OPT_SOURCE=""
 OPT_PULL=0
 OPT_FIREWALL=1
 OPT_BACKUP_ALL=""
+OPT_COMPANION=""
+OPT_PUBLIC_HOST=""
+OPT_SSH_PORT=""
+OPT_TUNNEL_PORT=""
 
 usage() {
     cat <<EOF
@@ -62,12 +70,18 @@ Options:
   --build              Build the image from source (default when Dockerfile exists)
   --no-firewall        Do not modify UFW/firewalld rules
   --no-backup-all      Disable automatic backup-all mirroring mode
+  --companion          Enable companion SSH gateway (parent tunnel + control channel)
+  --no-companion       Disable companion SSH gateway (default)
+  --public-host HOST   Public host/IP advertised for companion SSH/tunnel
+  --ssh-port PORT      Companion SSH gateway port (default: 2222)
+  --tunnel-port PORT   Companion parent reverse-tunnel port (default: 16881)
   -h, --help           Show this help
 
 Environment variables:
   PEERIA_INSTALL_DIR, PEERIA_IMAGE, PEERIA_NAME, PEERIA_API_TOKEN,
   PEERIA_HTTP_PORT, PEERIA_HTTP_BIND, PEERIA_LISTEN_PORT, PEERIA_DHT_PORT,
-  PEERIA_BACKUP_ALL, PEERIA_AUTO_SHARE_RECURSIVE
+  PEERIA_BACKUP_ALL, PEERIA_AUTO_SHARE_RECURSIVE, PEERIA_COMPANION,
+  PEERIA_PUBLIC_HOST, PEERIA_SSH_PORT, PEERIA_TUNNEL_PORT
 EOF
 }
 
@@ -95,6 +109,14 @@ while [ $# -gt 0 ]; do
         --build) OPT_PULL=0; shift ;;
         --no-firewall) OPT_FIREWALL=0; shift ;;
         --no-backup-all) OPT_BACKUP_ALL=0; shift ;;
+        --companion) OPT_COMPANION=1; shift ;;
+        --no-companion) OPT_COMPANION=0; shift ;;
+        --public-host) OPT_PUBLIC_HOST="${2:?--public-host requires a value}"; shift 2 ;;
+        --public-host=*) OPT_PUBLIC_HOST="${1#*=}"; shift ;;
+        --ssh-port) OPT_SSH_PORT="${2:?--ssh-port requires a value}"; shift 2 ;;
+        --ssh-port=*) OPT_SSH_PORT="${1#*=}"; shift ;;
+        --tunnel-port) OPT_TUNNEL_PORT="${2:?--tunnel-port requires a value}"; shift 2 ;;
+        --tunnel-port=*) OPT_TUNNEL_PORT="${1#*=}"; shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -112,6 +134,10 @@ DHT_PORT="6881"
 BACKUP_ALL="1"
 AUTO_SHARE="/shared"
 AUTO_SHARE_RECURSIVE="1"
+COMPANION="0"
+PUBLIC_HOST=""
+SSH_PORT="2222"
+TUNNEL_PORT="16881"
 
 # Load persisted deployment settings from an existing installation.
 ENV_FILE="$INSTALL_DIR/.env"
@@ -129,6 +155,10 @@ if [ -f "$ENV_FILE" ]; then
     DHT_PORT="${PEERIA_DHT_PORT:-$DHT_PORT}"
     BACKUP_ALL="${PEERIA_BACKUP_ALL:-$BACKUP_ALL}"
     AUTO_SHARE_RECURSIVE="${PEERIA_AUTO_SHARE_RECURSIVE:-$AUTO_SHARE_RECURSIVE}"
+    COMPANION="${PEERIA_COMPANION:-$COMPANION}"
+    PUBLIC_HOST="${PEERIA_PUBLIC_HOST:-$PUBLIC_HOST}"
+    SSH_PORT="${PEERIA_SSH_PORT:-$SSH_PORT}"
+    TUNNEL_PORT="${PEERIA_TUNNEL_PORT:-$TUNNEL_PORT}"
 fi
 
 # Environment variables override the persisted file.
@@ -141,6 +171,10 @@ fi
 [ -n "$EXT_DHT_PORT" ] && DHT_PORT="$EXT_DHT_PORT"
 [ -n "$EXT_BACKUP_ALL" ] && BACKUP_ALL="$EXT_BACKUP_ALL"
 [ -n "$EXT_RECURSIVE" ] && AUTO_SHARE_RECURSIVE="$EXT_RECURSIVE"
+[ -n "$EXT_COMPANION" ] && COMPANION="$EXT_COMPANION"
+[ -n "$EXT_PUBLIC_HOST" ] && PUBLIC_HOST="$EXT_PUBLIC_HOST"
+[ -n "$EXT_SSH_PORT" ] && SSH_PORT="$EXT_SSH_PORT"
+[ -n "$EXT_TUNNEL_PORT" ] && TUNNEL_PORT="$EXT_TUNNEL_PORT"
 
 # Command-line options have the highest precedence.
 [ -n "$OPT_IMAGE" ] && IMAGE="$OPT_IMAGE"
@@ -151,6 +185,10 @@ fi
 [ -n "$OPT_LISTEN_PORT" ] && LISTEN_PORT="$OPT_LISTEN_PORT"
 [ -n "$OPT_DHT_PORT" ] && DHT_PORT="$OPT_DHT_PORT"
 [ -n "$OPT_BACKUP_ALL" ] && BACKUP_ALL="$OPT_BACKUP_ALL"
+[ -n "$OPT_COMPANION" ] && COMPANION="$OPT_COMPANION"
+[ -n "$OPT_PUBLIC_HOST" ] && PUBLIC_HOST="$OPT_PUBLIC_HOST"
+[ -n "$OPT_SSH_PORT" ] && SSH_PORT="$OPT_SSH_PORT"
+[ -n "$OPT_TUNNEL_PORT" ] && TUNNEL_PORT="$OPT_TUNNEL_PORT"
 
 # ----------------------------------------------------------- privilege utils --
 if [ "$(id -u)" -eq 0 ]; then
@@ -204,6 +242,26 @@ validate_port() {
 validate_port "http port" "$HTTP_PORT"
 validate_port "listen port" "$LISTEN_PORT"
 validate_port "dht port" "$DHT_PORT"
+validate_port "ssh port" "$SSH_PORT"
+validate_port "tunnel port" "$TUNNEL_PORT"
+if [ "$COMPANION" = "1" ] || [ "$COMPANION" = "true" ]; then
+    COMPANION="1"
+    if [ -z "$PUBLIC_HOST" ]; then
+        PUBLIC_HOST="$(hostname -I 2>/dev/null | awk '{print $1}')"
+    fi
+    if [ -z "$PUBLIC_HOST" ]; then
+        echo "Error: --companion requires --public-host HOST (or PEERIA_PUBLIC_HOST)." >&2
+        exit 1
+    fi
+    if [ "$SSH_PORT" = "$HTTP_PORT" ] || [ "$SSH_PORT" = "$LISTEN_PORT" ] || \
+       [ "$TUNNEL_PORT" = "$HTTP_PORT" ] || [ "$TUNNEL_PORT" = "$LISTEN_PORT" ] || \
+       [ "$SSH_PORT" = "$TUNNEL_PORT" ]; then
+        echo "Error: companion ssh/tunnel ports conflict with web/listen ports." >&2
+        exit 1
+    fi
+else
+    COMPANION="0"
+fi
 
 DO_BUILD=1
 if [ "$OPT_PULL" -eq 1 ]; then
@@ -315,6 +373,18 @@ PEERIA_AUTO_SHARE_RECURSIVE=1
 # Optional API token; when set, the Web UI and /api/* require it.
 # Leave empty for no token (not recommended on a public VM).
 PEERIA_API_TOKEN=
+
+# Optional companion SSH gateway (enable with --companion; see docker-compose.companion.yml).
+PEERIA_COMPANION=0
+PEERIA_PUBLIC_HOST=
+PEERIA_SSH_BIND=0.0.0.0
+PEERIA_SSH_PORT=2222
+PEERIA_TUNNEL_PORT=16881
+PEERIA_SSH_MAX_SESSIONS=4
+PEERIA_SSH_IDLE_TIMEOUT=90
+PEERIA_MAILBOX_TTL_HOURS=72
+PEERIA_MAILBOX_MAX_ITEMS=500
+PEERIA_MIRROR_QUOTA_MB=0
 EOF
 
 cat > "$TMPDIR_WORK/.env" <<EOF
@@ -331,6 +401,16 @@ PEERIA_BACKUP_ALL=$BACKUP_ALL
 PEERIA_AUTO_SHARE=$AUTO_SHARE
 PEERIA_AUTO_SHARE_RECURSIVE=$AUTO_SHARE_RECURSIVE
 PEERIA_API_TOKEN=$API_TOKEN
+PEERIA_COMPANION=$COMPANION
+PEERIA_PUBLIC_HOST=$PUBLIC_HOST
+PEERIA_SSH_BIND=0.0.0.0
+PEERIA_SSH_PORT=$SSH_PORT
+PEERIA_TUNNEL_PORT=$TUNNEL_PORT
+PEERIA_SSH_MAX_SESSIONS=4
+PEERIA_SSH_IDLE_TIMEOUT=90
+PEERIA_MAILBOX_TTL_HOURS=72
+PEERIA_MAILBOX_MAX_ITEMS=500
+PEERIA_MIRROR_QUOTA_MB=0
 EOF
 
 cat > "$TMPDIR_WORK/docker-compose.yml" <<'EOF'
@@ -371,10 +451,42 @@ volumes:
     name: peeria-node-data
 EOF
 
+cat > "$TMPDIR_WORK/docker-compose.companion.yml" <<'EOF'
+services:
+  peeria-node:
+    ports:
+      - "${PEERIA_SSH_PORT:-2222}:${PEERIA_SSH_PORT:-2222}/tcp"
+      - "${PEERIA_TUNNEL_PORT:-16881}:${PEERIA_TUNNEL_PORT:-16881}/tcp"
+    environment:
+      PEERIA_COMPANION: "1"
+      PEERIA_SSH_BIND: "${PEERIA_SSH_BIND:-0.0.0.0}"
+      PEERIA_SSH_PORT: "${PEERIA_SSH_PORT:-2222}"
+      PEERIA_TUNNEL_PORT: "${PEERIA_TUNNEL_PORT:-16881}"
+      PEERIA_PUBLIC_HOST: "${PEERIA_PUBLIC_HOST:?set PEERIA_PUBLIC_HOST to the node public host/IP}"
+      PEERIA_BACKUP_ALL: "0"
+      PEERIA_AUTO_SHARE: ""
+      PEERIA_AUTO_SHARE_RECURSIVE: "0"
+      PEERIA_SSH_MAX_SESSIONS: "${PEERIA_SSH_MAX_SESSIONS:-4}"
+      PEERIA_SSH_IDLE_TIMEOUT: "${PEERIA_SSH_IDLE_TIMEOUT:-90}"
+      PEERIA_MAILBOX_TTL_HOURS: "${PEERIA_MAILBOX_TTL_HOURS:-72}"
+      PEERIA_MAILBOX_MAX_ITEMS: "${PEERIA_MAILBOX_MAX_ITEMS:-500}"
+      PEERIA_MIRROR_QUOTA_MB: "${PEERIA_MIRROR_QUOTA_MB:-0}"
+EOF
+
 run_root install -m 0600 -o "$TARGET_USER" -g "$TARGET_GROUP" "$TMPDIR_WORK/.env" "$ENV_FILE"
 run_root install -m 0644 -o "$TARGET_USER" -g "$TARGET_GROUP" "$TMPDIR_WORK/env.example" "$INSTALL_DIR/.env.example"
 run_root install -m 0644 -o "$TARGET_USER" -g "$TARGET_GROUP" "$TMPDIR_WORK/docker-compose.yml" "$INSTALL_DIR/docker-compose.yml"
-echo "    Wrote $INSTALL_DIR/docker-compose.yml, $INSTALL_DIR/.env.example and $INSTALL_DIR/.env"
+run_root install -m 0644 -o "$TARGET_USER" -g "$TARGET_GROUP" "$TMPDIR_WORK/docker-compose.companion.yml" "$INSTALL_DIR/docker-compose.companion.yml"
+echo "    Wrote $INSTALL_DIR/docker-compose.yml, $INSTALL_DIR/docker-compose.companion.yml, $INSTALL_DIR/.env.example and $INSTALL_DIR/.env"
+
+COMPOSE_FILES=(-f "$INSTALL_DIR/docker-compose.yml")
+if [ "$COMPANION" = "1" ]; then
+    COMPOSE_FILES+=(-f "$INSTALL_DIR/docker-compose.companion.yml")
+fi
+compose_run() {
+    docker_cmd compose "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" "$@"
+}
+COMPOSE_DISPLAY="sudo docker compose ${COMPOSE_FILES[*]} --env-file $ENV_FILE"
 
 # ----------------------------------------------------------- build / pull ----
 if [ "$DO_BUILD" -eq 1 ]; then
@@ -408,6 +520,11 @@ open_firewall() {
             run_root ufw allow "${HTTP_PORT}/tcp" comment 'Peeria Node Web UI' >/dev/null || true
             run_root ufw allow "${LISTEN_PORT}/tcp" comment 'Peeria Node peer wire' >/dev/null || true
             run_root ufw allow "${DHT_PORT}/udp" comment 'Peeria Node DHT' >/dev/null || true
+            if [ "$COMPANION" = "1" ]; then
+                echo "==> Opening UFW companion ports: ${SSH_PORT}/tcp, ${TUNNEL_PORT}/tcp"
+                run_root ufw allow "${SSH_PORT}/tcp" comment 'Peeria Node companion SSH' >/dev/null || true
+                run_root ufw allow "${TUNNEL_PORT}/tcp" comment 'Peeria Node companion tunnel' >/dev/null || true
+            fi
             opened=1
         fi
     fi
@@ -417,6 +534,11 @@ open_firewall() {
             run_root firewall-cmd --permanent --add-port="${HTTP_PORT}/tcp" >/dev/null || true
             run_root firewall-cmd --permanent --add-port="${LISTEN_PORT}/tcp" >/dev/null || true
             run_root firewall-cmd --permanent --add-port="${DHT_PORT}/udp" >/dev/null || true
+            if [ "$COMPANION" = "1" ]; then
+                echo "==> Opening firewalld companion ports: ${SSH_PORT}/tcp, ${TUNNEL_PORT}/tcp"
+                run_root firewall-cmd --permanent --add-port="${SSH_PORT}/tcp" >/dev/null || true
+                run_root firewall-cmd --permanent --add-port="${TUNNEL_PORT}/tcp" >/dev/null || true
+            fi
             run_root firewall-cmd --reload >/dev/null || true
             opened=1
         fi
@@ -430,7 +552,7 @@ open_firewall
 
 # --------------------------------------------------------------- run --------
 echo "==> Starting Peeria Node container"
-docker_cmd compose -f "$INSTALL_DIR/docker-compose.yml" --env-file "$ENV_FILE" up -d --remove-orphans
+compose_run up -d --remove-orphans
 
 echo "==> Waiting for Peeria Node to become healthy..."
 HEALTH_OK=0
@@ -448,6 +570,9 @@ echo ""
 echo "Peeria Node installation complete"
 echo "  install dir : $INSTALL_DIR"
 echo "  compose     : $INSTALL_DIR/docker-compose.yml"
+if [ "$COMPANION" = "1" ]; then
+    echo "  compose+    : $INSTALL_DIR/docker-compose.companion.yml"
+fi
 echo "  env file    : $ENV_FILE (mode 600)"
 echo "  env example : $INSTALL_DIR/.env.example"
 echo "  shared dir  : $INSTALL_DIR/shared (read-only inside container; chmod a+r files)"
@@ -455,11 +580,15 @@ echo "  Web UI      : http://${HOST_IP}:${HTTP_PORT}/"
 echo "  API token   : $API_TOKEN"
 echo "  peer port   : ${LISTEN_PORT}/tcp"
 echo "  DHT port    : ${DHT_PORT}/udp"
+if [ "$COMPANION" = "1" ]; then
+    echo "  companion   : SSH ${PUBLIC_HOST}:${SSH_PORT}, parent tunnel ${PUBLIC_HOST}:${TUNNEL_PORT}"
+    echo "  pair helper : scripts/peeria-companion.py pair --node-url http://${PUBLIC_HOST}:${HTTP_PORT} --token \"$API_TOKEN\""
+fi
 echo ""
 echo "Useful commands:"
-echo "  sudo docker compose -f $INSTALL_DIR/docker-compose.yml --env-file $ENV_FILE logs -f"
-echo "  sudo docker compose -f $INSTALL_DIR/docker-compose.yml --env-file $ENV_FILE restart"
-echo "  sudo docker compose -f $INSTALL_DIR/docker-compose.yml --env-file $ENV_FILE pull && sudo docker compose -f $INSTALL_DIR/docker-compose.yml --env-file $ENV_FILE up -d"
+echo "  $COMPOSE_DISPLAY logs -f"
+echo "  $COMPOSE_DISPLAY restart"
+echo "  $COMPOSE_DISPLAY pull && $COMPOSE_DISPLAY up -d"
 echo ""
 if [ "$HEALTH_OK" -eq 1 ]; then
     echo "Health check: OK"

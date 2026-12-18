@@ -10,6 +10,8 @@ Examples:
         --sshd-bin /usr/sbin/sshd
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario mailbox \
         --sshd-bin /usr/sbin/sshd
+    python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario hardening \
+        --sshd-bin /usr/sbin/sshd
 """
 
 from __future__ import annotations
@@ -1248,6 +1250,191 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
                 tunnel_proc.wait(timeout=5)
 
 
+def scenario_hardening(cluster: Cluster, sshd_bin: str) -> None:
+    print("[scenario: hardening] multi-device keys, sshd limits, device revocation", flush=True)
+    sshd_bin = sshd_bin or find_executable("sshd", [
+        "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
+    if not sshd_bin or not os.access(sshd_bin, os.X_OK):
+        raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
+
+    ssh_port = cluster.alloc_tcp_port()
+    tunnel_port = cluster.alloc_tcp_port()
+    companion = cluster.add_node(
+        "Hardening-Companion",
+        role="companion",
+        extra_args=[
+            "--companion",
+            "--ssh-bind", "127.0.0.1",
+            "--ssh-port", str(ssh_port),
+            "--public-host", "127.0.0.1",
+            "--tunnel-port", str(tunnel_port),
+            "--sshd-bin", sshd_bin,
+            "--ssh-max-sessions", "2",
+            "--ssh-idle-timeout", "30",
+            "--no-lan-discovery",
+        ],
+    )
+    parent = cluster.add_node("Hardening-Parent", role="parent",
+                              extra_args=["--no-lan-discovery"])
+    cluster.start_all()
+
+    parent_pk = parent.identity_pk()
+    node_pk = companion.identity_pk()
+    key1_priv, key1_pub = generate_ssh_key(cluster.root / "dev1", "device1_ed25519")
+    key2_priv, key2_pub = generate_ssh_key(cluster.root / "dev2", "device2_ed25519")
+    caps = "mailbox,mirror,tunnel"
+    ssh_user = ""
+
+    def pair_with_key(ssh_pub: str):
+        start = companion.post("/api/companion/pair/start", {})["pairing"]
+        issued_at = int(time.time())
+        expires_at = issued_at + 3600
+        canonical = (
+            "peeria-companion-grant-v1\n"
+            f"parent_pk={parent_pk}\n"
+            f"node_pk={node_pk}\n"
+            f"capabilities={caps}\n"
+            f"issued_at={issued_at}\n"
+            f"expires_at={expires_at}\n"
+            f"nonce={start['nonce']}\n"
+            f"ssh_public_key={ssh_pub}\n"
+        )
+        sig = sign_grant_with_parent_seed(parent.identity_seed(), canonical,
+                                          cluster.root / "hardening-pair")
+        companion.post("/api/companion/pair", {
+            "parent_pk": parent_pk, "node_pk": node_pk, "capabilities": caps,
+            "issued_at": issued_at, "expires_at": expires_at,
+            "nonce": start["nonce"], "ssh_public_key": ssh_pub, "signature": sig,
+        })
+        return start
+
+    pair_with_key(key1_pub)
+    ssh_user = companion.companion_status()["ssh"]["user"]
+    pair_with_key(key2_pub)
+    status = companion.companion_status()
+    check(len(status["devices"]) == 2, "two parent device keys registered under one grant")
+    check(status["limits"]["max_sessions"] == 2 and
+          status["limits"]["idle_timeout_seconds"] == 30,
+          "status exposes configured SSH limits")
+    authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
+    check(authorized.count("ssh-ed25519 ") == 2 and
+          authorized.count("permitlisten=") == 2 and
+          authorized.count("permitopen=") == 2,
+          "authorized_keys contains both restricted device keys")
+    sshd_cfg = (companion.data_dir / "companion" / "sshd_config").read_text()
+    check("MaxSessions 2" in sshd_cfg and
+          "ClientAliveInterval 10" in sshd_cfg and
+          "ClientAliveCountMax 3" in sshd_cfg,
+          "managed sshd_config applies session and idle limits")
+
+    # Second device key can open the SSH-forwarded control channel.
+    local_port = cluster.alloc_tcp_port()
+    cmd2 = ssh_base_args(key2_priv, ssh_port, ssh_user, "127.0.0.1") + [
+        "-L", f"127.0.0.1:{local_port}:127.0.0.1:{companion.http_port}",
+        "-R", f"0.0.0.0:{tunnel_port}:127.0.0.1:{parent.listen_port}",
+        f"{ssh_user}@127.0.0.1",
+    ]
+    log2 = open(cluster.root / "ssh-dev2.log", "wb")
+    proc2 = subprocess.Popen(cmd2, stdout=log2, stderr=log2)
+    log2.close()
+    try:
+        wait_port_open("127.0.0.1", local_port, timeout=15)
+        control2 = f"http://127.0.0.1:{local_port}"
+        wait_until(lambda: companion.api("GET", "/api/health", base_url=control2).get("ok"),
+                   timeout=10, description="second device control forward")
+        check(True, "second parent device key opens restricted tunnel/control forward")
+
+        # Signed control status exposes devices/fingerprints and mailbox state.
+        control_status, _, _ = signed_control_request(
+            cluster, companion, companion.base_url, parent,
+            "/api/companion/control/status", {})
+        devices = control_status.get("companion", {}).get("devices", [])
+        check(control_status.get("ok") and len(devices) == 2 and
+              len(devices[0].get("fingerprint", "")) == 64 and
+              devices[0]["fingerprint"] != devices[1]["fingerprint"] and
+              "presence" in control_status and "mailbox" in control_status,
+              "signed control status returns device fingerprints, presence and mailbox")
+        fp1 = devices[0]["fingerprint"]
+
+        # Parent revokes device 1 key via signed control request by fingerprint.
+        revoke, _, _ = signed_control_request(
+            cluster, companion, companion.base_url, parent,
+            "/api/companion/control/revoke", {"fingerprint": fp1})
+        check(revoke.get("ok") and revoke.get("removed") is True and
+              len(revoke["companion"]["devices"]) == 1,
+              "signed control request revokes one device key by fingerprint")
+        authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
+        check(authorized.count("ssh-ed25519 ") == 1 and key1_pub.split()[1] not in authorized,
+              "revoked device key removed from authorized_keys")
+        wait_until(lambda: proc2.poll() is not None, timeout=10,
+                   description="device key revocation restarts sshd and drops sessions")
+        check(True, "device revocation terminates active sshd sessions")
+        denied_cmd = ssh_base_args(key1_priv, ssh_port, ssh_user, "127.0.0.1") + [
+            "-L", f"127.0.0.1:{cluster.alloc_tcp_port()}:127.0.0.1:{companion.http_port}",
+            f"{ssh_user}@127.0.0.1",
+        ]
+        denied = subprocess.run(denied_cmd, capture_output=True, text=True, timeout=10)
+        check(denied.returncode != 0, "revoked device key can no longer authenticate")
+
+        # Re-register device 1 and revoke it through the token-authenticated
+        # node admin API used by the Web UI.
+        pair_with_key(key1_pub)
+        check(len(companion.companion_status()["devices"]) == 2,
+              "revoked device can be paired again with a fresh grant")
+        admin_revoke = companion.post("/api/companion/devices/revoke",
+                                      {"fingerprint": fp1})
+        check(admin_revoke.get("ok") and admin_revoke.get("removed") is True and
+              len(admin_revoke["companion"]["devices"]) == 1,
+              "node admin API revokes a device key by fingerprint")
+        authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
+        check(authorized.count("ssh-ed25519 ") == 1 and key1_pub.split()[1] not in authorized,
+              "admin-revoked device key removed from authorized_keys")
+
+        # Cannot revoke the last remaining device key; unpair instead.
+        try:
+            signed_control_request(cluster, companion, companion.base_url, parent,
+                                   "/api/companion/control/revoke",
+                                   {"ssh_public_key": key2_pub})
+            raise PeerError("last device key revocation was accepted")
+        except ApiError as exc:
+            check(exc.status == 400, "revoking the last device key is rejected")
+        try:
+            signed_control_request(cluster, companion, companion.base_url, parent,
+                                   "/api/companion/control/revoke",
+                                   {"ssh_public_key": key1_pub})
+            raise PeerError("unknown device key revocation was accepted")
+        except ApiError as exc:
+            check(exc.status == 400, "revoking an unknown device key is rejected")
+        try:
+            signed_control_request(cluster, companion, companion.base_url, parent,
+                                   "/api/companion/control/revoke",
+                                   {"fingerprint": "0" * 64})
+            raise PeerError("unknown device fingerprint revocation was accepted")
+        except ApiError as exc:
+            check(exc.status == 400, "revoking an unknown device fingerprint is rejected")
+
+        # Unpair revokes the remaining device key and clears pairing state.
+        companion.post("/api/companion/unpair", {})
+        unp = companion.get("/api/companion/status")
+        check(unp["companion"]["paired"] is False and
+              (companion.data_dir / "companion" / "authorized_keys").read_text() == "",
+              "unpair clears all authorized device keys")
+        denied2 = subprocess.run(
+            ssh_base_args(key2_priv, ssh_port, ssh_user, "127.0.0.1") + [
+                "-L", f"127.0.0.1:{cluster.alloc_tcp_port()}:127.0.0.1:{companion.http_port}",
+                f"{ssh_user}@127.0.0.1",
+            ], capture_output=True, text=True, timeout=10)
+        check(denied2.returncode != 0, "remaining device key rejected after unpair")
+    finally:
+        if proc2.poll() is None:
+            proc2.terminate()
+            try:
+                proc2.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc2.kill()
+                proc2.wait(timeout=5)
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
@@ -1255,6 +1442,7 @@ SCENARIOS = {
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,
+    "hardening": scenario_hardening,
 }
 
 
@@ -1274,13 +1462,13 @@ def main() -> int:
     sshd_bin = args.sshd_bin or find_executable("sshd", [
         "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
-    ssh_scenarios = ("companion", "mirror", "mailbox")
+    ssh_scenarios = ("companion", "mirror", "mailbox", "hardening")
     if args.scenario == "all":
         if sshd_bin:
             base = [n for n in names if n not in ssh_scenarios]
             names = base + list(ssh_scenarios)
         else:
-            print("skipping companion/mirror/mailbox scenarios: sshd not found "
+            print("skipping companion/mirror/mailbox/hardening scenarios: sshd not found "
                   "(install openssh-server or pass --sshd-bin)", flush=True)
             names = [n for n in names if n not in ssh_scenarios]
 
@@ -1295,6 +1483,8 @@ def main() -> int:
                 scenario_mirror(cluster, sshd_bin)
             elif name == "mailbox":
                 scenario_mailbox(cluster, sshd_bin)
+            elif name == "hardening":
+                scenario_hardening(cluster, sshd_bin)
             else:
                 SCENARIOS[name](cluster)
         except Exception:
