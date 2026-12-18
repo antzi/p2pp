@@ -1,0 +1,445 @@
+#include "config.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+namespace {
+
+std::string trim(const std::string &s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool parseBool(const std::string &value, bool &out)
+{
+    const std::string v = lower(trim(value));
+    if (v == "1" || v == "true" || v == "yes" || v == "on") { out = true; return true; }
+    if (v == "0" || v == "false" || v == "no" || v == "off" || v.empty()) { out = false; return true; }
+    return false;
+}
+
+bool parseInt(const std::string &value, int &out)
+{
+    const std::string v = trim(value);
+    if (v.empty()) return false;
+    char *end = nullptr;
+    long n = std::strtol(v.c_str(), &end, 10);
+    if (!end || *end != '\0') return false;
+    if (n < -2147483647L || n > 2147483647L) return false;
+    out = static_cast<int>(n);
+    return true;
+}
+
+bool parseLogLevel(const std::string &value, int &out)
+{
+    const std::string v = lower(trim(value));
+    if (v == "trace") { out = 0; return true; }
+    if (v == "debug") { out = 1; return true; }
+    if (v == "info") { out = 2; return true; }
+    if (v == "warn" || v == "warning") { out = 3; return true; }
+    if (v == "error") { out = 4; return true; }
+    if (v == "fatal") { out = 5; return true; }
+    int n = 0;
+    if (parseInt(v, n) && n >= 0 && n <= 5) { out = n; return true; }
+    return false;
+}
+
+std::string expandTilde(std::string path)
+{
+    if (path == "~" || path.rfind("~/", 0) == 0) {
+        const char *home = std::getenv("HOME");
+        if (home && home[0])
+            return std::string(home) + path.substr(1);
+    }
+    return path;
+}
+
+bool readStateBool(const std::string &path, bool &out)
+{
+    std::ifstream f(path);
+    if (!f)
+        return false;
+    std::string line;
+    std::getline(f, line);
+    bool v = false;
+    if (!parseBool(line, v))
+        return false;
+    out = v;
+    return true;
+}
+
+bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string &value,
+                   bool &backup_set, std::string &error)
+{
+    if (key == "data_dir") {
+        cfg.data_dir = value;
+    } else if (key == "listen_port") {
+        if (!parseInt(value, cfg.listen_port)) { error = "invalid listen_port"; return false; }
+    } else if (key == "dht_port") {
+        if (!parseInt(value, cfg.dht_port)) { error = "invalid dht_port"; return false; }
+    } else if (key == "http_bind") {
+        cfg.http_bind = value;
+    } else if (key == "http_port") {
+        if (!parseInt(value, cfg.http_port)) { error = "invalid http_port"; return false; }
+    } else if (key == "name") {
+        cfg.name = value;
+    } else if (key == "auto_share") {
+        cfg.auto_share = value;
+    } else if (key == "auto_share_recursive") {
+        if (!parseBool(value, cfg.auto_share_recursive)) { error = "invalid auto_share_recursive"; return false; }
+    } else if (key == "backup_all") {
+        if (!parseBool(value, cfg.backup_all)) { error = "invalid backup_all"; return false; }
+        backup_set = true;
+    } else if (key == "upnp") {
+        bool enabled = false;
+        if (!parseBool(value, enabled)) { error = "invalid upnp"; return false; }
+        cfg.skip_upnp = !enabled;
+    } else if (key == "log_level") {
+        if (!parseLogLevel(value, cfg.log_level)) { error = "invalid log_level"; return false; }
+    } else if (key == "api_token") {
+        cfg.api_token = value;
+    } else if (key == "publish_profile") {
+        if (!parseBool(value, cfg.publish_profile)) { error = "invalid publish_profile"; return false; }
+    }
+    /* Unknown keys are ignored for forward compatibility. */
+    return true;
+}
+
+bool loadConfigFile(ServerConfig &cfg, const std::string &path, bool required,
+                    bool &backup_set, std::string &error)
+{
+    std::ifstream f(path);
+    if (!f) {
+        if (required) {
+            error = "cannot open config file: " + path;
+            return false;
+        }
+        return true;
+    }
+    std::string line;
+    int lineno = 0;
+    while (std::getline(f, line)) {
+        ++lineno;
+        std::string s = trim(line);
+        if (s.empty() || s[0] == '#')
+            continue;
+        size_t eq = s.find('=');
+        if (eq == std::string::npos) {
+            error = "config line " + std::to_string(lineno) + ": expected key=value";
+            return false;
+        }
+        std::string key = lower(trim(s.substr(0, eq)));
+        std::string value = trim(s.substr(eq + 1));
+        if (value.size() >= 2 &&
+            ((value.front() == '"' && value.back() == '"') ||
+             (value.front() == '\'' && value.back() == '\''))) {
+            value = value.substr(1, value.size() - 2);
+        }
+        if (!applyKeyValue(cfg, key, value, backup_set, error)) {
+            error = "config line " + std::to_string(lineno) + ": " + error;
+            return false;
+        }
+    }
+    return true;
+}
+
+bool envBool(const char *name, bool &out, std::string &error)
+{
+    const char *v = std::getenv(name);
+    if (!v) return true;
+    if (!parseBool(v, out)) {
+        error = std::string("invalid boolean in ") + name;
+        return false;
+    }
+    return true;
+}
+
+bool envInt(const char *name, int &out, std::string &error)
+{
+    const char *v = std::getenv(name);
+    if (!v) return true;
+    if (!parseInt(v, out)) {
+        error = std::string("invalid integer in ") + name;
+        return false;
+    }
+    return true;
+}
+
+bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
+{
+    if (const char *v = std::getenv("PEERIA_DATA_DIR")) {
+        if (*v) cfg.data_dir = v;
+    }
+    if (!envInt("PEERIA_LISTEN_PORT", cfg.listen_port, error)) return false;
+    if (!envInt("PEERIA_DHT_PORT", cfg.dht_port, error)) return false;
+    if (const char *v = std::getenv("PEERIA_HTTP_BIND")) {
+        if (*v) cfg.http_bind = v;
+    }
+    if (!envInt("PEERIA_HTTP_PORT", cfg.http_port, error)) return false;
+    if (const char *v = std::getenv("PEERIA_NAME")) {
+        cfg.name = v;
+    }
+    if (const char *v = std::getenv("PEERIA_AUTO_SHARE")) {
+        cfg.auto_share = v;
+    }
+    if (!envBool("PEERIA_AUTO_SHARE_RECURSIVE", cfg.auto_share_recursive, error)) return false;
+    if (const char *v = std::getenv("PEERIA_BACKUP_ALL")) {
+        if (!parseBool(v, cfg.backup_all)) {
+            error = "invalid boolean in PEERIA_BACKUP_ALL";
+            return false;
+        }
+        backup_set = true;
+    }
+    if (!envBool("PEERIA_PUBLISH_PROFILE", cfg.publish_profile, error)) return false;
+    if (const char *v = std::getenv("PEERIA_UPNP")) {
+        bool upnp = false;
+        if (!parseBool(v, upnp)) {
+            error = "invalid boolean in PEERIA_UPNP";
+            return false;
+        }
+        cfg.skip_upnp = !upnp;
+    }
+    if (const char *v = std::getenv("PEERIA_LOG_LEVEL")) {
+        if (!parseLogLevel(v, cfg.log_level)) {
+            error = "invalid PEERIA_LOG_LEVEL";
+            return false;
+        }
+    }
+    if (const char *v = std::getenv("PEERIA_API_TOKEN")) {
+        cfg.api_token = v;
+    }
+    return true;
+}
+
+/* Returns true if option matched; consumes 0 or 1 extra argv entries. */
+bool requireValue(int argc, char **argv, int &i, const std::string &arg,
+                  const std::string &name, std::string &value, bool &error)
+{
+    const std::string prefix = "--" + name + "=";
+    if (arg.rfind(prefix, 0) == 0) {
+        value = arg.substr(prefix.size());
+        return true;
+    }
+    if (arg == "--" + name) {
+        if (i + 1 >= argc) {
+            error = true;
+            return true;
+        }
+        value = argv[++i];
+        return true;
+    }
+    return false;
+}
+
+bool optionPresent(int argc, char **argv, const std::string &name, std::string *value_out = nullptr)
+{
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        const std::string prefix = "--" + name + "=";
+        if (arg == "--" + name) {
+            if (value_out && i + 1 < argc)
+                *value_out = argv[i + 1];
+            return true;
+        }
+        if (arg.rfind(prefix, 0) == 0) {
+            if (value_out)
+                *value_out = arg.substr(prefix.size());
+            return true;
+        }
+    }
+    return false;
+}
+
+} // namespace
+
+bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &error)
+{
+    cfg = ServerConfig();
+
+    /* Default data directory. */
+    if (const char *v = std::getenv("PEERIA_DATA_DIR")) {
+        if (*v) cfg.data_dir = v;
+    }
+    if (cfg.data_dir.empty()) {
+        const char *home = std::getenv("HOME");
+        cfg.data_dir = (home && home[0]) ? std::string(home) + "/.peeria" : "/data";
+    }
+
+    /* Locate optional config file: --config PATH or <data_dir>/node.conf. */
+    std::string config_arg;
+    bool have_config_arg = optionPresent(argc, argv, "config", &config_arg);
+    if (have_config_arg)
+        cfg.config_path = config_arg;
+    else
+        cfg.config_path = cfg.data_dir + "/node.conf";
+
+    bool backup_set = false;
+    if (have_config_arg || optionPresent(argc, argv, "config")) {
+        if (!loadConfigFile(cfg, cfg.config_path, true, backup_set, error))
+            return false;
+    } else {
+        if (!loadConfigFile(cfg, cfg.config_path, false, backup_set, error))
+            return false;
+    }
+
+    if (!applyEnvironment(cfg, backup_set, error))
+        return false;
+
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        std::string value;
+        bool missing = false;
+
+        if (arg == "--help" || arg == "-h") {
+            cfg.show_help = true;
+            continue;
+        }
+        if (arg == "--version" || arg == "-V") {
+            cfg.show_version = true;
+            continue;
+        }
+        if (arg == "--recursive") {
+            cfg.auto_share_recursive = true;
+            continue;
+        }
+        if (arg == "--no-recursive") {
+            cfg.auto_share_recursive = false;
+            continue;
+        }
+        if (arg == "--backup-all") {
+            cfg.backup_all = true;
+            backup_set = true;
+            continue;
+        }
+        if (arg == "--no-backup-all") {
+            cfg.backup_all = false;
+            backup_set = true;
+            continue;
+        }
+        if (arg == "--publish-profile") {
+            cfg.publish_profile = true;
+            continue;
+        }
+        if (arg == "--upnp") {
+            cfg.skip_upnp = false;
+            continue;
+        }
+        if (arg == "--no-upnp") {
+            cfg.skip_upnp = true;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
+            if (missing) { error = "--data-dir requires a value"; return false; }
+            cfg.data_dir = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "listen-port", value, missing)) {
+            if (missing || !parseInt(value, cfg.listen_port)) { error = "invalid --listen-port"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "dht-port", value, missing)) {
+            if (missing || !parseInt(value, cfg.dht_port)) { error = "invalid --dht-port"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "http-bind", value, missing)) {
+            if (missing) { error = "--http-bind requires a value"; return false; }
+            cfg.http_bind = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "http-port", value, missing)) {
+            if (missing || !parseInt(value, cfg.http_port)) { error = "invalid --http-port"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "name", value, missing)) {
+            if (missing) { error = "--name requires a value"; return false; }
+            cfg.name = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "auto-share", value, missing)) {
+            if (missing) { error = "--auto-share requires a value"; return false; }
+            cfg.auto_share = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "log-level", value, missing)) {
+            if (missing || !parseLogLevel(value, cfg.log_level)) { error = "invalid --log-level"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "token", value, missing)) {
+            if (missing) { error = "--token requires a value"; return false; }
+            cfg.api_token = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "config", value, missing)) {
+            if (missing) { error = "--config requires a value"; return false; }
+            continue; /* already loaded above */
+        }
+        error = "unknown argument: " + arg;
+        return false;
+    }
+
+    /* Restore persisted backup-all setting unless explicitly configured. */
+    cfg.data_dir = expandTilde(cfg.data_dir);
+    if (!cfg.auto_share.empty())
+        cfg.auto_share = expandTilde(cfg.auto_share);
+
+    if (!backup_set) {
+        bool saved = false;
+        if (readStateBool(cfg.data_dir + "/backup_all", saved))
+            cfg.backup_all = saved;
+    }
+
+    if (cfg.data_dir.empty()) { error = "data directory must not be empty"; return false; }
+    if (cfg.http_bind.empty()) { error = "http bind address must not be empty"; return false; }
+    if (cfg.listen_port < 1 || cfg.listen_port > 65535) { error = "listen port out of range"; return false; }
+    if (cfg.dht_port < 1 || cfg.dht_port > 65535) { error = "DHT port out of range"; return false; }
+    if (cfg.http_port < 1 || cfg.http_port > 65535) { error = "HTTP port out of range"; return false; }
+    return true;
+}
+
+void printServerUsage(const char *prog)
+{
+    std::printf(
+        "Peeria Node — headless peer-to-peer server\n"
+        "\n"
+        "Usage: %s [options]\n"
+        "\n"
+        "Options:\n"
+        "  --data-dir DIR          State directory (default: $PEERIA_DATA_DIR or ~/.peeria)\n"
+        "  --listen-port N         BitTorrent listen port (default: 6881)\n"
+        "  --dht-port N            DHT UDP port (default: 6881)\n"
+        "  --http-bind ADDR        Web/API bind address (default: 127.0.0.1)\n"
+        "  --http-port N           Web/API port (default: 8787)\n"
+        "  --name NAME             Profile display name\n"
+        "  --auto-share DIR        Share and seed every file in DIR\n"
+        "  --recursive             Include sub-folders for --auto-share\n"
+        "  --backup-all            Auto-download everything shared by contacts\n"
+        "  --publish-profile       Publish the profile on startup\n"
+        "  --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)\n"
+        "  --log-level LEVEL       trace, debug, info, warn, error, fatal (default: info)\n"
+        "  --token TOKEN           Require this API token for /api/* requests\n"
+        "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
+        "  --version               Print version and exit\n"
+        "  --help                  Show this help\n"
+        "\n"
+        "Environment variables mirror the options with a PEERIA_ prefix\n"
+        "(PEERIA_DATA_DIR, PEERIA_LISTEN_PORT, PEERIA_DHT_PORT, PEERIA_HTTP_BIND,\n"
+        "PEERIA_HTTP_PORT, PEERIA_NAME, PEERIA_AUTO_SHARE, PEERIA_AUTO_SHARE_RECURSIVE,\n"
+        "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
+        "PEERIA_API_TOKEN).\n",
+        prog);
+}

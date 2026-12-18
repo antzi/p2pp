@@ -1,5 +1,4 @@
 #include "feed_model.h"
-#include "peeria_util.h"
 
 FeedModel::FeedModel(QObject *parent) : QAbstractListModel(parent) {}
 
@@ -7,43 +6,37 @@ int FeedModel::rowCount(const QModelIndex &parent) const
 {
     if (parent.isValid())
         return 0;
-    return m_entries.size();
+    return m_posts.size();
 }
 
-int FeedModel::rowFor(const QString &infohash) const
+bool FeedModel::samePost(const FeedPost &a, const FeedPost &b)
 {
-    const QString ih = infohash.trimmed().toLower();
-    for (int i = 0; i < m_entries.size(); ++i) {
-        if (m_entries[i].infohash == ih)
-            return i;
-    }
-    return -1;
-}
-
-QString FeedModel::displaySender(const Entry &e)
-{
-    const QString trimmed = e.senderName.trimmed();
-    if (!trimmed.isEmpty())
-        return trimmed;
-    return e.senderPkHex.left(8);
+    return a.id == b.id &&
+           a.descriptorInfohash == b.descriptorInfohash &&
+           a.authorPk == b.authorPk &&
+           a.authorName == b.authorName &&
+           a.self == b.self &&
+           a.timestamp == b.timestamp &&
+           a.text == b.text &&
+           a.title == b.title &&
+           a.media == b.media;
 }
 
 QVariant FeedModel::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || index.row() < 0 || index.row() >= m_entries.size())
+    if (!index.isValid() || index.row() < 0 || index.row() >= m_posts.size())
         return QVariant();
-    const Entry &e = m_entries.at(index.row());
-
+    const FeedPost &p = m_posts.at(index.row());
     switch (role) {
-    case InfohashRole: return e.infohash;
-    case NameRole: return e.name.isEmpty() ? e.infohash.left(16) : e.name;
-    case SizeRole: return QVariant::fromValue<qulonglong>(e.size);
-    case SizeTextRole: return peeriaFormatSize(e.size);
-    case SenderPkHexRole: return e.senderPkHex;
-    case SenderNameRole: return displaySender(e);
-    case SenderInitialRole: return displaySender(e).left(1).toUpper();
-    case SenderShortRole: return e.senderPkHex.left(8);
-    case ExtensionRole: return e.extension;
+    case IdRole: return p.id;
+    case InfohashRole: return p.descriptorInfohash;
+    case AuthorPkRole: return p.authorPk;
+    case AuthorNameRole: return p.authorName;
+    case SelfRole: return p.self;
+    case TimestampRole: return QVariant::fromValue<qlonglong>(p.timestamp);
+    case TextRole: return p.text;
+    case TitleRole: return p.title;
+    case MediaRole: return p.media;
     default: return QVariant();
     }
 }
@@ -51,84 +44,41 @@ QVariant FeedModel::data(const QModelIndex &index, int role) const
 QHash<int, QByteArray> FeedModel::roleNames() const
 {
     return {
+        {IdRole, "postId"},
         {InfohashRole, "infohash"},
-        {NameRole, "name"},
-        {SizeRole, "size"},
-        {SizeTextRole, "sizeText"},
-        {SenderPkHexRole, "senderPkHex"},
-        {SenderNameRole, "senderName"},
-        {SenderInitialRole, "senderInitial"},
-        {SenderShortRole, "senderShort"},
-        {ExtensionRole, "extension"},
+        {AuthorPkRole, "authorPk"},
+        {AuthorNameRole, "authorName"},
+        {SelfRole, "selfPost"},
+        {TimestampRole, "timestamp"},
+        {TextRole, "text"},
+        {TitleRole, "title"},
+        {MediaRole, "media"},
     };
 }
 
-void FeedModel::upsert(const QString &senderPkHex, const QString &infohash,
-                       const QString &name, quint64 size)
+void FeedModel::setPosts(const QVector<FeedPost> &posts)
 {
-    const QString ih = infohash.trimmed().toLower();
-    if (ih.isEmpty())
-        return;
-    const QString sender = senderPkHex.trimmed().toLower();
-    int row = rowFor(ih);
-    if (row < 0) {
-        Entry e;
-        e.infohash = ih;
-        e.name = name;
-        e.size = size;
-        e.senderPkHex = sender;
-        e.extension = peeriaExtension(name);
-        beginInsertRows(QModelIndex(), m_entries.size(), m_entries.size());
-        m_entries.append(e);
-        endInsertRows();
+    bool sameIds = posts.size() == m_posts.size();
+    if (sameIds) {
+        for (int i = 0; i < posts.size(); ++i) {
+            if (m_posts[i].id != posts[i].id) {
+                sameIds = false;
+                break;
+            }
+        }
+    }
+    if (!sameIds) {
+        beginResetModel();
+        m_posts = posts;
+        endResetModel();
         emit countChanged();
         return;
     }
-    Entry &e = m_entries[row];
-    bool changed = false;
-    if (!name.isEmpty() && e.name != name) {
-        e.name = name;
-        e.extension = peeriaExtension(name);
-        changed = true;
-    }
-    if (size > 0 && e.size != size) {
-        e.size = size;
-        changed = true;
-    }
-    if (!sender.isEmpty() && e.senderPkHex != sender) {
-        e.senderPkHex = sender;
-        changed = true;
-    }
-    if (changed) {
-        const QModelIndex idx = index(row, 0);
-        emit dataChanged(idx, idx);
-    }
-}
-
-void FeedModel::updateSenderNames(const QHash<QString, QString> &names)
-{
-    for (int i = 0; i < m_entries.size(); ++i) {
-        Entry &e = m_entries[i];
-        const QString name = names.value(e.senderPkHex, QString());
-        if (e.senderName != name) {
-            e.senderName = name;
+    for (int i = 0; i < posts.size(); ++i) {
+        if (!samePost(m_posts[i], posts[i])) {
+            m_posts[i] = posts[i];
             const QModelIndex idx = index(i, 0);
-            emit dataChanged(idx, idx, {SenderNameRole, SenderInitialRole});
+            emit dataChanged(idx, idx);
         }
     }
-}
-
-QVariantMap FeedModel::item(const QString &infohash) const
-{
-    QVariantMap m;
-    const int row = rowFor(infohash);
-    if (row < 0)
-        return m;
-    const Entry &e = m_entries.at(row);
-    m.insert(QStringLiteral("infohash"), e.infohash);
-    m.insert(QStringLiteral("name"), e.name);
-    m.insert(QStringLiteral("size"), QVariant::fromValue<qulonglong>(e.size));
-    m.insert(QStringLiteral("senderPkHex"), e.senderPkHex);
-    m.insert(QStringLiteral("senderName"), displaySender(e));
-    return m;
 }

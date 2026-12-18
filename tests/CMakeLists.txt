@@ -28,6 +28,18 @@ target_link_libraries(test_msg PRIVATE p2pp_core pthread)
 add_executable(test_mse_initiator test_mse_initiator.c)
 target_link_libraries(test_mse_initiator PRIVATE p2pp_core pthread)
 
+if(TARGET p2ppd)
+    find_program(PEERIA_TEST_BASH bash)
+    find_program(PEERIA_TEST_CURL curl)
+    find_program(PEERIA_TEST_PYTHON3 python3)
+    if(PEERIA_TEST_BASH AND PEERIA_TEST_CURL AND PEERIA_TEST_PYTHON3)
+        add_test(NAME test_node_api
+            COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_node_api_test.sh
+                    $<TARGET_FILE:p2ppd>)
+        set_tests_properties(test_node_api PROPERTIES TIMEOUT 90)
+    endif()
+endif()
+
 if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
     find_package(Qt6 QUIET COMPONENTS Core)
     if(TARGET Qt6::Core)

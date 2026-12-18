@@ -1,0 +1,36 @@
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Embed the single-page Web UI into the binary.
+set(PEERIA_WEB_UI_FILE "${CMAKE_CURRENT_SOURCE_DIR}/web/index.html")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${PEERIA_WEB_UI_FILE}")
+file(READ "${PEERIA_WEB_UI_FILE}" PEERIA_WEB_UI_HTML)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/web_ui_embedded.h"
+    "static const char kWebUiHtml[] = R\"PEERIA_HTML(${PEERIA_WEB_UI_HTML})PEERIA_HTML\";\n")
+
+add_executable(p2ppd
+    src/main.cpp
+    src/config.cpp
+    src/json.cpp
+    src/media.cpp
+    src/node.cpp
+    src/http_server.cpp
+    src/api.cpp
+)
+
+target_include_directories(p2ppd PRIVATE
+    src
+    "${CMAKE_CURRENT_BINARY_DIR}"
+)
+
+target_compile_definitions(p2ppd PRIVATE
+    PEERIA_VERSION="${PROJECT_VERSION}"
+)
+
+target_link_libraries(p2ppd
+    PRIVATE
+        p2pp_core
+        pthread
+)
+
+install(TARGETS p2ppd RUNTIME DESTINATION bin)

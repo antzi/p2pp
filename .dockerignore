@@ -1,0 +1,14 @@
+.git
+.gitignore
+build
+dist
+CMakeFiles
+desktop
+desktop-qml
+qml
+android
+debian
+~/
+*.deb
+contact_ids.txt
+magnet.txt

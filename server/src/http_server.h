@@ -1,0 +1,72 @@
+#ifndef PEERIA_SERVER_HTTP_SERVER_H
+#define PEERIA_SERVER_HTTP_SERVER_H
+
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <queue>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+struct HttpRequest {
+    std::string method;
+    std::string target;
+    std::string path;
+    std::string body;
+    std::map<std::string, std::string> query;
+    std::map<std::string, std::string> headers;
+};
+
+struct HttpResponse {
+    int status = 200;
+    std::string contentType = "application/json; charset=utf-8";
+    std::string body;
+    std::vector<std::pair<std::string, std::string>> headers;
+    /* When filePath is set the body is streamed from disk instead of body. */
+    std::string filePath;
+    uint64_t fileOffset = 0;
+    uint64_t fileLength = 0;
+    bool suppressBody = false; /* HEAD requests */
+};
+
+class HttpServer {
+public:
+    using Handler = std::function<HttpResponse(const HttpRequest &)>;
+
+    HttpServer(const std::string &bind_addr, int port, Handler handler);
+    ~HttpServer();
+
+    HttpServer(const HttpServer &) = delete;
+    HttpServer &operator=(const HttpServer &) = delete;
+
+    bool start(std::string &error);
+    void stop();
+    void join();
+    int port() const { return m_port; }
+
+private:
+    void run();
+    void worker();
+    void handleClient(int fd);
+
+    std::string m_bind;
+    int m_port;
+    Handler m_handler;
+    int m_fd = -1;
+    std::atomic<bool> m_stop{false};
+    std::atomic<bool> m_stopping{false};
+    std::thread m_thread;
+
+    std::mutex m_queue_mutex;
+    std::condition_variable m_queue_cv;
+    std::queue<int> m_clients;
+    std::vector<std::thread> m_workers;
+};
+
+std::string urlDecode(const std::string &text);
+
+#endif

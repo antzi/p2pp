@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QVector>
 #include "core_thread.h"
@@ -11,6 +12,8 @@
 #include "contact_model.h"
 #include "feed_model.h"
 #include "conversation_model.h"
+
+class QTimer;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -51,9 +54,12 @@ public:
     bool daemonReady() const { return m_daemonReady; }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
+    Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
     Q_INVOKABLE void addDownloadMagnet(const QString &magnet);
-    Q_INVOKABLE void downloadFromFeed(const QString &infohash);
+    Q_INVOKABLE void downloadMedia(const QString &infohash, const QString &name,
+                                   const QString &senderPkHex);
     Q_INVOKABLE void removeTorrent(const QString &infohash);
+    Q_INVOKABLE void openLocalPath(const QString &path);
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -61,6 +67,8 @@ public:
 
     Q_INVOKABLE void selectConversation(const QString &pkHex);
     Q_INVOKABLE void sendMessage(const QString &text);
+    Q_INVOKABLE void sendMessageWithMedia(const QString &text, const QString &path,
+                                          const QString &name);
 
     Q_INVOKABLE void updateProfileName(const QString &name);
     Q_INVOKABLE void publishProfile();
@@ -79,6 +87,7 @@ signals:
     void daemonReadyChanged();
     void toastRequested(const QString &message);
     void shareResult(const QString &magnet, const QString &error);
+    void postShared();
     void conversationReset();
 
 private slots:
@@ -91,17 +100,20 @@ private slots:
     void onPeerDisconnected(const QString &peerId);
     void onDhtStatsUpdated(int good, int dubious, int cached, int incoming);
     void onErrorOccurred(const QString &error);
+    void refreshFeed();
 
 private:
     struct StoredMessage {
         QString peerPkHex;
-        QString text;
+        QString text; /* raw wire payload (plain text or structured JSON) */
         QString timestamp;
         bool outgoing = false;
     };
 
     void rebuildConversation();
     void updateUnreadTotal();
+    void requestMediaFetch(const QString &senderPkHex, const QString &infohash,
+                           const QString &name);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
 
@@ -110,11 +122,15 @@ private:
     FeedModel *m_feed = nullptr;
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
+    QTimer *m_feedTimer = nullptr;
 
     QHash<QString, QString> m_contactNames;
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
+    QHash<QString, QVariantMap> m_torrentMedia;
+    QSet<QString> m_requestedMedia;
 
+    QString m_dataDir;
     QString m_identityPkHex;
     QString m_profileName;
     QString m_profileMagnet;
@@ -127,6 +143,7 @@ private:
     QString m_currentPeerName;
     int m_unreadTotal = 0;
     bool m_daemonReady = false;
+    bool m_feedPending = false;
     uint64_t m_profileSeq = 0;
 };
 

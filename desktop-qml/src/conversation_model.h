@@ -3,12 +3,14 @@
 
 #include <QAbstractListModel>
 #include <QString>
+#include <QVariantList>
 #include <QVector>
 
 struct ChatMessage {
     QString text;
     QString timestamp;
     bool outgoing = false;
+    QVariantList media; /* embedded media maps */
 };
 
 /* Messages of the currently selected conversation. */
@@ -20,6 +22,7 @@ public:
         TextRole = Qt::UserRole + 1,
         OutgoingRole,
         TimestampRole,
+        MediaRole,
     };
 
     explicit ConversationModel(QObject *parent = nullptr);
@@ -30,7 +33,8 @@ public:
 
     int count() const { return m_messages.size(); }
 
-    void setMessages(const QVector<ChatMessage> &messages);
+    /* Returns true when the conversation changed. */
+    bool setMessages(const QVector<ChatMessage> &messages);
 
 signals:
     void countChanged();

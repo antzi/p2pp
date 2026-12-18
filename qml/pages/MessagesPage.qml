@@ -1,9 +1,38 @@
 import QtQuick
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
 
 Item {
     id: root
+    property string attachedPath: ""
+    property string attachedName: ""
+
+    function urlToPath(u) {
+        var s = u.toString();
+        if (s.indexOf("file://") === 0)
+            return decodeURIComponent(s.substring(7));
+        return s;
+    }
+
+    function fileNameFromPath(p) {
+        var s = p.replace(/\\/g, "/");
+        var idx = s.lastIndexOf("/");
+        return idx >= 0 ? s.substring(idx + 1) : s;
+    }
+
+    function sendCurrent() {
+        var text = msgInput.text.trim();
+        if (app.currentPeerPk.length === 0 || (text.length === 0 && root.attachedPath.length === 0))
+            return;
+        if (root.attachedPath.length > 0)
+            app.sendMessageWithMedia(text, root.attachedPath, root.attachedName);
+        else
+            app.sendMessage(text);
+        msgInput.text = "";
+        root.attachedPath = "";
+        root.attachedName = "";
+    }
 
     PageHeader {
         id: header
@@ -192,7 +221,7 @@ Item {
                         width: parent.width - 48
                         iconName: "messages"
                         title: "No messages yet"
-                        subtitle: "Say hello — messages are delivered directly to your contact, and queued while they are offline."
+                        subtitle: "Say hello — messages are delivered directly to your contact, and queued while they are offline. You can also attach media to a message."
                     }
 
                     ListView {
@@ -206,48 +235,76 @@ Item {
 
                         delegate: Item {
                             id: msgDelegate
+                            readonly property bool isOutgoing: model.outgoing
+                            readonly property string msgText: model.text || ""
+                            readonly property var msgMedia: model.media || []
+                            readonly property bool hasMedia: msgMedia.length > 0
+
                             width: msgList.width
                             height: bubble.height + 22
 
-                            readonly property real maxBubbleWidth: Math.max(160, msgList.width * 0.72)
+                            readonly property real maxBubbleWidth: Math.max(180, msgList.width * 0.72)
 
                             TextMetrics {
                                 id: metrics
                                 font.pixelSize: 13
-                                text: model.text
+                                text: msgDelegate.msgText
                             }
 
                             Rectangle {
                                 id: bubble
-                                anchors.right: model.outgoing ? parent.right : undefined
-                                anchors.left: model.outgoing ? undefined : parent.left
+                                anchors.right: msgDelegate.isOutgoing ? parent.right : undefined
+                                anchors.left: msgDelegate.isOutgoing ? undefined : parent.left
                                 anchors.leftMargin: 16
                                 anchors.rightMargin: 16
-                                width: Math.min(msgDelegate.maxBubbleWidth, metrics.advanceWidth + 30)
-                                height: bubbleText.implicitHeight + 22
+                                width: msgDelegate.hasMedia
+                                       ? Math.min(msgList.width * 0.86, 410)
+                                       : Math.min(msgDelegate.maxBubbleWidth, metrics.advanceWidth + 30)
+                                height: msgCol.implicitHeight + 22
                                 radius: 12
-                                color: model.outgoing ? theme.accentSoft : theme.surfaceAlt
+                                color: msgDelegate.isOutgoing ? theme.accentSoft : theme.surfaceAlt
                                 border.width: 1
-                                border.color: model.outgoing ? "#1E5E59" : theme.border
+                                border.color: msgDelegate.isOutgoing ? "#1E5E59" : theme.border
 
-                                Text {
-                                    id: bubbleText
-                                    x: 15
-                                    y: 11
-                                    width: bubble.width - 30
-                                    text: model.text
-                                    color: theme.text
-                                    font.pixelSize: 13
-                                    wrapMode: Text.Wrap
-                                    lineHeight: 1.2
+                                ColumnLayout {
+                                    id: msgCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 11
+                                    spacing: 8
+
+                                    Text {
+                                        visible: msgDelegate.msgText.length > 0
+                                        Layout.fillWidth: true
+                                        text: msgDelegate.msgText
+                                        color: theme.text
+                                        font.pixelSize: 13
+                                        wrapMode: Text.Wrap
+                                        lineHeight: 1.2
+                                        textFormat: Text.PlainText
+                                    }
+
+                                    Repeater {
+                                        model: msgDelegate.msgMedia
+                                        delegate: MediaView {
+                                            Layout.fillWidth: true
+                                            media: modelData
+                                            senderPk: msgDelegate.isOutgoing ? "" : app.currentPeerPk
+                                            compact: true
+                                            onOpenImage: function(src, name) {
+                                                imageViewer.show(src, name);
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
                             Text {
                                 anchors.top: bubble.bottom
                                 anchors.topMargin: 4
-                                anchors.right: model.outgoing ? parent.right : undefined
-                                anchors.left: model.outgoing ? undefined : parent.left
+                                anchors.right: msgDelegate.isOutgoing ? parent.right : undefined
+                                anchors.left: msgDelegate.isOutgoing ? undefined : parent.left
                                 anchors.rightMargin: 20
                                 anchors.leftMargin: 20
                                 text: model.timestamp
@@ -260,7 +317,7 @@ Item {
 
                 Rectangle {
                     Layout.fillWidth: true
-                    implicitHeight: 68
+                    implicitHeight: inputCol.implicitHeight + 24
                     color: "transparent"
 
                     Rectangle {
@@ -270,39 +327,101 @@ Item {
                         color: theme.border
                     }
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 16
-                        anchors.rightMargin: 16
-                        spacing: 10
+                    ColumnLayout {
+                        id: inputCol
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.topMargin: 12
+                        anchors.leftMargin: 14
+                        anchors.rightMargin: 14
+                        spacing: 8
 
-                        AppTextField {
-                            id: msgInput
+                        RowLayout {
                             Layout.fillWidth: true
-                            placeholderText: "Write a message…"
-                            onAccepted: {
-                                if (msgInput.text.trim().length > 0) {
-                                    app.sendMessage(msgInput.text);
-                                    msgInput.text = "";
-                                }
+                            spacing: 8
+
+                            AppTextField {
+                                id: msgInput
+                                Layout.fillWidth: true
+                                placeholderText: "Write a message…"
+                                onAccepted: root.sendCurrent()
+                            }
+                            AppButton {
+                                text: "Attach"
+                                iconName: "plus"
+                                small: true
+                                onClicked: attachDialog.open()
+                            }
+                            AppButton {
+                                id: sendBtn
+                                text: "Send"
+                                iconName: "send"
+                                variant: "primary"
+                                enabled: app.currentPeerPk.length > 0 &&
+                                         (msgInput.text.trim().length > 0 || root.attachedPath.length > 0)
+                                onClicked: root.sendCurrent()
                             }
                         }
-                        AppButton {
-                            text: "Send"
-                            iconName: "send"
-                            variant: "primary"
-                            enabled: msgInput.text.trim().length > 0
-                            onClicked: {
-                                if (msgInput.text.trim().length > 0) {
-                                    app.sendMessage(msgInput.text);
-                                    msgInput.text = "";
+
+                        RowLayout {
+                            visible: root.attachedPath.length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Rectangle {
+                                height: 28
+                                radius: 14
+                                color: theme.accentSoft
+                                border.width: 1
+                                border.color: "#1E5E59"
+                                implicitWidth: attachChipRow.implicitWidth + 20
+
+                                RowLayout {
+                                    id: attachChipRow
+                                    anchors.centerIn: parent
+                                    spacing: 6
+                                    Text {
+                                        text: root.attachedName.length > 0 ? root.attachedName : "media"
+                                        color: theme.accent
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        text: "✕"
+                                        color: theme.textMuted
+                                        font.pixelSize: 12
+                                        MouseArea {
+                                            anchors.fill: parent
+                                            anchors.margins: -4
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                root.attachedPath = "";
+                                                root.attachedName = "";
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                            Item { Layout.fillWidth: true }
                         }
                     }
                 }
             }
         }
+    }
+
+    FileDialog {
+        id: attachDialog
+        title: "Attach media to message"
+        onAccepted: {
+            root.attachedPath = root.urlToPath(selectedFile);
+            root.attachedName = root.fileNameFromPath(root.attachedPath);
+        }
+    }
+
+    ImageViewer {
+        id: imageViewer
     }
 
     Connections {
@@ -315,6 +434,8 @@ Item {
         }
         function onCurrentPeerChanged() {
             msgInput.text = "";
+            root.attachedPath = "";
+            root.attachedName = "";
         }
     }
 }

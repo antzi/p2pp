@@ -2,25 +2,37 @@
 #define PEERIA_FEED_MODEL_H
 
 #include <QAbstractListModel>
-#include <QHash>
+#include <QVariantList>
 #include <QVector>
-#include <QVariantMap>
+#include <QString>
 
-/* Media announced by contacts (the social Feed). */
+/* One feed post: text and/or media shared by a contact (or by us). */
+struct FeedPost {
+    QString id;
+    QString descriptorInfohash;
+    QString authorPk;
+    QString authorName;
+    bool self = false;
+    qint64 timestamp = 0;
+    QString text;
+    QString title;
+    QVariantList media; /* maps: infohash,name,mime,kind,size,available,progress,fileUrl,textPreview */
+};
+
 class FeedModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
 public:
     enum Roles {
-        InfohashRole = Qt::UserRole + 1,
-        NameRole,
-        SizeRole,
-        SizeTextRole,
-        SenderPkHexRole,
-        SenderNameRole,
-        SenderInitialRole,
-        SenderShortRole,
-        ExtensionRole,
+        IdRole = Qt::UserRole + 1,
+        InfohashRole,
+        AuthorPkRole,
+        AuthorNameRole,
+        SelfRole,
+        TimestampRole,
+        TextRole,
+        TitleRole,
+        MediaRole,
     };
 
     explicit FeedModel(QObject *parent = nullptr);
@@ -29,30 +41,16 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override;
 
-    int count() const { return m_entries.size(); }
+    int count() const { return m_posts.size(); }
 
-    void upsert(const QString &senderPkHex, const QString &infohash,
-                const QString &name, quint64 size);
-    void updateSenderNames(const QHash<QString, QString> &names);
-    Q_INVOKABLE QVariantMap item(const QString &infohash) const;
+    void setPosts(const QVector<FeedPost> &posts);
 
 signals:
     void countChanged();
 
 private:
-    struct Entry {
-        QString infohash;
-        QString name;
-        quint64 size = 0;
-        QString senderPkHex;
-        QString senderName;
-        QString extension;
-    };
-
-    int rowFor(const QString &infohash) const;
-    static QString displaySender(const Entry &e);
-
-    QVector<Entry> m_entries;
+    static bool samePost(const FeedPost &a, const FeedPost &b);
+    QVector<FeedPost> m_posts;
 };
 
 #endif

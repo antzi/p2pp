@@ -1,0 +1,476 @@
+#include "http_server.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <fstream>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sstream>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+namespace {
+
+const char *statusText(int code)
+{
+    switch (code) {
+    case 200: return "OK";
+    case 201: return "Created";
+    case 204: return "No Content";
+    case 206: return "Partial Content";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 413: return "Payload Too Large";
+    case 416: return "Range Not Satisfiable";
+    case 500: return "Internal Server Error";
+    default: return "OK";
+    }
+}
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool writeAll(int fd, const char *data, size_t len)
+{
+    size_t sent = 0;
+    while (sent < len) {
+        ssize_t n = send(fd, data + sent, len - sent, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (n == 0)
+            return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+} // namespace
+
+std::string urlDecode(const std::string &text)
+{
+    std::string out;
+    out.reserve(text.size());
+    auto hexVal = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        char c = text[i];
+        if (c == '+') {
+            out.push_back(' ');
+        } else if (c == '%' && i + 2 < text.size()) {
+            int hi = hexVal(text[i + 1]);
+            int lo = hexVal(text[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                out.push_back(static_cast<char>((hi << 4) | lo));
+                i += 2;
+            } else {
+                out.push_back(c);
+            }
+        } else {
+            out.push_back(c);
+        }
+    }
+    return out;
+}
+
+HttpServer::HttpServer(const std::string &bind_addr, int port, Handler handler)
+    : m_bind(bind_addr), m_port(port), m_handler(std::move(handler)) {}
+
+HttpServer::~HttpServer()
+{
+    stop();
+    join();
+}
+
+bool HttpServer::start(std::string &error)
+{
+    struct addrinfo hints;
+    std::memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    hints.ai_flags = AI_PASSIVE;
+
+    const std::string port_str = std::to_string(m_port);
+    struct addrinfo *res = nullptr;
+    int gai = getaddrinfo(m_bind.c_str(), port_str.c_str(), &hints, &res);
+    if (gai != 0) {
+        error = std::string("cannot resolve ") + m_bind + ": " + gai_strerror(gai);
+        return false;
+    }
+
+    int last_errno = 0;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        if (fd < 0) {
+            last_errno = errno;
+            continue;
+        }
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+        if (bind(fd, ai->ai_addr, ai->ai_addrlen) == 0 && listen(fd, 64) == 0) {
+            m_fd = fd;
+            break;
+        }
+        last_errno = errno;
+        close(fd);
+    }
+    freeaddrinfo(res);
+
+    if (m_fd < 0) {
+        error = "cannot listen on " + m_bind + ":" + port_str + ": " + std::strerror(last_errno);
+        return false;
+    }
+
+    m_stop.store(false);
+    m_stopping.store(false);
+    for (int i = 0; i < 4; ++i)
+        m_workers.emplace_back(&HttpServer::worker, this);
+    m_thread = std::thread(&HttpServer::run, this);
+    return true;
+}
+
+void HttpServer::stop()
+{
+    m_stop.store(true);
+}
+
+void HttpServer::join()
+{
+    if (m_thread.joinable())
+        m_thread.join();
+    if (m_fd >= 0) {
+        close(m_fd);
+        m_fd = -1;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_queue_mutex);
+        m_stopping.store(true);
+        while (!m_clients.empty()) {
+            close(m_clients.front());
+            m_clients.pop();
+        }
+    }
+    m_queue_cv.notify_all();
+    for (std::thread &t : m_workers) {
+        if (t.joinable())
+            t.join();
+    }
+    m_workers.clear();
+}
+
+void HttpServer::run()
+{
+    while (!m_stop.load()) {
+        struct pollfd pfd;
+        pfd.fd = m_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int rc = poll(&pfd, 1, 200);
+        if (rc < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (rc == 0)
+            continue;
+        if (pfd.revents & (POLLIN | POLLERR | POLLHUP)) {
+            int client = accept(m_fd, nullptr, nullptr);
+            if (client >= 0) {
+                struct timeval tv;
+                tv.tv_sec = 3;
+                tv.tv_usec = 0;
+                setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                {
+                    std::lock_guard<std::mutex> lock(m_queue_mutex);
+                    m_clients.push(client);
+                }
+                m_queue_cv.notify_one();
+            }
+        }
+    }
+}
+
+void HttpServer::worker()
+{
+    while (true) {
+        int fd = -1;
+        {
+            std::unique_lock<std::mutex> lock(m_queue_mutex);
+            m_queue_cv.wait(lock, [this]() {
+                return m_stopping.load() || !m_clients.empty();
+            });
+            if (m_clients.empty()) {
+                if (m_stopping.load())
+                    return;
+                continue;
+            }
+            fd = m_clients.front();
+            m_clients.pop();
+        }
+        if (fd >= 0) {
+            handleClient(fd);
+            close(fd);
+        }
+    }
+}
+
+void HttpServer::handleClient(int fd)
+{
+    constexpr size_t kMaxHeaders = 64 * 1024;
+    constexpr size_t kMaxBody = 4 * 1024 * 1024;
+    constexpr size_t kMaxTotal = kMaxHeaders + kMaxBody;
+
+    std::string data;
+    size_t header_end = std::string::npos;
+    size_t content_length = 0;
+    bool sent_continue = false;
+    bool headers_parsed = false;
+    bool expect_continue = false;
+
+    auto parseHeadersOnly = [&]() {
+        headers_parsed = true;
+        const std::string head = data.substr(0, header_end);
+        std::istringstream ss(head);
+        std::string line;
+        std::getline(ss, line); /* request line */
+        while (std::getline(ss, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            size_t colon = line.find(':');
+            if (colon == std::string::npos)
+                continue;
+            std::string key = lower(line.substr(0, colon));
+            std::string val = line.substr(colon + 1);
+            while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
+                val.erase(val.begin());
+            if (key == "content-length") {
+                char *end = nullptr;
+                unsigned long long n = std::strtoull(val.c_str(), &end, 10);
+                if (end && *end == '\0')
+                    content_length = static_cast<size_t>(n);
+            } else if (key == "expect") {
+                if (lower(val).find("100-continue") != std::string::npos)
+                    expect_continue = true;
+            }
+        }
+        if (content_length > kMaxBody) {
+            HttpResponse resp;
+            resp.status = 413;
+            resp.body = "{\"error\":\"request body too large\"}";
+            resp.body.push_back('\n');
+            std::ostringstream out;
+            out << "HTTP/1.1 413 Payload Too Large\r\n"
+                << "Content-Type: " << resp.contentType << "\r\n"
+                << "Content-Length: " << resp.body.size() << "\r\n"
+                << "Connection: close\r\n\r\n" << resp.body;
+            const std::string raw = out.str();
+            writeAll(fd, raw.data(), raw.size());
+            content_length = static_cast<size_t>(-1);
+        }
+    };
+
+    char buf[8192];
+    while (true) {
+        if (header_end != std::string::npos && !headers_parsed)
+            parseHeadersOnly();
+        if (content_length == static_cast<size_t>(-1))
+            return;
+        if (header_end != std::string::npos &&
+            data.size() >= header_end + 4 + content_length)
+            break;
+        if (header_end != std::string::npos && expect_continue && !sent_continue) {
+            const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+            writeAll(fd, cont, sizeof(cont) - 1);
+            sent_continue = true;
+        }
+        if (data.size() > kMaxTotal) {
+            HttpResponse resp;
+            resp.status = 413;
+            resp.body = "{\"error\":\"request too large\"}\n";
+            std::ostringstream out;
+            out << "HTTP/1.1 413 Payload Too Large\r\n"
+                << "Content-Type: " << resp.contentType << "\r\n"
+                << "Content-Length: " << resp.body.size() << "\r\n"
+                << "Connection: close\r\n\r\n" << resp.body;
+            const std::string raw = out.str();
+            writeAll(fd, raw.data(), raw.size());
+            return;
+        }
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return;
+        }
+        if (n == 0)
+            break;
+        data.append(buf, static_cast<size_t>(n));
+        if (header_end == std::string::npos) {
+            header_end = data.find("\r\n\r\n");
+            if (header_end == std::string::npos && data.size() > kMaxHeaders) {
+                HttpResponse resp;
+                resp.status = 400;
+                resp.body = "{\"error\":\"headers too large\"}\n";
+                std::ostringstream out;
+                out << "HTTP/1.1 400 Bad Request\r\n"
+                    << "Content-Type: " << resp.contentType << "\r\n"
+                    << "Content-Length: " << resp.body.size() << "\r\n"
+                    << "Connection: close\r\n\r\n" << resp.body;
+                const std::string raw = out.str();
+                writeAll(fd, raw.data(), raw.size());
+                return;
+            }
+        }
+    }
+
+    if (header_end == std::string::npos) {
+        HttpResponse resp;
+        resp.status = 400;
+        resp.body = "{\"error\":\"malformed HTTP request\"}\n";
+        std::ostringstream out;
+        out << "HTTP/1.1 400 Bad Request\r\n"
+            << "Content-Type: " << resp.contentType << "\r\n"
+            << "Content-Length: " << resp.body.size() << "\r\n"
+            << "Connection: close\r\n\r\n" << resp.body;
+        const std::string raw = out.str();
+        writeAll(fd, raw.data(), raw.size());
+        return;
+    }
+
+    HttpRequest req;
+    {
+        std::istringstream ss(data.substr(0, header_end));
+        std::string line;
+        std::getline(ss, line);
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        std::istringstream first(line);
+        std::string version;
+        first >> req.method >> req.target >> version;
+        if (req.method.empty() || req.target.empty()) {
+            HttpResponse resp;
+            resp.status = 400;
+            resp.body = "{\"error\":\"malformed request line\"}\n";
+            std::ostringstream out;
+            out << "HTTP/1.1 400 Bad Request\r\n"
+                << "Content-Type: " << resp.contentType << "\r\n"
+                << "Content-Length: " << resp.body.size() << "\r\n"
+                << "Connection: close\r\n\r\n" << resp.body;
+            const std::string raw = out.str();
+            writeAll(fd, raw.data(), raw.size());
+            return;
+        }
+        while (std::getline(ss, line)) {
+            if (!line.empty() && line.back() == '\r')
+                line.pop_back();
+            size_t colon = line.find(':');
+            if (colon == std::string::npos)
+                continue;
+            std::string key = lower(line.substr(0, colon));
+            std::string val = line.substr(colon + 1);
+            while (!val.empty() && (val.front() == ' ' || val.front() == '\t'))
+                val.erase(val.begin());
+            req.headers[key] = val;
+        }
+    }
+
+    /* Split path and query string. */
+    {
+        const std::string &target = req.target;
+        size_t q = target.find('?');
+        req.path = (q == std::string::npos) ? target : target.substr(0, q);
+        if (q != std::string::npos) {
+            std::string query = target.substr(q + 1);
+            size_t pos = 0;
+            while (pos <= query.size()) {
+                size_t amp = query.find('&', pos);
+                std::string pair = (amp == std::string::npos)
+                                       ? query.substr(pos)
+                                       : query.substr(pos, amp - pos);
+                if (!pair.empty()) {
+                    size_t eq = pair.find('=');
+                    std::string key = eq == std::string::npos ? pair : pair.substr(0, eq);
+                    std::string val = eq == std::string::npos ? "" : pair.substr(eq + 1);
+                    req.query[urlDecode(key)] = urlDecode(val);
+                }
+                if (amp == std::string::npos)
+                    break;
+                pos = amp + 1;
+            }
+        }
+    }
+    if (header_end + 4 + content_length <= data.size())
+        req.body = data.substr(header_end + 4, content_length);
+
+    HttpResponse resp;
+    try {
+        resp = m_handler(req);
+    } catch (const std::exception &e) {
+        resp.status = 500;
+        resp.contentType = "application/json; charset=utf-8";
+        resp.body = std::string("{\"error\":\"internal server error\"}\n");
+    } catch (...) {
+        resp.status = 500;
+        resp.contentType = "application/json; charset=utf-8";
+        resp.body = std::string("{\"error\":\"internal server error\"}\n");
+    }
+
+    const bool streaming = !resp.filePath.empty();
+    const uint64_t response_length = streaming ? resp.fileLength : resp.body.size();
+    std::ostringstream out;
+    out << "HTTP/1.1 " << resp.status << " " << statusText(resp.status) << "\r\n";
+    out << "Content-Type: " << resp.contentType << "\r\n";
+    out << "Content-Length: " << response_length << "\r\n";
+    out << "Connection: close\r\n";
+    out << "Cache-Control: no-store\r\n";
+    out << "X-Content-Type-Options: nosniff\r\n";
+    for (const auto &h : resp.headers)
+        out << h.first << ": " << h.second << "\r\n";
+    out << "\r\n";
+    const std::string raw = out.str();
+    if (!writeAll(fd, raw.data(), raw.size()))
+        return;
+    if (resp.suppressBody)
+        return;
+
+    if (!streaming) {
+        if (!resp.body.empty())
+            writeAll(fd, resp.body.data(), resp.body.size());
+        return;
+    }
+
+    std::ifstream f(resp.filePath, std::ios::binary);
+    if (!f)
+        return;
+    f.seekg(static_cast<std::streamoff>(resp.fileOffset));
+    std::vector<char> file_buf(64 * 1024);
+    uint64_t remaining = resp.fileLength;
+    while (remaining > 0) {
+        const size_t want = static_cast<size_t>(
+            std::min<uint64_t>(remaining, file_buf.size()));
+        f.read(file_buf.data(), static_cast<std::streamsize>(want));
+        const std::streamsize got = f.gcount();
+        if (got <= 0)
+            break;
+        if (!writeAll(fd, file_buf.data(), static_cast<size_t>(got)))
+            break;
+        remaining -= static_cast<uint64_t>(got);
+    }
+}

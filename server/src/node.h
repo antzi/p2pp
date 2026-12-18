@@ -1,0 +1,180 @@
+#ifndef PEERIA_SERVER_NODE_H
+#define PEERIA_SERVER_NODE_H
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_set>
+#include <vector>
+
+#include "config.h"
+extern "C" {
+#include "p2pp/daemon.h"
+}
+
+struct TorrentItem {
+    std::string infohash;
+    std::string name;
+    std::string filepath; /* internal only, never exposed over HTTP */
+    uint64_t total_size = 0;
+    uint64_t downloaded = 0;
+    uint64_t bytes_served = 0;
+    uint64_t added_at = 0;
+    uint32_t num_pieces = 0;
+    int connected_peers = 0;
+    int times_completed = 0;
+    bool is_seed = false;
+    bool is_profile = false;
+};
+
+struct ContactItem {
+    std::string pk_hex;
+    std::string name;
+    bool auto_download = false;
+};
+
+struct AnnouncedItem {
+    std::string infohash;
+    std::string name;
+    std::string sender_pk_hex;
+    uint64_t size = 0;
+    uint64_t last_seen = 0;
+};
+
+struct MediaItem {
+    std::string infohash;
+    std::string name;
+    std::string mime;
+    std::string kind;
+    uint64_t size = 0;
+    uint64_t downloaded = 0;
+    double progress = 0.0;
+    bool available = false;
+    std::string text_preview;
+};
+
+struct PostItem {
+    std::string id;
+    std::string descriptor_infohash;
+    std::string author_pk_hex;
+    std::string author_name;
+    bool self = false;
+    uint64_t timestamp = 0;
+    std::string text;
+    std::string title;
+    std::vector<MediaItem> media;
+};
+
+struct MessageItem {
+    uint64_t timestamp = 0;
+    std::string peer_pk_hex;
+    std::string text;
+    bool outgoing = false;
+};
+
+struct ActivityItem {
+    uint64_t timestamp = 0;
+    std::string type;
+    std::string text;
+};
+
+struct NodeSnapshot {
+    bool ok = false;
+    std::string error;
+    std::string identity_pk_hex;
+    std::string profile_name;
+    std::string profile_magnet;
+    bool profile_published = false;
+    bool auto_share_enabled = false;
+    std::string auto_share_folder;
+    bool auto_share_recursive = false;
+    bool backup_all = false;
+    int listen_port = 0;
+    int dht_port = 0;
+    int dht_good = 0;
+    int dht_dubious = 0;
+    int dht_cached = 0;
+    int dht_incoming = 0;
+    int peers = 0;
+    std::vector<TorrentItem> torrents;
+    std::vector<ContactItem> contacts;
+    std::vector<AnnouncedItem> announced;
+    std::vector<PostItem> posts;
+    std::vector<MessageItem> messages;
+    std::vector<ActivityItem> activity;
+};
+
+/* Headless Peeria Node: owns the C core daemon on a worker thread and
+   exposes thread-safe actions plus an event-derived state snapshot. */
+class Node {
+public:
+    explicit Node(const ServerConfig &cfg);
+    ~Node();
+
+    Node(const Node &) = delete;
+    Node &operator=(const Node &) = delete;
+
+    bool start(std::string &error);
+    void stop();
+    void join();
+    bool isRunning() const { return m_running.load() && !m_finished.load(); }
+    bool isFinished() const { return m_finished.load(); }
+    int result() const { return m_result.load(); }
+
+    bool callSync(const std::function<void(p2pp_daemon_t *)> &fn, int timeout_ms = 30000);
+
+    NodeSnapshot snapshot();
+
+    bool publishProfile(std::string &magnet, std::string &error);
+    void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
+    void addActivity(const std::string &type, const std::string &text);
+
+    bool backupAll();
+    bool setBackupAll(bool enabled);
+
+    const ServerConfig &config() const { return m_cfg; }
+    std::string identityPkHex() const;
+
+private:
+    struct Task {
+        std::function<void()> fn;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+    };
+
+    static void taskTrampoline(void *userdata);
+    static void eventCallback(const p2pp_event_t *event, void *userdata);
+    void threadMain();
+    void onEvent(const p2pp_event_t *event);
+
+    void loadMessages();
+    void appendMessageFile(const MessageItem &msg);
+    void storeMessage(const MessageItem &msg);
+
+    ServerConfig m_cfg;
+    p2pp_daemon_t *m_daemon = nullptr;
+    std::thread m_thread;
+    std::atomic<bool> m_running{false};
+    std::atomic<bool> m_finished{false};
+    std::atomic<int> m_result{0};
+    std::atomic<uint64_t> m_lastProfileSeq{0};
+
+    mutable std::mutex m_state_mutex;
+    int m_dht_good = 0;
+    int m_dht_dubious = 0;
+    int m_dht_cached = 0;
+    int m_dht_incoming = 0;
+    bool m_backup_all = false;
+    std::vector<MessageItem> m_messages;
+    std::vector<ActivityItem> m_activity;
+    std::string m_identity_pk_hex;
+    std::unordered_set<std::string> m_requested_media;
+};
+
+#endif

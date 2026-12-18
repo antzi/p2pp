@@ -893,6 +893,19 @@ static void send_torrent_announce(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
     bencode_encode_free(enc);
 }
 
+/* Push the current seeding list to every connected contact right away
+   (called when a new torrent/post is shared or a download completes). */
+static void announce_seeds_now(p2pp_daemon_t *d)
+{
+    if (!d) return;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && peer->extensions_enabled && peer->remote_pk_valid &&
+            peer->ut_torrents_id > 0)
+            send_torrent_announce(d, peer);
+    }
+}
+
 /* Outbox: a small store-and-forward message addressed to a public key,
    used so a leecher can ask a NATed seeder to connect back to it. */
 static void outbox_seen_add(p2pp_daemon_t *d, const uint8_t id[16])
@@ -1164,6 +1177,16 @@ emit:
         int dl = find_download(d, ih);
         if (dl >= 0 && !d->downloads[dl].is_seed)
             connect_announcers_for(d, ih);
+
+        /* Feed post descriptors are tiny JSON files; fetch them
+           automatically so posts appear without enabling auto-download
+           for the contact's whole library. */
+        if (dl < 0 && name && strncmp(name, "peeria-post-", 12) == 0 &&
+            size > 0 && size <= 256 * 1024) {
+            P2PP_INFO("fetching feed post descriptor: %s", name);
+            start_infohash_download(d, ih, name, pk);
+            dl = find_download(d, ih);
+        }
 
         /* Auto-download everything this contact shares, if enabled. */
         int auto_dl = 0;
@@ -1860,6 +1883,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         /* Announce to DHT as seed */
                         dht_search(d->downloads[dl].infohash, d->config.listen_port,
                                    AF_INET, dht_event_callback, d);
+                        announce_seeds_now(d);
 
                         p2pp_event_t ev = {0};
                         ev.type = P2PP_EVENT_DOWNLOAD_COMPLETE;
@@ -2062,12 +2086,14 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
                 P2PP_INFO("identity loaded from %s", seed_path);
             } else {
                 randombytes_buf(d->identity_seed, 32);
-                crypto_sign_keypair(d->identity_pk, d->identity_sk);
+                crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
+                                         d->identity_seed);
             }
             fclose(sf);
         } else {
             randombytes_buf(d->identity_seed, 32);
-            crypto_sign_keypair(d->identity_pk, d->identity_sk);
+            crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
+                                     d->identity_seed);
             /* Save seed for persistence */
             sf = fopen(seed_path, "wb");
             if (sf) {
@@ -2207,8 +2233,17 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         }
     }
 
-    signal(SIGINT, signal_handler);
-    signal(SIGTERM, signal_handler);
+    /* Keep the process alive on SIGINT/SIGTERM when no handler has been
+       installed by the host application.  A host (e.g. the headless server)
+       may install its own graceful-shutdown handler before calling
+       p2pp_daemon_run(); do not clobber that. */
+    {
+        struct sigaction sa;
+        if (sigaction(SIGINT, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL)
+            signal(SIGINT, signal_handler);
+        if (sigaction(SIGTERM, NULL, &sa) == 0 && sa.sa_handler == SIG_DFL)
+            signal(SIGTERM, signal_handler);
+    }
     /* Writes to sockets the peer has already closed must not kill the
        process; handle EPIPE as a normal error instead. */
     signal(SIGPIPE, SIG_IGN);
@@ -2217,26 +2252,29 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
 
     /* jech/dht debug output suppressed — periodic status log provides DHT info */
 
-    /* UPnP: attempt to map external ports for NAT traversal */
-    d->upnp = p2pp_upnp_create();
+    /* UPnP: attempt to map external ports for NAT traversal (optional). */
+    d->upnp = NULL;
     d->upnp_next_refresh = 0;
-    if (d->upnp) {
-        P2PP_INFO("UPnP: discovering IGD...");
-        if (p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
-                                   "TCP", "p2pp TCP") == 0 &&
-            p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
-                                   "UDP", "p2pp DHT") == 0) {
-            P2PP_INFO("UPnP: NAT port mapping established");
-            const char *ext_ip = p2pp_upnp_external_ip(d->upnp);
-            if (ext_ip)
-                P2PP_INFO("UPnP: external IP = %s", ext_ip);
-            d->upnp_next_refresh = time(NULL) + 1800;
-            if (ext_ip && ext_ip[0])
-                d->conn_status = 1;  /* NAT with opened incoming ports */
-        } else {
-            P2PP_WARN("UPnP: port mapping failed, may be behind strict NAT");
-            d->upnp_next_refresh = time(NULL) + 300;  /* retry later */
-            d->conn_status = 0;
+    if (!d->config.skip_upnp) {
+        d->upnp = p2pp_upnp_create();
+        if (d->upnp) {
+            P2PP_INFO("UPnP: discovering IGD...");
+            if (p2pp_upnp_add_mapping(d->upnp, d->config.listen_port,
+                                       "TCP", "p2pp TCP") == 0 &&
+                p2pp_upnp_add_mapping(d->upnp, d->config.dht_port,
+                                       "UDP", "p2pp DHT") == 0) {
+                P2PP_INFO("UPnP: NAT port mapping established");
+                const char *ext_ip = p2pp_upnp_external_ip(d->upnp);
+                if (ext_ip)
+                    P2PP_INFO("UPnP: external IP = %s", ext_ip);
+                d->upnp_next_refresh = time(NULL) + 1800;
+                if (ext_ip && ext_ip[0])
+                    d->conn_status = 1;  /* NAT with opened incoming ports */
+            } else {
+                P2PP_WARN("UPnP: port mapping failed, may be behind strict NAT");
+                d->upnp_next_refresh = time(NULL) + 300;  /* retry later */
+                d->conn_status = 0;
+            }
         }
     }
 
@@ -3159,6 +3197,8 @@ int p2pp_torrent_create(p2pp_daemon_t *d, const char *filepath,
         /* Announce to DHT */
         dht_search(infohash, d->config.listen_port, AF_INET,
                    dht_event_callback, d);
+        /* Notify connected contacts immediately (new media/post). */
+        announce_seeds_now(d);
     }
 
     bt_torrent_destroy(t);
@@ -3288,7 +3328,8 @@ int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)
     if (!d) return -1;
 
     randombytes_buf(d->identity_seed, 32);
-    crypto_sign_keypair(d->identity_pk, d->identity_sk);
+    crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
+                             d->identity_seed);
 
     char seed_path[512];
     snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
@@ -3679,7 +3720,58 @@ int p2pp_daemon_list_announced(p2pp_daemon_t *d, p2pp_announced_t *out,
         snprintf(out[n].name, sizeof(out[n].name), "%s",
                  d->announced[i].name);
         out[n].size = d->announced[i].size;
+        out[n].last_seen = (uint64_t)d->announced[i].last_seen;
         n++;
+    }
+    if (out_count) *out_count = n;
+    return 0;
+}
+
+int p2pp_daemon_list_torrents(p2pp_daemon_t *d, p2pp_torrent_info_t *out,
+                              int max_count, int *out_count)
+{
+    if (out_count) *out_count = 0;
+    if (!d || !out || max_count <= 0) return -1;
+
+    int n = 0;
+    for (int i = 0; i < MAX_DOWNLOADS && n < max_count; i++) {
+        p2pp_download_t *dl = &d->downloads[i];
+        if (!dl->active) continue;
+        /* Skip internal contact-lookup pseudo-downloads. */
+        if (strcmp(dl->name, "contact") == 0 && !dl->filepath[0] &&
+            !dl->info_dict)
+            continue;
+
+        p2pp_torrent_info_t *t = &out[n++];
+        memset(t, 0, sizeof(*t));
+        memcpy(t->infohash, dl->infohash, 20);
+        snprintf(t->name, sizeof(t->name), "%s", dl->name);
+        snprintf(t->filepath, sizeof(t->filepath), "%s", dl->filepath);
+        t->added_at = (uint64_t)(dl->seeded_since ? dl->seeded_since
+                                                  : dl->last_announce);
+        t->total_size = dl->total_size;
+        t->num_pieces = dl->num_pieces;
+        t->bytes_served = dl->bytes_served;
+        t->connected_peers = dl->connected_peers;
+        t->times_completed = dl->times_completed;
+        t->is_seed = dl->is_seed ? 1 : 0;
+        t->active = 1;
+        t->is_profile = (strcmp(dl->name, "profile") == 0) ? 1 : 0;
+
+        if (dl->is_seed) {
+            t->downloaded = dl->total_size;
+        } else if (dl->pieces && dl->num_pieces > 0) {
+            uint32_t have = 0;
+            for (uint32_t p = 0; p < dl->num_pieces; p++) {
+                if (bt_piece_state_has(dl->pieces, p))
+                    have++;
+            }
+            uint64_t piece_size = (dl->total_size + dl->num_pieces - 1) /
+                                  dl->num_pieces;
+            uint64_t done = (uint64_t)have * piece_size;
+            if (done > dl->total_size) done = dl->total_size;
+            t->downloaded = done;
+        }
     }
     if (out_count) *out_count = n;
     return 0;

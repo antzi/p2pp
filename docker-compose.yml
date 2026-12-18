@@ -1,0 +1,32 @@
+services:
+  peeria-node:
+    build: .
+    image: peeria-node:latest
+    container_name: peeria-node
+    restart: unless-stopped
+    ports:
+      # Web UI + JSON API. To keep it private to the VM, bind "127.0.0.1:8787:8787"
+      # and use an SSH tunnel from your laptop: ssh -L 8787:127.0.0.1:8787 user@vm
+      - "8787:8787"
+      # BitTorrent peer wire and DHT (forward these on your VM firewall/router too)
+      - "6881:6881/tcp"
+      - "6881:6881/udp"
+    environment:
+      PEERIA_NAME: "Peeria Node"
+      PEERIA_HTTP_BIND: "0.0.0.0"
+      PEERIA_HTTP_PORT: "8787"
+      PEERIA_LISTEN_PORT: "6881"
+      PEERIA_DHT_PORT: "6881"
+      # Backup node mode: mirror everything shared by contacts
+      PEERIA_BACKUP_ALL: "1"
+      # Seed every file placed in ./shared (mounted at /shared)
+      PEERIA_AUTO_SHARE: "/shared"
+      PEERIA_AUTO_SHARE_RECURSIVE: "1"
+      # Recommended: set PEERIA_API_TOKEN in your shell/.env before `docker compose up`
+      PEERIA_API_TOKEN: "${PEERIA_API_TOKEN:-}"
+    volumes:
+      - peeria-data:/data
+      - ./shared:/shared
+
+volumes:
+  peeria-data:

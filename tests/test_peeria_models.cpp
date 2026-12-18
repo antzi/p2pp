@@ -113,37 +113,61 @@ int main(int argc, char **argv)
               "unread cleared");
     }
 
-    /* FeedModel: announcements, sender names and metadata. */
+    /* FeedModel: posts with text and embedded media. */
     {
         FeedModel f;
-        const QString sender = QString(64, QLatin1Char('a'));
-        const QString ih = QStringLiteral("0123456789ABCDEF0123456789abcdef01234567");
-        f.upsert(sender, ih, QStringLiteral("Photo.JPG"), 4200000);
-        CHECK(f.count() == 1, "feed item added");
+        FeedPost post;
+        post.id = QStringLiteral("post-1");
+        post.descriptorInfohash = QStringLiteral("0123456789ABCDEF0123456789abcdef01234567");
+        post.authorPk = QString(64, QLatin1Char('a'));
+        post.authorName = QStringLiteral("Alice");
+        post.self = false;
+        post.timestamp = 1797559999;
+        post.text = QStringLiteral("Look at this photo");
+        QVariantMap media;
+        media.insert(QStringLiteral("infohash"), QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        media.insert(QStringLiteral("name"), QStringLiteral("Photo.JPG"));
+        media.insert(QStringLiteral("kind"), QStringLiteral("image"));
+        media.insert(QStringLiteral("available"), true);
+        post.media.append(media);
+        f.setPosts({post});
+        CHECK(f.count() == 1, "feed post added");
         const QModelIndex idx = f.index(0, 0);
-        CHECK(f.data(idx, FeedModel::ExtensionRole).toString() == QStringLiteral("JPG"),
-              "extension extracted");
-        CHECK(f.data(idx, FeedModel::SizeTextRole).toString() == QStringLiteral("4.0 MiB"),
-              "size formatted");
-        CHECK(f.data(idx, FeedModel::SenderNameRole).toString() == QStringLiteral("aaaaaaaa"),
-              "sender falls back to short key");
+        CHECK(f.data(idx, FeedModel::TextRole).toString() == QStringLiteral("Look at this photo"),
+              "post text");
+        CHECK(f.data(idx, FeedModel::AuthorNameRole).toString() == QStringLiteral("Alice"),
+              "post author");
+        CHECK(!f.data(idx, FeedModel::SelfRole).toBool(), "post self flag");
+        CHECK(f.data(idx, FeedModel::MediaRole).toList().size() == 1,
+              "post media list");
+        CHECK(f.data(idx, FeedModel::MediaRole).toList().at(0).toMap()
+                  .value(QStringLiteral("kind")).toString() == QStringLiteral("image"),
+              "post media kind");
 
-        QHash<QString, QString> names;
-        names.insert(sender, QStringLiteral("Alice"));
-        f.updateSenderNames(names);
-        CHECK(f.data(idx, FeedModel::SenderNameRole).toString() == QStringLiteral("Alice"),
-              "sender name resolved");
-        CHECK(f.data(idx, FeedModel::SenderInitialRole).toString() == QStringLiteral("A"),
-              "sender initial");
+        /* In-place update keeps delegates stable when only progress changes. */
+        FeedPost updated = post;
+        QVariantMap media2 = media;
+        media2.insert(QStringLiteral("progress"), 0.5);
+        updated.media = {media2};
+        f.setPosts({updated});
+        CHECK(f.count() == 1, "post count stable on update");
+        CHECK(f.data(f.index(0, 0), FeedModel::MediaRole).toList().at(0).toMap()
+                  .value(QStringLiteral("progress")).toDouble() == 0.5,
+              "post media progress updated");
 
-        const QVariantMap item = f.item(ih.toLower());
-        CHECK(item.value(QStringLiteral("name")).toString() == QStringLiteral("Photo.JPG"),
-              "feed item lookup");
-        CHECK(item.value(QStringLiteral("senderName")).toString() == QStringLiteral("Alice"),
-              "feed item sender name");
-
-        f.upsert(sender, ih, QStringLiteral("Photo.JPG"), 4200000);
-        CHECK(f.count() == 1, "feed upsert deduplicates by infohash");
+        FeedPost selfPost;
+        selfPost.id = QStringLiteral("post-2");
+        selfPost.descriptorInfohash = QStringLiteral("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        selfPost.authorPk = QString(64, QLatin1Char('b'));
+        selfPost.authorName = QStringLiteral("You");
+        selfPost.self = true;
+        selfPost.timestamp = 1797560000;
+        selfPost.text = QStringLiteral("Hello world");
+        f.setPosts({selfPost, updated});
+        CHECK(f.count() == 2, "new post list");
+        CHECK(f.data(f.index(0, 0), FeedModel::SelfRole).toBool(), "self post flag");
+        CHECK(f.data(f.index(0, 0), FeedModel::IdRole).toString() == QStringLiteral("post-2"),
+              "new post ordered first");
     }
 
     /* ConversationModel: outgoing and incoming messages. */
@@ -157,7 +181,13 @@ int main(int argc, char **argv)
         m2.text = QStringLiteral("Hello");
         m2.timestamp = QStringLiteral("10:01");
         m2.outgoing = true;
-        conv.setMessages({m1, m2});
+        QVariantMap embedded;
+        embedded.insert(QStringLiteral("infohash"), QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
+        embedded.insert(QStringLiteral("name"), QStringLiteral("clip.mp4"));
+        embedded.insert(QStringLiteral("kind"), QStringLiteral("video"));
+        embedded.insert(QStringLiteral("available"), true);
+        m2.media.append(embedded);
+        CHECK(conv.setMessages({m1, m2}), "conversation changed on first set");
         CHECK(conv.count() == 2, "conversation messages");
         CHECK(conv.data(conv.index(0, 0), ConversationModel::TextRole).toString()
                   == QStringLiteral("Hi"),
@@ -169,7 +199,10 @@ int main(int argc, char **argv)
         CHECK(conv.data(conv.index(1, 0), ConversationModel::TimestampRole).toString()
                   == QStringLiteral("10:01"),
               "message timestamp");
-        conv.setMessages({});
+        CHECK(conv.data(conv.index(1, 0), ConversationModel::MediaRole).toList().size() == 1,
+              "message embedded media");
+        CHECK(!conv.setMessages({m1, m2}), "unchanged conversation does not reset");
+        CHECK(conv.setMessages({}), "conversation changed on clear");
         CHECK(conv.count() == 0, "conversation reset");
     }
 

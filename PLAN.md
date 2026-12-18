@@ -14,7 +14,9 @@ The running Linux desktop app now supports: contacts & profiles (BEP‑46 identi
 
 **Phase 6 (Peeria desktop Qt 6 Quick/QML UX): IN PROGRESS** — walking skeleton complete: `peeria_desktop` builds and runs with Feed, Messages, People, Transfers, Profile and Settings pages wired to the real core through the C++ bridge (`AppController` + list models); `test_peeria_models` passing; data directory migrated to `~/.peeria`.
 
-**Next:** finish Phase 6 polish (media previews, availability indicators, notifications, packaging), then the rest of the Peeria multi‑platform programme below (Peeria Node headless server, Windows/macOS, Android, iOS).
+**Phase 7 (Peeria Node headless server): IN PROGRESS** — `p2ppd` builds without Qt on the same core; CLI/config-file/env configuration, graceful shutdown, persistent identity/profile/contacts/transfers/message log, auto-share folder, backup-all mirroring mode, optional API token, local JSON HTTP API and embedded Web UI; multi-stage `Dockerfile`, `docker-compose.yml` and VM deployment/API docs in `server/README.md`.
+
+**Next:** finish Phase 6/7 polish (availability indicators, notifications, desktop packaging; WebSocket/SSE events, Unix socket API, systemd/installers for the node), then Windows/macOS, Android and iOS.
 
 **Integration verification:**
 - MSE/PE initiator test (`test_mse_initiator` + `run_mse_test.sh`): **PASS** — full MSE key exchange → BT handshake → ext handshake → BEP-9 metadata fetch → piece download works end-to-end.
@@ -33,7 +35,7 @@ The running Linux desktop app now supports: contacts & profiles (BEP‑46 identi
 | BEP-44 approach | Fork `jech/dht`, add BEP-44 natively (Option B) |
 | Persistence | SQLite (bundled amalgamation) |
 | GUI | **Qt 6 Quick/QML everywhere** (Linux/Windows/macOS desktop, Android, iOS) — shared QML module over the C core; existing Qt 6 Widgets app retained during transition |
-| Headless server | **Peeria Node** (`p2ppd`): same core, config + CLI + local JSON‑RPC/WebSocket API + embedded Web UI; backup‑all mode |
+| Headless server | **Peeria Node** (`p2ppd`): same core, config + CLI + JSON HTTP API (WebSocket/SSE planned) + embedded Web UI; backup‑all mode |
 | Brand | **Peeria** — *"Your people. Your media. Your network — nobody else's."* (repo name stays `p2pp`) |
 | Build system | CMake |
 | Crypto | libsodium (Ed25519 + SHA-256, crypto_kdf, crypto_kx, crypto_generichash, crypto_secretbox) + OpenSSL (SHA-1 for BT, BN for DH) |
@@ -143,12 +145,18 @@ p2pp/                               (Peeria — repository name kept)
 ├── qml/                           shared Qt Quick/QML UI module:
 │   ├── Main.qml                   adaptive shell (desktop rail / compact bottom tabs)
 │   ├── components/                Icon, AppButton, AppTextField, Toggle, Avatar,
-│   │                              EmptyState, NavItem, Toast, PageHeader
+│   │                              EmptyState, NavItem, Toast, PageHeader,
+│   │                              MediaView, ImageViewer, VideoPlayer, AudioPlayer
 │   ├── dialogs/                   ShareDialog, AddDownloadDialog, ContactDialog
 │   └── pages/                     FeedPage, MessagesPage, PeoplePage,
 │                                  TransfersPage, ProfilePage, SettingsPage
-├── server/                        (planned) p2ppd headless daemon + Peeria Node
-│                                  config/CLI, JSON-RPC/WebSocket API, embedded Web UI
+├── server/                        Peeria Node headless server (p2ppd)
+│   ├── CMakeLists.txt             embeds web/index.html into the binary
+│   ├── README.md                  Docker/VM deployment, CLI, HTTP API reference
+│   ├── web/index.html             embedded dark Web UI (single page, no dependencies)
+│   └── src/                       main, config, json, node, http_server, api
+├── Dockerfile                     multi-stage Peeria Node image (Ubuntu 24.04, non-root, healthcheck)
+├── docker-compose.yml             VM deployment example (ports 8787/6881, /data + /shared)
 ├── android/                       (planned — Phase 9)
 │   └── app/src/                   (empty stubs today)
 ├── debian/                        (packaging for Ubuntu 24.04 + 26.04)
@@ -484,15 +492,18 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 ### Phase 6: Peeria Desktop UX (Qt 6 Quick/QML) 🚧 IN PROGRESS
 - ✅ Shared QML module (`qml/`): dark‑first `Theme` tokens (teal accent), `AppShell` (left navigation rail on desktop, bottom tab bar on compact widths), reusable components (`Icon`, `AppButton`, `AppTextField`, `Toggle`, `Avatar`, `EmptyState`, `NavItem`, `Toast`, `PageHeader`) and dialogs (`ShareDialog`, `AddDownloadDialog`, `ContactDialog`).
 - ✅ C++ bridge over `libp2pp` (`desktop-qml/`): `AppController` + `QAbstractListModel`s (`TorrentModel`, `ContactModel`, `FeedModel`, `ConversationModel`), driven by the existing `CoreThread`/event API; `test_peeria_models` CTest.
-- ✅ Pages: **Feed** (contacts' shared media + download), **Messages** (conversation list, unread badges, chat thread), **People** (contacts, add/edit/remove, auto‑download), **Transfers** (unified downloads + seeding with progress/peers/uploaded), **Profile** (identity, display name, publish profile + magnet, regenerate), **Settings** (auto‑share folder + subfolders, network stats, appearance/about).
+- ✅ Pages: **Feed** (post composer with text + media attachment; feed shows posts not a file list, with inline image previews + zoom viewer, inline video/audio playback, embedded text previews and file attachments; auto-fetches referenced media), **Messages** (conversation list, unread badges, chat thread, attach/embed media in messages with inline preview/zoom/play), **People** (contacts, add/edit/remove, auto‑download), **Transfers** (unified downloads + seeding with progress/peers/uploaded), **Profile** (identity, display name, publish profile + magnet, regenerate), **Settings** (auto-share folder + subfolders, network stats, appearance/about).
+- ✅ Post descriptor protocol (`peeria-post-*.json` seeding text + independently seeded media references; auto-fetch descriptors and referenced media; raw shares rendered as text/media/file posts; structured chat messages `peeria_message` with embedded media).
 - ✅ Peeria branding in app: title/strings, `~/.peeria` data dir with migration from `~/.p2pp`, `peeria.desktop` + icon; existing Widgets app retained alongside.
-- ⬜ Remaining: media previews/thumbnails + viewer, availability/replica indicators ("held by N peers"), pin/keep & cache controls, search, onboarding, desktop shortcuts, tray/notifications, delivery states in Messages, Linux packaging for Peeria (`.deb`/AppImage/Flatpak).
+- ⬜ Remaining: availability/replica indicators ("held by N peers"), pin/keep & cache controls, search, onboarding, desktop shortcuts, tray/notifications, delivery states in Messages, thumbnails for large videos, Linux packaging for Peeria (`.deb`/AppImage/Flatpak).
 
-### Phase 7: Peeria Node — headless server (`p2ppd`) ⬜
-- New `server/` target built on the same core: config file, CLI, structured logs, systemd unit; Linux server build.
-- Local **JSON‑RPC over Unix socket / WebSocket** mirroring the daemon APIs and events, plus an embedded **Web UI** (localhost by default) using the shared design tokens.
-- **Personal backup mode:** automatically cache and seed all published data from contacts/the swarm, pin selected items, show what it holds and storage usage. Installer scripts for VPS/NAS/Raspberry Pi.
-- Content stays available as long as at least one peer holds a copy; a Peeria Node makes erasure very hard.
+### Phase 7: Peeria Node — headless server (`p2ppd`) 🚧 IN PROGRESS
+- ✅ `server/` C++17 target built on the same core without Qt: config file + CLI + `PEERIA_*` env vars, logs (`peeria.log`), graceful SIGINT/SIGTERM shutdown, UPnP optional (off by default for containers), no Qt dependency.
+- ✅ Local **JSON HTTP API** + embedded dependency-free dark **Web UI** (served at `/`, localhost by default): identity/profile publish, network stats, activity, transfers/add magnet/share file/remove, **Feed posts** (composer with text + attached files, inline images with zoom lightbox, inline video/audio players, text previews, attachments), contacts (add/remove/auto-download), messages with embedded media (local persistent log), auto-share folder settings, backup-all toggle; optional `X-Peeria-Token` / `?token=` auth; `/api/health`, `/api/posts`, `/api/media/<infohash>` (Range streaming), `/api/files`.
+- ✅ Core additions for the server/feed: `p2pp_daemon_list_torrents` (progress/upload stats + local file paths), `p2pp_daemon_list_announced.last_seen`, post descriptor auto-fetch on announcement, immediate seed announcements to connected contacts, `p2pp_config.skip_upnp`, host-installed signal handlers preserved.
+- ✅ **Personal backup node:** `--backup-all`/`PEERIA_BACKUP_ALL` mirrors all contact shares (auto-download), auto-share folder seeding, persistent state across restarts; content stays available as long as at least one peer holds a copy.
+- ✅ **Docker image:** multi-stage `Dockerfile` (Ubuntu 24.04 build, non-root runtime user, tini, healthcheck, `/data` volume, ports 8787/6881) and `docker-compose.yml` for VM deployment; docs + API reference in `server/README.md`.
+- ⬜ Remaining: WebSocket/SSE push events, Unix socket API, systemd unit + tarball/installer scripts for VPS/NAS/Raspberry Pi, storage/pin management UI (keep/drop policies), HTTPS reverse-proxy documentation.
 
 ### Phase 8: Windows + macOS desktop ⬜
 - Core portability: event loop abstraction beyond Linux `epoll` (kqueue for macOS/iOS/BSD, IOCP/select for Windows), Winsock, path/config dirs, dependency build.
@@ -529,10 +540,10 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 ## Known Remaining Work
 
 High priority (programme):
-- Phase 6: QML desktop UI and bridge models (next).
-- Phase 7: `p2ppd` + Peeria Node backup mode + Web UI/API.
+- Phase 6: desktop QML polish (availability indicators, search/onboarding, tray/notifications, packaging).
+- Phase 7: `p2ppd` remaining items (WebSocket/SSE push events, Unix socket API, systemd/installers, pin/keep management UI).
 - Phases 8–10: Windows/macOS portability, Android, iOS.
-- Content availability/caching (replica tracking, pin/keep) and branding rename to Peeria.
+- Content availability/caching (replica tracking, pin/keep) and remaining Peeria branding rename work.
 
 Core hardening:
 - Test with real BT clients on the DHT (announce lifetime, seeding behavior).
@@ -604,11 +615,13 @@ Polish:
 | `test_sharing` | integration: two daemons share/download | ✅ |
 | `test_mse_initiator` | integration: MSE client fetches metadata + piece | ✅ |
 | `test_msg` | two-process LAN discovery, chat, torrent auto-download | ✅ |
+| `test_peeria_models` | QML bridge models: roles, updates and refresh preservation | ✅ |
+| `test_node_api` | headless `p2ppd` API smoke: health, contacts, profile, auto-share, backup-all, posts/media streaming, embedded message media, persistence, SIGTERM | ✅ |
 
-Run with: `ctest --test-dir build` (unit) or `tests/run_mse_test.sh` / `tests/run_sharing_test.sh` (integration).
+Run with: `ctest --test-dir build` (unit/integration) or `tests/run_mse_test.sh` / `tests/run_sharing_test.sh` (manual two-process harnesses).
 
 ## Repository
 
 - GitHub: `git@github.com:antzi/p2pp.git` (private; default/working branch `master`; repository name kept `p2pp`, product brand **Peeria**)
-- Docs: [README.md](README.md) · [BRANDING.md](BRANDING.md) · [INSTALL.md](INSTALL.md)
+- Docs: [README.md](README.md) · [BRANDING.md](BRANDING.md) · [INSTALL.md](INSTALL.md) · [server/README.md](server/README.md)
 - LICENSE at repo root

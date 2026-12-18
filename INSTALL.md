@@ -30,6 +30,7 @@ sudo apt install -y \
     qml6-module-qtquick-layouts \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
+    qml6-module-qtmultimedia \
     qt6-svg-plugins \
     tor
 ```
@@ -45,6 +46,7 @@ sudo apt install -y \
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) |
 | `qt6-base-dev` | Qt 6 Widgets GUI (legacy `p2pp_desktop`) |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
+| `qml6-module-qtmultimedia` | inline video/audio playback in the desktop feed and messages |
 | `qt6-svg-plugins` | SVG icon rendering for the QML UI |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; only needed to build `.deb` packages |
@@ -93,6 +95,7 @@ cmake -S . -B build \
 |--------|---------|
 | `build/desktop-qml/peeria_desktop` | Peeria Qt 6 Quick/QML desktop app (daemon embedded) |
 | `build/desktop/p2pp_desktop` | legacy Qt 6 Widgets desktop app |
+| `build/server/p2ppd` | Peeria Node headless server (no Qt required; JSON HTTP API + Web UI) |
 | `build/tests/test_peeria_models` | QML bridge model unit tests |
 | `build/tests/test_bencode` | unit tests |
 | `build/tests/test_phase2` .. `test_phase4` | unit tests |
@@ -167,6 +170,27 @@ On first run the daemon will:
 Data persists across restarts:
 - identity: `~/.peeria/identity.seed`
 - state: `~/.peeria/state.db`
+
+### Peeria Node (headless server) and Docker
+
+Build only the headless node (no Qt needed):
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+    -DP2PP_NO_DESKTOP=ON -DP2PP_QML_UI=OFF -DP2PP_SERVER=ON
+cmake --build build --target p2ppd -j"$(nproc)"
+./build/server/p2ppd --data-dir ~/.peeria --http-bind 127.0.0.1 --http-port 8787
+```
+
+Or deploy the Docker image on a VM:
+
+```bash
+docker build -t peeria-node:latest .
+docker compose up -d --build      # Web UI/API on port 8787, peer/DHT on 6881
+```
+
+See [server/README.md](server/README.md) for configuration options, the HTTP
+API, volumes (`/data`, `/shared`) and how to test the node with the desktop app.
 
 ---
 

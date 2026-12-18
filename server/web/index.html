@@ -1,0 +1,1197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Peeria Node</title>
+<style>
+:root {
+  --bg: #0d1117;
+  --surface: #151b23;
+  --surface-alt: #1c2430;
+  --surface-hover: #202a38;
+  --border: #273140;
+  --text: #e6edf3;
+  --muted: #8b98a9;
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-soft: #123a38;
+  --on-accent: #06201e;
+  --green: #3fb950;
+  --blue: #58a6ff;
+  --amber: #d29922;
+  --red: #f85149;
+  --radius: 12px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans", Ubuntu, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  min-height: 100vh;
+}
+code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.hidden { display: none !important; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.topbar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 16px 24px; background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.logo {
+  width: 40px; height: 40px; border-radius: 12px; background: var(--accent);
+  display: flex; align-items: center; justify-content: center; flex: none;
+}
+.logo svg { width: 24px; height: 24px; }
+.brand-name { font-size: 18px; font-weight: 700; letter-spacing: 0.2px; }
+.brand-name span { color: var(--accent); font-weight: 600; }
+.tagline { font-size: 11px; color: var(--muted); }
+.status-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+  border-radius: 999px; background: var(--surface-alt); border: 1px solid var(--border);
+  font-size: 12px; color: var(--muted);
+}
+.chip b { color: var(--text); }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--amber); display: inline-block; }
+.dot.green { background: var(--green); }
+.dot.red { background: var(--red); }
+.tabs {
+  display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 24px;
+  background: var(--bg); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 10;
+}
+.tab {
+  background: transparent; border: 0; color: var(--muted); font: inherit;
+  padding: 8px 14px; border-radius: 9px; cursor: pointer;
+}
+.tab:hover { background: var(--surface-alt); color: var(--text); }
+.tab.active { background: var(--accent-soft); color: var(--text); font-weight: 600; }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+.page { display: none; }
+.page.active { display: block; }
+.grid { display: grid; gap: 16px; }
+.grid.two { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+.card {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 18px; margin-bottom: 16px;
+}
+.grid .card { margin-bottom: 0; }
+.card-title { font-size: 15px; font-weight: 650; margin-bottom: 12px; }
+.label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 6px; }
+.hint { color: var(--muted); font-size: 12px; margin-bottom: 10px; }
+.code {
+  display: block; flex: 1; min-width: 0; padding: 9px 11px; border-radius: 8px;
+  background: var(--bg); border: 1px solid var(--border); color: var(--text);
+  font-size: 11px; overflow-wrap: anywhere; word-break: break-all;
+}
+.copy-row { display: flex; gap: 8px; align-items: flex-start; margin-top: 8px; }
+.form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
+@media (max-width: 680px) { .form-grid { grid-template-columns: 1fr; } }
+input[type="text"], input[type="password"], input:not([type]) {
+  flex: 1; min-width: 140px; background: var(--surface-alt); border: 1px solid var(--border);
+  color: var(--text); border-radius: 9px; padding: 9px 12px; font: inherit; outline: none;
+}
+textarea {
+  width: 100%; background: var(--surface-alt); border: 1px solid var(--border);
+  color: var(--text); border-radius: 10px; padding: 10px 12px; font: inherit;
+  min-height: 76px; resize: vertical; outline: none;
+}
+textarea:focus, input:focus { border-color: var(--accent); }
+input::placeholder, textarea::placeholder { color: var(--muted); }
+input:disabled, textarea:disabled { opacity: 0.5; }
+.btn {
+  background: var(--surface-alt); border: 1px solid var(--border); color: var(--text);
+  border-radius: 9px; padding: 9px 14px; font: inherit; font-weight: 500;
+  cursor: pointer; white-space: nowrap; text-decoration: none; display: inline-flex;
+  align-items: center; gap: 5px;
+}
+.btn:hover { background: var(--surface-hover); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+.btn.primary:hover { background: var(--accent-hover); }
+.btn.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+.btn.ghost:hover { background: var(--surface-alt); color: var(--text); }
+.btn.danger { color: var(--red); background: #2a1719; border-color: #442226; }
+.btn.small { padding: 5px 10px; font-size: 12px; }
+.profile-row { display: flex; align-items: center; gap: 14px; margin-bottom: 6px; }
+.avatar {
+  width: 48px; height: 48px; border-radius: 50%; background: #1f4e4a; color: var(--text);
+  display: flex; align-items: center; justify-content: center; font-weight: 650; font-size: 20px; flex: none;
+}
+.avatar.small { width: 34px; height: 34px; font-size: 14px; }
+.profile-name { font-size: 18px; font-weight: 650; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.kv { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); font-size: 12px; }
+.kv:first-of-type { border-top: 0; }
+.kv span { color: var(--muted); }
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+@media (max-width: 520px) { .stat-grid { grid-template-columns: repeat(2, 1fr); } }
+.stat-grid > div { background: var(--surface-alt); border: 1px solid var(--border); border-radius: 10px; padding: 10px; text-align: center; }
+.stat-value { font-size: 20px; font-weight: 700; }
+.stat-label { font-size: 11px; color: var(--muted); }
+.pill {
+  display: inline-flex; align-items: center; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; font-weight: 650; background: var(--surface-alt); color: var(--muted);
+  border: 1px solid var(--border); white-space: nowrap;
+}
+.pill.seeding, .pill.green { background: #12351f; color: var(--green); border-color: #1e5e38; }
+.pill.downloading, .pill.blue { background: #132b4a; color: var(--blue); border-color: #1e4470; }
+.pill.waiting, .pill.amber { background: #3a2e12; color: var(--amber); border-color: #5b481d; }
+.pill.complete, .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: #1e5e59; }
+.pill.error, .pill.red { background: #3a1d1f; color: var(--red); border-color: #5b2a2e; }
+.list { display: flex; flex-direction: column; gap: 8px; }
+.item {
+  display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 10px;
+  background: var(--surface-alt); border: 1px solid var(--border);
+}
+.item-col { flex: 1; min-width: 0; }
+.item-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.item-sub { font-size: 11px; color: var(--muted); margin-top: 2px; overflow-wrap: anywhere; }
+.item-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.progress { height: 6px; border-radius: 3px; background: var(--surface-hover); overflow: hidden; margin-top: 7px; }
+.progress > div { height: 100%; border-radius: 3px; background: var(--blue); }
+.progress.seeding > div { background: var(--green); }
+.progress.complete > div { background: var(--accent); }
+.progress.waiting > div { background: var(--amber); }
+.empty { text-align: center; color: var(--muted); padding: 28px 12px; font-size: 13px; }
+.activity-list { display: flex; flex-direction: column; gap: 6px; max-height: 280px; overflow: auto; }
+.activity-item { display: flex; gap: 10px; font-size: 12px; padding: 6px 8px; border-radius: 7px; background: var(--surface-alt); }
+.activity-item .time { color: var(--muted); min-width: 64px; }
+.check { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--text); font-size: 13px; cursor: pointer; }
+.check input { accent-color: var(--accent); }
+.messenger { display: grid; grid-template-columns: 290px 1fr; gap: 16px; align-items: start; }
+@media (max-width: 760px) { .messenger { grid-template-columns: 1fr; } }
+.messenger .card { margin-bottom: 0; }
+.conv-item {
+  display: flex; align-items: center; gap: 10px; padding: 9px; border-radius: 9px; cursor: pointer;
+  border: 1px solid transparent;
+}
+.conv-item:hover { background: var(--surface-alt); }
+.conv-item.active { background: var(--accent-soft); border-color: #1e5e59; }
+.conv-meta { flex: 1; min-width: 0; }
+.conv-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conv-preview { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-header { padding: 4px 2px 12px; border-bottom: 1px solid var(--border); margin-bottom: 12px; font-weight: 600; }
+.messages { display: flex; flex-direction: column; gap: 10px; height: 380px; overflow-y: auto; padding: 4px 2px 12px; }
+.msg { max-width: 78%; display: flex; flex-direction: column; gap: 3px; }
+.msg.with-media { max-width: 88%; width: 88%; }
+.msg.outgoing { align-self: flex-end; align-items: flex-end; }
+.msg.incoming { align-self: flex-start; align-items: flex-start; }
+.bubble { padding: 9px 13px; border-radius: 12px; background: var(--surface-alt); border: 1px solid var(--border); overflow-wrap: anywhere; }
+.msg.outgoing .bubble { background: var(--accent-soft); border-color: #1e5e59; }
+.msg .time { font-size: 10px; color: var(--muted); }
+.msg .media-grid { width: 100%; }
+.composer textarea { min-height: 74px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.chip-file { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
+.chip-file button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.feed-list { display: flex; flex-direction: column; gap: 14px; }
+.post { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
+.post-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.post-author { font-weight: 650; display: flex; align-items: center; gap: 6px; }
+.post-time { color: var(--muted); font-size: 11px; }
+.post-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
+.media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
+.media-grid.single { grid-template-columns: 1fr; }
+.media-tile { border-radius: 10px; overflow: hidden; background: var(--surface-alt); border: 1px solid var(--border); }
+.media-tile img { display: block; width: 100%; max-height: 420px; object-fit: cover; cursor: zoom-in; background: #000; }
+.media-grid.single .media-tile img { object-fit: contain; max-height: 540px; }
+.media-grid.single .media-tile video { max-height: 540px; }
+video.post-video { display: block; width: 100%; max-height: 480px; background: #000; }
+.media-tile audio { width: 100%; display: block; margin-top: 4px; }
+.media-placeholder { padding: 14px; display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.media-file { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; }
+.media-file > div { min-width: 0; }
+.embedded-text {
+  margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border);
+  border-radius: 9px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere;
+  max-height: 260px; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.msg .embedded-text { max-height: 200px; }
+.lightbox-card {
+  width: min(1100px, 96vw); height: min(90vh, 900px); background: var(--surface);
+  border: 1px solid var(--border); border-radius: 14px; display: flex; flex-direction: column; overflow: hidden;
+}
+.lightbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--surface); }
+.lightbox-toolbar .name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox-stage { flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center; background: #000; padding: 12px; }
+.lightbox-stage img { max-width: 100%; max-height: 100%; transition: transform .12s; cursor: zoom-in; transform-origin: center center; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+  background: var(--surface-alt); border: 1px solid var(--border); color: var(--text);
+  padding: 10px 16px; border-radius: 10px; font-size: 13px; opacity: 0; pointer-events: none;
+  transition: opacity .18s, transform .18s; z-index: 100; max-width: 90vw;
+}
+.toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+.toast.error { border-color: #5b2a2e; color: #ffb4ad; }
+.modal {
+  position: fixed; inset: 0; background: rgba(0,0,0,0.72); z-index: 50;
+  display: flex; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-card {
+  width: min(440px, 100%); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 14px; padding: 22px;
+}
+.error-text { color: var(--red); font-size: 12px; margin-top: 8px; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <div class="logo" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#06201e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="8.5"/>
+        <circle cx="12" cy="12" r="2.2" fill="#06201e" stroke="none"/>
+        <path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/>
+      </svg>
+    </div>
+    <div>
+      <div class="brand-name">Peeria <span>Node</span></div>
+      <div class="tagline">Your people. Your media. Your network — nobody else's.</div>
+    </div>
+  </div>
+  <div class="status-chips">
+    <span class="chip"><span id="net-dot" class="dot"></span><span id="net-label">Connecting…</span></span>
+    <span class="chip">DHT <b id="dht-good">0</b></span>
+    <span class="chip">Peers <b id="peers">0</b></span>
+    <button class="btn small ghost" id="refresh-btn">Refresh</button>
+  </div>
+</header>
+
+<nav class="tabs" id="tabs">
+  <button class="tab active" data-tab="overview">Overview</button>
+  <button class="tab" data-tab="transfers">Transfers</button>
+  <button class="tab" data-tab="people">People</button>
+  <button class="tab" data-tab="feed">Feed</button>
+  <button class="tab" data-tab="messages">Messages</button>
+  <button class="tab" data-tab="settings">Settings</button>
+</nav>
+
+<main>
+  <section class="page active" id="page-overview">
+    <div class="grid two">
+      <div class="card">
+        <div class="card-title">Identity</div>
+        <div class="profile-row">
+          <div class="avatar" id="profile-avatar">P</div>
+          <div>
+            <div class="profile-name" id="profile-name">…</div>
+            <div class="muted small">Ed25519 identity · independent peer-to-peer node</div>
+          </div>
+        </div>
+        <label class="label">Public key</label>
+        <div class="copy-row">
+          <code class="code" id="identity-pk"></code>
+          <button class="btn small" data-copy="identity-pk">Copy</button>
+        </div>
+        <label class="label">Profile</label>
+        <div class="row-between">
+          <span class="pill" id="profile-badge">Not published</span>
+          <button class="btn small primary" data-action="publish-profile">Publish profile</button>
+        </div>
+        <div class="copy-row hidden" id="profile-magnet-wrap">
+          <code class="code" id="profile-magnet"></code>
+          <button class="btn small" data-copy="profile-magnet">Copy</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Network &amp; storage</div>
+        <div class="stat-grid">
+          <div><div class="stat-value" id="stat-dht">0</div><div class="stat-label">DHT nodes</div></div>
+          <div><div class="stat-value" id="stat-peers">0</div><div class="stat-label">Peers</div></div>
+          <div><div class="stat-value" id="stat-seeding">0</div><div class="stat-label">Seeding</div></div>
+          <div><div class="stat-value" id="stat-downloading">0</div><div class="stat-label">Downloading</div></div>
+        </div>
+        <div class="kv"><span>Listen port (TCP)</span><b id="stat-listen">6881</b></div>
+        <div class="kv"><span>DHT port (UDP)</span><b id="stat-dhtport">6881</b></div>
+        <div class="kv"><span>Uploaded</span><b id="stat-uploaded">0 B</b></div>
+        <div class="kv"><span>Backup mode</span><b id="stat-backup">Off</b></div>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="card-title">Activity</div>
+      <div class="activity-list" id="activity-list"><div class="empty">No activity yet.</div></div>
+    </div>
+  </section>
+
+  <section class="page" id="page-transfers">
+    <div class="grid two">
+      <div class="card">
+        <div class="card-title">Add download</div>
+        <div class="hint">Paste a magnet link or a 40-character infohash.</div>
+        <div class="form-row">
+          <input id="magnet-input" class="mono" placeholder="magnet:?xt=urn:btih:…">
+          <button class="btn primary" data-action="download-magnet">Download</button>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-title">Share a file directly</div>
+        <div class="hint">Shares a raw file torrent (path inside this server/container). To share a post with text and embedded media, use the Feed tab.</div>
+        <div class="form-row">
+          <input id="share-path" class="mono" placeholder="/shared/file">
+          <input id="share-name" placeholder="Display name">
+          <button class="btn primary" data-action="share-file">Share</button>
+        </div>
+        <div class="copy-row hidden" id="share-result">
+          <code class="code" id="share-magnet"></code>
+          <button class="btn small" data-copy="share-magnet">Copy</button>
+        </div>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px">
+      <div class="card-title">Transfers</div>
+      <div class="list" id="torrents-list"></div>
+    </div>
+  </section>
+
+  <section class="page" id="page-people">
+    <div class="card">
+      <div class="card-title">Add person</div>
+      <div class="hint">Contacts are identified by their 64-character public key (hex). You can copy it from the Profile page of a contact.</div>
+      <div class="form-grid">
+        <input id="contact-pk" class="mono" maxlength="64" placeholder="Public key (64 hex chars)">
+        <input id="contact-name" maxlength="255" placeholder="Name (optional)">
+        <button class="btn primary" data-action="add-contact">Add person</button>
+      </div>
+      <label class="check"><input type="checkbox" id="contact-auto"> Auto-download files shared by this contact</label>
+    </div>
+    <div class="card">
+      <div class="card-title">People</div>
+      <div class="list" id="contacts-list"></div>
+    </div>
+  </section>
+
+  <section class="page" id="page-feed">
+    <div class="card composer">
+      <div class="card-title">Share a post</div>
+      <textarea id="post-text" placeholder="Share something with your contacts…"></textarea>
+      <div class="form-row" style="margin-top:10px">
+        <input id="post-media-path" class="mono" list="shared-files" placeholder="Attach media: /shared/photo.jpg or /shared/clip.mp4">
+        <button class="btn" data-action="post-add-media">Attach file</button>
+      </div>
+      <datalist id="shared-files"></datalist>
+      <div class="chips" id="post-media-chips"></div>
+      <div class="row-between" style="margin-top:12px">
+        <div class="hint" style="margin:0">Media files are shared independently, then embedded in the post so contacts can preview, zoom and play them in their feed.</div>
+        <button class="btn primary" data-action="create-post">Post</button>
+      </div>
+    </div>
+    <div class="feed-list" id="feed-list"></div>
+  </section>
+
+  <section class="page" id="page-messages">
+    <div class="messenger">
+      <div class="card">
+        <div class="card-title">Conversations</div>
+        <div id="conversations"></div>
+      </div>
+      <div class="card">
+        <div class="thread-header" id="thread-header">Select a conversation</div>
+        <div class="messages" id="messages-list"></div>
+        <div class="form-row" style="margin-top:10px">
+          <input id="message-input" placeholder="Write a message…" disabled>
+          <button class="btn primary" id="message-send" disabled>Send</button>
+        </div>
+        <div class="form-row" style="margin-top:8px">
+          <input id="message-media-path" class="mono" list="shared-files" placeholder="Embed media (optional): /shared/photo.jpg, /shared/clip.mp4" disabled>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="page" id="page-settings">
+    <div class="card">
+      <div class="card-title">Profile</div>
+      <div class="form-row">
+        <input id="settings-name" maxlength="255" placeholder="Display name">
+        <button class="btn" data-action="save-profile">Save name</button>
+        <button class="btn primary" data-action="publish-profile-settings">Save &amp; publish</button>
+      </div>
+      <div class="copy-row hidden" id="settings-magnet-wrap">
+        <code class="code" id="settings-profile-magnet"></code>
+        <button class="btn small" data-copy="settings-profile-magnet">Copy</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Auto-share folder</div>
+      <div class="hint">Every file inside the server folder is shared and seeded automatically. In Docker this is typically <code>/shared</code>.</div>
+      <label class="check"><input type="checkbox" id="autoshare-enabled"> Share files from a folder</label>
+      <div class="form-row" style="margin-top:10px">
+        <input id="autoshare-folder" class="mono" placeholder="/shared">
+        <button class="btn primary" data-action="save-autoshare">Save folder settings</button>
+      </div>
+      <label class="check"><input type="checkbox" id="autoshare-recursive"> Include sub-folders</label>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Backup mode</div>
+      <div class="hint">Automatically download and seed everything shared by your contacts, turning this node into a persistent mirror of your network.</div>
+      <div class="row-between">
+        <div>
+          <b>Mirror all contact shares</b>
+          <div class="muted small">Enabling sets auto-download on all current contacts; new contacts inherit it.</div>
+        </div>
+        <button class="btn" id="backup-toggle-btn" data-action="toggle-backup">Off</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">About</div>
+      <div>Peeria Node <span id="about-version">0.1.0</span></div>
+      <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
+      <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
+      <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<div class="modal hidden" id="lightbox">
+  <div class="lightbox-card">
+    <div class="lightbox-toolbar">
+      <div class="name" id="lightbox-name"></div>
+      <div class="form-row">
+        <button class="btn small" id="zoom-out-btn">−</button>
+        <button class="btn small" id="zoom-reset-btn">100%</button>
+        <button class="btn small" id="zoom-in-btn">+</button>
+        <button class="btn small ghost" id="lightbox-close-btn">Close</button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage"><img id="lightbox-img" alt=""></div>
+  </div>
+</div>
+
+<div class="modal hidden" id="token-modal">
+  <div class="modal-card">
+    <div class="card-title">API token required</div>
+    <div class="hint">This Peeria Node requires a token for API requests. Enter the token configured with <code>PEERIA_API_TOKEN</code> or <code>--token</code>.</div>
+    <div class="form-row">
+      <input id="token-input" type="password" placeholder="API token">
+      <button class="btn primary" id="token-save-btn">Connect</button>
+    </div>
+    <div class="error-text" id="token-error"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  let state = null;
+  let selectedPeer = "";
+  let activeTab = "overview";
+  let refreshing = false;
+  let toastTimer = null;
+  let lastMessagesKey = "";
+  let lastPostsKey = "";
+  let contactAutoInitialized = false;
+  let pendingMedia = [];
+  let filesFetchedAt = 0;
+  let lightboxScale = 1;
+  let token = "";
+  try { token = localStorage.getItem("peeria_token") || ""; } catch (e) { token = ""; }
+  const params = new URLSearchParams(window.location.search);
+  if (params.get("token")) {
+    token = params.get("token");
+    try { localStorage.setItem("peeria_token", token); } catch (e) {}
+  }
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s == null ? "" : s)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  function fmtSize(bytes) {
+    let n = Number(bytes) || 0;
+    const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let i = 0;
+    while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
+    return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
+  }
+
+  function fmtTime(ts) {
+    if (!ts) return "";
+    try { return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); }
+    catch (e) { return ""; }
+  }
+
+  function fmtDateTime(ts) {
+    if (!ts) return "";
+    try {
+      const d = new Date(ts * 1000);
+      return d.toLocaleDateString([], { month: "short", day: "numeric" }) + " " +
+             d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    } catch (e) { return ""; }
+  }
+
+  function showToast(msg, isError) {
+    const el = $("toast");
+    el.textContent = msg;
+    el.className = "toast show" + (isError ? " error" : "");
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = "toast"; }, 3200);
+  }
+
+  function copyText(text) {
+    if (!text) return;
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { showToast("Copied to clipboard"); },
+        function () { fallbackCopy(text); });
+    } else {
+      fallbackCopy(text);
+    }
+  }
+
+  function fallbackCopy(text) {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand("copy"); showToast("Copied to clipboard"); }
+    catch (e) { showToast("Copy failed", true); }
+    document.body.removeChild(ta);
+  }
+
+  function showTokenModal(message) {
+    $("token-modal").classList.remove("hidden");
+    if (message) $("token-error").textContent = message;
+    setTimeout(function () { $("token-input").focus(); }, 30);
+  }
+
+  function mediaUrl(ih) {
+    return "/api/media/" + encodeURIComponent(ih) + (token ? "?token=" + encodeURIComponent(token) : "");
+  }
+
+  async function apiFetch(path, options) {
+    const opts = Object.assign({ method: "GET" }, options || {});
+    const headers = Object.assign({}, opts.headers || {});
+    if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
+    if (token) headers["X-Peeria-Token"] = token;
+    opts.headers = headers;
+    const res = await fetch(path, opts);
+    let data = {};
+    try { data = await res.json(); } catch (e) {}
+    if (res.status === 401) {
+      showTokenModal("The API token is missing or incorrect.");
+      throw new Error("unauthorized");
+    }
+    if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+    return data;
+  }
+
+  async function postJson(path, body) {
+    return apiFetch(path, { method: "POST", body: JSON.stringify(body || {}) });
+  }
+
+  function setTab(name) {
+    activeTab = name;
+    document.querySelectorAll(".tab").forEach(function (el) {
+      el.classList.toggle("active", el.getAttribute("data-tab") === name);
+    });
+    document.querySelectorAll(".page").forEach(function (el) {
+      el.classList.toggle("active", el.id === "page-" + name);
+    });
+    if (name === "messages" && state) renderMessages();
+    if (name === "feed") { refreshFiles(); if (state) renderFeed(); }
+  }
+
+  async function refreshFiles() {
+    filesFetchedAt = Date.now();
+    try {
+      const data = await apiFetch("/api/files");
+      const list = data.files || [];
+      $("shared-files").innerHTML = list.map(function (f) {
+        return '<option value="' + esc(f.path) + '">' + esc(f.name) + ' · ' + esc(fmtSize(f.size)) + '</option>';
+      }).join("");
+    } catch (e) { /* ignore */ }
+  }
+
+  function peerLabel(pk) {
+    if (!state) return pk ? pk.substring(0, 8) : "";
+    if (pk === state.identity_pk) return "You";
+    const c = (state.contacts || []).find(function (x) { return x.pk === pk; });
+    if (c && c.name) return c.name;
+    const m = (state.messages || []).find(function (x) { return x.peer === pk && x.peer_name; });
+    if (m && m.peer_name && !/^[0-9a-f]{8}$/.test(m.peer_name)) return m.peer_name;
+    return pk ? pk.substring(0, 8) : "";
+  }
+
+  function renderHeader() {
+    if (!state) return;
+    const net = state.network || {};
+    const online = (net.dht_good || 0) > 0 || (net.peers || 0) > 0;
+    $("net-label").textContent = online ? "Online" : "Connecting…";
+    $("net-dot").className = "dot" + (online ? " green" : "");
+    $("dht-good").textContent = net.dht_good || 0;
+    $("peers").textContent = net.peers || 0;
+  }
+
+  function renderOverview() {
+    if (!state) return;
+    const net = state.network || {};
+    const name = state.profile_name || "Peeria Node";
+    $("profile-name").textContent = state.profile_name || "(unnamed node)";
+    $("profile-avatar").textContent = (name.trim().charAt(0) || "P").toUpperCase();
+    $("identity-pk").textContent = state.identity_pk || "";
+    const pub = !!state.profile_published;
+    const badge = $("profile-badge");
+    badge.textContent = pub ? "Published" : "Not published";
+    badge.className = "pill " + (pub ? "seeding" : "");
+    $("profile-magnet").textContent = state.profile_magnet || "";
+    $("profile-magnet-wrap").classList.toggle("hidden", !state.profile_magnet);
+
+    const torrents = (state.torrents || []).filter(function (t) {
+      return !t.is_profile && !t.is_post;
+    });
+    $("stat-dht").textContent = net.dht_good || 0;
+    $("stat-peers").textContent = net.peers || 0;
+    $("stat-seeding").textContent = torrents.filter(function (t) { return t.is_seed; }).length;
+    $("stat-downloading").textContent = torrents.filter(function (t) { return !t.is_seed; }).length;
+    $("stat-listen").textContent = state.listen_port || "";
+    $("stat-dhtport").textContent = state.dht_port || "";
+    let uploaded = 0;
+    (state.torrents || []).forEach(function (t) { uploaded += Number(t.bytes_served) || 0; });
+    $("stat-uploaded").textContent = fmtSize(uploaded);
+    $("stat-backup").textContent = state.backup_all ? "On" : "Off";
+
+    const acts = state.activity || [];
+    const el = $("activity-list");
+    if (!acts.length) {
+      el.innerHTML = '<div class="empty">No activity yet.</div>';
+    } else {
+      el.innerHTML = acts.slice(0, 25).map(function (a) {
+        return '<div class="activity-item"><span class="time">' + esc(fmtDateTime(a.timestamp)) +
+               '</span><span>' + esc(a.text) + '</span></div>';
+      }).join("");
+    }
+  }
+
+  function renderTransfers() {
+    if (!state) return;
+    const list = (state.torrents || []).filter(function (t) {
+      return !t.is_profile && !t.is_post;
+    });
+    const el = $("torrents-list");
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">No transfers yet. Share a post with media or add a magnet link.</div>';
+      return;
+    }
+    el.innerHTML = list.map(function (t) {
+      const status = t.status || "waiting";
+      const pct = Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
+      const detail = t.is_seed
+        ? (t.peers + (t.peers === 1 ? " peer" : " peers") + " · " + fmtSize(t.bytes_served) + " uploaded")
+        : (pct + "% · " + fmtSize(t.downloaded) + " of " + fmtSize(t.size) + " · " + t.peers + " peers");
+      return '<div class="item">' +
+        '<div class="item-col">' +
+          '<div class="row-between"><div class="item-title">' + esc(t.name || t.infohash) + '</div>' +
+          '<span class="pill ' + esc(status) + '">' + esc(status) + '</span></div>' +
+          '<div class="item-sub mono">' + esc(t.infohash) + '</div>' +
+          '<div class="progress ' + esc(status) + '"><div style="width:' + pct + '%"></div></div>' +
+          '<div class="item-sub">' + esc(detail) + '</div>' +
+        '</div>' +
+        '<div class="item-actions">' +
+          '<button class="btn small danger" data-action="remove-torrent" data-ih="' + esc(t.infohash) + '">Remove</button>' +
+        '</div></div>';
+    }).join("");
+  }
+
+  function renderPeople() {
+    if (!state) return;
+    const el = $("contacts-list");
+    const list = state.contacts || [];
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">No contacts yet. Add someone by their public key to share media and messages.</div>';
+      return;
+    }
+    el.innerHTML = list.map(function (c) {
+      const name = c.name || c.pk.substring(0, 8);
+      const initial = name.trim().charAt(0).toUpperCase() || "?";
+      return '<div class="item">' +
+        '<div class="avatar small">' + esc(initial) + '</div>' +
+        '<div class="item-col">' +
+          '<div class="row-between"><div class="item-title">' + esc(name) + '</div>' +
+          '<span class="pill ' + (c.auto_download ? "seeding" : "") + '">' +
+            (c.auto_download ? "Auto-download" : "Manual") + '</span></div>' +
+          '<div class="item-sub mono">' + esc(c.pk) + '</div>' +
+        '</div>' +
+        '<div class="item-actions">' +
+          '<button class="btn small" data-action="contact-message" data-pk="' + esc(c.pk) + '">Message</button>' +
+          '<button class="btn small" data-action="contact-auto" data-pk="' + esc(c.pk) + '" data-enabled="' + (c.auto_download ? "0" : "1") + '">' +
+            (c.auto_download ? "Disable auto" : "Enable auto") + '</button>' +
+          '<button class="btn small danger" data-action="contact-remove" data-pk="' + esc(c.pk) + '">Remove</button>' +
+        '</div></div>';
+    }).join("");
+  }
+
+  function placeholderHtml(m, pct, label) {
+    return '<div class="media-tile"><div class="media-placeholder">' +
+      '<div class="item-sub mono">' + esc(m.name) + '</div>' +
+      '<div>' + esc(label) + ' · ' + pct + '%</div>' +
+      '<div class="progress"><div style="width:' + pct + '%"></div></div>' +
+      '</div></div>';
+  }
+
+  function renderMediaItem(m, senderPk) {
+    const kind = m.kind || "file";
+    const url = mediaUrl(m.infohash);
+    const pct = Math.max(0, Math.min(100, Math.round((Number(m.progress) || 0) * 100)));
+    if (kind === "image") {
+      if (!m.available) return placeholderHtml(m, pct, "Fetching image…");
+      return '<div class="media-tile"><img src="' + esc(url) + '" alt="' + esc(m.name) +
+        '" loading="lazy" data-action="zoom-image" data-src="' + esc(url) + '" data-name="' + esc(m.name) + '"></div>';
+    }
+    if (kind === "video") {
+      if (!m.available) return placeholderHtml(m, pct, "Fetching video…");
+      return '<div class="media-tile"><video class="post-video" controls preload="metadata" src="' + esc(url) + '"></video></div>';
+    }
+    if (kind === "audio") {
+      if (!m.available) return placeholderHtml(m, pct, "Fetching audio…");
+      return '<div class="media-tile"><div style="padding:10px"><div class="item-sub">' + esc(m.name) +
+        '</div><audio controls preload="metadata" src="' + esc(url) + '"></audio></div></div>';
+    }
+    if (kind === "text") {
+      if (!m.available) return placeholderHtml(m, pct, "Fetching text…");
+      return '<pre class="embedded-text">' + esc(m.text_preview || "(empty file)") + '</pre>';
+    }
+    if (m.available) {
+      return '<div class="media-tile media-file"><div><div class="item-title">' + esc(m.name) +
+        '</div><div class="item-sub">' + esc(fmtSize(m.size)) + '</div></div>' +
+        '<a class="btn small" href="' + esc(url) + '" download="' + esc(m.name) + '">Download</a></div>';
+    }
+    return '<div class="media-tile media-file"><div><div class="item-title">' + esc(m.name) +
+      '</div><div class="item-sub">' + esc(fmtSize(m.size)) + '</div></div>' +
+      (senderPk ? '<button class="btn small primary" data-action="download-media" data-ih="' + esc(m.infohash) +
+        '" data-name="' + esc(m.name) + '" data-sender="' + esc(senderPk) + '">Download</button>' : '') +
+      '</div>';
+  }
+
+  function renderMediaGrid(media, senderPk) {
+    if (!media || !media.length) return "";
+    return '<div class="media-grid' + (media.length === 1 ? " single" : "") + '">' +
+      media.map(function (m) { return renderMediaItem(m, senderPk); }).join("") + '</div>';
+  }
+
+  function renderPostChips() {
+    $("post-media-chips").innerHTML = pendingMedia.map(function (m, i) {
+      return '<span class="chip-file">' + esc(m.name) +
+        '<button type="button" data-action="remove-pending-media" data-index="' + i + '" title="Remove">×</button></span>';
+    }).join("");
+  }
+
+  function renderFeed() {
+    if (!state) return;
+    const posts = state.posts || [];
+    const key = JSON.stringify(posts);
+    if (key === lastPostsKey) return;
+    lastPostsKey = key;
+    const el = $("feed-list");
+    if (!posts.length) {
+      el.innerHTML = '<div class="card"><div class="empty">Your feed is quiet. Share a post above, or add contacts to see what they share.</div></div>';
+      return;
+    }
+    el.innerHTML = posts.map(function (p) {
+      const name = p.author_name || "Unknown";
+      const initial = (name.trim().charAt(0) || "?").toUpperCase();
+      let media = p.media || [];
+      if (p.text && p.title && media.length === 1 && media[0].kind === "text" && media[0].infohash === p.id)
+        media = [];
+      const mediaHtml = renderMediaGrid(media, p.author_pk);
+      const titleSuffix = (p.title && p.text) ? " · " + esc(p.title) : "";
+      return '<article class="post">' +
+        '<div class="post-header"><div class="avatar small">' + esc(initial) + '</div>' +
+        '<div><div class="post-author">' + esc(name) +
+          (p.self ? ' <span class="pill accent">You</span>' : '') + '</div>' +
+        '<div class="post-time">' + esc(fmtDateTime(p.timestamp)) + titleSuffix + '</div>' +
+        '</div></div>' +
+        (p.text ? '<div class="post-text">' + esc(p.text) + '</div>' : '') +
+        mediaHtml +
+        '</article>';
+    }).join("");
+  }
+
+  function conversationPeers() {
+    const map = new Map();
+    (state.contacts || []).forEach(function (c) {
+      map.set(c.pk, { pk: c.pk, name: c.name || c.pk.substring(0, 8), last: null, lastTs: 0 });
+    });
+    (state.messages || []).forEach(function (m) {
+      let entry = map.get(m.peer);
+      if (!entry) {
+        entry = { pk: m.peer, name: peerLabel(m.peer), last: null, lastTs: 0 };
+        map.set(m.peer, entry);
+      }
+      if (!entry.name || /^[0-9a-f]{8}$/.test(entry.name)) entry.name = peerLabel(m.peer);
+      if (!entry.lastTs || m.timestamp >= entry.lastTs) {
+        entry.last = m;
+        entry.lastTs = m.timestamp;
+      }
+    });
+    return Array.from(map.values()).sort(function (a, b) {
+      if (a.lastTs !== b.lastTs) return b.lastTs - a.lastTs;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  function renderMessages() {
+    if (!state) return;
+    const peers = conversationPeers();
+    const conv = $("conversations");
+    if (!peers.length) {
+      conv.innerHTML = '<div class="empty">No contacts yet. Add people to start messaging.</div>';
+    } else {
+      conv.innerHTML = peers.map(function (p) {
+        const preview = p.last
+          ? ((p.last.outgoing ? "You: " : "") +
+             (p.last.text || ((p.last.media && p.last.media.length) ? "[media]" : "")))
+          : (p.pk.substring(0, 16) + "…");
+        const initial = (p.name.trim().charAt(0) || "?").toUpperCase();
+        return '<div class="conv-item' + (selectedPeer === p.pk ? " active" : "") +
+          '" data-action="select-peer" data-pk="' + esc(p.pk) + '">' +
+          '<div class="avatar small">' + esc(initial) + '</div>' +
+          '<div class="conv-meta"><div class="conv-name">' + esc(p.name) + '</div>' +
+          '<div class="conv-preview">' + esc(preview) + '</div></div>' +
+          (p.last ? '<span class="muted small">' + esc(fmtTime(p.last.timestamp)) + '</span>' : '') +
+          '</div>';
+      }).join("");
+    }
+
+    const header = $("thread-header");
+    const listEl = $("messages-list");
+    const input = $("message-input");
+    const mediaInput = $("message-media-path");
+    const sendBtn = $("message-send");
+    if (!selectedPeer) {
+      header.textContent = "Select a conversation";
+      listEl.innerHTML = '<div class="empty">Choose a contact to read and send messages.</div>';
+      input.disabled = true;
+      mediaInput.disabled = true;
+      sendBtn.disabled = true;
+      input.value = "";
+      mediaInput.value = "";
+      return;
+    }
+    header.textContent = peerLabel(selectedPeer) + " · " + selectedPeer.substring(0, 16) + "…";
+    input.disabled = false;
+    mediaInput.disabled = false;
+    sendBtn.disabled = input.value.trim().length === 0 && mediaInput.value.trim().length === 0;
+
+    const msgs = (state.messages || []).filter(function (m) { return m.peer === selectedPeer; });
+    const keyData = msgs.map(function (m) {
+      return [m.timestamp, m.outgoing, m.text,
+        (m.media || []).map(function (x) { return [x.infohash, x.available, x.progress, x.text_preview || ""]; })];
+    });
+    const key = selectedPeer + ":" + JSON.stringify(keyData);
+    if (key === lastMessagesKey) return;
+    lastMessagesKey = key;
+    if (!msgs.length) {
+      listEl.innerHTML = '<div class="empty">No messages yet. Say hello — messages are queued while the contact is offline.</div>';
+    } else {
+      listEl.innerHTML = msgs.map(function (m) {
+        const media = m.media || [];
+        const hasMedia = media.length > 0;
+        const mediaHtml = renderMediaGrid(media, m.outgoing ? null : m.peer);
+        return '<div class="msg ' + (m.outgoing ? "outgoing" : "incoming") + (hasMedia ? " with-media" : "") + '">' +
+          (m.text ? '<div class="bubble">' + esc(m.text) + '</div>' : '') +
+          mediaHtml +
+          '<div class="time">' + esc(fmtTime(m.timestamp)) + '</div></div>';
+      }).join("");
+    }
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  function syncSettings() {
+    if (!state) return;
+    $("about-version").textContent = state.version || "";
+    $("about-token").textContent = state.api_token_required ? "Required (configured)" : "Not set";
+    if (document.activeElement !== $("settings-name"))
+      $("settings-name").value = state.profile_name || "";
+    $("settings-profile-magnet").textContent = state.profile_magnet || "";
+    $("settings-magnet-wrap").classList.toggle("hidden", !state.profile_magnet);
+    const share = state.auto_share || {};
+    if (document.activeElement !== $("autoshare-folder"))
+      $("autoshare-folder").value = share.folder || "";
+    $("autoshare-enabled").checked = !!share.enabled;
+    $("autoshare-recursive").checked = !!share.recursive;
+    const b = $("backup-toggle-btn");
+    b.textContent = state.backup_all ? "On — turn off" : "Off — turn on";
+    b.className = "btn" + (state.backup_all ? " primary" : "");
+    if (!contactAutoInitialized) {
+      contactAutoInitialized = true;
+      $("contact-auto").checked = !!state.backup_all;
+    }
+  }
+
+  function renderAll() {
+    if (!state) return;
+    renderHeader();
+    renderOverview();
+    renderTransfers();
+    renderPeople();
+    renderFeed();
+    renderMessages();
+    syncSettings();
+  }
+
+  async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      const data = await apiFetch("/api/state");
+      state = data;
+      renderAll();
+      if (activeTab === "feed" && Date.now() - filesFetchedAt > 8000)
+        refreshFiles();
+    } catch (e) {
+      if (String(e.message) !== "unauthorized") {
+        $("net-label").textContent = "Offline";
+        $("net-dot").className = "dot red";
+      }
+    } finally {
+      refreshing = false;
+    }
+  }
+
+  async function perform(action, body, okMessage) {
+    try {
+      const res = await postJson(action, body);
+      if (okMessage) showToast(okMessage);
+      await refresh();
+      return res;
+    } catch (e) {
+      showToast(e.message || "Request failed", true);
+      return null;
+    }
+  }
+
+  function openLightbox(src, name) {
+    $("lightbox-img").src = src;
+    $("lightbox-name").textContent = name || "";
+    lightboxScale = 1;
+    applyZoom();
+    $("lightbox").classList.remove("hidden");
+  }
+
+  function closeLightbox() {
+    $("lightbox").classList.add("hidden");
+    $("lightbox-img").removeAttribute("src");
+  }
+
+  function applyZoom() {
+    $("lightbox-img").style.transform = "scale(" + lightboxScale + ")";
+    $("zoom-reset-btn").textContent = Math.round(lightboxScale * 100) + "%";
+  }
+
+  function setZoom(v) {
+    lightboxScale = Math.max(0.25, Math.min(6, v));
+    applyZoom();
+  }
+
+  document.addEventListener("click", async function (ev) {
+    const tab = ev.target.closest(".tab");
+    if (tab) { setTab(tab.getAttribute("data-tab")); return; }
+    const copyBtn = ev.target.closest("[data-copy]");
+    if (copyBtn) {
+      const src = $(copyBtn.getAttribute("data-copy"));
+      if (src) copyText(src.textContent);
+      return;
+    }
+    const el = ev.target.closest("[data-action]");
+    if (!el) return;
+    const action = el.getAttribute("data-action");
+
+    if (action === "publish-profile") {
+      await perform("/api/profile", { publish: true }, "Profile published");
+    } else if (action === "publish-profile-settings") {
+      const name = $("settings-name").value.trim();
+      const res = await perform("/api/profile", { name: name, publish: true }, "Profile saved and published");
+      if (res && !res.profile_magnet) showToast("Profile name saved", false);
+    } else if (action === "save-profile") {
+      const name = $("settings-name").value.trim();
+      await perform("/api/profile", { name: name }, "Display name saved");
+    } else if (action === "download-magnet") {
+      const input = $("magnet-input");
+      const magnet = input.value.trim();
+      if (!magnet) { showToast("Paste a magnet link or infohash first", true); return; }
+      const res = await perform("/api/download", { magnet: magnet }, "Download added");
+      if (res) input.value = "";
+    } else if (action === "share-file") {
+      const path = $("share-path").value.trim();
+      const name = $("share-name").value.trim();
+      if (!path) { showToast("Enter a file path on the server", true); return; }
+      try {
+        const res = await postJson("/api/share", { path: path, name: name });
+        $("share-magnet").textContent = res.magnet || "";
+        $("share-result").classList.toggle("hidden", !res.magnet);
+        $("share-name").value = "";
+        showToast("File is now being shared");
+        await refresh();
+      } catch (e) { showToast(e.message || "Share failed", true); }
+    } else if (action === "add-contact") {
+      const pk = $("contact-pk").value.trim().toLowerCase();
+      const name = $("contact-name").value.trim();
+      if (!/^[0-9a-f]{64}$/.test(pk)) { showToast("Public key must be 64 hexadecimal characters", true); return; }
+      const res = await perform("/api/contacts", { pk: pk, name: name, auto_download: $("contact-auto").checked }, "Contact added");
+      if (res) { $("contact-pk").value = ""; $("contact-name").value = ""; }
+    } else if (action === "contact-remove") {
+      const pk = el.getAttribute("data-pk");
+      if (confirm("Remove this contact?")) {
+        await perform("/api/contacts/remove", { pk: pk }, "Contact removed");
+        if (selectedPeer === pk) { selectedPeer = ""; lastMessagesKey = ""; }
+      }
+    } else if (action === "contact-auto") {
+      const pk = el.getAttribute("data-pk");
+      const enabled = el.getAttribute("data-enabled") === "1";
+      await perform("/api/contacts/auto-download", { pk: pk, enabled: enabled },
+                    enabled ? "Auto-download enabled" : "Auto-download disabled");
+    } else if (action === "contact-message") {
+      selectedPeer = el.getAttribute("data-pk");
+      lastMessagesKey = "";
+      setTab("messages");
+      renderMessages();
+    } else if (action === "select-peer") {
+      selectedPeer = el.getAttribute("data-pk");
+      lastMessagesKey = "";
+      renderMessages();
+    } else if (action === "post-add-media") {
+      const input = $("post-media-path");
+      const path = input.value.trim();
+      if (!path) return;
+      const name = path.split("/").pop() || path;
+      pendingMedia.push({ path: path, name: name });
+      input.value = "";
+      renderPostChips();
+    } else if (action === "remove-pending-media") {
+      const idx = Number(el.getAttribute("data-index"));
+      if (idx >= 0 && idx < pendingMedia.length) {
+        pendingMedia.splice(idx, 1);
+        renderPostChips();
+      }
+    } else if (action === "create-post") {
+      const text = $("post-text").value.trim();
+      if (!text && pendingMedia.length === 0) { showToast("Write something or attach a media file first", true); return; }
+      const res = await perform("/api/posts", {
+        text: text,
+        media: pendingMedia.map(function (m) { return { path: m.path, name: m.name }; })
+      }, "Post shared");
+      if (res) {
+        $("post-text").value = "";
+        pendingMedia = [];
+        renderPostChips();
+      }
+    } else if (action === "download-media") {
+      const ih = el.getAttribute("data-ih");
+      const name = el.getAttribute("data-name");
+      const sender = el.getAttribute("data-sender");
+      await perform("/api/download", { infohash: ih, name: name, sender_pk: sender }, "Download added");
+    } else if (action === "zoom-image") {
+      openLightbox(el.getAttribute("data-src"), el.getAttribute("data-name"));
+    } else if (action === "feed-download") {
+      const ih = el.getAttribute("data-ih");
+      await perform("/api/download", { infohash: ih, name: el.getAttribute("data-name") || "",
+        sender_pk: el.getAttribute("data-sender") || "" }, "Download added");
+    } else if (action === "remove-torrent") {
+      const ih = el.getAttribute("data-ih");
+      if (confirm("Remove this transfer?")) {
+        await perform("/api/torrents/remove", { infohash: ih }, "Transfer removed");
+      }
+    } else if (action === "save-autoshare") {
+      const enabled = $("autoshare-enabled").checked;
+      const folder = $("autoshare-folder").value.trim();
+      const recursive = $("autoshare-recursive").checked;
+      if (enabled && !folder) { showToast("Enter a folder path on the server", true); return; }
+      await perform("/api/settings", {
+        auto_share_enabled: enabled, auto_share_folder: folder, auto_share_recursive: recursive
+      }, "Auto-share settings saved");
+      refreshFiles();
+    } else if (action === "toggle-backup") {
+      const next = !(state && state.backup_all);
+      await perform("/api/settings", { backup_all: next },
+                    next ? "Backup mode enabled" : "Backup mode disabled");
+    }
+  });
+
+  $("refresh-btn").addEventListener("click", refresh);
+  $("message-input").addEventListener("input", function () {
+    $("message-send").disabled = !selectedPeer ||
+      (this.value.trim().length === 0 && $("message-media-path").value.trim().length === 0);
+  });
+  $("message-media-path").addEventListener("input", function () {
+    $("message-send").disabled = !selectedPeer ||
+      (this.value.trim().length === 0 && $("message-input").value.trim().length === 0);
+  });
+  $("message-input").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") { ev.preventDefault(); $("message-send").click(); }
+  });
+  $("message-send").addEventListener("click", async function () {
+    const input = $("message-input");
+    const mediaInput = $("message-media-path");
+    const text = input.value.trim();
+    const mediaPaths = mediaInput.value.split(/[,\n]/).map(function (s) { return s.trim(); })
+      .filter(function (s) { return s.length > 0; });
+    if ((!text && mediaPaths.length === 0) || !selectedPeer) return;
+    input.value = "";
+    mediaInput.value = "";
+    $("message-send").disabled = true;
+    const res = await perform("/api/messages", {
+      peer: selectedPeer, text: text,
+      media: mediaPaths.map(function (p) { return { path: p }; })
+    });
+    if (!res) { input.value = text; $("message-send").disabled = false; }
+  });
+
+  $("token-save-btn").addEventListener("click", function () {
+    token = $("token-input").value.trim();
+    try { localStorage.setItem("peeria_token", token); } catch (e) {}
+    $("token-error").textContent = "";
+    apiFetch("/api/state").then(function (data) {
+      state = data;
+      $("token-modal").classList.add("hidden");
+      renderAll();
+      showToast("Connected");
+    }).catch(function (e) {
+      $("token-error").textContent = e.message === "unauthorized" ? "Incorrect token." : e.message;
+    });
+  });
+  $("token-input").addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter") $("token-save-btn").click();
+  });
+
+  $("zoom-in-btn").addEventListener("click", function () { setZoom(lightboxScale * 1.25); });
+  $("zoom-out-btn").addEventListener("click", function () { setZoom(lightboxScale / 1.25); });
+  $("zoom-reset-btn").addEventListener("click", function () { setZoom(1); });
+  $("lightbox-close-btn").addEventListener("click", closeLightbox);
+  $("lightbox-img").addEventListener("click", function () {
+    setZoom(lightboxScale === 1 ? 2 : 1);
+  });
+  $("lightbox-stage").addEventListener("wheel", function (ev) {
+    if (ev.target.tagName === "IMG") {
+      ev.preventDefault();
+      setZoom(lightboxScale * (ev.deltaY < 0 ? 1.15 : 1 / 1.15));
+    }
+  }, { passive: false });
+  document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !$("lightbox").classList.contains("hidden"))
+      closeLightbox();
+  });
+
+  refresh();
+  setInterval(function () { if (!document.hidden) refresh(); }, 2000);
+})();
+</script>
+</body>
+</html>

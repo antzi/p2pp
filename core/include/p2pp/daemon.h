@@ -77,7 +77,25 @@ typedef struct {
     uint8_t infohash[20];
     char name[256];
     uint64_t size;
+    uint64_t last_seen;       /* epoch seconds when last announced */
 } p2pp_announced_t;
+
+/* Snapshot of an active seed or download (for headless server / UI). */
+typedef struct {
+    uint8_t infohash[20];
+    char name[256];
+    char filepath[1024];      /* local path of the seeded/downloaded file */
+    uint64_t total_size;
+    uint64_t downloaded;      /* bytes present locally */
+    uint64_t bytes_served;    /* bytes uploaded to peers */
+    uint64_t added_at;        /* epoch seconds when seeding/download started */
+    uint32_t num_pieces;
+    int connected_peers;
+    int times_completed;
+    int is_seed;
+    int active;
+    int is_profile;           /* generated profile torrent */
+} p2pp_torrent_info_t;
 
 struct p2pp_config {
     int listen_port;
@@ -89,6 +107,7 @@ struct p2pp_config {
     int log_level;
     int use_tor;
     char tor_socks_addr[64];
+    int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
 };
 
 p2pp_config_t *p2pp_config_default(void);
@@ -182,5 +201,9 @@ int p2pp_daemon_list_contacts(p2pp_daemon_t *d, p2pp_contact_t *contacts,
 /* Torrents announced by contacts. */
 int p2pp_daemon_list_announced(p2pp_daemon_t *d, p2pp_announced_t *out,
                                int max_count, int *out_count);
+
+/* Active downloads and seeds with progress/transfer stats. */
+int p2pp_daemon_list_torrents(p2pp_daemon_t *d, p2pp_torrent_info_t *out,
+                              int max_count, int *out_count);
 
 #endif
