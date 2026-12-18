@@ -133,6 +133,8 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --tunnel-port N         Public TCP port allocated for the parent reverse tunnel (default: 16881)
 --sshd-bin PATH         Explicit sshd binary path (default: autodetect)
 --mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)
+--mailbox-ttl-hours N   Encrypted offline mailbox item TTL in hours (default: 72)
+--mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -144,7 +146,8 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
 `PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
-`PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`.
+`PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
+`PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`.
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -199,6 +202,10 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/companion/mirror/media/<infohash>?name=<file>` | raw file bytes body | Upload parent media to the mirror; verifies content matches `<infohash>` and seeds it |
 | POST | `/api/companion/mirror/posts` | raw signed post descriptor JSON body (v3 with `sig`) | Mirror a parent-authored signed post/re-share after verifying signature, author, media availability and quota |
 | POST | `/api/companion/mirror/unpin` | `{"post_id":"…"}` or `{"infohash":"…"}` or `{"all":true}` | Unpin mirrored post(s) and remove media no longer referenced by any mirrored parent post |
+| GET | `/api/companion/mailbox` | — | Presence + encrypted mailbox status/count |
+| POST | `/api/companion/control/heartbeat` | `{}` (signed headers) | Signed parent heartbeat/presence; updates `presence.online`/`last_seen` |
+| POST | `/api/companion/control/poll` | `{"limit":N}` (signed headers) | Fetch sealed mailbox envelopes for the parent |
+| POST | `/api/companion/control/ack` | `{"ids":["…"]}` (signed headers) | Acknowledge/remove delivered mailbox items |
 
 ### Feed posts and embedded media
 
@@ -269,8 +276,10 @@ Security model:
   The node never stores the parent's private key.
 - Pairing registers one dedicated `ssh-ed25519` public key. The managed
   `sshd` config disables passwords, PTY, agent/X11/stream-local forwarding and
-  interactive commands, allows only remote TCP forwarding, and restricts the
-  key via `authorized_keys` to `permitlisten="0.0.0.0:<tunnel_port>"`.
+  interactive commands, allows only restricted TCP forwarding, and restricts
+  the key via `authorized_keys` to `permitlisten="0.0.0.0:<tunnel_port>"` plus
+  `permitopen="127.0.0.1:<http_port>"` (local forward only to the node’s own
+  loopback control API).
 - Unpairing clears `authorized_keys` and restarts sshd so active tunnels are
   terminated immediately.
 - Standard SSH forwarding is TCP-only; DHT is UDP. The parent's identity record
@@ -326,7 +335,7 @@ Without the helper script, the API flow is:
    peeria-companion-grant-v1
    parent_pk=<hex>
    node_pk=<hex>
-   capabilities=mirror,tunnel
+   capabilities=mailbox,mirror,tunnel
    issued_at=<unix>
    expires_at=<unix>
    nonce=<hex>
@@ -398,6 +407,59 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   -d '{"post_id":"<id>"}' http://node:8787/api/companion/mirror/unpin
 ```
 
+### SSH control channel, presence and encrypted offline mailbox (Phase 7.5 M3)
+
+The parent can use the SSH connection as a private control channel: open a
+local forward to the node’s loopback HTTP API (restricted by `permitopen`),
+e.g. `scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787`
+runs `ssh ... -L 127.0.0.1:18787:127.0.0.1:<node_http_port> -R ...`.
+Control endpoints under `/api/companion/control/` do not require the node API
+token; instead every request is Ed25519-signed by the paired parent:
+
+- Headers: `X-Peeria-Timestamp`, `X-Peeria-Nonce`, and
+  `X-Peeria-Signature` (128 hex chars).
+- Signed canonical string (exact request body bytes hashed):
+  ```text
+  peeria-companion-control-v1
+  method=POST
+  path=/api/companion/control/...
+  timestamp=<unix>
+  nonce=<hex>
+  body_sha256=<hex sha256 of raw HTTP body>
+  ```
+- Timestamp must be within ±300 seconds; nonces are single-use for 10 minutes;
+  the pairing grant must include the `mailbox` capability.
+
+Presence:
+- `POST /api/companion/control/heartbeat` marks the parent online
+  (`last_seen`, `last_heartbeat`); any authenticated control request refreshes
+  `last_seen`. `presence.online` is true for 90 seconds after the last control
+  request; `/api/companion/status` and `/api/state` expose `presence` and
+  `mailbox` status.
+
+Encrypted mailbox:
+- Incoming chat messages addressed to the companion node (from non-parent
+  senders) and parent-authored post events (`post_seen`, `post_reaction`,
+  `post_reshare`, with updated stats) are queued for the offline parent when
+  the pairing has the `mailbox` capability.
+- **End-to-end encryption:** each item’s JSON payload is sealed with
+  `libsodium crypto_box_seal` to the parent Ed25519 key converted to X25519.
+  The node stores only the sealed envelope (`companion/mailbox.json`); it
+  cannot read message text/reactions; only the parent’s identity seed can
+  decrypt.
+- `POST /api/companion/control/poll` returns unacknowledged sealed items;
+  `POST /api/companion/control/ack` removes delivered IDs. Items persist across
+  node restarts; TTL (`--mailbox-ttl-hours`, default 72) prunes expired items;
+  quota (`--mailbox-max-items`, default 500) evicts the oldest item; duplicate
+  parent post events are deduplicated while queued. Unpair clears the mailbox.
+- Parent helper:
+  ```sh
+  scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
+  scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
+  ```
+  `mailbox` polls, decrypts sealed payloads with the parent identity seed
+  (via libsodium), prints them, and with `--ack` acknowledges delivery.
+
 ## Multi-peer test harness
 
 For repeatable multi-peer scenarios (feed posts, media auto-fetch, reactions,
@@ -424,7 +486,11 @@ reverse tunnel forwarding, post/media/reaction traffic through the tunnel, and
 unpair revocation. The `mirror` scenario tests signed v3 parent posts/re-shares
 and media uploads, embedded re-share media, companion-mode restrictions,
 non-parent transient/non-retained content, restart persistence, quota wiring
-and unpin cleanup (`test_parent_mirror` when OpenSSH is available).
+and unpin cleanup (`test_parent_mirror` when OpenSSH is available). The
+`mailbox` scenario tests SSH-forwarded signed control requests, heartbeat/
+presence, replay/timestamp/identity rejection, sealed mailbox message/event
+envelopes with parent-side libsodium decryption, dedupe/quota/acks, restart
+persistence and unpair clearing (`test_companion_mailbox`).
 
 ## Testing with the desktop app
 

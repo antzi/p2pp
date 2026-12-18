@@ -45,8 +45,15 @@ Scenarios:
   non-parent posts not durably fetched/retained/reshared, companion mode
   restriction checks, tampered signature/mismatched media rejection, mirror
   index persistence across restart, selective unpin and unpin-all cleanup
-  (CMake registers this as `test_parent_mirror` when OpenSSH is found). `all`
-  includes `companion` and `mirror` when `sshd` is found.
+  (CMake registers this as `test_parent_mirror` when OpenSSH is found).
+- `mailbox` — Phase 7.5 M3: signed control API through an SSH local forward,
+  heartbeat/presence, replay/stale-timestamp/wrong-identity rejection, E2E
+  sealed mailbox envelopes decrypted by the parent seed (ctypes libsodium),
+  encrypted message and parent post reaction/stats events, dedupe, quota
+  eviction, partial acks, restart persistence, and unpair clearing presence/
+  mailbox (CMake registers this as `test_companion_mailbox` when OpenSSH is
+  found). `all` includes `companion`, `mirror` and `mailbox` when `sshd` is
+  found.
 
 ## Harness API (`harness.py`)
 

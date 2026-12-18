@@ -26,6 +26,8 @@ struct ServerConfig {
     int tunnel_port = 16881;        /* public reverse-tunnel port for the parent */
     std::string sshd_bin;           /* optional explicit sshd path */
     int mirror_quota_mb = 0;        /* parent-only mirror quota in MiB (0 = unlimited) */
+    int mailbox_ttl_hours = 72;     /* encrypted offline mailbox item TTL */
+    int mailbox_max_items = 500;    /* encrypted offline mailbox item quota */
     std::string config_path;
     bool show_help = false;
     bool show_version = false;

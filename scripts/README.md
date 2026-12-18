@@ -38,24 +38,31 @@ media post, reactions/stats, re-share, message media and observer isolation),
 `offline` (queued message delivery after reconnect + restart persistence),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
-unpair revocation) and `mirror` (signed parent-only post/re-share mirroring,
-media uploads, unpin cleanup, non-parent non-retention). `companion` and
-`mirror` require `openssh-server`/`sshd` + `ssh` client + `openssl`.
+unpair revocation), `mirror` (signed parent-only post/re-share mirroring,
+media uploads, unpin cleanup, non-parent non-retention) and `mailbox` (SSH
+control channel, presence heartbeat, encrypted offline mailbox with decrypt/
+ack). `companion`, `mirror` and `mailbox` require `openssh-server`/`sshd` +
+`ssh` client + `openssl` (mailbox decrypt uses the libsodium runtime via
+ctypes).
 
 ## Companion SSH gateway helper
 
 `scripts/peeria-companion.py` pairs a parent's Peeria identity/seed with a
 Peeria Node running in `--companion` mode (default capabilities
-`mirror,tunnel`), saves `~/.peeria/companion.json` and opens the parent
-reverse tunnel:
+`mailbox,mirror,tunnel`), saves `~/.peeria/companion.json` and opens the
+parent reverse tunnel / SSH-forwarded control channel:
 
 ```sh
-# On the parent machine (needs openssl, ssh-keygen, ssh)
+# On the parent machine (needs openssl, ssh-keygen, ssh, libsodium runtime)
 scripts/peeria-companion.py pair \
   --node-url http://node.example.com:8787 --token "$TOKEN"
 
 # After starting the parent Peeria app/node on local port 6881:
-scripts/peeria-companion.py tunnel --local-port 6881
+scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787
+
+# Presence heartbeat and encrypted offline mailbox (through the SSH local forward)
+scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
+scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
 ```
 
 The node side requires OpenSSH server (`--companion`, `--ssh-bind 0.0.0.0`,

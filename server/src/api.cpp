@@ -438,7 +438,9 @@ std::string autoShareJson(const NodeSnapshot &snap)
 
 std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool full,
                       const std::string &companion_json,
-                      const std::string &mirror_json)
+                      const std::string &mirror_json,
+                      const std::string &presence_json,
+                      const std::string &mailbox_json)
 {
     std::ostringstream out;
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
@@ -461,6 +463,10 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
                                                         : companion_json)
         << ",\"mirror\":" << (mirror_json.empty() ? "{\"posts\":[],\"media\":[]}"
                                                   : mirror_json)
+        << ",\"presence\":" << (presence_json.empty() ? "{\"online\":false}"
+                                                      : presence_json)
+        << ",\"mailbox\":" << (mailbox_json.empty() ? "{\"count\":0}"
+                                                    : mailbox_json)
         << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"posts\":" << postsJson(snap);
@@ -643,8 +649,22 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/health" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"status\":\"ok\"}\n");
     }
-    if (!authorized(req, cfg))
+    const bool control_path = path.rfind("/api/companion/control/", 0) == 0;
+    if (control_path) {
+        auto header = [&](const std::string &name) -> std::string {
+            auto it = req.headers.find(name);
+            return it == req.headers.end() ? std::string() : it->second;
+        };
+        std::string control_error;
+        if (!node.companionControlVerify(req.method, req.path,
+                                         header("x-peeria-timestamp"),
+                                         header("x-peeria-nonce"),
+                                         header("x-peeria-signature"),
+                                         req.body, control_error))
+            return jsonError(401, control_error);
+    } else if (!authorized(req, cfg)) {
         return jsonError(401, "unauthorized: provide X-Peeria-Token or ?token=");
+    }
 
     if (path == "/api/state" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -652,7 +672,9 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(503, snap.error);
         return jsonResponse(200, stateJson(snap, cfg, true,
                                            node.companionStatusJson(),
-                                           node.mirrorStatusJson()));
+                                           node.mirrorStatusJson(),
+                                           node.companionPresenceJson(),
+                                           node.mailboxStatusJson()));
     }
     if (path == "/api/status" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -660,16 +682,25 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(503, snap.error);
         return jsonResponse(200, stateJson(snap, cfg, false,
                                            node.companionStatusJson(),
-                                           node.mirrorStatusJson()));
+                                           node.mirrorStatusJson(),
+                                           node.companionPresenceJson(),
+                                           node.mailboxStatusJson()));
     }
     if (path == "/api/companion/status" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"companion\":" +
                                  node.companionStatusJson() +
-                                 ",\"mirror\":" + node.mirrorStatusJson() + "}\n");
+                                 ",\"mirror\":" + node.mirrorStatusJson() +
+                                 ",\"presence\":" + node.companionPresenceJson() +
+                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
     if (path == "/api/companion/mirror" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
                                  node.mirrorStatusJson() + "}\n");
+    }
+    if (path == "/api/companion/mailbox" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"presence\":" +
+                                 node.companionPresenceJson() +
+                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
     if (path == "/api/torrents" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -945,6 +976,33 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!node.mirrorUnpin(post_id, infohash, all, err))
             return jsonError(400, err);
         return jsonOk();
+    }
+
+    if (path == "/api/companion/control/heartbeat") {
+        node.companionRecordHeartbeat();
+        return jsonResponse(200, "{\"ok\":true,\"presence\":" +
+                                 node.companionPresenceJson() +
+                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
+    }
+    if (path == "/api/companion/control/poll") {
+        size_t limit = static_cast<size_t>(std::max<long long>(0, body.getInt("limit", 100)));
+        return jsonResponse(200, "{\"ok\":true,\"presence\":" +
+                                 node.companionPresenceJson() +
+                                 ",\"mailbox\":" + node.mailboxPollJson(limit) + "}\n");
+    }
+    if (path == "/api/companion/control/ack") {
+        std::vector<std::string> ids;
+        if (const peeria::json::Value *arr = body.get("ids")) {
+            if (arr->isArray())
+                for (const auto &v : arr->array)
+                    if (v.isString() && !v.string.empty())
+                        ids.push_back(v.string);
+        }
+        size_t acked = 0;
+        if (!node.mailboxAck(ids, acked))
+            return jsonError(503, "mailbox unavailable");
+        return jsonResponse(200, "{\"ok\":true,\"acked\":" + std::to_string(acked) +
+                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
 
     if (path == "/api/contacts/remove") {

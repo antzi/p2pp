@@ -611,7 +611,9 @@ bool Companion::writeAuthorizedKeysLocked(std::string &error) const
     std::string content;
     if (!m_parent_pk_hex.empty()) {
         content = "restrict,port-forwarding,permitlisten=\"0.0.0.0:" +
-                  std::to_string(m_cfg.tunnel_port) + "\" " +
+                  std::to_string(m_cfg.tunnel_port) +
+                  "\",permitopen=\"127.0.0.1:" +
+                  std::to_string(m_cfg.http_port) + "\" " +
                   m_ssh_public_key + " peeria-parent\n";
     }
     return writeFileAtomic(authorizedKeysPath(), content, 0600, error);
@@ -638,7 +640,7 @@ bool Companion::writeSshdConfigLocked(std::string &error) const
         << "AllowAgentForwarding no\n"
         << "X11Forwarding no\n"
         << "AllowStreamLocalForwarding no\n"
-        << "AllowTcpForwarding remote\n"
+        << "AllowTcpForwarding yes\n"
         << "GatewayPorts clientspecified\n"
         << "ForceCommand /bin/false\n"
         << "ClientAliveInterval 30\n"
@@ -896,6 +898,10 @@ std::string Companion::statusJson() const
         << ",\"port\":" << m_cfg.tunnel_port
         << ",\"permitlisten\":" << quote("0.0.0.0:" + std::to_string(m_cfg.tunnel_port))
         << "}"
+        << ",\"control\":{\"protocol\":\"signed-v1\",\"path_prefix\":\"/api/companion/control/\""
+        << ",\"permitopen\":" << quote("127.0.0.1:" + std::to_string(m_cfg.http_port))
+        << ",\"target_host\":\"127.0.0.1\",\"target_port\":" << m_cfg.http_port
+        << "}"
         << ",\"ssh_tunnel_command\":" << quote(sshTunnelCommandLocked())
         << "}";
     return out.str();
@@ -924,7 +930,7 @@ bool Companion::pairStart(std::string &response_json, std::string &error)
         << ",\"nonce\":" << quote(m_pending_nonce)
         << ",\"issued_at\":" << nowUnix()
         << ",\"nonce_expires_at\":" << m_pending_expires_at
-        << ",\"capabilities\":[\"mirror\",\"tunnel\"]"
+        << ",\"capabilities\":[\"mailbox\",\"mirror\",\"tunnel\"]"
         << ",\"canonical_format\":\"peeria-companion-grant-v1\""
         << ",\"canonical_fields\":[\"parent_pk\",\"node_pk\",\"capabilities\","
            "\"issued_at\",\"expires_at\",\"nonce\",\"ssh_public_key\"]"
@@ -936,6 +942,10 @@ bool Companion::pairStart(std::string &response_json, std::string &error)
         << ",\"tunnel\":{\"host\":" << quote(m_cfg.public_host)
         << ",\"port\":" << m_cfg.tunnel_port
         << ",\"permitlisten\":" << quote("0.0.0.0:" + std::to_string(m_cfg.tunnel_port))
+        << "}"
+        << ",\"control\":{\"protocol\":\"signed-v1\",\"path_prefix\":\"/api/companion/control/\""
+        << ",\"permitopen\":" << quote("127.0.0.1:" + std::to_string(m_cfg.http_port))
+        << ",\"target_host\":\"127.0.0.1\",\"target_port\":" << m_cfg.http_port
         << "}}}";
     response_json = out.str();
     return true;
@@ -1071,6 +1081,108 @@ bool Companion::hasCapability(const std::string &capability) const
     return false;
 }
 
+bool Companion::verifyControlRequest(const std::string &method,
+                                     const std::string &path,
+                                     const std::string &timestamp,
+                                     const std::string &nonce,
+                                     const std::string &signature_hex,
+                                     const std::string &body,
+                                     std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!m_cfg.companion_enabled) {
+        error = "companion mode is not enabled";
+        return false;
+    }
+    if (m_parent_pk_hex.empty()) {
+        error = "companion node is not paired with a parent";
+        return false;
+    }
+    if (m_expires_at > 0 && m_expires_at < nowUnix()) {
+        error = "parent pairing grant expired";
+        return false;
+    }
+    bool has_mailbox = false;
+    {
+        std::stringstream ss(m_capabilities);
+        std::string item;
+        while (std::getline(ss, item, ',')) {
+            if (trim(item) == "mailbox")
+                has_mailbox = true;
+        }
+    }
+    if (!has_mailbox) {
+        error = "paired parent grant does not include the mailbox capability";
+        return false;
+    }
+
+    char *end = nullptr;
+    const long long ts = std::strtoll(timestamp.c_str(), &end, 10);
+    if (timestamp.empty() || !end || *end != '\0') {
+        error = "invalid X-Peeria-Timestamp header";
+        return false;
+    }
+    const long long now = nowUnix();
+    if (ts < now - 300 || ts > now + 300) {
+        error = "control request timestamp outside allowed window";
+        return false;
+    }
+    if (nonce.size() < 16 || nonce.size() > 128) {
+        error = "invalid X-Peeria-Nonce header";
+        return false;
+    }
+    for (unsigned char c : nonce) {
+        if (!std::isxdigit(c)) {
+            error = "X-Peeria-Nonce must be hexadecimal";
+            return false;
+        }
+    }
+    for (auto it = m_control_nonces.begin(); it != m_control_nonces.end();) {
+        if (it->second < now - 600)
+            it = m_control_nonces.erase(it);
+        else
+            ++it;
+    }
+    if (m_control_nonces.count(nonce)) {
+        error = "replayed control request nonce";
+        return false;
+    }
+    std::string sig_hex = lower(trim(signature_hex));
+    uint8_t sig[64];
+    if (!parseHexBytes(sig_hex, sig, sizeof(sig))) {
+        error = "invalid X-Peeria-Signature header";
+        return false;
+    }
+
+    if (sodium_init() < 0) {
+        error = "libsodium initialization failed";
+        return false;
+    }
+    uint8_t body_hash[crypto_hash_sha256_BYTES];
+    crypto_hash_sha256(body_hash,
+                       reinterpret_cast<const unsigned char *>(body.data()),
+                       body.size());
+    const std::string body_hash_hex = hexEncode(body_hash, sizeof(body_hash));
+    std::ostringstream canonical;
+    canonical << "peeria-companion-control-v1\n"
+              << "method=" << method << "\n"
+              << "path=" << path << "\n"
+              << "timestamp=" << ts << "\n"
+              << "nonce=" << nonce << "\n"
+              << "body_sha256=" << body_hash_hex << "\n";
+    const std::string msg = canonical.str();
+    uint8_t parent_pk_bin[32];
+    parseHexBytes(m_parent_pk_hex, parent_pk_bin, sizeof(parent_pk_bin));
+    if (crypto_sign_verify_detached(
+            sig, reinterpret_cast<const unsigned char *>(msg.data()),
+            msg.size(), parent_pk_bin) != 0) {
+        error = "invalid control request signature";
+        return false;
+    }
+    m_control_nonces[nonce] = now;
+    return true;
+}
+
 bool Companion::unpair(std::string &error)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1085,6 +1197,7 @@ bool Companion::unpair(std::string &error)
     m_expires_at = 0;
     m_pending_nonce.clear();
     m_pending_expires_at = 0;
+    m_control_nonces.clear();
     unlink(pairingPath().c_str());
     std::string write_error;
     if (!writeAuthorizedKeysLocked(write_error))

@@ -176,14 +176,16 @@ class PeerNode:
         return "\n".join(text.splitlines()[-lines:])
 
     def api(self, method: str, path: str, body: Optional[dict[str, Any]] = None,
-            timeout: float = 8.0) -> dict[str, Any]:
-        url = self.base_url + path
+            timeout: float = 8.0,
+            headers: Optional[dict[str, str]] = None,
+            base_url: Optional[str] = None) -> dict[str, Any]:
+        url = (base_url or self.base_url) + path
         data = None
-        headers = {}
+        hdrs = dict(headers or {})
         if body is not None:
             data = json.dumps(body).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+            hdrs["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 raw = resp.read()

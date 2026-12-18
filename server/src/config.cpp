@@ -133,6 +133,10 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.sshd_bin = value;
     } else if (key == "mirror_quota_mb") {
         if (!parseInt(value, cfg.mirror_quota_mb)) { error = "invalid mirror_quota_mb"; return false; }
+    } else if (key == "mailbox_ttl_hours") {
+        if (!parseInt(value, cfg.mailbox_ttl_hours)) { error = "invalid mailbox_ttl_hours"; return false; }
+    } else if (key == "mailbox_max_items") {
+        if (!parseInt(value, cfg.mailbox_max_items)) { error = "invalid mailbox_max_items"; return false; }
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -258,6 +262,8 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
         cfg.sshd_bin = v;
     }
     if (!envInt("PEERIA_MIRROR_QUOTA_MB", cfg.mirror_quota_mb, error)) return false;
+    if (!envInt("PEERIA_MAILBOX_TTL_HOURS", cfg.mailbox_ttl_hours, error)) return false;
+    if (!envInt("PEERIA_MAILBOX_MAX_ITEMS", cfg.mailbox_max_items, error)) return false;
     return true;
 }
 
@@ -426,6 +432,14 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             if (missing || !parseInt(value, cfg.mirror_quota_mb)) { error = "invalid --mirror-quota-mb"; return false; }
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "mailbox-ttl-hours", value, missing)) {
+            if (missing || !parseInt(value, cfg.mailbox_ttl_hours)) { error = "invalid --mailbox-ttl-hours"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "mailbox-max-items", value, missing)) {
+            if (missing || !parseInt(value, cfg.mailbox_max_items)) { error = "invalid --mailbox-max-items"; return false; }
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -497,6 +511,8 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.ssh_bind.empty()) { error = "ssh bind address must not be empty"; return false; }
     if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
     if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
+    if (cfg.mailbox_ttl_hours < 1) { error = "mailbox TTL must be at least 1 hour"; return false; }
+    if (cfg.mailbox_max_items < 1) { error = "mailbox max items must be at least 1"; return false; }
     if (cfg.companion_enabled &&
         (cfg.ssh_port == cfg.listen_port || cfg.ssh_port == cfg.http_port ||
          cfg.tunnel_port == cfg.listen_port || cfg.tunnel_port == cfg.http_port ||
@@ -537,6 +553,8 @@ void printServerUsage(const char *prog)
         "  --tunnel-port N         Public TCP port allocated for parent reverse tunnel (default: 16881)\n"
         "  --sshd-bin PATH         Explicit sshd binary path (default: autodetect)\n"
         "  --mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)\n"
+        "  --mailbox-ttl-hours N   Encrypted offline mailbox item TTL in hours (default: 72)\n"
+        "  --mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"

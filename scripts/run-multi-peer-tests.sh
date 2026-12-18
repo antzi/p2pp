@@ -22,9 +22,9 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --help|-h)
-            echo "usage: $0 [--p2ppd PATH] [--scenario smoke|social|offline|companion|mirror|all] [--sshd-bin PATH] [--keep]"
+            echo "usage: $0 [--p2ppd PATH] [--scenario smoke|social|offline|companion|mirror|mailbox|all] [--sshd-bin PATH] [--keep]"
             echo "If --p2ppd is omitted, build/server/p2ppd is used when present."
-            echo "The companion and mirror scenarios need openssh-server/sshd plus ssh/ssh-keygen/openssl."
+            echo "The companion, mirror and mailbox scenarios need openssh-server/sshd plus ssh/ssh-keygen/openssl."
             exit 0
             ;;
         *)

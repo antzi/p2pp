@@ -1349,6 +1349,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       esc((tun.host || "") + ":" + (tun.port || "")) + '</b></div>';
     html += '<div class="kv"><span>Permitted listener</span><b class="mono">' +
       esc(tun.permitlisten || "") + '</b></div>';
+    const pres = state.presence || { online: false };
+    const mb = state.mailbox || { count: 0 };
+    html += '<div class="kv"><span>Parent presence</span><b>' +
+      (pres.online ? "Online" : "Offline") + '</b></div>';
+    html += '<div class="kv"><span>Offline mailbox</span><b>' +
+      esc(String(mb.count || 0)) + (mb.max_items ? " / " + esc(String(mb.max_items)) : "") +
+      ' sealed item(s)</b></div>';
     if (ssh.host_key_fingerprint)
       html += '<div class="kv"><span>Host key</span><b class="mono" style="font-size:11px">' +
         esc(ssh.host_key_fingerprint) + '</b></div>';

@@ -13,6 +13,7 @@ add_executable(p2ppd
     src/config.cpp
     src/json.cpp
     src/media.cpp
+    src/mailbox.cpp
     src/node.cpp
     src/companion.cpp
     src/http_server.cpp

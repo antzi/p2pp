@@ -15,6 +15,7 @@
 
 #include "companion.h"
 #include "json.h"
+#include "mailbox.h"
 #include "media.h"
 
 extern "C" {
@@ -187,7 +188,8 @@ bool writeMirrorFile(const std::string &path, const std::string &data,
 Node::Node(const ServerConfig &cfg)
     : m_cfg(cfg),
       m_backup_all(cfg.companion_enabled ? false : cfg.backup_all),
-      m_mirror_quota_bytes(static_cast<uint64_t>(cfg.mirror_quota_mb) * 1024ULL * 1024ULL) {}
+      m_mirror_quota_bytes(static_cast<uint64_t>(cfg.mirror_quota_mb) * 1024ULL * 1024ULL),
+      m_mailbox(std::make_unique<Mailbox>(cfg)) {}
 
 Node::~Node()
 {
@@ -420,6 +422,9 @@ bool Node::companionCompletePairing(const peeria::json::Value &body,
     if (ok) {
         addActivity("companion", "Parent paired for SSH gateway");
         applyCompanionPostFilter();
+        if (m_mailbox)
+            m_mailbox->clear();
+        resetCompanionPresence();
     }
     return ok;
 }
@@ -434,8 +439,95 @@ bool Node::companionUnpair(std::string &error)
     if (ok) {
         addActivity("companion", "Parent unpaired; tunnel access revoked");
         applyCompanionPostFilter();
+        if (m_mailbox)
+            m_mailbox->clear();
+        resetCompanionPresence();
     }
     return ok;
+}
+
+bool Node::companionControlVerify(const std::string &method, const std::string &path,
+                                  const std::string &timestamp, const std::string &nonce,
+                                  const std::string &signature, const std::string &body,
+                                  std::string &error)
+{
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    if (!m_companion->verifyControlRequest(method, path, timestamp, nonce,
+                                           signature, body, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_presence_mutex);
+    m_parent_last_seen = static_cast<uint64_t>(std::time(nullptr));
+    return true;
+}
+
+void Node::companionRecordHeartbeat()
+{
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    std::lock_guard<std::mutex> lock(m_presence_mutex);
+    m_parent_last_seen = now;
+    m_parent_last_heartbeat = now;
+}
+
+void Node::resetCompanionPresence()
+{
+    std::lock_guard<std::mutex> lock(m_presence_mutex);
+    m_parent_last_seen = 0;
+    m_parent_last_heartbeat = 0;
+}
+
+std::string Node::companionPresenceJson()
+{
+    std::lock_guard<std::mutex> lock(m_presence_mutex);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const bool online = m_parent_last_seen > 0 &&
+                        now <= m_parent_last_seen + 90;
+    std::ostringstream out;
+    out << "{\"online\":" << (online ? "true" : "false")
+        << ",\"last_seen\":" << m_parent_last_seen
+        << ",\"last_heartbeat\":" << m_parent_last_heartbeat
+        << ",\"heartbeat_interval\":30"
+        << ",\"timeout_seconds\":90}";
+    return out.str();
+}
+
+std::string Node::mailboxStatusJson()
+{
+    if (!m_mailbox)
+        return std::string("{\"count\":0}");
+    return m_mailbox->statusJson();
+}
+
+std::string Node::mailboxPollJson(size_t limit)
+{
+    if (!m_mailbox)
+        return std::string("{\"items\":[],\"count\":0}");
+    return m_mailbox->pollJson(limit);
+}
+
+bool Node::mailboxAck(const std::vector<std::string> &ids, size_t &acked)
+{
+    if (!m_mailbox) {
+        acked = 0;
+        return false;
+    }
+    return m_mailbox->ack(ids, acked);
+}
+
+void Node::enqueueMailbox(const std::string &kind, const std::string &payload,
+                          const std::string &dedupe_key)
+{
+    if (!m_mailbox || !m_companion || !m_cfg.companion_enabled)
+        return;
+    const std::string parent_pk = m_companion->parentPkHex();
+    if (parent_pk.empty() || !m_companion->hasCapability("mailbox"))
+        return;
+    std::string error;
+    if (!m_mailbox->enqueue(parent_pk, kind, payload, dedupe_key, error)) {
+        P2PP_WARN("mailbox: enqueue failed: %s", error.c_str());
+    }
 }
 
 /* ---- Parent-only companion mirror store -------------------------------- */
@@ -1339,24 +1431,33 @@ bool Node::handlePostEvent(const std::string &sender_pk_hex, const std::string &
         return true;
 
     if (event == "post_seen" || event == "post_reaction" || event == "post_reshare") {
-        if (author != m_identity_pk_hex)
+        const std::string mailbox_parent = companionParentPk();
+        const bool self_author = author == m_identity_pk_hex;
+        const bool parent_mailbox_author =
+            m_cfg.companion_enabled && !mailbox_parent.empty() &&
+            author == mailbox_parent && m_companion &&
+            m_companion->hasCapability("mailbox");
+        if (!self_author && !parent_mailbox_author)
             return true;
         PostStatsRecord &rec = m_postStats[post_id];
         rec.author_pk = author;
         if (rec.infohash.empty())
             rec.infohash = obj.getString("post_infohash", "");
         std::string activity;
+        std::string reaction_value;
+        bool remove_value = false;
         if (event == "post_seen") {
             rec.seen.insert(sender_pk_hex);
             activity = "Post seen by " + sender_pk_hex.substr(0, 8);
         } else if (event == "post_reaction") {
-            const std::string reaction = obj.getString("reaction", "");
-            if (obj.getBool("remove", false) || reaction.empty()) {
+            reaction_value = obj.getString("reaction", "");
+            remove_value = obj.getBool("remove", false);
+            if (remove_value || reaction_value.empty()) {
                 rec.reactions.erase(sender_pk_hex);
                 activity = "Reaction removed by " + sender_pk_hex.substr(0, 8);
             } else {
-                rec.reactions[sender_pk_hex] = reaction;
-                activity = "New reaction " + reaction + " from " + sender_pk_hex.substr(0, 8);
+                rec.reactions[sender_pk_hex] = reaction_value;
+                activity = "New reaction " + reaction_value + " from " + sender_pk_hex.substr(0, 8);
             }
         } else {
             rec.reshares.insert(sender_pk_hex);
@@ -1365,6 +1466,24 @@ bool Node::handlePostEvent(const std::string &sender_pk_hex, const std::string &
         savePostStats();
         broadcastPostStats(m_daemon, post_id);
         addActivity("post", activity);
+        if (parent_mailbox_author) {
+            std::ostringstream payload;
+            payload << "{\"kind\":\"post_event\",\"event\":" << peeria::json::quote(event)
+                    << ",\"sender_pk\":" << peeria::json::quote(sender_pk_hex)
+                    << ",\"post_id\":" << peeria::json::quote(post_id)
+                    << ",\"post_infohash\":" << peeria::json::quote(rec.infohash)
+                    << ",\"author\":" << peeria::json::quote(author)
+                    << ",\"reaction\":" << peeria::json::quote(reaction_value)
+                    << ",\"remove\":" << (remove_value ? "true" : "false")
+                    << ",\"timestamp\":" << static_cast<uint64_t>(std::time(nullptr))
+                    << ",\"stats\":{\"seen\":" << rec.seen.size()
+                    << ",\"reacted\":" << rec.reactions.size()
+                    << ",\"reshares\":" << rec.reshares.size() << "}}";
+            const std::string dedupe = "post_event|" + event + "|" + post_id +
+                                       "|" + sender_pk_hex + "|" + reaction_value +
+                                       "|" + (remove_value ? "1" : "0");
+            enqueueMailbox(event, payload.str(), dedupe);
+        }
         return true;
     }
 
@@ -1545,6 +1664,18 @@ void Node::onEvent(const p2pp_event_t *event)
         msg.outgoing = false;
         storeMessage(msg);
         addActivity("message", "Message from " + msg.peer_pk_hex.substr(0, 8));
+        if (m_cfg.companion_enabled && m_companion) {
+            const std::string parent_pk = m_companion->parentPkHex();
+            if (!parent_pk.empty() && sender != parent_pk &&
+                m_companion->hasCapability("mailbox")) {
+                std::ostringstream payload;
+                payload << "{\"kind\":\"message\",\"sender_pk\":"
+                        << peeria::json::quote(sender)
+                        << ",\"timestamp\":" << msg.timestamp
+                        << ",\"text\":" << peeria::json::quote(raw) << "}";
+                enqueueMailbox("message", payload.str(), "");
+            }
+        }
         break;
     }
     case P2PP_EVENT_TORRENT_ANNOUNCED: {

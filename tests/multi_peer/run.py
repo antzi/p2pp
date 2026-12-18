@@ -8,14 +8,20 @@ Examples:
         --sshd-bin /usr/sbin/sshd
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario mirror \
         --sshd-bin /usr/sbin/sshd
+    python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario mailbox \
+        --sshd-bin /usr/sbin/sshd
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
+import ctypes.util
+import hashlib
 import json
 import os
+import secrets
 import shutil
 import socket
 import struct
@@ -140,6 +146,86 @@ def wait_port_open(host: str, port: int, timeout: float = 15.0) -> None:
                description=f"TCP port {host}:{port} open")
 
 
+class ParentSeal:
+    """Decrypt libsodium crypto_box_seal envelopes using the parent seed."""
+
+    def __init__(self, seed: bytes):
+        name = ctypes.util.find_library("sodium") or "libsodium.so.23"
+        try:
+            self.lib = ctypes.CDLL(name)
+        except OSError as exc:
+            raise PeerError(f"libsodium runtime required for mailbox test: {exc}")
+        self.lib.sodium_init()
+        self.lib.crypto_sign_seed_keypair.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                      ctypes.c_void_p]
+        self.lib.crypto_sign_seed_keypair.restype = ctypes.c_int
+        self.lib.crypto_sign_ed25519_sk_to_curve25519.argtypes = [ctypes.c_void_p,
+                                                                  ctypes.c_void_p]
+        self.lib.crypto_sign_ed25519_sk_to_curve25519.restype = ctypes.c_int
+        self.lib.crypto_sign_ed25519_pk_to_curve25519.argtypes = [ctypes.c_void_p,
+                                                                  ctypes.c_void_p]
+        self.lib.crypto_sign_ed25519_pk_to_curve25519.restype = ctypes.c_int
+        self.lib.crypto_box_seal_open.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                  ctypes.c_ulonglong, ctypes.c_void_p,
+                                                  ctypes.c_void_p]
+        self.lib.crypto_box_seal_open.restype = ctypes.c_int
+        pk = (ctypes.c_ubyte * 32)()
+        sk = (ctypes.c_ubyte * 64)()
+        seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(seed)
+        if self.lib.crypto_sign_seed_keypair(pk, sk, seed_buf) != 0:
+            raise PeerError("libsodium crypto_sign_seed_keypair failed")
+        self.curve_pk = (ctypes.c_ubyte * 32)()
+        self.curve_sk = (ctypes.c_ubyte * 32)()
+        if self.lib.crypto_sign_ed25519_pk_to_curve25519(self.curve_pk, pk) != 0 or \
+           self.lib.crypto_sign_ed25519_sk_to_curve25519(self.curve_sk, sk) != 0:
+            raise PeerError("libsodium Ed25519->X25519 conversion failed")
+
+    def open(self, payload_b64: str) -> bytes:
+        cipher = base64.b64decode(payload_b64)
+        if len(cipher) < 48:
+            raise PeerError("sealed payload too short")
+        c_buf = (ctypes.c_ubyte * len(cipher)).from_buffer_copy(cipher)
+        m_buf = (ctypes.c_ubyte * len(cipher))()
+        rc = self.lib.crypto_box_seal_open(m_buf, c_buf, len(cipher),
+                                           self.curve_pk, self.curve_sk)
+        if rc != 0:
+            raise PeerError("crypto_box_seal_open failed for mailbox payload")
+        return bytes(m_buf[:len(cipher) - 48])
+
+
+def signed_control_request(cluster: Cluster, node: PeerNode, base_url: str,
+                           parent: PeerNode, path: str, body: dict | None = None,
+                           timestamp: int | None = None,
+                           nonce: str | None = None,
+                           signature_override: str | None = None,
+                           seed: bytes | None = None
+                           ) -> tuple[dict, dict[str, str], dict]:
+    body = body if body is not None else {}
+    raw_body = json.dumps(body).encode("utf-8")
+    ts = timestamp if timestamp is not None else int(time.time())
+    nonce = nonce or secrets.token_hex(16)
+    digest = hashlib.sha256(raw_body).hexdigest()
+    canonical = (
+        "peeria-companion-control-v1\n"
+        f"method=POST\n"
+        f"path={path}\n"
+        f"timestamp={ts}\n"
+        f"nonce={nonce}\n"
+        f"body_sha256={digest}\n"
+    )
+    if signature_override is not None:
+        sig = signature_override
+    else:
+        sig = sign_grant_with_parent_seed(seed or parent.identity_seed(),
+                                          canonical, cluster.root / "control-sign")
+    headers = {
+        "X-Peeria-Timestamp": str(ts),
+        "X-Peeria-Nonce": nonce,
+        "X-Peeria-Signature": sig,
+    }
+    return node.api("POST", path, body, headers=headers, base_url=base_url), headers, body
+
+
 def ssh_base_args(privkey: Path, ssh_port: int, user: str, host: str) -> list[str]:
     ssh = find_executable("ssh", ["/usr/bin/ssh"])
     if not ssh:
@@ -234,8 +320,8 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
     check(start_resp["ssh"]["host"] == "127.0.0.1" and
           int(start_resp["ssh"]["port"]) == ssh_port,
           "pair/start returns SSH connection details")
-    check(start_resp["capabilities"] == ["mirror", "tunnel"],
-          "pair/start advertises tunnel and mirror capabilities")
+    check(start_resp["capabilities"] == ["mailbox", "mirror", "tunnel"],
+          "pair/start advertises mailbox, tunnel and mirror capabilities")
 
     nonce = start_resp["nonce"]
     issued_at = int(time.time())
@@ -864,12 +950,311 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
           "unpin all stops seeding mirrored content")
 
 
+def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
+    print("[scenario: mailbox] SSH control/presence, encrypted offline mailbox", flush=True)
+    sshd_bin = sshd_bin or find_executable("sshd", [
+        "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
+    if not sshd_bin or not os.access(sshd_bin, os.X_OK):
+        raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
+    ssh_user_tool = find_executable("ssh", ["/usr/bin/ssh"])
+    if not ssh_user_tool:
+        raise PeerError("ssh client is required")
+
+    ssh_port = cluster.alloc_tcp_port()
+    tunnel_port = cluster.alloc_tcp_port()
+    companion = cluster.add_node(
+        "Mailbox-Companion",
+        role="companion",
+        extra_args=[
+            "--companion",
+            "--ssh-bind", "127.0.0.1",
+            "--ssh-port", str(ssh_port),
+            "--public-host", "127.0.0.1",
+            "--tunnel-port", str(tunnel_port),
+            "--sshd-bin", sshd_bin,
+            "--mailbox-max-items", "3",
+            "--mailbox-ttl-hours", "24",
+            "--no-lan-discovery",
+        ],
+    )
+    parent = cluster.add_node("Mailbox-Parent", role="parent",
+                              extra_args=["--no-lan-discovery"])
+    contact = cluster.add_node("Mailbox-Contact", role="contact",
+                               extra_args=["--no-lan-discovery"])
+    cluster.start_all()
+
+    parent_pk = parent.identity_pk()
+    node_pk = companion.identity_pk()
+    contact_pk = contact.identity_pk()
+    privkey, ssh_pub = generate_ssh_key(cluster.root / "mailbox-ssh")
+    start_resp = companion.post("/api/companion/pair/start", {})["pairing"]
+    check(start_resp["capabilities"] == ["mailbox", "mirror", "tunnel"],
+          "pair/start advertises mailbox, mirror and tunnel capabilities")
+    caps = "mailbox,mirror,tunnel"
+    issued_at = int(time.time())
+    expires_at = issued_at + 3600
+    canonical = (
+        "peeria-companion-grant-v1\n"
+        f"parent_pk={parent_pk}\n"
+        f"node_pk={node_pk}\n"
+        f"capabilities={caps}\n"
+        f"issued_at={issued_at}\n"
+        f"expires_at={expires_at}\n"
+        f"nonce={start_resp['nonce']}\n"
+        f"ssh_public_key={ssh_pub}\n"
+    )
+    sig = sign_grant_with_parent_seed(parent.identity_seed(), canonical,
+                                      cluster.root / "mailbox-pair")
+    companion.post("/api/companion/pair", {
+        "parent_pk": parent_pk, "node_pk": node_pk, "capabilities": caps,
+        "issued_at": issued_at, "expires_at": expires_at,
+        "nonce": start_resp["nonce"], "ssh_public_key": ssh_pub,
+        "signature": sig,
+    })
+    paired = companion.companion_status()
+    check(paired["paired"] and set(paired["capabilities"]) >=
+          {"mailbox", "mirror", "tunnel"},
+          "companion paired with mailbox/mirror/tunnel capabilities")
+    check(paired["control"]["protocol"] == "signed-v1" and
+          int(paired["control"]["target_port"]) == companion.http_port,
+          "status exposes signed control channel target")
+    authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
+    check(f'permitopen="127.0.0.1:{companion.http_port}"' in authorized,
+          "authorized_keys restricts local control forward target")
+    initial_status = companion.get("/api/companion/status")
+    check(initial_status["presence"]["online"] is False,
+          "parent presence starts offline before heartbeat")
+
+    # Open SSH reverse tunnel + local forward to the node loopback control API.
+    local_control_port = cluster.alloc_tcp_port()
+    ssh_user = paired["ssh"]["user"]
+    tunnel_cmd = ssh_base_args(privkey, ssh_port, ssh_user, "127.0.0.1") + [
+        "-L", f"127.0.0.1:{local_control_port}:127.0.0.1:{companion.http_port}",
+        "-R", f"0.0.0.0:{tunnel_port}:127.0.0.1:{parent.listen_port}",
+        f"{ssh_user}@127.0.0.1",
+    ]
+    tunnel_log = open(cluster.root / "mailbox-ssh.log", "wb")
+    tunnel_proc = subprocess.Popen(tunnel_cmd, stdout=tunnel_log, stderr=tunnel_log)
+    tunnel_log.close()
+    control_base = f"http://127.0.0.1:{local_control_port}"
+    try:
+        wait_port_open("127.0.0.1", local_control_port, timeout=15)
+        wait_until(lambda: companion.api(
+            "GET", "/api/health", base_url=control_base).get("ok"),
+            timeout=10, description="control API reachable through SSH local forward")
+        check(True, "SSH local forward exposes signed control endpoint")
+
+        # Unsigned / replayed / stale / wrong-key control requests are rejected.
+        try:
+            companion.api("POST", "/api/companion/control/heartbeat", {},
+                          base_url=control_base)
+            raise PeerError("unsigned control request was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "unsigned control request rejected")
+
+        hb_resp, hb_headers, hb_body = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/heartbeat", {"status": "online"})
+        check(hb_resp.get("ok") and hb_resp["presence"]["online"] is True and
+              hb_resp["presence"]["last_seen"] > 0,
+              "signed heartbeat marks parent online through SSH control channel")
+        status = companion.get("/api/companion/status")
+        check(status["presence"]["online"] is True and
+              status["mailbox"]["count"] == 0,
+              "presence and mailbox status visible from node API")
+
+        try:
+            companion.api("POST", "/api/companion/control/heartbeat", hb_body,
+                          headers=hb_headers, base_url=control_base)
+            raise PeerError("replayed control nonce was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "replayed control request nonce rejected")
+
+        try:
+            signed_control_request(cluster, companion, control_base, parent,
+                                   "/api/companion/control/heartbeat",
+                                   {}, timestamp=int(time.time()) - 1000)
+            raise PeerError("stale control timestamp was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "stale control timestamp rejected")
+
+        try:
+            signed_control_request(cluster, companion, control_base, parent,
+                                   "/api/companion/control/heartbeat", {},
+                                   seed=contact.identity_seed())
+            raise PeerError("control request signed by non-parent was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "control request signed by another identity rejected")
+
+        # Connect contact and deliver a message to the companion mailbox.
+        companion.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+        contact.wait_peers(1, timeout=25)
+        companion.wait_peers(1, timeout=25)
+        contact.send_message(companion, "secret offline message")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 1,
+                   timeout=25, description="message enqueued in companion mailbox")
+        poll_resp, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/poll", {"limit": 50})
+        items = poll_resp["mailbox"]["items"]
+        check(len(items) == 1 and items[0]["kind"] == "message",
+              "signed poll returns queued message envelope")
+        check("secret offline message" not in json.dumps(poll_resp),
+              "mailbox item payload is sealed (plaintext absent from node response)")
+        seal = ParentSeal(parent.identity_seed())
+        plain = json.loads(seal.open(items[0]["payload"]))
+        check(plain.get("kind") == "message" and
+              plain.get("sender_pk") == contact_pk and
+              plain.get("text") == "secret offline message",
+              "parent decrypts sealed mailbox message")
+        ack_resp, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/ack", {"ids": [items[0]["id"]]})
+        check(ack_resp.get("acked") == 1 and ack_resp["mailbox"]["count"] == 0,
+              "mailbox ack removes delivered item")
+
+        # Parent-authored post event is queued (and deduplicated), with stats.
+        parent_post = parent.create_post("mailbox test post")
+        parent_post_id = parent_post["post_id"]
+        parent_post_ih = parent_post["infohash"]
+        event = {
+            "peeria_event": 1,
+            "event": "post_reaction",
+            "post_id": parent_post_id,
+            "post_infohash": parent_post_ih,
+            "author": parent_pk,
+            "reaction": "like",
+            "remove": False,
+        }
+        event_raw = json.dumps(event, separators=(",", ":"))
+        contact.send_message(companion, event_raw)
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 1,
+                   timeout=25, description="post event enqueued in companion mailbox")
+        contact.send_message(companion, event_raw)
+        time.sleep(0.6)
+        check(companion.get("/api/companion/status")["mailbox"]["count"] == 1,
+              "duplicate parent post event deduplicated in mailbox")
+        poll_event, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/poll", {"limit": 50})
+        ev_items = poll_event["mailbox"]["items"]
+        check(len(ev_items) == 1 and ev_items[0]["kind"] == "post_reaction",
+              "poll returns queued post reaction event")
+        check("like" not in json.dumps(poll_event),
+              "reaction payload sealed in mailbox response")
+        ev_plain = json.loads(seal.open(ev_items[0]["payload"]))
+        check(ev_plain.get("event") == "post_reaction" and
+              ev_plain.get("sender_pk") == contact_pk and
+              ev_plain.get("reaction") == "like" and
+              ev_plain.get("stats", {}).get("reacted", 0) >= 1,
+              "parent decrypts reaction event with updated stats")
+
+        # Quota: max_items=3; adding 3 messages evicts the oldest reaction.
+        contact.send_message(companion, "quota message 2")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 2,
+                   timeout=25, description="second mailbox message queued")
+        contact.send_message(companion, "quota message 3")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 3,
+                   timeout=25, description="third mailbox message queued")
+        contact.send_message(companion, "quota message 4")
+
+        def quota_poll():
+            resp, _, _ = signed_control_request(
+                cluster, companion, control_base, parent,
+                "/api/companion/control/poll", {"limit": 50})
+            items_q = resp["mailbox"]["items"]
+            if len(items_q) != 3:
+                return None
+            texts = []
+            for item in items_q:
+                try:
+                    p = json.loads(seal.open(item["payload"]))
+                except Exception:
+                    return None
+                if item["kind"] != "message":
+                    return None
+                texts.append(p.get("text"))
+            return resp if sorted(texts) == ["quota message 2", "quota message 3",
+                                             "quota message 4"] else None
+        quota_resp = wait_until(quota_poll, timeout=25,
+                                description="mailbox quota keeps newest 3 items")
+        qids = [i["id"] for i in quota_resp["mailbox"]["items"]]
+        ack2, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/ack", {"ids": qids[:2]})
+        check(ack2.get("acked") == 2 and ack2["mailbox"]["count"] == 1,
+              "partial mailbox ack updates remaining count")
+        poll_last, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/poll", {"limit": 50})
+        check(len(poll_last["mailbox"]["items"]) == 1,
+              "only acknowledged items were removed")
+        signed_control_request(cluster, companion, control_base, parent,
+                               "/api/companion/control/ack",
+                               {"ids": [poll_last["mailbox"]["items"][0]["id"]]})
+
+        # Restart companion: mailbox persists; presence resets and heartbeat works.
+        contact.send_message(companion, "persist me")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] == 1,
+                   timeout=25, description="mailbox message before restart")
+        companion.restart()
+        after_restart = companion.get("/api/companion/status")
+        check(after_restart["presence"]["online"] is False and
+              after_restart["mailbox"]["count"] == 1,
+              "mailbox persists across restart while presence resets offline")
+        direct_base = companion.base_url
+        hb2, _, _ = signed_control_request(
+            cluster, companion, direct_base, parent,
+            "/api/companion/control/heartbeat", {})
+        check(hb2["presence"]["online"] is True,
+              "heartbeat works after companion restart")
+        poll_restart, _, _ = signed_control_request(
+            cluster, companion, direct_base, parent,
+            "/api/companion/control/poll", {"limit": 50})
+        restart_items = poll_restart["mailbox"]["items"]
+        check(len(restart_items) == 1 and
+              json.loads(seal.open(restart_items[0]["payload"])).get("text") == "persist me",
+              "queued mailbox item decrypts after restart")
+        signed_control_request(cluster, companion, direct_base, parent,
+                               "/api/companion/control/ack",
+                               {"ids": [restart_items[0]["id"]]})
+
+        # Unpair clears mailbox/presence and rejects further control requests.
+        companion.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+        contact.wait_peers(1, timeout=25)
+        companion.wait_peers(1, timeout=25)
+        contact.send_message(companion, "clear on unpair")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] == 1,
+                   timeout=25, description="mailbox message before unpair")
+        companion.post("/api/companion/unpair", {})
+        unp = companion.get("/api/companion/status")
+        check(unp["companion"]["paired"] is False and
+              unp["mailbox"]["count"] == 0 and
+              unp["presence"]["online"] is False,
+              "unpair clears mailbox and presence")
+        try:
+            signed_control_request(cluster, companion, direct_base, parent,
+                                   "/api/companion/control/heartbeat", {})
+            raise PeerError("control request accepted after unpair")
+        except ApiError as exc:
+            check(exc.status == 401, "control requests rejected after unpair")
+    finally:
+        if tunnel_proc.poll() is None:
+            tunnel_proc.terminate()
+            try:
+                tunnel_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tunnel_proc.kill()
+                tunnel_proc.wait(timeout=5)
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
+    "mailbox": scenario_mailbox,
 }
 
 
@@ -889,17 +1274,18 @@ def main() -> int:
     sshd_bin = args.sshd_bin or find_executable("sshd", [
         "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
+    ssh_scenarios = ("companion", "mirror", "mailbox")
     if args.scenario == "all":
         if sshd_bin:
-            base = [n for n in names if n not in ("companion", "mirror")]
-            names = base + ["companion", "mirror"]
+            base = [n for n in names if n not in ssh_scenarios]
+            names = base + list(ssh_scenarios)
         else:
-            print("skipping 'companion' and 'mirror' scenarios: sshd not found "
+            print("skipping companion/mirror/mailbox scenarios: sshd not found "
                   "(install openssh-server or pass --sshd-bin)", flush=True)
-            names = [n for n in names if n not in ("companion", "mirror")]
+            names = [n for n in names if n not in ssh_scenarios]
 
     for name in names:
-        if name in ("companion", "mirror") and not sshd_bin:
+        if name in ssh_scenarios and not sshd_bin:
             raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
         cluster = Cluster(args.p2ppd, keep=args.keep, verbose=args.verbose)
         try:
@@ -907,6 +1293,8 @@ def main() -> int:
                 scenario_companion(cluster, sshd_bin)
             elif name == "mirror":
                 scenario_mirror(cluster, sshd_bin)
+            elif name == "mailbox":
+                scenario_mailbox(cluster, sshd_bin)
             else:
                 SCENARIOS[name](cluster)
         except Exception:

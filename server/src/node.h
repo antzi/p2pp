@@ -20,6 +20,7 @@ extern "C" {
 }
 
 class Companion;
+class Mailbox;
 namespace peeria {
 namespace json {
 struct Value;
@@ -181,6 +182,16 @@ public:
                                   std::string &error);
     bool companionUnpair(std::string &error);
 
+    bool companionControlVerify(const std::string &method, const std::string &path,
+                                const std::string &timestamp, const std::string &nonce,
+                                const std::string &signature, const std::string &body,
+                                std::string &error);
+    void companionRecordHeartbeat();
+    std::string companionPresenceJson();
+    std::string mailboxStatusJson();
+    std::string mailboxPollJson(size_t limit);
+    bool mailboxAck(const std::vector<std::string> &ids, size_t &acked);
+
     bool companionEnabled() const { return m_cfg.companion_enabled; }
     std::string companionParentPk() const;
     std::string mirrorStatusJson();
@@ -262,6 +273,9 @@ private:
     bool mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const;
     void ensureMirrorSeeded();
     void applyCompanionPostFilter();
+    void enqueueMailbox(const std::string &kind, const std::string &payload,
+                        const std::string &dedupe_key);
+    void resetCompanionPresence();
 
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
@@ -289,6 +303,11 @@ private:
     std::map<std::string, MirrorMediaRecord> m_mirror_media;
     bool m_mirror_loaded = false;
     uint64_t m_mirror_quota_bytes = 0;
+
+    std::unique_ptr<Mailbox> m_mailbox;
+    mutable std::mutex m_presence_mutex;
+    uint64_t m_parent_last_seen = 0;
+    uint64_t m_parent_last_heartbeat = 0;
 };
 
 #endif

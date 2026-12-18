@@ -4,17 +4,24 @@
 Examples:
     peeria-companion.py pair --node-url http://vm.example:8787 --token "$TOKEN"
     peeria-companion.py status --node-url http://vm.example:8787 --token "$TOKEN"
-    peeria-companion.py tunnel --local-port 6881
+    peeria-companion.py tunnel --local-port 6881 --control-port 18787
+    peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
+    peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
 
-Only Python stdlib + openssl/ssh-keygen/ssh CLI are required.
+Requires Python stdlib + openssl/ssh-keygen/ssh CLI; mailbox decryption uses the
+system libsodium runtime via ctypes.
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import ctypes
+import ctypes.util
+import hashlib
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -39,16 +46,17 @@ def default_profile_path() -> Path:
 
 
 def api_call(base_url: str, token: str, method: str, path: str,
-             body: dict | None = None) -> dict:
+             body: dict | None = None,
+             headers: dict | None = None) -> dict:
     url = base_url.rstrip("/") + path
     data = None
-    headers = {}
+    hdrs = dict(headers or {})
     if token:
-        headers["X-Peeria-Token"] = token
+        hdrs["X-Peeria-Token"] = token
     if body is not None:
         data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        hdrs["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8"))
@@ -130,6 +138,100 @@ def ensure_ssh_key(key_path: Path) -> str:
     return f"{parts[0]} {parts[1]}"
 
 
+class ParentSeal:
+    """Open libsodium crypto_box_seal payloads with the parent identity seed."""
+
+    def __init__(self, seed: bytes):
+        if len(seed) != 32:
+            die("identity.seed must be 32 bytes")
+        name = ctypes.util.find_library("sodium") or "libsodium.so.23"
+        try:
+            lib = ctypes.CDLL(name)
+        except OSError as exc:
+            die(f"libsodium runtime required for mailbox decryption: {exc}")
+        lib.sodium_init()
+        lib.crypto_sign_seed_keypair.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                 ctypes.c_void_p]
+        lib.crypto_sign_seed_keypair.restype = ctypes.c_int
+        lib.crypto_sign_ed25519_sk_to_curve25519.argtypes = [ctypes.c_void_p,
+                                                             ctypes.c_void_p]
+        lib.crypto_sign_ed25519_sk_to_curve25519.restype = ctypes.c_int
+        lib.crypto_sign_ed25519_pk_to_curve25519.argtypes = [ctypes.c_void_p,
+                                                             ctypes.c_void_p]
+        lib.crypto_sign_ed25519_pk_to_curve25519.restype = ctypes.c_int
+        lib.crypto_box_seal_open.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                             ctypes.c_ulonglong, ctypes.c_void_p,
+                                             ctypes.c_void_p]
+        lib.crypto_box_seal_open.restype = ctypes.c_int
+        pk = (ctypes.c_ubyte * 32)()
+        sk = (ctypes.c_ubyte * 64)()
+        seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(seed)
+        if lib.crypto_sign_seed_keypair(pk, sk, seed_buf) != 0:
+            die("libsodium crypto_sign_seed_keypair failed")
+        self.curve_pk = (ctypes.c_ubyte * 32)()
+        self.curve_sk = (ctypes.c_ubyte * 32)()
+        if lib.crypto_sign_ed25519_pk_to_curve25519(self.curve_pk, pk) != 0 or \
+           lib.crypto_sign_ed25519_sk_to_curve25519(self.curve_sk, sk) != 0:
+            die("libsodium Ed25519->X25519 conversion failed")
+        self.lib = lib
+
+    def open(self, payload_b64: str) -> bytes:
+        cipher = base64.b64decode(payload_b64)
+        if len(cipher) < 48:
+            die("mailbox payload too short")
+        c_buf = (ctypes.c_ubyte * len(cipher)).from_buffer_copy(cipher)
+        m_buf = (ctypes.c_ubyte * len(cipher))()
+        if self.lib.crypto_box_seal_open(m_buf, c_buf, len(cipher),
+                                         self.curve_pk, self.curve_sk) != 0:
+            die("cannot decrypt mailbox payload with this parent identity")
+        return bytes(m_buf[:len(cipher) - 48])
+
+
+def control_request(base_url: str, identity_path: Path, path: str,
+                    body: dict | None = None) -> dict:
+    try:
+        seed = identity_path.read_bytes()[:32]
+    except OSError as exc:
+        die(f"cannot read parent identity seed {identity_path}: {exc}")
+    if len(seed) != 32:
+        die(f"{identity_path} is not a 32-byte identity.seed")
+    body = body if body is not None else {}
+    raw_body = json.dumps(body).encode("utf-8")
+    ts = int(time.time())
+    nonce = secrets.token_hex(16)
+    digest = hashlib.sha256(raw_body).hexdigest()
+    canonical = (
+        "peeria-companion-control-v1\n"
+        "method=POST\n"
+        f"path={path}\n"
+        f"timestamp={ts}\n"
+        f"nonce={nonce}\n"
+        f"body_sha256={digest}\n"
+    )
+    with tempfile.TemporaryDirectory(prefix="peeria-control-") as td:
+        pem_path = Path(td) / "parent-ed25519.pem"
+        pem_path.write_text(seed_to_pem(seed), encoding="ascii")
+        try:
+            os.chmod(pem_path, 0o600)
+        except OSError:
+            pass
+        sig = sign_with_pem(pem_path, canonical.encode("utf-8"))
+    headers = {
+        "X-Peeria-Timestamp": str(ts),
+        "X-Peeria-Nonce": nonce,
+        "X-Peeria-Signature": sig,
+    }
+    return api_call(base_url, "", "POST", path, body, headers=headers)
+
+
+def resolve_identity(args: argparse.Namespace, profile: dict) -> Path:
+    if getattr(args, "identity", ""):
+        return Path(args.identity).expanduser()
+    if profile.get("identity"):
+        return Path(profile["identity"]).expanduser()
+    return home_dir() / ".peeria" / "identity.seed"
+
+
 def load_profile(path: Path) -> dict:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -208,8 +310,10 @@ def cmd_pair(args: argparse.Namespace) -> int:
     status = api_call(args.node_url, token, "GET", "/api/companion/status")["companion"]
     ssh_info = status.get("ssh", {})
     tun = status.get("tunnel", {})
+    control = status.get("control", {})
     profile = {
         "node_url": args.node_url.rstrip("/"),
+        "identity": str(seed_path),
         "parent_pk": parent_pk,
         "node_pk": node_pk,
         "ssh_key": str(ssh_key_path),
@@ -218,6 +322,8 @@ def cmd_pair(args: argparse.Namespace) -> int:
         "ssh_user": ssh_info.get("user", ""),
         "tunnel_host": tun.get("host", ""),
         "tunnel_port": tun.get("port", 0),
+        "control_target_host": control.get("target_host", "127.0.0.1"),
+        "control_target_port": control.get("target_port", 0),
         "paired_at": issued_at,
         "expires_at": expires_at,
         "capabilities": capabilities.split(","),
@@ -248,7 +354,68 @@ def cmd_status(args: argparse.Namespace) -> int:
         die("--node-url is required when no companion profile exists")
     token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
     data = api_call(node_url, token, "GET", "/api/companion/status")
-    print(json.dumps(data.get("companion", data), indent=2))
+    print(json.dumps(data, indent=2))
+    return 0
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    profile = {}
+    profile_path = Path(args.profile).expanduser()
+    if profile_path.exists():
+        profile = load_profile(profile_path)
+    node_url = args.node_url or profile.get("node_url", "")
+    if not node_url:
+        die("--node-url is required when no companion profile exists")
+    identity = resolve_identity(args, profile)
+    data = control_request(node_url, identity, "/api/companion/control/heartbeat", {})
+    print(json.dumps(data, indent=2))
+    return 0
+
+
+def cmd_mailbox(args: argparse.Namespace) -> int:
+    profile = {}
+    profile_path = Path(args.profile).expanduser()
+    if profile_path.exists():
+        profile = load_profile(profile_path)
+    node_url = args.node_url or profile.get("node_url", "")
+    if not node_url:
+        die("--node-url is required when no companion profile exists")
+    identity = resolve_identity(args, profile)
+    seed = identity.read_bytes()[:32]
+    seal = ParentSeal(seed)
+    data = control_request(node_url, identity, "/api/companion/control/poll",
+                           {"limit": args.limit})
+    mailbox = data.get("mailbox", {})
+    items = mailbox.get("items", [])
+    output = []
+    ids = []
+    for item in items:
+        try:
+            payload = json.loads(seal.open(item.get("payload", "")).decode("utf-8"))
+        except Exception as exc:
+            payload = {"error": f"decrypt failed: {exc}"}
+        out_item = {
+            "id": item.get("id"),
+            "kind": item.get("kind"),
+            "created_at": item.get("created_at"),
+            "expires_at": item.get("expires_at"),
+            "payload": payload,
+        }
+        output.append(out_item)
+        if item.get("id"):
+            ids.append(item["id"])
+    print(json.dumps({
+        "presence": data.get("presence", {}),
+        "count": len(output),
+        "total": mailbox.get("total", len(output)),
+        "items": output,
+    }, indent=2))
+    if args.ack and ids:
+        ack = control_request(node_url, identity,
+                              "/api/companion/control/ack", {"ids": ids})
+        print(f"Acknowledged {ack.get('acked', 0)} item(s); "
+              f"remaining {ack.get('mailbox', {}).get('count', 0)}.",
+              file=sys.stderr)
     return 0
 
 
@@ -276,8 +443,18 @@ def cmd_tunnel(args: argparse.Namespace) -> int:
         "-i", str(key_path),
         "-p", str(ssh_port),
         "-R", f"0.0.0.0:{tunnel_port}:127.0.0.1:{args.local_port}",
-        f"{user}@{host}",
     ]
+    if args.control_port:
+        control_target_port = (args.control_target_port or
+                               profile.get("control_target_port", 0))
+        if not control_target_port:
+            die("--control-port requires the node HTTP control port "
+                "(pair again or pass --control-target-port)")
+        control_host = (args.control_target_host or
+                        profile.get("control_target_host", "127.0.0.1"))
+        cmd += ["-L",
+                f"127.0.0.1:{args.control_port}:{control_host}:{control_target_port}"]
+    cmd += [f"{user}@{host}"]
     print("Running:", " ".join(cmd[:-1] + [cmd[-1]]))
     sys.stdout.flush()
     try:
@@ -304,8 +481,8 @@ def main() -> int:
                    help="parent Peeria identity.seed (default: ~/.peeria/identity.seed)")
     p.add_argument("--ssh-key", default=str(home_dir() / ".peeria" / "companion_ed25519"),
                    help="dedicated parent SSH Ed25519 key path")
-    p.add_argument("--capabilities", default="mirror,tunnel",
-                   help="comma-separated grant capabilities (default: mirror,tunnel)")
+    p.add_argument("--capabilities", default="mailbox,mirror,tunnel",
+                   help="comma-separated grant capabilities (default: mailbox,mirror,tunnel)")
     p.add_argument("--expires-days", type=int, default=365)
     p.set_defaults(func=cmd_pair)
 
@@ -320,7 +497,26 @@ def main() -> int:
     t.add_argument("--key", default="")
     t.add_argument("--local-port", type=int, default=6881,
                    help="parent local P2P listen port (default: 6881)")
+    t.add_argument("--control-port", type=int, default=0,
+                   help="also open a local SSH forward for the signed control API")
+    t.add_argument("--control-target-port", type=int, default=0)
+    t.add_argument("--control-target-host", default="")
     t.set_defaults(func=cmd_tunnel)
+
+    h = sub.add_parser("heartbeat", parents=[common],
+                       help="send a signed presence heartbeat")
+    h.add_argument("--identity", default="",
+                   help="parent identity.seed (default from profile or ~/.peeria)")
+    h.set_defaults(func=cmd_heartbeat)
+
+    m = sub.add_parser("mailbox", parents=[common],
+                       help="poll, decrypt and optionally acknowledge offline mailbox")
+    m.add_argument("--identity", default="",
+                   help="parent identity.seed (default from profile or ~/.peeria)")
+    m.add_argument("--limit", type=int, default=100)
+    m.add_argument("--ack", action="store_true",
+                   help="acknowledge/remove decrypted items after printing")
+    m.set_defaults(func=cmd_mailbox)
 
     args = parser.parse_args()
     if args.command == "pair" and not args.node_url:

@@ -1,6 +1,7 @@
 #ifndef PEERIA_SERVER_COMPANION_H
 #define PEERIA_SERVER_COMPANION_H
 
+#include <map>
 #include <mutex>
 #include <string>
 #include <sys/types.h>
@@ -37,6 +38,12 @@ public:
     std::string parentPkHex() const;
     bool hasCapability(const std::string &capability) const;
     bool isPaired() const;
+
+    /* Verify a signed parent control/request (SSH-forwarded control channel). */
+    bool verifyControlRequest(const std::string &method, const std::string &path,
+                              const std::string &timestamp, const std::string &nonce,
+                              const std::string &signature_hex, const std::string &body,
+                              std::string &error);
 
 private:
     std::string companionDir() const;
@@ -81,6 +88,9 @@ private:
     /* One-time pairing nonce. */
     std::string m_pending_nonce;
     long long m_pending_expires_at = 0;
+
+    /* Recent authenticated control-request nonces (replay protection). */
+    std::map<std::string, long long> m_control_nonces;
 };
 
 #endif
