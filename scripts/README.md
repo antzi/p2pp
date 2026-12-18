@@ -10,6 +10,7 @@ scripts/
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
+├── peeria-companion.py         Pair a parent identity with a companion node + open its SSH tunnel
 └── README.md
 ```
 
@@ -33,8 +34,31 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 ```
 
 Scenarios currently cover: `smoke` (two peers), `social` (five nodes with a
-media post, reactions/stats, re-share, message media and observer isolation)
-and `offline` (queued message delivery after reconnect + restart persistence).
+media post, reactions/stats, re-share, message media and observer isolation),
+`offline` (queued message delivery after reconnect + restart persistence) and
+`companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
+post/media/reaction traffic through the tunnel, no-open-relay restrictions and
+unpair revocation; requires `openssh-server`/`sshd` + `ssh` client + `openssl`).
+
+## Companion SSH gateway helper
+
+`scripts/peeria-companion.py` pairs a parent's Peeria identity/seed with a
+Peeria Node running in `--companion` mode, saves `~/.peeria/companion.json`
+and opens the parent reverse tunnel:
+
+```sh
+# On the parent machine (needs openssl, ssh-keygen, ssh)
+scripts/peeria-companion.py pair \
+  --node-url http://node.example.com:8787 --token "$TOKEN"
+
+# After starting the parent Peeria app/node on local port 6881:
+scripts/peeria-companion.py tunnel --local-port 6881
+```
+
+The node side requires OpenSSH server (`--companion`, `--ssh-bind 0.0.0.0`,
+`--public-host node.example.com`, `--tunnel-port 16881`); see
+[`server/README.md`](../server/README.md) for the full flow, API reference and
+no-open-relay restrictions.
 
 ---
 

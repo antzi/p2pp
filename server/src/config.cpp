@@ -115,6 +115,22 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.api_token = value;
     } else if (key == "publish_profile") {
         if (!parseBool(value, cfg.publish_profile)) { error = "invalid publish_profile"; return false; }
+    } else if (key == "advertise_addrs") {
+        cfg.advertise_addrs = value;
+    } else if (key == "lan_discovery") {
+        if (!parseBool(value, cfg.lan_discovery)) { error = "invalid lan_discovery"; return false; }
+    } else if (key == "companion") {
+        if (!parseBool(value, cfg.companion_enabled)) { error = "invalid companion"; return false; }
+    } else if (key == "ssh_bind") {
+        cfg.ssh_bind = value;
+    } else if (key == "ssh_port") {
+        if (!parseInt(value, cfg.ssh_port)) { error = "invalid ssh_port"; return false; }
+    } else if (key == "public_host") {
+        cfg.public_host = value;
+    } else if (key == "tunnel_port") {
+        if (!parseInt(value, cfg.tunnel_port)) { error = "invalid tunnel_port"; return false; }
+    } else if (key == "sshd_bin") {
+        cfg.sshd_bin = value;
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -222,6 +238,22 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     }
     if (const char *v = std::getenv("PEERIA_API_TOKEN")) {
         cfg.api_token = v;
+    }
+    if (const char *v = std::getenv("PEERIA_ADVERTISE_ADDRS")) {
+        cfg.advertise_addrs = v;
+    }
+    if (!envBool("PEERIA_LAN_DISCOVERY", cfg.lan_discovery, error)) return false;
+    if (!envBool("PEERIA_COMPANION", cfg.companion_enabled, error)) return false;
+    if (const char *v = std::getenv("PEERIA_SSH_BIND")) {
+        if (*v) cfg.ssh_bind = v;
+    }
+    if (!envInt("PEERIA_SSH_PORT", cfg.ssh_port, error)) return false;
+    if (const char *v = std::getenv("PEERIA_PUBLIC_HOST")) {
+        if (*v) cfg.public_host = v;
+    }
+    if (!envInt("PEERIA_TUNNEL_PORT", cfg.tunnel_port, error)) return false;
+    if (const char *v = std::getenv("PEERIA_SSHD_BIN")) {
+        cfg.sshd_bin = v;
     }
     return true;
 }
@@ -343,6 +375,50 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.skip_upnp = true;
             continue;
         }
+        if (arg == "--lan-discovery") {
+            cfg.lan_discovery = true;
+            continue;
+        }
+        if (arg == "--no-lan-discovery") {
+            cfg.lan_discovery = false;
+            continue;
+        }
+        if (arg == "--companion") {
+            cfg.companion_enabled = true;
+            continue;
+        }
+        if (arg == "--no-companion") {
+            cfg.companion_enabled = false;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "advertise-addrs", value, missing)) {
+            if (missing) { error = "--advertise-addrs requires a value"; return false; }
+            cfg.advertise_addrs = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "ssh-bind", value, missing)) {
+            if (missing) { error = "--ssh-bind requires a value"; return false; }
+            cfg.ssh_bind = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "ssh-port", value, missing)) {
+            if (missing || !parseInt(value, cfg.ssh_port)) { error = "invalid --ssh-port"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "public-host", value, missing)) {
+            if (missing) { error = "--public-host requires a value"; return false; }
+            cfg.public_host = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "tunnel-port", value, missing)) {
+            if (missing || !parseInt(value, cfg.tunnel_port)) { error = "invalid --tunnel-port"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "sshd-bin", value, missing)) {
+            if (missing) { error = "--sshd-bin requires a value"; return false; }
+            cfg.sshd_bin = value;
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -408,6 +484,18 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.listen_port < 1 || cfg.listen_port > 65535) { error = "listen port out of range"; return false; }
     if (cfg.dht_port < 1 || cfg.dht_port > 65535) { error = "DHT port out of range"; return false; }
     if (cfg.http_port < 1 || cfg.http_port > 65535) { error = "HTTP port out of range"; return false; }
+    if (cfg.advertise_addrs.size() >= 512) { error = "advertise_addrs is too long"; return false; }
+    if (cfg.ssh_port < 1 || cfg.ssh_port > 65535) { error = "SSH port out of range"; return false; }
+    if (cfg.tunnel_port < 1 || cfg.tunnel_port > 65535) { error = "tunnel port out of range"; return false; }
+    if (cfg.ssh_bind.empty()) { error = "ssh bind address must not be empty"; return false; }
+    if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
+    if (cfg.companion_enabled &&
+        (cfg.ssh_port == cfg.listen_port || cfg.ssh_port == cfg.http_port ||
+         cfg.tunnel_port == cfg.listen_port || cfg.tunnel_port == cfg.http_port ||
+         cfg.ssh_port == cfg.tunnel_port)) {
+        error = "companion ssh_port/tunnel_port must not conflict with listen_port/http_port";
+        return false;
+    }
     return true;
 }
 
@@ -432,6 +520,14 @@ void printServerUsage(const char *prog)
         "  --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)\n"
         "  --log-level LEVEL       trace, debug, info, warn, error, fatal (default: info)\n"
         "  --token TOKEN           Require this API token for /api/* requests\n"
+        "  --advertise-addrs LIST  Comma-separated public host:port endpoints for identity record\n"
+        "  --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery\n"
+        "  --companion             Enable managed OpenSSH companion gateway for the parent\n"
+        "  --ssh-bind ADDR         Companion SSH listen address (default: 127.0.0.1)\n"
+        "  --ssh-port N            Companion SSH port (default: 2222)\n"
+        "  --public-host HOST      Public host advertised for SSH and parent tunnel\n"
+        "  --tunnel-port N         Public TCP port allocated for parent reverse tunnel (default: 16881)\n"
+        "  --sshd-bin PATH         Explicit sshd binary path (default: autodetect)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -440,6 +536,8 @@ void printServerUsage(const char *prog)
         "(PEERIA_DATA_DIR, PEERIA_LISTEN_PORT, PEERIA_DHT_PORT, PEERIA_HTTP_BIND,\n"
         "PEERIA_HTTP_PORT, PEERIA_NAME, PEERIA_AUTO_SHARE, PEERIA_AUTO_SHARE_RECURSIVE,\n"
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
-        "PEERIA_API_TOKEN).\n",
+        "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
+        "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
+        "PEERIA_SSHD_BIN).\n",
         prog);
 }

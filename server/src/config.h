@@ -17,6 +17,14 @@ struct ServerConfig {
     int log_level = 2;              /* 0 trace .. 5 fatal (2 = info) */
     std::string api_token;          /* optional bearer token for /api/* */
     bool publish_profile = false;   /* publish profile on startup */
+    std::string advertise_addrs;    /* optional public host:port list for the identity record */
+    bool lan_discovery = true;      /* join LAN discovery multicast (off for isolated/NAT tests) */
+    bool companion_enabled = false; /* managed OpenSSH companion gateway */
+    std::string ssh_bind = "127.0.0.1";
+    int ssh_port = 2222;
+    std::string public_host = "127.0.0.1"; /* advertised SSH/tunnel host */
+    int tunnel_port = 16881;        /* public reverse-tunnel port for the parent */
+    std::string sshd_bin;           /* optional explicit sshd path */
     std::string config_path;
     bool show_help = false;
     bool show_version = false;

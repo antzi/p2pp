@@ -16,9 +16,9 @@ The running Linux desktop app now supports: contacts & profiles (BEP‑46 identi
 
 **Phase 7 (Peeria Node headless server): IN PROGRESS** — `p2ppd` builds without Qt on the same core; CLI/config-file/env configuration, graceful shutdown, persistent identity/profile/contacts/transfers/message log, auto-share folder, backup-all mirroring mode, optional API token, local JSON HTTP API and embedded Web UI; multi-stage `Dockerfile`, `docker-compose.yml` and VM deployment/API docs in `server/README.md`. The server has parity with the social feed features (attach existing media/posts, re-shares, reactions/stats protocol events) and the embedded Web UI now includes the thumbnail gallery picker.
 
-**Phase 7.5 (Companion Node & multi-peer testbed): IN PROGRESS (M0 complete)** — `tests/multi_peer/` now provides a reusable headless multi-peer harness (`p2ppd` cluster runner with smoke/social/offline scenarios, `test_multi_peer` CTest, `scripts/run-multi-peer-tests.sh`). Planned milestones cover managed OpenSSH tunnels for the parent user (no open relay), parent-signed post descriptors, parent-only mirroring/re-sharing (including re-shares, no durable mirroring of other contacts' posts), and SSH mailbox/control sync.
+**Phase 7.5 (Companion Node & multi-peer testbed): IN PROGRESS (M0 + M1 complete)** — `tests/multi_peer/` provides a reusable headless multi-peer harness (`smoke`/`social`/`offline` scenarios); M1 adds the managed OpenSSH companion gateway with delegated parent pairing (signed Ed25519 grant), restricted `authorized_keys`/`permitlisten` reverse tunnel, `--advertise-addrs` endpoint override, `POST /api/peers/connect`, `scripts/peeria-companion.py` parent CLI, Settings Web UI status/pairing, and the `companion` NAT/SSH testbed scenario. Remaining milestones: signed post descriptors + parent-only mirror/re-sharing (M2), SSH mailbox/control sync (M3), hardening/ops (M4).
 
-**Next:** M1 companion pairing + managed OpenSSH gateway, M2 signed post descriptors + parent-only mirror/re-share, M3 SSH mailbox/control sync; in parallel continue Phase 6/7 polish (availability indicators, notifications, desktop packaging; WebSocket/SSE events, Unix socket API, systemd/installers for the node), then Windows/macOS, Android and iOS.
+**Next:** M2 signed post descriptors + parent-only mirror/re-share (including parent re-shares, no durable mirroring of other contacts' posts), M3 SSH mailbox/control sync, M4 hardening/ops; in parallel continue Phase 6/7 polish (availability indicators, notifications, desktop packaging; WebSocket/SSE events, Unix socket API, systemd/installers for the node), then Windows/macOS, Android and iOS.
 
 **Integration verification:**
 - MSE/PE initiator test (`test_mse_initiator` + `run_mse_test.sh`): **PASS** — full MSE key exchange → BT handshake → ext handshake → BEP-9 metadata fetch → piece download works end-to-end.
@@ -156,7 +156,7 @@ p2pp/                               (Peeria — repository name kept)
 │   ├── CMakeLists.txt             embeds web/index.html into the binary
 │   ├── README.md                  Docker/VM deployment, CLI, HTTP API reference
 │   ├── web/index.html             embedded dark Web UI (single page, no dependencies)
-│   └── src/                       main, config, json, node, http_server, api
+│   └── src/                       main, config, json, node, companion (OpenSSH gateway/pairing), http_server, api
 ├── Dockerfile                     multi-stage Peeria Node image (Ubuntu 24.04, non-root, healthcheck)
 ├── docker-compose.yml             VM deployment example (ports 8787/6881, /data + /shared)
 ├── scripts/                       install/release tooling:
@@ -165,6 +165,7 @@ p2pp/                               (Peeria — repository name kept)
 │   ├── package-peeria-node.sh     Linux server .deb + .tar.gz packaging
 │   ├── release.sh                 local release builder (+ optional Docker/gh upload)
 │   ├── run-multi-peer-tests.sh    developer entry point for the multi-peer testbed
+│   ├── peeria-companion.py        parent CLI: companion pairing, status and reverse SSH tunnel
 │   └── README.md                  install/release instructions & platform formats
 ├── .github/workflows/release.yml  tag-triggered CI release (Linux artifacts + Docker Hub push)
 ├── .github/workflows/ci.yml       push/PR CI: build + unit/API/multi-peer tests
@@ -536,7 +537,7 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 
 **Milestones**
 - ✅ **M0 — Multi-peer testbed (complete):** `tests/multi_peer/` stdlib Python harness (`harness.py`) launches isolated headless `p2ppd` peers on unique ports/data dirs concurrently, drives them through the JSON HTTP API, and supports role-labelled topologies. `run.py` covers `smoke` (2 peers, post/message/restart), `social` (5 nodes / 4-peer graph: media post fetch, seen/reaction/re-share stats, re-share with embedded post + attached media, message media, observer isolation, protocol-event filtering) and `offline` (SIGTERM clean stop/restart, queued message delivery after reconnect, persistence). CTest `test_multi_peer`, `tests/run_multi_peer_test.sh`, `scripts/run-multi-peer-tests.sh`, `.github/workflows/ci.yml` and docs in `tests/multi_peer/README.md`.
-- ⬜ **M1 — Companion pairing + managed OpenSSH gateway:** pairing API/UI/CLI + signed grant, SSH key registration, managed sshd/sidecar config, allocated tunnel port, parent tunnel helper (`ssh -N -T` initial), reverse forwarding to parent local P2P port, BEP-46 advertised endpoint override, tunnel status API/UI, no-open-relay restrictions. Testbed NAT scenario with parent behind blocked inbound ports.
+- ✅ **M1 — Companion pairing + managed OpenSSH gateway (complete; single parent/tunnel port per node):** `server/src/companion.{h,cpp}` manages host key generation via `ssh-keygen`, a restricted `sshd_config` (key-only, no PAM/passwords/PTY/agent/X11/stream-local forwarding, remote forwarding only, `GatewayPorts clientspecified`, `ForceCommand /bin/false`, `AllowTcpForwarding remote`), supervised sshd process lifecycle, and pairing persisted in `<data>/companion/pairing.conf`. API: `GET /api/companion/status`, `POST /api/companion/pair/start`, `POST /api/companion/pair` (verifies `peeria-companion-grant-v1` Ed25519 signature over parent_pk/node_pk/capabilities/issued_at/expires_at/nonce/normalized ssh-ed25519 key), `POST /api/companion/unpair` (clears `authorized_keys` and restarts sshd, terminating active sessions). `authorized_keys` restricts the key to `restrict,port-forwarding,permitlisten="0.0.0.0:<tunnel_port>"`; no shell/SOCKS/open relay. CLI/config: `--companion`, `--ssh-bind`, `--ssh-port`, `--public-host`, `--tunnel-port`, `--sshd-bin`, `--advertise-addrs`, `--no-lan-discovery`; core BEP-46 identity record appends configured advertise addresses; `p2pp_daemon_connect_contact_addr` + `POST /api/peers/connect`; `scripts/peeria-companion.py` pairs (using parent `identity.seed` + openssl signing) and opens the `ssh -N -T ... -R` tunnel; Web UI Settings companion card with pairing request/unpair; Docker image includes OpenSSH server/client and exposes 2222/16881. Testbed: `--scenario companion` / CTest `test_companion_ssh` covers signed pairing/replay/identity checks, tunnel reverse forwarding from parent with `--no-lan-discovery`, contact post/media/reaction traffic through the tunnel, rogue key/unauthorized port/shell denial, and unpair revoking and terminating the active tunnel.
 - ⬜ **M2 — Signed post descriptors + parent-only mirror/re-share:** descriptor v3 `sig` sign/verify in core/node; parent upload of signed posts/re-shares + media over SSH link/API; companion pin/seed/announce policy, unpin/delete, storage quota/eviction, transient non-parent processing, disable/isolate `backup-all`; testbed asserts non-parent posts are never retained/reshared.
 - ⬜ **M3 — SSH control/presence + offline mailbox:** parent heartbeat, SSH control channel, persistent queue for messages/events/reactions/stats with TTL/quota/acks/dedupe, e2e encrypted event envelope; reconnect drain tests.
 - ⬜ **M4 — Hardening/operations:** multi-device parent keys, quotas/bandwidth limits, Web UI “Parent & SSH Tunnels” + mirror pins, installer/Docker OpenSSH service/sidecar + firewall ports, docs, optional UDP/DHT reachability extension, mobile parent-app tunnel reuse.
@@ -579,7 +580,7 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 High priority (programme):
 - Phase 6: desktop QML polish (availability indicators, search/onboarding, tray/notifications, packaging).
 - Phase 7: `p2ppd` remaining items (WebSocket/SSE push events, Unix socket API, systemd/installers, pin/keep management UI).
-- Phase 7.5: M1 managed OpenSSH gateway + pairing/advertised endpoint; M2 signed post descriptors + parent-only mirror/re-share; M3 SSH control/mailbox; M4 hardening/ops. Keep extending `tests/multi_peer/` for each milestone (NAT/SSH/Docker profile).
+- Phase 7.5: M2 signed post descriptors + parent-only mirror/re-share; M3 SSH control/mailbox; M4 hardening/ops. Keep extending `tests/multi_peer/` for each milestone (NAT/SSH/Docker profile).
 - Phases 8–10: Windows/macOS portability, Android, iOS.
 - Content availability/caching (replica tracking, pin/keep) and remaining Peeria branding rename work.
 
@@ -606,7 +607,7 @@ Polish:
 | SQLite | Torrent resume, node cache, info_dict persistence | `third_party/sqlite3/` (bundled amalgamation) |
 | miniupnpc | UPnP/NAT-PMP port mapping | system lib + `third_party/miniupnpc` compat shim |
 | libcurl | HTTPS through SOCKS5 (Tor bootstrap) | find_package |
-| OpenSSH server/client | Managed companion SSH gateway + parent reverse tunnels (Phase 7.5 M1) | ⬜ system package (`openssh-server` / `openssh-client`), managed configuration |
+| OpenSSH server/client | Managed companion SSH gateway + parent reverse tunnels (Phase 7.5 M1) | ✅ `openssh-server` / `openssh-client` in Docker/CI; `server/src/companion.cpp` manages sshd + host keys; parent CLI uses `ssh`/`ssh-keygen`/`openssl` |
 | Python 3 (stdlib) | Multi-peer test harness (`tests/multi_peer/`) | system (CI/dev only) |
 | libutp | uTP transport | ⬜ deferred (not yet vendored) |
 | Qt6 Widgets | Desktop GUI | find_package (desktop only) |
@@ -659,8 +660,9 @@ Polish:
 | `test_actions` | daemon action queue wrap/ring buffer concurrency and shutdown regression | ✅ |
 | `test_node_api` | headless `p2ppd` API smoke: health, contacts, profile, auto-share, backup-all, posts/media streaming, embedded message media, persistence, SIGTERM | ✅ |
 | `test_multi_peer` | headless multi-peer harness: `smoke` (2 peers), `social` (5 nodes / 4-peer graph, media/re-share/reactions/stats/messages/observer isolation), `offline` (queued delivery + restart persistence) | ✅ |
+| `test_companion_ssh` | Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing, reverse tunnel post/media/reaction traffic, no-open-relay restrictions, unpair revocation (requires `sshd`/`ssh`) | ✅ |
 
-Run with: `ctest --test-dir build` (unit/integration incl. `test_multi_peer`) or `scripts/run-multi-peer-tests.sh [--scenario smoke|social|offline|all] [--keep]`; manual two-process harnesses: `tests/run_mse_test.sh`, `tests/run_sharing_test.sh`. CI workflow `.github/workflows/ci.yml` runs the build and test suite on push/PR.
+Run with: `ctest --test-dir build` (unit/integration incl. `test_multi_peer`/`test_companion_ssh` when OpenSSH is available) or `scripts/run-multi-peer-tests.sh [--scenario smoke|social|offline|companion|all] [--keep]`; manual two-process harnesses: `tests/run_mse_test.sh`, `tests/run_sharing_test.sh`. CI workflow `.github/workflows/ci.yml` installs OpenSSH and runs the build and test suite on push/PR.
 
 ## Repository
 

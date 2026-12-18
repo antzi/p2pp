@@ -32,7 +32,14 @@ Scenarios:
   media, protocol-event filtering.
 - `offline` — node stops/restarts cleanly, message queued while a peer is
   offline is delivered after reconnect, posts persist across restart.
-- `all` — all of the above.
+- `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
+  restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
+  connecting through the tunnel to fetch post/media and send a reaction,
+  no-open-relay negative tests (rogue key, extra port, shell denied), and
+  unpair terminating the active tunnel. Requires `sshd`/`openssh-server`,
+  `ssh-keygen`, `ssh` and `openssl`; pass `--sshd-bin PATH` if `sshd` is not in
+  a standard location (CMake registers this as `test_companion_ssh` when
+  `sshd`/`ssh` are found). `all` includes `companion` when `sshd` is found.
 
 ## Harness API (`harness.py`)
 
@@ -78,15 +85,19 @@ Add a function `scenario_<name>(cluster: Cluster)` in `run.py`, register it in
 the topology.  Tests should assert user-visible API state rather than internal
 implementation details where possible.
 
-## Planned companion-node integration
+## Companion-node integration
 
 The harness roles map directly to the Phase 7.5 companion-node tests:
 
-- **parent** — later runs behind blocked inbound ports, reachable through the
-  companion's OpenSSH reverse tunnel
-- **companion** — stores/re-seeds only parent-authored posts and re-shares
-- **contact-a / contact-b** — direct and graph-hop peers
+- **parent** — runs with `--no-lan-discovery` and `--advertise-addrs`, so the
+  only path from contact to parent is through the companion tunnel
+- **companion** — runs `--companion` with managed sshd and a restricted
+  `permitlisten` reverse-tunnel port; stores/re-seeds only parent posts and
+  re-shares in M2
+- **contact-a / contact-b** — direct peers; in `companion`, the contact uses
+  `POST /api/peers/connect` to reach the parent via the tunnel endpoint
 - **observer** — unconnected peer used for isolation and security checks
 
 Future harness extensions will add a Docker/network-isolation profile for
-real SSH tunnel/NAT tests without changing the `PeerNode` HTTP helpers.
+containerized NAT/SSH tests without changing the `PeerNode` HTTP helpers. The
+parent-side pairing/tunnel helper is `scripts/peeria-companion.py`.

@@ -80,6 +80,12 @@ int main(int argc, char **argv)
     if (snap.auto_share_enabled && cfg.auto_share.empty() && !snap.auto_share_folder.empty())
         std::printf("  auto-share: %s%s\n", snap.auto_share_folder.c_str(),
                     snap.auto_share_recursive ? " (recursive)" : "");
+    if (!cfg.advertise_addrs.empty())
+        std::printf("  advertise : %s\n", cfg.advertise_addrs.c_str());
+    if (cfg.companion_enabled)
+        std::printf("  companion : SSH %s:%d, parent tunnel %s:%d\n",
+                    cfg.ssh_bind.c_str(), cfg.ssh_port,
+                    cfg.public_host.c_str(), cfg.tunnel_port);
     std::printf("  backup-all : %s\n", snap.backup_all ? "on" : "off");
     std::fflush(stdout);
 

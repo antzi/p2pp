@@ -11,6 +11,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "companion.h"
 #include "json.h"
 #include "media.h"
 
@@ -197,6 +198,10 @@ bool Node::start(std::string &error)
     pc.dht_port = m_cfg.dht_port;
     pc.log_level = m_cfg.log_level;
     pc.skip_upnp = m_cfg.skip_upnp ? 1 : 0;
+    pc.skip_lan_discovery = m_cfg.lan_discovery ? 0 : 1;
+    if (!m_cfg.advertise_addrs.empty())
+        std::snprintf(pc.advertise_addrs, sizeof(pc.advertise_addrs), "%s",
+                      m_cfg.advertise_addrs.c_str());
 
     m_daemon = p2pp_daemon_create(&pc);
     if (!m_daemon) {
@@ -256,6 +261,16 @@ bool Node::start(std::string &error)
             addActivity("error", "Startup profile publish failed: " + err);
     }
 
+    m_companion = std::make_unique<Companion>(m_cfg, identityPkHex());
+    if (!m_companion->start(error)) {
+        stop();
+        join();
+        m_companion.reset();
+        return false;
+    }
+    if (m_cfg.companion_enabled)
+        addActivity("companion", "Companion gateway enabled");
+
     addActivity("system", "Peeria Node started");
     return true;
 }
@@ -270,8 +285,51 @@ void Node::threadMain()
 
 void Node::stop()
 {
+    if (m_companion)
+        m_companion->stop();
     if (m_daemon && !m_finished.load())
         p2pp_daemon_stop(m_daemon);
+}
+
+std::string Node::companionStatusJson()
+{
+    if (!m_companion)
+        return std::string("{\"enabled\":false,\"paired\":false}");
+    return m_companion->statusJson();
+}
+
+bool Node::companionPairStart(std::string &response_json, std::string &error)
+{
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    return m_companion->pairStart(response_json, error);
+}
+
+bool Node::companionCompletePairing(const peeria::json::Value &body,
+                                    std::string &error)
+{
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    bool ok = m_companion->completePairing(body, error);
+    if (ok)
+        addActivity("companion", "Parent paired for SSH gateway");
+    return ok;
+}
+
+bool Node::companionUnpair(std::string &error)
+{
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    bool ok = m_companion->unpair(error);
+    if (ok)
+        addActivity("companion", "Parent unpaired; tunnel access revoked");
+    return ok;
 }
 
 void Node::join()

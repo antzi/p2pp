@@ -124,6 +124,14 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)
 --log-level LEVEL       trace, debug, info, warn, error, fatal
 --token TOKEN           Require this API token for /api/* requests
+--advertise-addrs LIST  Comma-separated public host:port list for the BEP-46 identity record
+--lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery
+--companion             Enable managed OpenSSH companion gateway for the parent user
+--ssh-bind ADDR         Companion SSH listen address (default: 127.0.0.1)
+--ssh-port N            Companion SSH port (default: 2222)
+--public-host HOST      Public host advertised for SSH and the parent tunnel
+--tunnel-port N         Public TCP port allocated for the parent reverse tunnel (default: 16881)
+--sshd-bin PATH         Explicit sshd binary path (default: autodetect)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -132,7 +140,10 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_DATA_DIR`, `PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_HTTP_BIND`,
 `PEERIA_HTTP_PORT`, `PEERIA_NAME`, `PEERIA_AUTO_SHARE`,
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_BACKUP_ALL`, `PEERIA_PUBLISH_PROFILE`,
-`PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`.
+`PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
+`PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
+`PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
+`PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`.
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -178,6 +189,11 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/share` | `{"path":"/shared/file","name":"…"}` | Share a raw file torrent directly (legacy/file sharing; use `/api/posts` for feed posts) |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish the profile |
 | POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}` or `{"backup_all":true}` | Update auto-share folder or backup mode |
+| POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`) | Explicitly connect to a contact at a known endpoint (LAN or forwarded/tunnel address) |
+| GET | `/api/companion/status` | — | Companion gateway, pairing, SSH/tunnel status and suggested tunnel command |
+| POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
+| POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant |
+| POST | `/api/companion/unpair` | `{}` | Revoke the parent pairing, clear authorized_keys and terminate active SSH sessions |
 
 ### Feed posts and embedded media
 
@@ -233,6 +249,92 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   http://127.0.0.1:8787/api/contacts
 ```
 
+## Companion SSH gateway (Phase 7.5 M1)
+
+Peeria Node can act as an always-online companion for its parent user: the
+parent opens an outbound SSH connection to the node and creates a **reverse
+TCP tunnel** from a stable public node port to the parent's local Peeria P2P
+listen port. Contacts connect to the node's tunnel endpoint exactly as if the
+parent had a public IP (an additional NAT). The node does not decrypt or relay
+arbitrary traffic and is **not an open relay**.
+
+Security model:
+- Node keeps its own Ed25519 identity; the parent signs a delegated companion
+  grant (`peeria-companion-grant-v1`, verified by the node with libsodium).
+  The node never stores the parent's private key.
+- Pairing registers one dedicated `ssh-ed25519` public key. The managed
+  `sshd` config disables passwords, PTY, agent/X11/stream-local forwarding and
+  interactive commands, allows only remote TCP forwarding, and restricts the
+  key via `authorized_keys` to `permitlisten="0.0.0.0:<tunnel_port>"`.
+- Unpairing clears `authorized_keys` and restarts sshd so active tunnels are
+  terminated immediately.
+- Standard SSH forwarding is TCP-only; DHT is UDP. The parent's identity record
+  can advertise the tunnel endpoint via `--advertise-addrs HOST:PORT`, so
+  contacts that resolve the BEP-46 record connect to the tunneled TCP endpoint.
+- One parent identity and one allocated tunnel port per node in M1;
+  multi-device/multi-tunnel management is planned for M4.
+
+### Quick setup
+
+The node must have OpenSSH server/client installed (`openssh-server`,
+`openssh-client`; included in the Docker image). Start the node with companion
+mode enabled, listening on a public interface and advertising the public host:
+
+```sh
+./build/server/p2ppd --data-dir ~/.peeria --companion \
+  --ssh-bind 0.0.0.0 --ssh-port 2222 \
+  --public-host node.example.com --tunnel-port 16881 \
+  --advertise-addrs node.example.com:16881
+```
+
+Or in Docker: enable `PEERIA_COMPANION=1`, set `PEERIA_PUBLIC_HOST` (and
+optional `PEERIA_SSH_PORT`/`PEERIA_TUNNEL_PORT`) and publish `2222/tcp` and
+`16881/tcp` in addition to `8787`/`6881`.
+
+Pair from the parent side using the parent's `~/.peeria/identity.seed`:
+
+```sh
+scripts/peeria-companion.py pair \
+  --node-url http://node.example.com:8787 --token "$TOKEN"
+
+# start the parent's local p2ppd/desktop on port 6881, then open the tunnel:
+scripts/peeria-companion.py tunnel --local-port 6881
+```
+
+`pair` creates `~/.peeria/companion_ed25519` (dedicated SSH key) and saves
+`~/.peeria/companion.json`. `tunnel` runs:
+
+```sh
+ssh -N -T -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes \
+  -i ~/.peeria/companion_ed25519 -p 2222 \
+  -R 0.0.0.0:16881:127.0.0.1:6881 <ssh-user>@node.example.com
+```
+
+Without the helper script, the API flow is:
+
+1. `POST /api/companion/pair/start` → returns `node_pk`, `nonce`, `expires_at`,
+   `ssh` and `tunnel` connection details.
+2. Parent signs the canonical grant string:
+   ```text
+   peeria-companion-grant-v1
+   parent_pk=<hex>
+   node_pk=<hex>
+   capabilities=tunnel
+   issued_at=<unix>
+   expires_at=<unix>
+   nonce=<hex>
+   ssh_public_key=ssh-ed25519 <base64>
+   ```
+   with the parent Ed25519 key (64-byte signature, hex encoded).
+3. `POST /api/companion/pair` with the fields + `signature`.
+4. On another host/process start `ssh -N -T ... -R 0.0.0.0:<tunnel>:127.0.0.1:<local-port> user@node`.
+5. Contacts discover/connect to `node.example.com:<tunnel_port>` (or use
+   `POST /api/peers/connect` for an explicit endpoint in tests).
+
+The Web UI Settings page shows companion status, parent key, SSH/tunnel
+endpoints, host key fingerprint, the suggested SSH command, and a button to
+create a pairing request or unpair/revoke the parent.
+
 ## Multi-peer test harness
 
 For repeatable multi-peer scenarios (feed posts, media auto-fetch, reactions,
@@ -240,17 +342,23 @@ re-shares, embedded messages, restart/offline queueing), use the headless
 multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
 
 ```sh
-# Run every scenario (also part of ctest as test_multi_peer)
+# Run every scenario (also part of ctest as test_multi_peer; the companion
+# scenario also runs as test_companion_ssh when sshd is available)
 ./scripts/run-multi-peer-tests.sh
 
 # Focused debugging run, keeping node data dirs and logs
 ./scripts/run-multi-peer-tests.sh --scenario social --keep
+
+# SSH companion/NAT scenario (needs openssh-server/sshd + ssh client)
+./scripts/run-multi-peer-tests.sh --scenario companion --keep
 ```
 
 It starts several isolated `p2ppd` nodes on unique ports/data directories and
 drives them solely through the HTTP API; roles map to parent, companion node,
-contacts and an unconnected observer. This harness is the foundation for the
-Phase 7.5 companion-node SSH-gateway/NAT tests.
+contacts and an unconnected observer. The `companion` scenario tests managed
+sshd startup, delegated signed pairing, no-open-relay restrictions, parent
+reverse tunnel forwarding, post/media/reaction traffic through the tunnel, and
+unpair revocation.
 
 ## Testing with the desktop app
 

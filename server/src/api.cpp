@@ -435,7 +435,8 @@ std::string autoShareJson(const NodeSnapshot &snap)
     return out.str();
 }
 
-std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool full)
+std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool full,
+                      const std::string &companion_json)
 {
     std::ostringstream out;
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
@@ -454,6 +455,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"backup_all\":" << (snap.backup_all ? "true" : "false")
         << ",\"auto_share\":" << autoShareJson(snap)
         << ",\"api_token_required\":" << (!cfg.api_token.empty() ? "true" : "false")
+        << ",\"companion\":" << (companion_json.empty() ? "{\"enabled\":false,\"paired\":false}"
+                                                        : companion_json)
         << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"posts\":" << postsJson(snap);
@@ -643,13 +646,17 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok)
             return jsonError(503, snap.error);
-        return jsonResponse(200, stateJson(snap, cfg, true));
+        return jsonResponse(200, stateJson(snap, cfg, true, node.companionStatusJson()));
     }
     if (path == "/api/status" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok)
             return jsonError(503, snap.error);
-        return jsonResponse(200, stateJson(snap, cfg, false));
+        return jsonResponse(200, stateJson(snap, cfg, false, node.companionStatusJson()));
+    }
+    if (path == "/api/companion/status" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"companion\":" +
+                                 node.companionStatusJson() + "}\n");
     }
     if (path == "/api/torrents" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -836,6 +843,59 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(503, "daemon unavailable");
         node.addActivity("contact", "Contact added: " +
                          (name.empty() ? pk_hex.substr(0, 8) : name));
+        return jsonOk();
+    }
+
+    if (path == "/api/peers/connect") {
+        const std::string pk_hex = lower(body.getString("pk", body.getString("public_key")));
+        uint8_t pk[32];
+        if (!parseHex(pk_hex, pk, 32))
+            return jsonError(400, "pk must be 64 hexadecimal characters");
+        std::string host = body.getString("host", body.getString("ip", ""));
+        int port = static_cast<int>(body.getInt("port", 0));
+        const std::string addr = body.getString("addr", "");
+        if (!addr.empty()) {
+            size_t slash = addr.rfind(':');
+            if (slash == std::string::npos || slash == 0 || slash + 1 >= addr.size())
+                return jsonError(400, "addr must be host:port");
+            host = addr.substr(0, slash);
+            port = std::atoi(addr.substr(slash + 1).c_str());
+        }
+        if (host.empty() || port < 1 || port > 65535)
+            return jsonError(400, "host/ip and port (or addr host:port) are required");
+        int rc = -1;
+        bool ok = node.callSync([&](p2pp_daemon_t *d) {
+            rc = p2pp_daemon_connect_contact_addr(d, pk, host.c_str(),
+                                                  static_cast<uint16_t>(port));
+        });
+        if (!ok)
+            return jsonError(503, "daemon unavailable");
+        if (rc != 0)
+            return jsonError(502, "failed to initiate connection to contact");
+        node.addActivity("contact", "Connecting to contact " +
+                         pk_hex.substr(0, 8) + " at " + host + ":" + std::to_string(port));
+        return jsonOk();
+    }
+
+    if (path == "/api/companion/pair/start") {
+        std::string response;
+        std::string err;
+        if (!node.companionPairStart(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+
+    if (path == "/api/companion/pair") {
+        std::string err;
+        if (!node.companionCompletePairing(body, err))
+            return jsonError(400, err);
+        return jsonOk();
+    }
+
+    if (path == "/api/companion/unpair") {
+        std::string err;
+        if (!node.companionUnpair(err))
+            return jsonError(400, err);
         return jsonOk();
     }
 

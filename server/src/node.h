@@ -19,6 +19,13 @@ extern "C" {
 #include "p2pp/daemon.h"
 }
 
+class Companion;
+namespace peeria {
+namespace json {
+struct Value;
+}
+}
+
 struct TorrentItem {
     std::string infohash;
     std::string name;
@@ -167,6 +174,12 @@ public:
     bool backupAll();
     bool setBackupAll(bool enabled);
 
+    std::string companionStatusJson();
+    bool companionPairStart(std::string &response_json, std::string &error);
+    bool companionCompletePairing(const peeria::json::Value &body,
+                                  std::string &error);
+    bool companionUnpair(std::string &error);
+
     const ServerConfig &config() const { return m_cfg; }
     std::string identityPkHex() const;
 
@@ -230,6 +243,7 @@ private:
     std::string m_identity_pk_hex;
     std::unordered_set<std::string> m_requested_media;
     std::map<std::string, PostStatsRecord> m_postStats;
+    std::unique_ptr<Companion> m_companion;
 };
 
 #endif

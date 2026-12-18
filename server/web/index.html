@@ -506,6 +506,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Companion gateway</div>
+      <div class="hint">Managed OpenSSH gateway for the paired parent user. Only the allocated reverse-tunnel port is permitted; no shell, SOCKS, or open relay.</div>
+      <div id="companion-body"></div>
+      <div class="form-row" style="margin-top:10px">
+        <button class="btn small" id="companion-pair-start-btn" data-action="companion-pair-start">Create pairing request</button>
+        <button class="btn small danger hidden" id="companion-unpair-btn" data-action="companion-unpair">Unpair parent</button>
+      </div>
+      <pre class="embedded-text hidden" id="companion-pair-output" style="margin-top:10px"></pre>
+    </div>
+
+    <div class="card">
       <div class="card-title">About</div>
       <div>Peeria Node <span id="about-version">0.1.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
@@ -1308,6 +1319,49 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  function syncCompanion() {
+    if (!state) return;
+    const c = state.companion || { enabled: false, paired: false };
+    const body = $("companion-body");
+    const pairBtn = $("companion-pair-start-btn");
+    const unpairBtn = $("companion-unpair-btn");
+    if (!c.enabled) {
+      body.innerHTML = '<div class="hint" style="margin:0">Companion mode is disabled. Start p2ppd with <code>--companion</code> (or <code>PEERIA_COMPANION=1</code>) and expose the SSH and tunnel ports.</div>';
+      pairBtn.classList.add("hidden");
+      unpairBtn.classList.add("hidden");
+      return;
+    }
+    const ssh = c.ssh || {};
+    const tun = c.tunnel || {};
+    let html = "";
+    html += '<div class="kv"><span>Pairing</span><b>' +
+      (c.paired ? (c.expired ? "Paired (expired)" : "Paired") : "Not paired") + '</b></div>';
+    if (c.paired) {
+      html += '<div class="kv"><span>Parent key</span><b class="mono" style="font-size:11px">' +
+        esc(c.parent_pk || "") + '</b></div>';
+      html += '<div class="kv"><span>Capabilities</span><b>' +
+        esc((c.capabilities || []).join(", ") || "—") + '</b></div>';
+    }
+    html += '<div class="kv"><span>SSH gateway</span><b>' +
+      esc((ssh.user || "") + "@" + (ssh.host || "") + ":" + (ssh.port || "")) + ' · ' +
+      (ssh.running ? "running" : "stopped") + '</b></div>';
+    html += '<div class="kv"><span>Tunnel endpoint</span><b>' +
+      esc((tun.host || "") + ":" + (tun.port || "")) + '</b></div>';
+    html += '<div class="kv"><span>Permitted listener</span><b class="mono">' +
+      esc(tun.permitlisten || "") + '</b></div>';
+    if (ssh.host_key_fingerprint)
+      html += '<div class="kv"><span>Host key</span><b class="mono" style="font-size:11px">' +
+        esc(ssh.host_key_fingerprint) + '</b></div>';
+    if (ssh.last_error)
+      html += '<div class="error-text">' + esc(ssh.last_error) + '</div>';
+    if (c.ssh_tunnel_command)
+      html += '<pre class="embedded-text" style="margin-top:8px">' +
+        esc(c.ssh_tunnel_command) + '</pre>';
+    body.innerHTML = html;
+    pairBtn.classList.toggle("hidden", !!c.paired);
+    unpairBtn.classList.toggle("hidden", !c.paired);
+  }
+
   function renderAll() {
     if (!state) return;
     renderHeader();
@@ -1317,6 +1371,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderFeed();
     renderMessages();
     syncSettings();
+    syncCompanion();
     renderPostChips();
     renderRepostBanner();
     renderAttachPanel();
@@ -1581,6 +1636,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const next = !(state && state.backup_all);
       await perform("/api/settings", { backup_all: next },
                     next ? "Backup mode enabled" : "Backup mode disabled");
+    } else if (action === "companion-pair-start") {
+      try {
+        const res = await postJson("/api/companion/pair/start", {});
+        const out = $("companion-pair-output");
+        out.classList.remove("hidden");
+        out.textContent = JSON.stringify(res.pairing || res, null, 2) +
+          "\n\nSign the canonical grant with the parent identity and POST to /api/companion/pair, " +
+          "or run scripts/peeria-companion.py pair.";
+        showToast("Pairing request created");
+      } catch (e) { showToast(e.message || "Pairing request failed", true); }
+    } else if (action === "companion-unpair") {
+      if (confirm("Unpair the parent? Active SSH tunnels will be terminated.")) {
+        try {
+          await postJson("/api/companion/unpair", {});
+          $("companion-pair-output").classList.add("hidden");
+          showToast("Parent unpaired and tunnels revoked");
+          await refresh();
+        } catch (e) { showToast(e.message || "Unpair failed", true); }
+      }
     }
   });
 

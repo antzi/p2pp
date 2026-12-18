@@ -47,6 +47,15 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
                     $<TARGET_FILE:p2ppd>)
         set_tests_properties(test_multi_peer PROPERTIES TIMEOUT 240)
+        find_program(PEERIA_TEST_SSHD sshd PATHS /usr/sbin /usr/local/sbin /sbin)
+        find_program(PEERIA_TEST_SSH ssh PATHS /usr/bin /usr/local/bin /bin)
+        if(PEERIA_TEST_SSHD AND PEERIA_TEST_SSH)
+            add_test(NAME test_companion_ssh
+                COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                        $<TARGET_FILE:p2ppd> --scenario companion
+                        --sshd-bin ${PEERIA_TEST_SSHD})
+            set_tests_properties(test_companion_ssh PROPERTIES TIMEOUT 180)
+        endif()
     endif()
 endif()
 

@@ -388,13 +388,47 @@ static void identity_hash(const uint8_t pk[32], uint8_t out[20])
     SHA1(pk, 32, out);
 }
 
-/* Reachable "ip:port" addresses: the primary LAN address (works without
-   NAT hairpin) and the external address, if known. */
+static void addrs_append(char *out, size_t out_len, size_t *alen,
+                          const char *addr)
+{
+    if (!addr || !addr[0] || !alen || *alen >= out_len)
+        return;
+    int n = snprintf(out + *alen, out_len - *alen, "%s%s",
+                     *alen ? "," : "", addr);
+    if (n < 0)
+        return;
+    if ((size_t)n >= out_len - *alen) {
+        out[out_len - 1] = '\0';
+        *alen = out_len - 1;
+        return;
+    }
+    *alen += (size_t)n;
+}
+
+/* Reachable "host:port" addresses: explicitly configured advertised
+   endpoints first (e.g. a companion SSH reverse-tunnel port), then the
+   primary LAN address and the UPnP external address when known. */
 static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
 {
     size_t alen = 0;
     if (out_len == 0) return;
     out[0] = '\0';
+
+    if (d->config.advertise_addrs[0]) {
+        char configured[sizeof(d->config.advertise_addrs)];
+        snprintf(configured, sizeof(configured), "%s",
+                 d->config.advertise_addrs);
+        char *saveptr = NULL;
+        for (char *tok = strtok_r(configured, ",", &saveptr);
+             tok; tok = strtok_r(NULL, ",", &saveptr)) {
+            while (*tok == ' ' || *tok == '\t') tok++;
+            char *end = tok + strlen(tok);
+            while (end > tok && (end[-1] == ' ' || end[-1] == '\t'))
+                *--end = '\0';
+            if (*tok)
+                addrs_append(out, out_len, &alen, tok);
+        }
+    }
 
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd >= 0) {
@@ -408,10 +442,12 @@ static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
             socklen_t mlen = sizeof(me);
             if (getsockname(fd, (struct sockaddr *)&me, &mlen) == 0) {
                 char ip[INET_ADDRSTRLEN];
+                char addr[96];
                 inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
-                alen += (size_t)snprintf(out + alen, out_len - alen,
-                                         "%s:%d", ip,
-                                         d->config.listen_port);
+                snprintf(addr, sizeof(addr), "%s:%d", ip,
+                         d->config.listen_port);
+                if (!strstr(out, addr))
+                    addrs_append(out, out_len, &alen, addr);
             }
         }
         close(fd);
@@ -419,9 +455,10 @@ static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
 
     const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
     if (ext && ext[0] && !strstr(out, ext)) {
-        alen += (size_t)snprintf(out + alen, out_len - alen,
-                                 "%s%s:%d", alen ? "," : "", ext,
-                                 d->config.listen_port);
+        char addr[96];
+        snprintf(addr, sizeof(addr), "%s:%d", ext,
+                 d->config.listen_port);
+        addrs_append(out, out_len, &alen, addr);
     }
 }
 
@@ -2219,7 +2256,7 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
 
     /* LAN discovery socket (multicast) */
     d->disc_fd = -1;
-    {
+    if (!d->config.skip_lan_discovery) {
         int dfd = socket(AF_INET, SOCK_DGRAM, 0);
         if (dfd >= 0) {
             int reuse = 1;
@@ -3350,6 +3387,39 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
 
     P2PP_INFO("connecting to %s:%d (fd=%d)", ip, port, fd);
     return 0;
+}
+
+int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
+                                     const char *host, uint16_t port)
+{
+    if (!d || !pk || !host || !host[0] || port == 0)
+        return -1;
+
+    char ip[INET_ADDRSTRLEN];
+    struct in_addr ia;
+    if (inet_pton(AF_INET, host, &ia) == 1) {
+        if (!inet_ntop(AF_INET, &ia, ip, sizeof(ip)))
+            return -1;
+    } else {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        struct addrinfo *res = NULL;
+        char port_str[16];
+        snprintf(port_str, sizeof(port_str), "%u", port);
+        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res)
+            return -1;
+        struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
+        int ok = inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip)) != NULL;
+        freeaddrinfo(res);
+        if (!ok)
+            return -1;
+    }
+
+    uint8_t ih[20];
+    identity_hash(pk, ih);
+    return p2pp_connect_peer(d, ip, port, ih);
 }
 
 int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)

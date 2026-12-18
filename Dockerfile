@@ -41,16 +41,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tini \
         libminiupnpc17 \
         libssl3t64 \
+        openssh-server \
+        openssh-client \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --home-dir /data --shell /usr/sbin/nologin peeria \
-    && mkdir -p /data /shared \
-    && chown -R peeria:peeria /data /shared
+    && mkdir -p /data /shared /run/sshd \
+    && chown -R peeria:peeria /data /shared /run/sshd
 
 COPY --from=builder /src/build/server/p2ppd /usr/local/bin/p2ppd
 
 USER peeria
 VOLUME ["/data"]
-EXPOSE 8787/tcp 6881/tcp 6881/udp
+EXPOSE 8787/tcp 6881/tcp 6881/udp 2222/tcp 16881/tcp
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PEERIA_HTTP_PORT}/api/health" || exit 1

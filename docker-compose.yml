@@ -11,6 +11,9 @@ services:
       # BitTorrent peer wire and DHT (forward these on your VM firewall/router too)
       - "6881:6881/tcp"
       - "6881:6881/udp"
+      # Companion gateway (Phase 7.5): uncomment when PEERIA_COMPANION=1
+      # - "2222:2222/tcp"    # managed OpenSSH gateway (parent connects here)
+      # - "16881:16881/tcp"  # allocated parent reverse-tunnel port
     environment:
       PEERIA_NAME: "Peeria Node"
       PEERIA_HTTP_BIND: "0.0.0.0"
@@ -24,6 +27,12 @@ services:
       PEERIA_AUTO_SHARE_RECURSIVE: "1"
       # Recommended: set PEERIA_API_TOKEN in your shell/.env before `docker compose up`
       PEERIA_API_TOKEN: "${PEERIA_API_TOKEN:-}"
+      # Companion SSH gateway (off by default; see server/README.md)
+      PEERIA_COMPANION: "${PEERIA_COMPANION:-0}"
+      # PEERIA_PUBLIC_HOST: "node.example.com"
+      # PEERIA_SSH_BIND: "0.0.0.0"
+      # PEERIA_SSH_PORT: "2222"
+      # PEERIA_TUNNEL_PORT: "16881"
     volumes:
       - peeria-data:/data
       - ./shared:/shared

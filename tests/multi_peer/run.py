@@ -4,12 +4,19 @@
 Examples:
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario social --keep
+    python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario companion \
+        --sshd-bin /usr/sbin/sshd
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
+import os
+import shutil
+import socket
 import struct
+import subprocess
 import sys
 import time
 import zlib
@@ -53,6 +60,347 @@ def expect_api_error(node: PeerNode, method: str, path: str, body: dict[str, Any
         check(exc.status == status, f"{description} (HTTP {exc.status})")
         return
     raise PeerError(f"expected HTTP {status} for {description}")
+
+
+def find_executable(name: str, candidates: list[str]) -> str:
+    found = shutil.which(name)
+    if found:
+        return found
+    for c in candidates:
+        if os.access(c, os.X_OK):
+            return c
+    return ""
+
+
+def ed25519_seed_to_pem(seed: bytes) -> str:
+    if len(seed) != 32:
+        raise PeerError(f"expected 32-byte Ed25519 seed, got {len(seed)}")
+    der = bytes.fromhex("302e020100300506032b657004220420") + seed
+    b64 = base64.b64encode(der).decode("ascii")
+    wrapped = "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+    return f"-----BEGIN PRIVATE KEY-----\n{wrapped}\n-----END PRIVATE KEY-----\n"
+
+
+def sign_grant_with_parent_seed(seed: bytes, message: str, workdir: Path) -> str:
+    workdir.mkdir(parents=True, exist_ok=True)
+    key_path = workdir / "parent-ed25519.pem"
+    msg_path = workdir / "grant-message.bin"
+    sig_path = workdir / "grant-signature.bin"
+    key_path.write_text(ed25519_seed_to_pem(seed), encoding="ascii")
+    msg_path.write_bytes(message.encode("utf-8"))
+    openssl = find_executable("openssl", ["/usr/bin/openssl"])
+    if not openssl:
+        raise PeerError("openssl CLI is required to sign companion pairing grants")
+    proc = subprocess.run(
+        [openssl, "pkeyutl", "-sign", "-inkey", str(key_path),
+         "-rawin", "-in", str(msg_path), "-out", str(sig_path)],
+        capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise PeerError(f"openssl signing failed: {proc.stderr.strip()}")
+    return sig_path.read_bytes().hex()
+
+
+def generate_ssh_key(workdir: Path, name: str = "parent_ed25519") -> tuple[Path, str]:
+    ssh_keygen = find_executable("ssh-keygen", ["/usr/bin/ssh-keygen"])
+    if not ssh_keygen:
+        raise PeerError("ssh-keygen is required for the companion SSH test")
+    workdir.mkdir(parents=True, exist_ok=True)
+    priv = workdir / name
+    for p in (priv, Path(str(priv) + ".pub")):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            pass
+    proc = subprocess.run(
+        [ssh_keygen, "-q", "-t", "ed25519", "-N", "", "-C", "peeria-parent-test",
+         "-f", str(priv)],
+        capture_output=True, text=True, timeout=20)
+    if proc.returncode != 0:
+        raise PeerError(f"ssh-keygen failed: {proc.stderr.strip()}")
+    parts = Path(str(priv) + ".pub").read_text().strip().split()
+    if len(parts) < 2 or parts[0] != "ssh-ed25519":
+        raise PeerError(f"unexpected ssh-keygen output: {parts}")
+    return priv, f"{parts[0]} {parts[1]}"
+
+
+def port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=0.2):
+            return True
+    except OSError:
+        return False
+
+
+def wait_port_open(host: str, port: int, timeout: float = 15.0) -> None:
+    wait_until(lambda: port_open(host, port), timeout=timeout, interval=0.1,
+               description=f"TCP port {host}:{port} open")
+
+
+def ssh_base_args(privkey: Path, ssh_port: int, user: str, host: str) -> list[str]:
+    ssh = find_executable("ssh", ["/usr/bin/ssh"])
+    if not ssh:
+        raise PeerError("ssh client is required for the companion SSH test")
+    return [
+        ssh, "-N", "-T", "-o", "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=no",
+        "-o", "UserKnownHostsFile=/dev/null",
+        "-o", "GlobalKnownHostsFile=/dev/null",
+        "-o", "LogLevel=ERROR",
+        "-o", "ExitOnForwardFailure=yes",
+        "-o", "IdentitiesOnly=yes",
+        "-o", "ServerAliveInterval=5",
+        "-o", "ServerAliveCountMax=3",
+        "-i", str(privkey),
+        "-p", str(ssh_port),
+    ]
+
+
+def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
+    print("[scenario: companion] managed OpenSSH gateway, parent pairing, NAT tunnel", flush=True)
+    sshd_bin = sshd_bin or find_executable("sshd", [
+        "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
+    if not sshd_bin or not os.access(sshd_bin, os.X_OK):
+        raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
+    ssh_keygen = find_executable("ssh-keygen", ["/usr/bin/ssh-keygen"])
+    ssh_client = find_executable("ssh", ["/usr/bin/ssh"])
+    if not ssh_keygen or not ssh_client:
+        raise PeerError("ssh client and ssh-keygen are required")
+
+    fixtures = cluster.root / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    photo = fixtures / "tunnel-photo.png"
+    make_png(photo)
+
+    ssh_port = cluster.alloc_tcp_port()
+    tunnel_port = cluster.alloc_tcp_port()
+    companion = cluster.add_node(
+        "Companion",
+        role="companion",
+        extra_args=[
+            "--companion",
+            "--ssh-bind", "127.0.0.1",
+            "--ssh-port", str(ssh_port),
+            "--public-host", "127.0.0.1",
+            "--tunnel-port", str(tunnel_port),
+            "--sshd-bin", sshd_bin,
+        ],
+    )
+    parent = cluster.add_node(
+        "Tunnel-Parent",
+        role="parent",
+        extra_args=[
+            "--no-lan-discovery",
+            "--advertise-addrs", f"127.0.0.1:{tunnel_port}",
+            "--publish-profile",
+            "--log-level", "debug",
+        ],
+    )
+    contact = cluster.add_node(
+        "Tunnel-Contact",
+        role="contact",
+        extra_args=["--no-lan-discovery"],
+    )
+    cluster.start_all(timeout=45)
+
+    status = companion.companion_status()
+    check(status["enabled"] and status["ssh"]["running"],
+          "companion mode started managed sshd")
+    check(not status["paired"], "new companion gateway starts unpaired")
+    check(int(status["ssh"]["port"]) == ssh_port and
+          int(status["tunnel"]["port"]) == tunnel_port,
+          "status reports configured SSH and tunnel ports")
+    check("permitlisten" in status["tunnel"] and
+          str(tunnel_port) in status["tunnel"]["permitlisten"],
+          "tunnel status exposes restricted permitlisten endpoint")
+
+    # Parent advertises the tunnel endpoint in its BEP-46 identity record.
+    parent_pk = parent.identity_pk()
+    node_pk = companion.identity_pk()
+    check(parent_pk != node_pk, "parent and companion have distinct identities")
+    wait_until(lambda: parent.state()["profile_published"], timeout=20,
+               description="parent profile published")
+    wait_until(lambda: f"addrs=127.0.0.1:{tunnel_port}" in parent.log_path.read_text(errors="replace"),
+               timeout=15, description="parent identity record advertises tunnel endpoint")
+    check(True, "parent identity record advertises the companion tunnel endpoint")
+
+    # Pair using the parent's real Peeria Ed25519 identity seed.
+    privkey, ssh_pub = generate_ssh_key(cluster.root / "ssh")
+    start_resp = companion.post("/api/companion/pair/start", {})["pairing"]
+    check(start_resp["node_pk"] == node_pk, "pair/start binds nonce to node identity")
+    check(start_resp["ssh"]["host"] == "127.0.0.1" and
+          int(start_resp["ssh"]["port"]) == ssh_port,
+          "pair/start returns SSH connection details")
+    check(start_resp["capabilities"] == ["tunnel"],
+          "pair/start advertises only tunnel capability")
+
+    nonce = start_resp["nonce"]
+    issued_at = int(time.time())
+    expires_at = issued_at + 3600
+    canonical = (
+        "peeria-companion-grant-v1\n"
+        f"parent_pk={parent_pk}\n"
+        f"node_pk={node_pk}\n"
+        "capabilities=tunnel\n"
+        f"issued_at={issued_at}\n"
+        f"expires_at={expires_at}\n"
+        f"nonce={nonce}\n"
+        f"ssh_public_key={ssh_pub}\n"
+    )
+
+    # Reject an invalid signature first (nonce stays usable).
+    bad_sig = sign_grant_with_parent_seed(parent.identity_seed(),
+                                          canonical + "tamper",
+                                          cluster.root / "pair-bad")
+    bad_body = {
+        "parent_pk": parent_pk, "node_pk": node_pk,
+        "capabilities": "tunnel", "issued_at": issued_at,
+        "expires_at": expires_at, "nonce": nonce,
+        "ssh_public_key": ssh_pub, "signature": bad_sig,
+    }
+    try:
+        companion.post("/api/companion/pair", bad_body)
+        raise PeerError("tampered companion grant was accepted")
+    except ApiError as exc:
+        check(exc.status == 400, "tampered companion grant rejected")
+
+    good_sig = sign_grant_with_parent_seed(parent.identity_seed(), canonical,
+                                           cluster.root / "pair")
+    pair_body = dict(bad_body)
+    pair_body["signature"] = good_sig
+    companion.post("/api/companion/pair", pair_body)
+
+    paired = companion.companion_status()
+    check(paired["paired"] and paired["parent_pk"] == parent_pk,
+          "companion paired with the parent identity")
+    check("tunnel" in paired["capabilities"], "grant capabilities persisted")
+    authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
+    check("restrict,port-forwarding,permitlisten=\"0.0.0.0:" +
+          str(tunnel_port) + "\"" in authorized,
+          "authorized_keys restricts key to one reverse-forward port")
+    check("ssh-ed25519 " + ssh_pub.split()[1] in authorized,
+          "authorized_keys contains the paired parent SSH key")
+
+    # Replay of the consumed nonce must fail.
+    try:
+        companion.post("/api/companion/pair", pair_body)
+        raise PeerError("replayed pairing nonce was accepted")
+    except ApiError as exc:
+        check(exc.status == 400, "replayed pairing grant rejected")
+
+    # A second parent cannot take over an already paired node.
+    other_pk = contact.identity_pk()
+    other_start = companion.post("/api/companion/pair/start", {})["pairing"]
+    other_canonical = (
+        "peeria-companion-grant-v1\n"
+        f"parent_pk={other_pk}\n"
+        f"node_pk={node_pk}\n"
+        "capabilities=tunnel\n"
+        f"issued_at={issued_at}\n"
+        f"expires_at={expires_at}\n"
+        f"nonce={other_start['nonce']}\n"
+        f"ssh_public_key={ssh_pub}\n"
+    )
+    other_sig = sign_grant_with_parent_seed(contact.identity_seed(),
+                                            other_canonical, cluster.root / "pair-other")
+    try:
+        companion.post("/api/companion/pair", {
+            "parent_pk": other_pk, "node_pk": node_pk,
+            "capabilities": "tunnel", "issued_at": issued_at,
+            "expires_at": expires_at, "nonce": other_start["nonce"],
+            "ssh_public_key": ssh_pub, "signature": other_sig,
+        })
+        raise PeerError("second parent overwrote existing pairing")
+    except ApiError as exc:
+        check(exc.status == 400, "second parent rejected while node is paired")
+
+    # Open the parent reverse tunnel through the managed sshd.
+    ssh_user = paired["ssh"]["user"]
+    tunnel_cmd = ssh_base_args(privkey, ssh_port, ssh_user, "127.0.0.1") + [
+        "-R", f"0.0.0.0:{tunnel_port}:127.0.0.1:{parent.listen_port}",
+        f"{ssh_user}@127.0.0.1",
+    ]
+    tunnel_log = open(cluster.root / "ssh-tunnel.log", "wb")
+    tunnel_proc = subprocess.Popen(tunnel_cmd, stdout=tunnel_log, stderr=tunnel_log)
+    tunnel_log.close()
+    try:
+        wait_port_open("127.0.0.1", tunnel_port, timeout=15)
+        check(tunnel_proc.poll() is None,
+              "authorized parent opened reverse SSH tunnel")
+        check(True, f"tunnel port {tunnel_port} listens on the companion node")
+
+        # No open relay: rogue key, unauthorized port, and interactive shell fail.
+        rogue_priv, _ = generate_ssh_key(cluster.root / "ssh-rogue", "rogue_ed25519")
+        rogue_cmd = ssh_base_args(rogue_priv, ssh_port, ssh_user, "127.0.0.1") + [
+            "-R", f"0.0.0.0:{tunnel_port}:127.0.0.1:{parent.listen_port}",
+            f"{ssh_user}@127.0.0.1",
+        ]
+        rogue = subprocess.run(rogue_cmd, capture_output=True, text=True, timeout=10)
+        check(rogue.returncode != 0, "SSH key not paired to parent is rejected")
+
+        other_port = cluster.alloc_tcp_port()
+        bad_port_cmd = ssh_base_args(privkey, ssh_port, ssh_user, "127.0.0.1") + [
+            "-R", f"0.0.0.0:{other_port}:127.0.0.1:{parent.listen_port}",
+            f"{ssh_user}@127.0.0.1",
+        ]
+        denied = subprocess.run(bad_port_cmd, capture_output=True, text=True, timeout=10)
+        check(denied.returncode != 0 and not port_open("127.0.0.1", other_port),
+              "parent key cannot bind an unauthorized reverse-forward port")
+
+        shell_cmd = [
+            ssh_client, "-T", "-o", "BatchMode=yes",
+            "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null",
+            "-o", "GlobalKnownHostsFile=/dev/null",
+            "-o", "LogLevel=ERROR",
+            "-o", "IdentitiesOnly=yes",
+            "-i", str(privkey), "-p", str(ssh_port),
+            f"{ssh_user}@127.0.0.1", "true",
+        ]
+        shell = subprocess.run(shell_cmd, capture_output=True, text=True, timeout=10)
+        check(shell.returncode != 0, "interactive shell/exec is denied by ForceCommand")
+
+        # Contact discovers the tunnel endpoint (simulated via explicit connect)
+        # and reaches the parent behind the "NAT" only through the tunnel.
+        created = parent.create_post(
+            text="Post served through SSH tunnel",
+            media=[{"path": str(photo), "name": "tunnel-photo.png"}],
+        )
+        post_id = created["post_id"]
+        contact.connect_contact_addr(parent_pk, "127.0.0.1", tunnel_port)
+        contact.wait_peers(1, timeout=25)
+        parent.wait_peers(1, timeout=25)
+        post_on_contact = contact.wait_post(post_id, timeout=35)
+        media_ih = post_on_contact["media"][0]["infohash"]
+        contact.wait_seeding(media_ih, timeout=40)
+        check(True, "contact fetched parent post and media through SSH tunnel")
+
+        contact.react(post_id, "❤️")
+        def parent_stats():
+            p = parent.find_post(post_id)
+            return p if p and p["stats"]["reacted"] >= 1 else None
+        wait_until(parent_stats, timeout=30,
+                   description="parent receives reaction through tunnel")
+        check(True, "reaction event travels back through the tunnel")
+
+        # Pairing revocation closes the tunnel and blocks new sessions.
+        companion.post("/api/companion/unpair", {})
+        unpaired = companion.companion_status()
+        check(not unpaired["paired"] and
+              (companion.data_dir / "companion" / "authorized_keys").read_text() == "",
+              "unpair clears pairing and authorized_keys")
+        wait_until(lambda: tunnel_proc.poll() is not None, timeout=10,
+                   description="unpair terminates active tunnel session")
+        check(True, "active parent tunnel terminated on unpair")
+        again = subprocess.run(tunnel_cmd, capture_output=True, text=True, timeout=10)
+        check(again.returncode != 0, "unpaired key can no longer open a tunnel")
+    finally:
+        if tunnel_proc.poll() is None:
+            tunnel_proc.terminate()
+            try:
+                tunnel_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                tunnel_proc.kill()
+                tunnel_proc.wait(timeout=5)
 
 
 def scenario_smoke(cluster: Cluster) -> None:
@@ -260,6 +608,7 @@ SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
+    "companion": scenario_companion,
 }
 
 
@@ -269,16 +618,33 @@ def main() -> int:
     parser.add_argument("--scenario", default="all",
                         choices=["all", *SCENARIOS.keys()],
                         help="which scenario to run (default: all)")
+    parser.add_argument("--sshd-bin", default=os.environ.get("PEERIA_SSHD_BIN", ""),
+                        help="sshd binary for the companion scenario")
     parser.add_argument("--keep", action="store_true",
                         help="keep temporary workspace and logs")
     parser.add_argument("--verbose", action="store_true")
     args = parser.parse_args()
 
+    sshd_bin = args.sshd_bin or find_executable("sshd", [
+        "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
+    if args.scenario == "all":
+        if sshd_bin:
+            names = [n for n in names if n != "companion"] + ["companion"]
+        else:
+            print("skipping 'companion' scenario: sshd not found "
+                  "(install openssh-server or pass --sshd-bin)", flush=True)
+            names.remove("companion")
+
     for name in names:
+        if name == "companion" and not sshd_bin:
+            raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
         cluster = Cluster(args.p2ppd, keep=args.keep, verbose=args.verbose)
         try:
-            SCENARIOS[name](cluster)
+            if name == "companion":
+                scenario_companion(cluster, sshd_bin)
+            else:
+                SCENARIOS[name](cluster)
         except Exception:
             print(f"\nFAILED scenario '{name}' (workspace: {cluster.root})", file=sys.stderr)
             for node in cluster.nodes:

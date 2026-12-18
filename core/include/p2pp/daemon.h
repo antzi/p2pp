@@ -108,6 +108,8 @@ struct p2pp_config {
     int use_tor;
     char tor_socks_addr[64];
     int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
+    char advertise_addrs[512]; /* optional comma-separated public host:port list */
+    int skip_lan_discovery;   /* non-zero: do not join LAN discovery multicast */
 };
 
 p2pp_config_t *p2pp_config_default(void);
@@ -168,6 +170,12 @@ const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d);
 
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20]);
+
+/* Connect to a contact by public key at an explicit host:port (IPv4 or
+   hostname resolved to IPv4).  Uses the identity-derived infohash for the
+   BitTorrent handshake; useful for LAN tests and tunnel/forwarded endpoints. */
+int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
+                                     const char *host, uint16_t port);
 
 int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata);
 
