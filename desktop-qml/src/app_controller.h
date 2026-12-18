@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QSet>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include "core_thread.h"
 #include "p2pp_compat.h"
@@ -14,6 +15,7 @@
 #include "conversation_model.h"
 
 class QTimer;
+class QJsonObject;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -55,11 +57,20 @@ public:
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
+    Q_INVOKABLE void createPostAdvanced(const QString &text, const QString &path,
+                                        const QString &name,
+                                        const QStringList &attachMediaInfohashes,
+                                        const QStringList &attachPostIds,
+                                        const QString &repostOfId);
+    Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
+                                 const QString &authorPk, const QString &reaction,
+                                 bool remove);
     Q_INVOKABLE void addDownloadMagnet(const QString &magnet);
     Q_INVOKABLE void downloadMedia(const QString &infohash, const QString &name,
                                    const QString &senderPkHex);
     Q_INVOKABLE void removeTorrent(const QString &infohash);
     Q_INVOKABLE void openLocalPath(const QString &path);
+    Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -110,10 +121,35 @@ private:
         bool outgoing = false;
     };
 
+    struct PostStatsRecord {
+        QString authorPk;
+        QString infohash;
+        QSet<QString> seen;
+        QHash<QString, QString> reactions; /* pk -> emoji */
+        QSet<QString> reshares;
+        int remoteSeen = 0;
+        int remoteReacted = 0;
+        int remoteReshares = 0;
+        QHash<QString, int> remoteReactions;
+        bool hasRemote = false;
+        QString myReaction;
+        bool seenSent = false;
+        bool resharedByMe = false;
+    };
+
     void rebuildConversation();
     void updateUnreadTotal();
     void requestMediaFetch(const QString &senderPkHex, const QString &infohash,
                            const QString &name);
+    void loadPostStats();
+    void savePostStats() const;
+    QVariantMap statsMapForPost(const FeedPost &post);
+    void fillPostStats(FeedPost &post);
+    void sendSeenEventsForPosts(const QVector<FeedPost> &posts);
+    bool handlePostProtocolEvent(const QString &senderPkHex, const QString &raw);
+    void sendProtocolEvent(const QString &peerPkHex, const QJsonObject &event);
+    void broadcastPostStats(const QString &postId);
+    void refreshPostStatsInModel(const QString &postId);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
 
@@ -129,6 +165,7 @@ private:
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_torrentMedia;
     QSet<QString> m_requestedMedia;
+    QHash<QString, PostStatsRecord> m_postStats;
 
     QString m_dataDir;
     QString m_identityPkHex;

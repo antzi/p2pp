@@ -12,11 +12,13 @@ The GitHub repository keeps its working name **p2pp** for continuity; the produc
 
 The running Linux desktop app now supports: contacts & profiles (BEP‑46 identity record with address and connectivity status), messaging (queueing, identity verification, outbox relay, deduplication), torrent sharing between contacts, auto‑share folders, per‑contact auto‑download, profile auto‑fetch, persistent/resumable downloads, strict‑NAT connect‑back via the outbox, LAN discovery, UPnP, and automatic re‑publishing of the identity record on network changes.
 
-**Phase 6 (Peeria desktop Qt 6 Quick/QML UX): IN PROGRESS** — walking skeleton complete: `peeria_desktop` builds and runs with Feed, Messages, People, Transfers, Profile and Settings pages wired to the real core through the C++ bridge (`AppController` + list models); `test_peeria_models` passing; data directory migrated to `~/.peeria`.
+**Phase 6 (Peeria desktop Qt 6 Quick/QML UX): IN PROGRESS** — walking skeleton complete: `peeria_desktop` builds and runs with Feed, Messages, People, Transfers, Profile and Settings pages wired to the real core through the C++ bridge (`AppController` + list models); `test_peeria_models` passing; data directory migrated to `~/.peeria`. The feed now supports attach-existing media/posts, re-share as a new post with optional text/media, reactions and seen/re-share stats, embedded posts, and a thumbnail gallery picker with delayed tooltips.
 
-**Phase 7 (Peeria Node headless server): IN PROGRESS** — `p2ppd` builds without Qt on the same core; CLI/config-file/env configuration, graceful shutdown, persistent identity/profile/contacts/transfers/message log, auto-share folder, backup-all mirroring mode, optional API token, local JSON HTTP API and embedded Web UI; multi-stage `Dockerfile`, `docker-compose.yml` and VM deployment/API docs in `server/README.md`.
+**Phase 7 (Peeria Node headless server): IN PROGRESS** — `p2ppd` builds without Qt on the same core; CLI/config-file/env configuration, graceful shutdown, persistent identity/profile/contacts/transfers/message log, auto-share folder, backup-all mirroring mode, optional API token, local JSON HTTP API and embedded Web UI; multi-stage `Dockerfile`, `docker-compose.yml` and VM deployment/API docs in `server/README.md`. The server has parity with the social feed features (attach existing media/posts, re-shares, reactions/stats protocol events) and the embedded Web UI now includes the thumbnail gallery picker.
 
-**Next:** finish Phase 6/7 polish (availability indicators, notifications, desktop packaging; WebSocket/SSE events, Unix socket API, systemd/installers for the node), then Windows/macOS, Android and iOS.
+**Phase 7.5 (Companion Node & multi-peer testbed): IN PROGRESS (M0 complete)** — `tests/multi_peer/` now provides a reusable headless multi-peer harness (`p2ppd` cluster runner with smoke/social/offline scenarios, `test_multi_peer` CTest, `scripts/run-multi-peer-tests.sh`). Planned milestones cover managed OpenSSH tunnels for the parent user (no open relay), parent-signed post descriptors, parent-only mirroring/re-sharing (including re-shares, no durable mirroring of other contacts' posts), and SSH mailbox/control sync.
+
+**Next:** M1 companion pairing + managed OpenSSH gateway, M2 signed post descriptors + parent-only mirror/re-share, M3 SSH mailbox/control sync; in parallel continue Phase 6/7 polish (availability indicators, notifications, desktop packaging; WebSocket/SSE events, Unix socket API, systemd/installers for the node), then Windows/macOS, Android and iOS.
 
 **Integration verification:**
 - MSE/PE initiator test (`test_mse_initiator` + `run_mse_test.sh`): **PASS** — full MSE key exchange → BT handshake → ext handshake → BEP-9 metadata fetch → piece download works end-to-end.
@@ -146,7 +148,7 @@ p2pp/                               (Peeria — repository name kept)
 │   ├── Main.qml                   adaptive shell (desktop rail / compact bottom tabs)
 │   ├── components/                Icon, AppButton, AppTextField, Toggle, Avatar,
 │   │                              EmptyState, NavItem, Toast, PageHeader,
-│   │                              MediaView, ImageViewer, VideoPlayer, AudioPlayer
+│   │                              MediaView, MediaThumb, ImageViewer, VideoPlayer, AudioPlayer
 │   ├── dialogs/                   ShareDialog, AddDownloadDialog, ContactDialog
 │   └── pages/                     FeedPage, MessagesPage, PeoplePage,
 │                                  TransfersPage, ProfilePage, SettingsPage
@@ -162,8 +164,10 @@ p2pp/                               (Peeria — repository name kept)
 │   ├── package-peeria-desktop.sh  Linux desktop .deb packaging
 │   ├── package-peeria-node.sh     Linux server .deb + .tar.gz packaging
 │   ├── release.sh                 local release builder (+ optional Docker/gh upload)
+│   ├── run-multi-peer-tests.sh    developer entry point for the multi-peer testbed
 │   └── README.md                  install/release instructions & platform formats
 ├── .github/workflows/release.yml  tag-triggered CI release (Linux artifacts + Docker Hub push)
+├── .github/workflows/ci.yml       push/PR CI: build + unit/API/multi-peer tests
 ├── android/                       (planned — Phase 9)
 │   └── app/src/                   (empty stubs today)
 ├── debian/                        (packaging for Ubuntu 24.04 + 26.04)
@@ -180,8 +184,12 @@ p2pp/                               (Peeria — repository name kept)
     ├── test_phase4.c              (peer mgr, rate limit, store, mDNS)
     ├── test_sharing.c             (seeder/downloader integration harness)
     ├── test_mse_initiator.c       (MSE/PE client simulator)
+    ├── test_actions.c             (daemon action-queue wrap/concurrency regression)
     ├── run_sharing_test.sh
-    └── run_mse_test.sh
+    ├── run_mse_test.sh
+    ├── run_node_api_test.sh       (single-node API/persistence smoke test)
+    ├── run_multi_peer_test.sh     (multi-peer test wrapper)
+    └── multi_peer/                (harness.py, run.py, README.md — headless multi-peer testbed)
 ```
 
 ---
@@ -501,17 +509,37 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 - ✅ C++ bridge over `libp2pp` (`desktop-qml/`): `AppController` + `QAbstractListModel`s (`TorrentModel`, `ContactModel`, `FeedModel`, `ConversationModel`), driven by the existing `CoreThread`/event API; `test_peeria_models` CTest.
 - ✅ Pages: **Feed** (post composer with text + media attachment; feed shows posts not a file list, with inline image previews + zoom viewer, inline video/audio playback, embedded text previews and file attachments; auto-fetches referenced media), **Messages** (conversation list, unread badges, chat thread, attach/embed media in messages with inline preview/zoom/play), **People** (contacts, add/edit/remove, auto‑download), **Transfers** (unified downloads + seeding with progress/peers/uploaded), **Profile** (identity, display name, publish profile + magnet, regenerate), **Settings** (auto-share folder + subfolders, network stats, appearance/about).
 - ✅ Post descriptor protocol (`peeria-post-*.json` seeding text + independently seeded media references; auto-fetch descriptors and referenced media; raw shares rendered as text/media/file posts; structured chat messages `peeria_message` with embedded media).
+- ✅ Social feed v2 in desktop app: attach existing shared media/posts, re-share a post as a new post with optional text/media, reactions sent to the original author as structured protocol events, seen/reaction/re-share stats with per-emoji breakdown, embedded post snapshots; `~/.peeria/post_stats.json`; protocol events filtered from chat. Attach-existing picker is a thumbnail gallery with delayed hover tooltips, preview cards and distinct selected state (`MediaThumb.qml`).
+- ✅ Shutdown hardening: core action queue mutex/wrap fix (`test_actions`), `CoreThread::stopAndWait()` prevents destroying a running `QThread`, daemon stop wakes the event loop via the action pipe, and UPnP unmap has a short reachability precheck.
 - ✅ Peeria branding in app: title/strings, `~/.peeria` data dir with migration from `~/.p2pp`, `peeria.desktop` + icon; existing Widgets app retained alongside.
 - ⬜ Remaining: availability/replica indicators ("held by N peers"), pin/keep & cache controls, search, onboarding, desktop shortcuts, tray/notifications, delivery states in Messages, thumbnails for large videos, Linux packaging for Peeria (`.deb`/AppImage/Flatpak).
 
 ### Phase 7: Peeria Node — headless server (`p2ppd`) 🚧 IN PROGRESS
 - ✅ `server/` C++17 target built on the same core without Qt: config file + CLI + `PEERIA_*` env vars, logs (`peeria.log`), graceful SIGINT/SIGTERM shutdown, UPnP optional (off by default for containers), no Qt dependency.
-- ✅ Local **JSON HTTP API** + embedded dependency-free dark **Web UI** (served at `/`, localhost by default): identity/profile publish, network stats, activity, transfers/add magnet/share file/remove, **Feed posts** (composer with text + attached files, inline images with zoom lightbox, inline video/audio players, text previews, attachments), contacts (add/remove/auto-download), messages with embedded media (local persistent log), auto-share folder settings, backup-all toggle; optional `X-Peeria-Token` / `?token=` auth; `/api/health`, `/api/posts`, `/api/media/<infohash>` (Range streaming), `/api/files`.
-- ✅ Core additions for the server/feed: `p2pp_daemon_list_torrents` (progress/upload stats + local file paths), `p2pp_daemon_list_announced.last_seen`, post descriptor auto-fetch on announcement, immediate seed announcements to connected contacts, `p2pp_config.skip_upnp`, host-installed signal handlers preserved.
+- ✅ Local **JSON HTTP API** + embedded dependency-free dark **Web UI** (served at `/`, localhost by default): identity/profile publish, network stats, activity, transfers/add magnet/share file/remove, **Feed posts** (composer with text + attached files/existing media/posts, re-share with optional text/media, reactions/stats, inline images with zoom lightbox, inline video/audio players, text previews, embedded post snapshots, thumbnail gallery picker with delayed tooltips), contacts (add/remove/auto-download), messages with embedded media (local persistent log), auto-share folder settings, backup-all toggle; optional `X-Peeria-Token` / `?token=` auth; `/api/health`, `/api/posts`, `/api/posts/react`, `/api/media/<infohash>` (Range streaming), `/api/files`.
+- ✅ Core additions for the server/feed: `p2pp_daemon_list_torrents` (progress/upload stats + local file paths), `p2pp_daemon_list_announced.last_seen`, post descriptor auto-fetch on announcement, immediate seed announcements to connected contacts, `p2pp_config.skip_upnp`, host-installed signal handlers preserved; `text_preview`/kind metadata in `/api/state` torrents for the gallery.
+- ✅ **Social protocol events:** structured `peeria_event` payloads (`post_seen`, `post_reaction`, `post_reshare`, `post_stats`) sent to original authors, filtered from chat, persisted in `post_stats.json`, with author broadcasts to contacts.
 - ✅ **Personal backup node:** `--backup-all`/`PEERIA_BACKUP_ALL` mirrors all contact shares (auto-download), auto-share folder seeding, persistent state across restarts; content stays available as long as at least one peer holds a copy.
 - ✅ **Docker image:** multi-stage `Dockerfile` (Ubuntu 24.04 build, non-root runtime user, tini, healthcheck, `/data` volume, ports 8787/6881), published on Docker Hub as `antzi/peeria-node` (`:latest` / version tags); `docker-compose.yml` for VM deployment; docs + API reference in `server/README.md`.
 - ✅ **Server installer & release automation:** `scripts/install-peeria-node.sh` (sudo: dependencies, Docker/Compose, config + `.env.example`/`.env`, build, run, UFW/firewalld), `scripts/package-peeria-desktop.sh`/`package-peeria-node.sh` (`.deb`/`.tar.gz`), `scripts/release.sh`, and `.github/workflows/release.yml` (tag releases: GitHub release assets + Docker Hub push). Platform format table (Linux now; Windows `.msi`, macOS `.dmg`, Android `.apk`/`.aab`, iOS `.ipa` planned) in `scripts/README.md`.
 - ⬜ Remaining: WebSocket/SSE push events, Unix socket API, systemd unit + tarball/installer scripts for VPS/NAS/Raspberry Pi, storage/pin management UI (keep/drop policies), HTTPS reverse-proxy documentation.
+
+### Phase 7.5: Companion Node — SSH gateway, parent-only mirror & multi-peer testbed 🚧 IN PROGRESS
+
+**Decisions**
+- **Delegated companion:** Peeria Node keeps its own Ed25519 identity. A parent signs a pairing grant (capabilities, expiry, parent pk, node pk). The node never stores the parent’s private key by default; revocation and multiple parent devices/keys are supported.
+- **Managed OpenSSH gateway:** the node manages/launches a restricted OpenSSH instance. Key-only auth, no shell/PTY/agent/X11, forced command/restricted `authorized_keys`, remote forwarding only with pre-allocated `permitlisten` ports, no SOCKS/dynamic forwarding and no arbitrary targets. **No open relay.**
+- **Additional NAT via reverse SSH tunnel:** parent opens outbound SSH to node; node’s stable public TCP port forwards to the parent’s local Peeria TCP port. Parent’s signed BEP-46 identity record advertises the node public `host:port` so contacts reach it like a directly reachable peer. Node stays payload-blind.
+- **TCP-only caveat:** standard SSH forwarding is TCP-only. Outbound DHT still works from the parent; inbound UDP/DHT reachability can be addressed later with node-assisted announce or optional UDP/WireGuard.
+- **Parent-only content:** only posts with `author == parent_pk`, including parent-authored re-shares, are pinned/seeded/announced/retained long-term. Re-shares keep their embedded snapshot and referenced media; the original author’s other posts are not mirrored. Other contacts’ posts may be processed transiently for feed/stats/event forwarding but are **not durably mirrored** (`backup-all` isolated as a separate explicit legacy mode).
+- **Signed post descriptors:** add `sig` over canonical descriptor fields using the parent Ed25519 key so the node can verify and re-share/seed parent content without the parent key; contacts can verify provenance even when the node announces it.
+
+**Milestones**
+- ✅ **M0 — Multi-peer testbed (complete):** `tests/multi_peer/` stdlib Python harness (`harness.py`) launches isolated headless `p2ppd` peers on unique ports/data dirs concurrently, drives them through the JSON HTTP API, and supports role-labelled topologies. `run.py` covers `smoke` (2 peers, post/message/restart), `social` (5 nodes / 4-peer graph: media post fetch, seen/reaction/re-share stats, re-share with embedded post + attached media, message media, observer isolation, protocol-event filtering) and `offline` (SIGTERM clean stop/restart, queued message delivery after reconnect, persistence). CTest `test_multi_peer`, `tests/run_multi_peer_test.sh`, `scripts/run-multi-peer-tests.sh`, `.github/workflows/ci.yml` and docs in `tests/multi_peer/README.md`.
+- ⬜ **M1 — Companion pairing + managed OpenSSH gateway:** pairing API/UI/CLI + signed grant, SSH key registration, managed sshd/sidecar config, allocated tunnel port, parent tunnel helper (`ssh -N -T` initial), reverse forwarding to parent local P2P port, BEP-46 advertised endpoint override, tunnel status API/UI, no-open-relay restrictions. Testbed NAT scenario with parent behind blocked inbound ports.
+- ⬜ **M2 — Signed post descriptors + parent-only mirror/re-share:** descriptor v3 `sig` sign/verify in core/node; parent upload of signed posts/re-shares + media over SSH link/API; companion pin/seed/announce policy, unpin/delete, storage quota/eviction, transient non-parent processing, disable/isolate `backup-all`; testbed asserts non-parent posts are never retained/reshared.
+- ⬜ **M3 — SSH control/presence + offline mailbox:** parent heartbeat, SSH control channel, persistent queue for messages/events/reactions/stats with TTL/quota/acks/dedupe, e2e encrypted event envelope; reconnect drain tests.
+- ⬜ **M4 — Hardening/operations:** multi-device parent keys, quotas/bandwidth limits, Web UI “Parent & SSH Tunnels” + mirror pins, installer/Docker OpenSSH service/sidecar + firewall ports, docs, optional UDP/DHT reachability extension, mobile parent-app tunnel reuse.
 
 ### Phase 8: Windows + macOS desktop ⬜
 - Core portability: event loop abstraction beyond Linux `epoll` (kqueue for macOS/iOS/BSD, IOCP/select for Windows), Winsock, path/config dirs, dependency build.
@@ -535,6 +563,7 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 - Identity already uses Ed25519 key pairs. Optional future features: end‑to‑end encrypted 1:1 chats (X25519/Ed25519 with libsodium), encrypted storage on backup nodes, metadata minimization. Hooks reserved; implemented when users ask for it.
 
 ### Recent Fixes / Hardening (post-phase work)
+- **Action queue / shutdown crash**: fixed daemon action ring buffer to wrap both indices modulo `MAX_ACTIONS` under a mutex (`test_actions`); `CoreThread::stopAndWait()` waits for the worker thread before destruction, `p2pp_daemon_stop()` wakes the event loop through the action pipe, and UPnP unmap performs a short reachability precheck so an unreachable router cannot make `QThread` destruction abort the desktop app.
 - **BEP-9 metadata serving**: served in the standard wire format (dict followed by the raw metadata piece); an earlier inline `data` key broke downloads.
 - **BEP-44/46 imports**: SHA‑1 mutable targets, valid bencode keys (`1:v`/`1:k`), token‑authenticated `put`, iterative lookup with node eviction; official BEP‑44 test vectors.
 - **Messaging**: identity (`p2pp_pk`) in extension handshake, LAN discovery, LAN contact connect, reliable non‑blocking connect flush, use‑after‑free on peer teardown fixed (ASan‑verified), `SIGPIPE` ignored, duplicate sends removed, 16‑byte message ids with dedupe.
@@ -550,6 +579,7 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 High priority (programme):
 - Phase 6: desktop QML polish (availability indicators, search/onboarding, tray/notifications, packaging).
 - Phase 7: `p2ppd` remaining items (WebSocket/SSE push events, Unix socket API, systemd/installers, pin/keep management UI).
+- Phase 7.5: M1 managed OpenSSH gateway + pairing/advertised endpoint; M2 signed post descriptors + parent-only mirror/re-share; M3 SSH control/mailbox; M4 hardening/ops. Keep extending `tests/multi_peer/` for each milestone (NAT/SSH/Docker profile).
 - Phases 8–10: Windows/macOS portability, Android, iOS.
 - Content availability/caching (replica tracking, pin/keep) and remaining Peeria branding rename work.
 
@@ -576,6 +606,8 @@ Polish:
 | SQLite | Torrent resume, node cache, info_dict persistence | `third_party/sqlite3/` (bundled amalgamation) |
 | miniupnpc | UPnP/NAT-PMP port mapping | system lib + `third_party/miniupnpc` compat shim |
 | libcurl | HTTPS through SOCKS5 (Tor bootstrap) | find_package |
+| OpenSSH server/client | Managed companion SSH gateway + parent reverse tunnels (Phase 7.5 M1) | ⬜ system package (`openssh-server` / `openssh-client`), managed configuration |
+| Python 3 (stdlib) | Multi-peer test harness (`tests/multi_peer/`) | system (CI/dev only) |
 | libutp | uTP transport | ⬜ deferred (not yet vendored) |
 | Qt6 Widgets | Desktop GUI | find_package (desktop only) |
 | Android NDK | Android JNI | ⬜ system (via Gradle, Phase 6) |
@@ -624,9 +656,11 @@ Polish:
 | `test_mse_initiator` | integration: MSE client fetches metadata + piece | ✅ |
 | `test_msg` | two-process LAN discovery, chat, torrent auto-download | ✅ |
 | `test_peeria_models` | QML bridge models: roles, updates and refresh preservation | ✅ |
+| `test_actions` | daemon action queue wrap/ring buffer concurrency and shutdown regression | ✅ |
 | `test_node_api` | headless `p2ppd` API smoke: health, contacts, profile, auto-share, backup-all, posts/media streaming, embedded message media, persistence, SIGTERM | ✅ |
+| `test_multi_peer` | headless multi-peer harness: `smoke` (2 peers), `social` (5 nodes / 4-peer graph, media/re-share/reactions/stats/messages/observer isolation), `offline` (queued delivery + restart persistence) | ✅ |
 
-Run with: `ctest --test-dir build` (unit/integration) or `tests/run_mse_test.sh` / `tests/run_sharing_test.sh` (manual two-process harnesses).
+Run with: `ctest --test-dir build` (unit/integration incl. `test_multi_peer`) or `scripts/run-multi-peer-tests.sh [--scenario smoke|social|offline|all] [--keep]`; manual two-process harnesses: `tests/run_mse_test.sh`, `tests/run_sharing_test.sh`. CI workflow `.github/workflows/ci.yml` runs the build and test suite on push/PR.
 
 ## Repository
 

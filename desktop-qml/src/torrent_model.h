@@ -2,6 +2,8 @@
 #define PEERIA_TORRENT_MODEL_H
 
 #include <QAbstractListModel>
+#include <QHash>
+#include <QVariantList>
 #include <QVector>
 #include <QString>
 
@@ -9,6 +11,7 @@
 class TorrentModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
+    Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
 public:
     enum Roles {
         InfohashRole = Qt::UserRole + 1,
@@ -25,6 +28,10 @@ public:
         PeersRole,
         CompleteRole,
         SeedingRole,
+        KindRole,
+        FileUrlRole,
+        FilePathRole,
+        TextPreviewRole,
     };
 
     explicit TorrentModel(QObject *parent = nullptr);
@@ -34,6 +41,7 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const { return m_entries.size(); }
+    QVariantList sharedMedia() const;
 
     Q_INVOKABLE bool contains(const QString &infohash) const;
 
@@ -43,10 +51,14 @@ public slots:
     void markComplete(const QString &infohash);
     void updateSeeding(const QString &infohash, const QString &name,
                        uint64_t totalSize, uint64_t bytesServed, int connectedPeers);
+    void updateMediaInfo(const QString &infohash, const QString &kind,
+                         const QString &fileUrl, const QString &filePath,
+                         const QString &textPreview);
     void removeTorrent(const QString &infohash);
 
 signals:
     void countChanged();
+    void sharedMediaChanged();
 
 private:
     struct Entry {
@@ -58,15 +70,28 @@ private:
         int peers = 0;
         bool complete = false;
         bool seeding = false;
+        QString kind;
+        QString fileUrl;
+        QString filePath;
+        QString textPreview;
+    };
+
+    struct MediaInfo {
+        QString kind;
+        QString fileUrl;
+        QString filePath;
+        QString textPreview;
     };
 
     static QString normalize(const QString &infohash) { return infohash.trimmed().toLower(); }
+    void applyMediaInfo(Entry &entry, const MediaInfo &info) const;
     int rowFor(const QString &infohash) const;
     void notifyRow(int row);
     QString statusKind(const Entry &e) const;
     QString statusText(const Entry &e) const;
 
     QVector<Entry> m_entries;
+    QHash<QString, MediaInfo> m_mediaCache;
 };
 
 #endif

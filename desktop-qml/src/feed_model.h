@@ -16,7 +16,11 @@ struct FeedPost {
     qint64 timestamp = 0;
     QString text;
     QString title;
-    QVariantList media; /* maps: infohash,name,mime,kind,size,available,progress,fileUrl,textPreview */
+    QString repostOf;
+    QString repostInfohash;
+    QVariantList media;    /* maps: infohash,name,mime,kind,size,available,progress,fileUrl,textPreview */
+    QVariantList embedded; /* maps: id,infohash,authorPk,authorName,timestamp,text,media */
+    QVariantMap stats;     /* seen,reacted,reshares,reactions,myReaction,resharedByMe */
 };
 
 class FeedModel : public QAbstractListModel {
@@ -33,6 +37,10 @@ public:
         TextRole,
         TitleRole,
         MediaRole,
+        RepostOfRole,
+        RepostInfohashRole,
+        EmbeddedRole,
+        StatsRole,
     };
 
     explicit FeedModel(QObject *parent = nullptr);
@@ -42,8 +50,10 @@ public:
     QHash<int, QByteArray> roleNames() const override;
 
     int count() const { return m_posts.size(); }
+    const QVector<FeedPost> &posts() const { return m_posts; }
 
     void setPosts(const QVector<FeedPost> &posts);
+    void updatePostStats(const QString &postId, const QVariantMap &stats);
 
 signals:
     void countChanged();

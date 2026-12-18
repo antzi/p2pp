@@ -53,7 +53,7 @@ tests/         unit and integration tests
 
 ## Building (Linux desktop)
 
-Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, libsodium/OpenSSL, sqlite3 (bundled), miniupnpc, and Qt 6 — Widgets (`qt6-base-dev`) for the legacy app plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `qt6-svg-plugins`) for Peeria.
+Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, libsodium/OpenSSL, sqlite3 (bundled), miniupnpc, and Qt 6 — Widgets (`qt6-base-dev`) for the legacy app plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `libqt6svg6`) for Peeria.
 
 ```sh
 cmake -S . -B build          # configure first
@@ -62,7 +62,7 @@ cmake --build build -j$(nproc)
 ./build/desktop/p2pp_desktop         # legacy Qt Widgets UI
 ```
 
-- Run unit tests: `ctest --test-dir build`
+- Run unit tests: `ctest --test-dir build` (includes the headless multi-peer testbed `test_multi_peer`; run scenarios directly with `./scripts/run-multi-peer-tests.sh [--scenario smoke|social|offline|all]`, see [tests/multi_peer/README.md](tests/multi_peer/README.md))
 - Core + headless Peeria Node only (no Qt): `cmake -S . -B build -DP2PP_NO_DESKTOP=ON && cmake --build build --target p2ppd`
 - Skip the QML desktop app: `cmake -S . -B build -DP2PP_QML_UI=OFF`
 - Data directory: `~/.peeria` (existing `~/.p2pp` data is copied over on first run).
@@ -75,7 +75,7 @@ cmake --build build -j$(nproc)
 
 ## Roadmap
 
-Phase 6 — the **Qt 6 Quick/QML** Peeria desktop UX — now has a post-based feed (text + media, inline image zoom/video/audio previews, attachments) and media-embedding messages in addition to People, Transfers, Profile and Settings. Phase 7 — the headless **Peeria Node** (`p2ppd` + JSON HTTP API + embedded Web UI with the same rich feed/messages + backup-all mode + Docker image) — is available for VM/container deployment and testing alongside the desktop app. Remaining polish includes availability indicators, notifications, packaging, push events over WebSocket/SSE and systemd/installers. Then Windows/macOS, Android and iOS. See [PLAN.md](PLAN.md) and [server/README.md](server/README.md).
+Phase 6 — the **Qt 6 Quick/QML** Peeria desktop UX — now has a post-based feed (text + media, attach-existing gallery, re-shares, reactions/stats, inline image zoom/video/audio previews) and media-embedding messages in addition to People, Transfers, Profile and Settings. Phase 7 — the headless **Peeria Node** (`p2ppd` + JSON HTTP API + embedded Web UI with the same rich feed/messages + backup-all mode + Docker image) — is available for VM/container deployment and testing alongside the desktop app. Phase 7.5 adds a multi-peer headless testbed (already available in `tests/multi_peer/`) and plans a companion node mode with managed OpenSSH tunnels and parent-only post mirroring. Remaining polish includes availability indicators, notifications, packaging, push events over WebSocket/SSE and systemd/installers. Then Windows/macOS, Android and iOS. See [PLAN.md](PLAN.md) and [server/README.md](server/README.md).
 
 ## Repository
 

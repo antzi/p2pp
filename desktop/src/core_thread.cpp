@@ -1,4 +1,5 @@
 #include "core_thread.h"
+#include <QDebug>
 #include <cstring>
 
 CoreThread::CoreThread(const p2pp_config_t *config, QObject *parent)
@@ -35,15 +36,28 @@ void CoreThread::refreshContacts()
 
 CoreThread::~CoreThread()
 {
-    requestStop();
-    wait(5000);
+    stopAndWait();
 }
 
 void CoreThread::requestStop()
 {
     QMutexLocker lock(&m_mutex);
+    m_stopRequested = true;
     if (m_daemon)
         p2pp_daemon_stop(m_daemon);
+}
+
+void CoreThread::stopAndWait()
+{
+    requestStop();
+    if (!isRunning())
+        return;
+    if (!wait(15000)) {
+        qWarning("CoreThread: daemon shutdown is taking longer than expected; waiting for it to finish");
+        /* QThread aborts the process if destroyed while running, so always
+           wait for the worker thread to exit cleanly. */
+        wait();
+    }
 }
 
 void CoreThread::postAction(std::function<void(p2pp_daemon_t *)> action)
@@ -65,20 +79,27 @@ void CoreThread::actionTrampoline(void *userdata)
 
 void CoreThread::run()
 {
-    m_daemon = p2pp_daemon_create(&m_config);
-    if (!m_daemon) {
+    p2pp_daemon_t *d = p2pp_daemon_create(&m_config);
+    if (!d) {
         emit errorOccurred(QStringLiteral("Failed to create daemon"));
         return;
     }
 
-    p2pp_daemon_set_event_cb(m_daemon, eventCallback, this);
+    {
+        QMutexLocker lock(&m_mutex);
+        m_daemon = d;
+        if (m_stopRequested)
+            p2pp_daemon_stop(d);
+    }
 
-    const uint8_t *pk = p2pp_daemon_get_identity_pk(m_daemon);
+    p2pp_daemon_set_event_cb(d, eventCallback, this);
+
+    const uint8_t *pk = p2pp_daemon_get_identity_pk(d);
     if (pk) {
         m_identityPkHex = QByteArray(reinterpret_cast<const char *>(pk), 32).toHex();
     }
 
-    const char *pname = p2pp_daemon_get_profile_name(m_daemon);
+    const char *pname = p2pp_daemon_get_profile_name(d);
     if (pname)
         m_profileName = QString::fromUtf8(pname);
 
@@ -91,15 +112,18 @@ void CoreThread::run()
     /* Load contacts and emit to UI */
     emitContacts();
 
-    p2pp_daemon_run(m_daemon);
+    p2pp_daemon_run(d);
 
     {
         QMutexLocker lock(&m_mutex);
         m_daemonReady = false;
     }
 
-    p2pp_daemon_destroy(m_daemon);
-    m_daemon = nullptr;
+    p2pp_daemon_destroy(d);
+    {
+        QMutexLocker lock(&m_mutex);
+        m_daemon = nullptr;
+    }
 }
 
 void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)

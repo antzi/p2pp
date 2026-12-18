@@ -18,6 +18,9 @@ public:
     ~CoreThread() override;
 
     void requestStop();
+    /* Stop the daemon and wait until the worker thread has fully exited.
+       Never destroys a running QThread (which aborts the process). */
+    void stopAndWait();
     bool isDaemonReady() const { return m_daemonReady; }
     QByteArray identityPkHex() const { return m_identityPkHex; }
     QString profileName() const { return m_profileName; }
@@ -65,6 +68,7 @@ private:
     p2pp_daemon_t *m_daemon = nullptr;
     p2pp_config_t m_config;
     bool m_daemonReady = false;
+    bool m_stopRequested = false;
     QByteArray m_identityPkHex;
     QString m_profileName;
     QMutex m_mutex;

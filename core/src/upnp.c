@@ -1,6 +1,9 @@
 #include "p2pp/upnp.h"
 #include "p2pp/log.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -245,6 +248,88 @@ int p2pp_upnp_add_mapping(p2pp_upnp_t *ctx,
     return 0;
 }
 
+/* Extract host and port from an IGD control URL (http://host:port/path). */
+static int control_url_host_port(const char *url, char *host, size_t host_len,
+                                 int *port)
+{
+    const char *p = url;
+    if (strncmp(p, "http://", 7) == 0)
+        p += 7;
+    else if (strncmp(p, "https://", 8) == 0)
+        p += 8;
+    else
+        return 0;
+
+    const char *slash = strchr(p, '/');
+    const char *end = slash ? slash : p + strlen(p);
+    const char *colon = NULL;
+    for (const char *q = p; q < end; ++q) {
+        if (*q == ':')
+            colon = q;
+    }
+    const size_t hlen = colon ? (size_t)(colon - p) : (size_t)(end - p);
+    if (hlen == 0 || hlen >= host_len)
+        return 0;
+    memcpy(host, p, hlen);
+    host[hlen] = '\0';
+    *port = colon ? atoi(colon + 1) : 80;
+    return *port > 0 ? 1 : 0;
+}
+
+/* Check that the router's control endpoint accepts a TCP connection before
+   calling into miniupnpc.  Without this, DeletePortMapping can block for the
+   OS connect timeout (several seconds) during shutdown when the router or
+   network is already gone, which previously made the desktop app abort while
+   its core thread was still in p2pp_daemon_destroy(). */
+static int control_url_reachable(const char *url, int timeout_ms)
+{
+    char host[128];
+    int port = 80;
+    if (!control_url_host_port(url, host, sizeof(host), &port))
+        return 1; /* unknown form: let miniupnpc handle it */
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1)
+        return 1; /* hostname: don't add a DNS timeout here */
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+        return 0;
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    int rc = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (rc < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return 0;
+    }
+    if (rc < 0) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        do {
+            rc = poll(&pfd, 1, timeout_ms);
+        } while (rc < 0 && errno == EINTR);
+        if (rc <= 0) {
+            close(fd);
+            return 0;
+        }
+        int err = 0;
+        socklen_t len = sizeof(err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0 || err != 0) {
+            close(fd);
+            return 0;
+        }
+    }
+    close(fd);
+    return 1;
+}
+
 int p2pp_upnp_remove_mapping(p2pp_upnp_t *ctx, uint16_t port,
                               const char *protocol)
 {
@@ -258,6 +343,12 @@ int p2pp_upnp_remove_mapping(p2pp_upnp_t *ctx, uint16_t port,
 
     char port_str[8];
     snprintf(port_str, sizeof(port_str), "%u", port);
+
+    if (!control_url_reachable(ctx->urls.controlURL, 250)) {
+        P2PP_WARN("UPnP: router unreachable, skipping port unmap %s/%s",
+                  port_str, protocol);
+        return -1;
+    }
 
     int rc = UPNP_DeletePortMapping(ctx->urls.controlURL,
                                      ctx->data.first.servicetype,

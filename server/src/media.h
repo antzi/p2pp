@@ -13,12 +13,25 @@ struct MediaRef {
     uint64_t size = 0;
 };
 
+struct EmbeddedPostRef {
+    std::string id;
+    std::string infohash;
+    std::string author_pk_hex;
+    std::string author_name;
+    uint64_t timestamp = 0;
+    std::string text;
+    std::vector<MediaRef> media;
+};
+
 struct ParsedPost {
     std::string id;
     std::string author_pk_hex;
     uint64_t timestamp = 0;
     std::string text;
     std::vector<MediaRef> media;
+    std::string repost_of;
+    std::string repost_infohash;
+    std::vector<EmbeddedPostRef> embedded;
 };
 
 std::string mediaExtension(const std::string &name);

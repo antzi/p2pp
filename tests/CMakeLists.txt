@@ -19,6 +19,10 @@ target_include_directories(test_bep46 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../cor
 target_link_libraries(test_bep46 PRIVATE p2pp_core)
 add_test(NAME test_bep46 COMMAND test_bep46)
 
+add_executable(test_actions test_actions.c)
+target_link_libraries(test_actions PRIVATE p2pp_core pthread)
+add_test(NAME test_actions COMMAND test_actions)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
@@ -37,6 +41,12 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_node_api_test.sh
                     $<TARGET_FILE:p2ppd>)
         set_tests_properties(test_node_api PROPERTIES TIMEOUT 90)
+    endif()
+    if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)
+        add_test(NAME test_multi_peer
+            COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                    $<TARGET_FILE:p2ppd>)
+        set_tests_properties(test_multi_peer PROPERTIES TIMEOUT 240)
     endif()
 endif()
 

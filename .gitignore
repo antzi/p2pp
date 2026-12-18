@@ -16,6 +16,8 @@ state.db
 # Test artifacts
 /tmp/p2pp*
 testfile.bin
+__pycache__/
+*.pyc
 
 # Personal / local-only files
 contact_ids.txt

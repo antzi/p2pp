@@ -139,6 +139,7 @@ struct p2pp_daemon {
     void *event_userdata;
 
     volatile int running;
+    volatile int stop_requested;
 
     p2pp_bt_peer_t *peers[MAX_PEERS];
     int peer_count;
@@ -155,6 +156,7 @@ struct p2pp_daemon {
     } actions[MAX_ACTIONS];
     volatile int action_head;
     volatile int action_tail;
+    pthread_mutex_t action_lock;
     int action_pipe[2];
 
     time_t dht_next_sleep;
@@ -792,13 +794,22 @@ static void on_action_pipe(int fd, uint32_t events, void *userdata)
     char drain[64];
     while (read(fd, drain, sizeof(drain)) > 0) {}
 
-    /* Process all queued actions */
-    while (d->action_head != d->action_tail) {
-        int idx = d->action_tail % MAX_ACTIONS;
-        void (*fn)(void *) = d->actions[idx].fn;
-        void *ud = d->actions[idx].userdata;
-        d->action_tail++;
-        if (fn) fn(ud);
+    /* Process all queued actions. Both indices wrap modulo MAX_ACTIONS. */
+    for (;;) {
+        void (*fn)(void *) = NULL;
+        void *ud = NULL;
+        pthread_mutex_lock(&d->action_lock);
+        if (d->action_head != d->action_tail) {
+            int idx = d->action_tail;
+            fn = d->actions[idx].fn;
+            ud = d->actions[idx].userdata;
+            d->actions[idx].fn = NULL;
+            d->actions[idx].userdata = NULL;
+            d->action_tail = (d->action_tail + 1) % MAX_ACTIONS;
+        }
+        pthread_mutex_unlock(&d->action_lock);
+        if (!fn) break;
+        fn(ud);
     }
 }
 
@@ -2036,11 +2047,15 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
     p2pp_daemon_t *d = calloc(1, sizeof(*d));
     if (!d) return NULL;
 
+    pthread_mutex_init(&d->action_lock, NULL);
     d->config = *config;
     d->running = 0;
+    d->stop_requested = 0;
     d->disc_fd = -1;
     d->udp_fd = -1;
     d->tcp_fd = -1;
+    d->action_pipe[0] = -1;
+    d->action_pipe[1] = -1;
 
     /* Ensure data directory exists (recursive) and open log file early */
     mkdir(d->config.data_dir, 0755);
@@ -2170,11 +2185,12 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
             memset(&d->downloads[i], 0, sizeof(d->downloads[i]));
         }
     }
-    if (d->udp_fd > 0) close(d->udp_fd);
-    if (d->tcp_fd > 0) close(d->tcp_fd);
-    if (d->disc_fd > 0) close(d->disc_fd);
-    if (d->action_pipe[0] > 0) close(d->action_pipe[0]);
-    if (d->action_pipe[1] > 0) close(d->action_pipe[1]);
+    if (d->udp_fd >= 0) close(d->udp_fd);
+    if (d->tcp_fd >= 0) close(d->tcp_fd);
+    if (d->disc_fd >= 0) close(d->disc_fd);
+    if (d->action_pipe[0] >= 0) close(d->action_pipe[0]);
+    if (d->action_pipe[1] >= 0) close(d->action_pipe[1]);
+    pthread_mutex_destroy(&d->action_lock);
     p2pp_event_loop_destroy(d->loop);
     p2pp_bep44_destroy(d->bep44_store);
     p2pp_bootstrap_destroy(d->bootstrap);
@@ -2248,7 +2264,7 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
        process; handle EPIPE as a normal error instead. */
     signal(SIGPIPE, SIG_IGN);
 
-    d->running = 1;
+    d->running = d->stop_requested ? 0 : 1;
 
     /* jech/dht debug output suppressed — periodic status log provides DHT info */
 
@@ -2827,7 +2843,16 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
 
 void p2pp_daemon_stop(p2pp_daemon_t *d)
 {
-    if (d) d->running = 0;
+    if (!d) return;
+    d->stop_requested = 1;
+    d->running = 0;
+    /* Wake the event loop immediately instead of waiting for its poll
+       timeout.  The action pipe is also safe to write from another thread. */
+    if (d->action_pipe[1] >= 0) {
+        char one = 1;
+        ssize_t rc = write(d->action_pipe[1], &one, 1);
+        (void)rc;
+    }
 }
 
 void p2pp_daemon_set_event_cb(p2pp_daemon_t *d, p2pp_event_cb cb, void *userdata)
@@ -2841,21 +2866,25 @@ int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata)
 {
     if (!d || !fn) return -1;
 
+    pthread_mutex_lock(&d->action_lock);
     int head = d->action_head;
     int next = (head + 1) % MAX_ACTIONS;
     if (next == d->action_tail) {
+        pthread_mutex_unlock(&d->action_lock);
         P2PP_WARN("action queue full");
         return -1;
     }
-
     d->actions[head].fn = fn;
     d->actions[head].userdata = userdata;
     __sync_synchronize();
     d->action_head = next;
+    pthread_mutex_unlock(&d->action_lock);
 
     /* Wake up the event loop */
     char one = 1;
-    write(d->action_pipe[1], &one, 1);
+    if (write(d->action_pipe[1], &one, 1) < 0) {
+        /* pipe full or closed: action remains queued, loop will wake or stop */
+    }
     return 0;
 }
 

@@ -104,17 +104,13 @@ std::string makePostId()
     return out.str();
 }
 
-std::string buildPostJson(const ParsedPost &post)
+namespace {
+
+void writeMediaArray(std::ostringstream &out, const std::vector<MediaRef> &media)
 {
-    std::ostringstream out;
-    out << "{\"v\":1,\"type\":\"post\""
-        << ",\"id\":" << quote(post.id)
-        << ",\"author\":" << quote(post.author_pk_hex)
-        << ",\"ts\":" << post.timestamp
-        << ",\"text\":" << quote(post.text)
-        << ",\"media\":[";
+    out << "[";
     bool first = true;
-    for (const MediaRef &m : post.media) {
+    for (const MediaRef &m : media) {
         if (!first) out << ",";
         first = false;
         out << "{\"infohash\":" << quote(m.infohash)
@@ -123,6 +119,64 @@ std::string buildPostJson(const ParsedPost &post)
             << ",\"mime\":" << quote(m.mime)
             << ",\"kind\":" << quote(m.kind)
             << "}";
+    }
+    out << "]";
+}
+
+std::vector<MediaRef> parseMediaArray(const Value *media)
+{
+    std::vector<MediaRef> out;
+    if (!media || !media->isArray())
+        return out;
+    for (const Value &mv : media->array) {
+        if (!mv.isObject())
+            continue;
+        MediaRef m;
+        m.infohash = mv.getString("infohash", "");
+        m.name = mv.getString("name", "");
+        m.size = static_cast<uint64_t>(mv.getInt("size", 0));
+        m.mime = mv.getString("mime", "");
+        m.kind = mv.getString("kind", "");
+        if (!looksLikeHex(m.infohash, 40))
+            continue;
+        if (m.name.empty()) m.name = m.infohash.substr(0, 12);
+        if (m.mime.empty()) m.mime = mediaMime(m.name);
+        if (m.kind.empty()) m.kind = mediaKind(m.name);
+        out.push_back(std::move(m));
+    }
+    return out;
+}
+
+} // namespace
+
+std::string buildPostJson(const ParsedPost &post)
+{
+    std::ostringstream out;
+    out << "{\"v\":2,\"type\":\"post\""
+        << ",\"id\":" << quote(post.id)
+        << ",\"author\":" << quote(post.author_pk_hex)
+        << ",\"ts\":" << post.timestamp
+        << ",\"text\":" << quote(post.text)
+        << ",\"media\":";
+    writeMediaArray(out, post.media);
+    if (!post.repost_of.empty())
+        out << ",\"repost_of\":" << quote(post.repost_of);
+    if (!post.repost_infohash.empty())
+        out << ",\"repost_infohash\":" << quote(post.repost_infohash);
+    out << ",\"embedded_posts\":[";
+    bool first = true;
+    for (const EmbeddedPostRef &e : post.embedded) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"id\":" << quote(e.id)
+            << ",\"infohash\":" << quote(e.infohash)
+            << ",\"author\":" << quote(e.author_pk_hex)
+            << ",\"author_name\":" << quote(e.author_name)
+            << ",\"ts\":" << e.timestamp
+            << ",\"text\":" << quote(e.text)
+            << ",\"media\":";
+        writeMediaArray(out, e.media);
+        out << "}";
     }
     out << "]}\n";
     return out.str();
@@ -138,23 +192,25 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
     out.author_pk_hex = root.getString("author", "");
     out.timestamp = static_cast<uint64_t>(root.getInt("ts", 0));
     out.text = root.getString("text", "");
-    const Value *media = root.get("media");
-    if (media && media->isArray()) {
-        for (const Value &mv : media->array) {
-            if (!mv.isObject())
+    out.media = parseMediaArray(root.get("media"));
+    out.repost_of = root.getString("repost_of", "");
+    out.repost_infohash = root.getString("repost_infohash", "");
+    const Value *embedded = root.get("embedded_posts");
+    if (embedded && embedded->isArray()) {
+        for (const Value &ev : embedded->array) {
+            if (!ev.isObject())
                 continue;
-            MediaRef m;
-            m.infohash = mv.getString("infohash", "");
-            m.name = mv.getString("name", "");
-            m.size = static_cast<uint64_t>(mv.getInt("size", 0));
-            m.mime = mv.getString("mime", "");
-            m.kind = mv.getString("kind", "");
-            if (!looksLikeHex(m.infohash, 40))
+            EmbeddedPostRef e;
+            e.id = ev.getString("id", "");
+            e.infohash = ev.getString("infohash", "");
+            e.author_pk_hex = ev.getString("author", "");
+            e.author_name = ev.getString("author_name", "");
+            e.timestamp = static_cast<uint64_t>(ev.getInt("ts", 0));
+            e.text = ev.getString("text", "");
+            e.media = parseMediaArray(ev.get("media"));
+            if (e.id.empty() && e.infohash.empty())
                 continue;
-            if (m.name.empty()) m.name = m.infohash.substr(0, 12);
-            if (m.mime.empty()) m.mime = mediaMime(m.name);
-            if (m.kind.empty()) m.kind = mediaKind(m.name);
-            out.media.push_back(std::move(m));
+            out.embedded.push_back(std::move(e));
         }
     }
     return true;

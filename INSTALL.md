@@ -31,7 +31,7 @@ sudo apt install -y \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
     qml6-module-qtmultimedia \
-    qt6-svg-plugins \
+    libqt6svg6 \
     tor
 ```
 
@@ -47,7 +47,7 @@ sudo apt install -y \
 | `qt6-base-dev` | Qt 6 Widgets GUI (legacy `p2pp_desktop`) |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
 | `qml6-module-qtmultimedia` | inline video/audio playback in the desktop feed and messages |
-| `qt6-svg-plugins` | SVG icon rendering for the QML UI |
+| `libqt6svg6` | SVG icon rendering for the QML UI (on releases that split the image plugin, also `qt6-svg-plugins`) |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; only needed to build `.deb` packages |
 

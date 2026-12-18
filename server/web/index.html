@@ -198,6 +198,54 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .post-author { font-weight: 650; display: flex; align-items: center; gap: 6px; }
 .post-time { color: var(--muted); font-size: 11px; }
 .post-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 4px; font-size: 14px; line-height: 1.5; }
+.post-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.post-stats { margin-left: auto; color: var(--muted); font-size: 11px; display: flex; gap: 10px; flex-wrap: wrap; }
+.embedded-post { margin-top: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-alt); }
+.embedded-post .post-header { margin-bottom: 6px; }
+.embedded-label { font-size: 11px; color: var(--accent); margin-bottom: 4px; font-weight: 600; }
+.attach-panel { margin-top: 10px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-alt); overflow: hidden; }
+.attach-panel h4 { margin: 0 0 8px; font-size: 11px; color: var(--muted); font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+.attach-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; overflow-x: hidden; margin-bottom: 12px; padding-right: 2px; }
+.attach-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; max-height: 320px; overflow-y: auto; overflow-x: hidden; margin-bottom: 12px; padding: 2px; }
+.attach-gallery .hint { grid-column: 1 / -1; }
+.gallery-tile { position: relative; width: 100%; aspect-ratio: 1 / 1; padding: 0; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; overflow: hidden; font: inherit; color: inherit; transition: border-color .08s, box-shadow .08s; }
+.gallery-tile:hover { border-color: var(--accent-hover); }
+.gallery-tile.selected { border: 2px solid var(--accent); box-shadow: 0 0 0 2px rgba(45, 212, 191, .18); }
+.gallery-tile .attach-thumb { width: 100%; height: 100%; border: 0; border-radius: 0; }
+.gallery-tile .attach-thumb.text-preview { padding: 6px; font-size: 7px; line-height: 1.15; }
+.gallery-tile .tile-check { position: absolute; top: 5px; right: 5px; width: 22px; height: 22px; border-radius: 999px; background: var(--accent); color: var(--on-accent); border: 2px solid var(--surface); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; }
+.gallery-tile .tile-state { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; display: flex; align-items: center; justify-content: center; background: rgba(18, 58, 56, .9); color: var(--accent); font-size: 10px; font-weight: 650; pointer-events: none; }
+.gallery-tile .tile-hover-label { position: absolute; left: 0; right: 0; bottom: 0; height: 22px; display: none; align-items: center; justify-content: center; background: rgba(13, 17, 23, .82); color: var(--text); font-size: 10px; font-weight: 650; pointer-events: none; }
+.gallery-tile:hover .tile-hover-label { display: flex; }
+.gallery-tile.selected:hover .tile-hover-label { display: none; }
+.gallery-tooltip { position: fixed; z-index: 120; pointer-events: none; max-width: 320px; padding: 10px 12px; border-radius: 10px; background: var(--surface-alt); border: 1px solid var(--accent); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); display: none; }
+.gallery-tooltip.show { display: block; }
+.gallery-tooltip .tt-name { font-size: 12px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.gallery-tooltip .tt-meta { font-size: 11px; color: var(--muted); margin-top: 2px; }
+.gallery-tooltip .tt-preview { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; color: var(--muted); margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 62px; overflow: hidden; }
+.attach-row { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 10px; background: var(--surface); border: 1px solid var(--border); font-size: 12px; min-width: 0; }
+.attach-row.selected { border-color: var(--accent); background: var(--accent-soft); }
+.attach-thumb { width: 54px; height: 54px; flex: none; border-radius: 8px; overflow: hidden; background: var(--bg); border: 1px solid var(--border); display: flex; align-items: center; justify-content: center; flex-direction: column; position: relative; }
+.attach-thumb img, .attach-thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.attach-thumb.text-preview { align-items: flex-start; justify-content: flex-start; padding: 4px; color: var(--text); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 6px; line-height: 1.05; white-space: pre-wrap; word-break: break-all; }
+.attach-thumb .badge-icon { font-size: 19px; color: var(--accent); line-height: 1; }
+.attach-thumb .badge-initial { font-size: 18px; font-weight: 700; color: var(--accent); }
+.attach-thumb .badge-sub { margin-top: 2px; font-size: 7px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.attach-thumb .play-badge { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #fff; font-size: 17px; text-shadow: 0 1px 4px #000; background: rgba(0,0,0,.22); pointer-events: none; }
+.attach-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.attach-name { color: var(--text); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-sub { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.attach-text-snippet { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.btn.small.selected { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 650; }
+.btn.small.selected:hover { background: var(--accent-hover); }
+.pending-card { display: flex; align-items: center; gap: 8px; width: 260px; max-width: 100%; padding: 6px; border-radius: 10px; background: var(--surface-alt); border: 1px solid var(--border); min-width: 0; }
+.pending-card .attach-thumb { width: 50px; height: 50px; }
+.pending-card .attach-name { font-size: 12px; }
+.pending-card .attach-sub { font-size: 10px; }
+.chip-remove { flex: none; width: 22px; height: 22px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
+.chip-remove:hover { background: var(--surface-hover); color: var(--text); }
+.repost-banner { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); border: 1px solid #1e5e59; display: flex; align-items: center; gap: 10px; }
+.repost-banner .meta { flex: 1; min-width: 0; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
 .media-grid.single { grid-template-columns: 1fr; }
 .media-tile { border-radius: 10px; overflow: hidden; background: var(--surface-alt); border: 1px solid var(--border); }
@@ -378,11 +426,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="form-row" style="margin-top:10px">
         <input id="post-media-path" class="mono" list="shared-files" placeholder="Attach media: /shared/photo.jpg or /shared/clip.mp4">
         <button class="btn" data-action="post-add-media">Attach file</button>
+        <button class="btn" id="attach-existing-btn" data-action="toggle-attach-panel">Attach existing</button>
       </div>
       <datalist id="shared-files"></datalist>
-      <div class="chips" id="post-media-chips"></div>
+      <div class="repost-banner hidden" id="repost-banner">
+        <div class="meta" id="repost-banner-text"></div>
+        <button class="btn small ghost" data-action="cancel-repost">Cancel</button>
+      </div>
+      <div class="attach-panel hidden" id="attach-panel">
+        <h4>Already shared media</h4>
+        <div class="attach-list" id="attach-media-list"></div>
+        <h4>Posts</h4>
+        <div class="attach-list" id="attach-posts-list"></div>
+      </div>
+      <div class="chips" id="post-media-chips" style="margin-top:10px"></div>
       <div class="row-between" style="margin-top:12px">
-        <div class="hint" style="margin:0">Media files are shared independently, then embedded in the post so contacts can preview, zoom and play them in their feed.</div>
+        <div class="hint" style="margin:0">Media files are shared independently, then embedded in the post so contacts can preview, zoom and play them in their feed. You can also attach items already being shared or share an existing post with new text/media.</div>
         <button class="btn primary" data-action="create-post">Post</button>
       </div>
     </div>
@@ -457,6 +516,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 </main>
 
 <div class="toast" id="toast"></div>
+<div class="gallery-tooltip" id="gallery-tooltip"></div>
 
 <div class="modal hidden" id="lightbox">
   <div class="lightbox-card">
@@ -498,6 +558,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let lastPostsKey = "";
   let contactAutoInitialized = false;
   let pendingMedia = [];
+  let pendingAttachMedia = [];
+  let pendingAttachPosts = [];
+  let repostTarget = null;
+  let attachPanelOpen = false;
+  let galleryHoverTimer = null;
+  let lastAttachPanelKey = "";
   let filesFetchedAt = 0;
   let lightboxScale = 1;
   let token = "";
@@ -786,11 +852,281 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       media.map(function (m) { return renderMediaItem(m, senderPk); }).join("") + '</div>';
   }
 
+  function kindFromName(name) {
+    const s = String(name || "").toLowerCase();
+    const i = s.lastIndexOf(".");
+    const ext = i >= 0 ? s.substring(i + 1) : "";
+    if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "svg"].indexOf(ext) >= 0) return "image";
+    if (["mp4", "m4v", "webm", "ogv", "mov", "mkv"].indexOf(ext) >= 0) return "video";
+    if (["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus"].indexOf(ext) >= 0) return "audio";
+    if (["txt", "log", "md", "markdown", "csv", "json"].indexOf(ext) >= 0) return "text";
+    return "file";
+  }
+
+  function kindLabel(kind) {
+    if (kind === "image") return "Image";
+    if (kind === "video") return "Video";
+    if (kind === "audio") return "Audio";
+    if (kind === "text") return "Text";
+    return "File";
+  }
+
+  function fileExtLabel(name) {
+    const s = String(name || "");
+    const i = s.lastIndexOf(".");
+    if (i < 0 || i === s.length - 1) return "FILE";
+    return s.substring(i + 1).toUpperCase().substring(0, 4);
+  }
+
+  function attachPreviewHtml(opts) {
+    const kind = opts.kind || "file";
+    const name = opts.name || "";
+    const available = opts.available !== false;
+    const url = opts.url || "";
+    const text = String(opts.textPreview || "").replace(/\s+/g, " ").trim();
+    if (kind === "image" && available && url) {
+      return '<div class="attach-thumb"><img src="' + esc(url) + '" alt="' + esc(name) + '" loading="lazy"></div>';
+    }
+    if (kind === "video" && available && url) {
+      return '<div class="attach-thumb"><video muted preload="metadata" src="' + esc(url) + '"></video><span class="play-badge">▶</span></div>';
+    }
+    if (kind === "text" && available) {
+      const snippet = text.substring(0, 220) || "(empty)";
+      return '<div class="attach-thumb text-preview">' + esc(snippet) + '</div>';
+    }
+    if (kind === "audio") {
+      return '<div class="attach-thumb"><span class="badge-icon">♪</span><span class="badge-sub">Audio</span></div>';
+    }
+    if (kind === "video") {
+      return '<div class="attach-thumb"><span class="badge-icon">▶</span><span class="badge-sub">Video</span></div>';
+    }
+    if (kind === "image") {
+      return '<div class="attach-thumb"><span class="badge-icon">▣</span><span class="badge-sub">Image</span></div>';
+    }
+    return '<div class="attach-thumb"><span class="badge-icon" style="font-size:11px">' +
+      esc(fileExtLabel(name)) + '</span></div>';
+  }
+
+  function attachPreviewForTorrent(t) {
+    const kind = t.kind || kindFromName(t.name);
+    return attachPreviewHtml({
+      kind: kind,
+      name: t.name,
+      url: t.is_seed ? mediaUrl(t.infohash) : "",
+      textPreview: t.text_preview || "",
+      available: !!t.is_seed
+    });
+  }
+
+  function attachPreviewForMedia(m) {
+    const kind = m.kind || kindFromName(m.name);
+    return attachPreviewHtml({
+      kind: kind,
+      name: m.name,
+      url: m.available ? mediaUrl(m.infohash) : "",
+      textPreview: m.text_preview || "",
+      available: !!m.available
+    });
+  }
+
+  function hideGalleryTooltip() {
+    if (galleryHoverTimer) {
+      clearTimeout(galleryHoverTimer);
+      galleryHoverTimer = null;
+    }
+    const tip = $("gallery-tooltip");
+    if (tip) tip.classList.remove("show");
+  }
+
+  function showGalleryTooltip(tile, t) {
+    const tip = $("gallery-tooltip");
+    if (!tip) return;
+    const kind = t.kind || kindFromName(t.name);
+    const preview = kind === "text" && t.text_preview
+      ? String(t.text_preview).replace(/\s+/g, " ").trim().substring(0, 220) : "";
+    tip.innerHTML = '<div class="tt-name">' + esc(t.name || t.infohash) + '</div>' +
+      '<div class="tt-meta">' + esc(kindLabel(kind) + " · " + fmtSize(t.size) + " · Shared media") + '</div>' +
+      (preview ? '<div class="tt-preview">' + esc(preview) + '</div>' : '');
+    tip.classList.add("show");
+    const r = tile.getBoundingClientRect();
+    const tw = tip.offsetWidth;
+    const th = tip.offsetHeight;
+    let x = r.left + r.width / 2 - tw / 2;
+    x = Math.max(8, Math.min(window.innerWidth - tw - 8, x));
+    let y = r.bottom + 8;
+    if (y + th > window.innerHeight - 8) y = Math.max(8, r.top - th - 8);
+    tip.style.left = x + "px";
+    tip.style.top = y + "px";
+  }
+
+  function bindGalleryHover(tile, t) {
+    function schedule() {
+      if (galleryHoverTimer) clearTimeout(galleryHoverTimer);
+      galleryHoverTimer = setTimeout(function () { showGalleryTooltip(tile, t); }, 550);
+    }
+    tile.addEventListener("mouseenter", schedule);
+    tile.addEventListener("mouseleave", hideGalleryTooltip);
+    tile.addEventListener("focus", schedule);
+    tile.addEventListener("blur", hideGalleryTooltip);
+  }
+
+  function pendingCardHtml(previewHtml, name, sub, snippet, action, index) {
+    return '<div class="pending-card">' + previewHtml +
+      '<div class="attach-meta"><div class="attach-name">' + esc(name) + '</div>' +
+      '<div class="attach-sub">' + esc(sub) + '</div>' +
+      (snippet ? '<div class="attach-text-snippet">' + esc(snippet) + '</div>' : '') +
+      '</div><button type="button" class="chip-remove" data-action="' + action +
+      '" data-index="' + index + '" title="Remove">×</button></div>';
+  }
+
+  function updateAttachToggle() {
+    const btn = $("attach-existing-btn");
+    if (!btn) return;
+    const count = pendingAttachMedia.length + pendingAttachPosts.length;
+    btn.textContent = attachPanelOpen ? "Hide attach list"
+      : (count > 0 ? "Attach existing (" + count + ")" : "Attach existing");
+    btn.classList.toggle("ghost", attachPanelOpen);
+  }
+
   function renderPostChips() {
-    $("post-media-chips").innerHTML = pendingMedia.map(function (m, i) {
-      return '<span class="chip-file">' + esc(m.name) +
-        '<button type="button" data-action="remove-pending-media" data-index="' + i + '" title="Remove">×</button></span>';
+    let html = "";
+    html += pendingMedia.map(function (m, i) {
+      const kind = kindFromName(m.name);
+      const preview = attachPreviewHtml({ kind: kind, name: m.name, available: true });
+      return pendingCardHtml(preview, m.name, kindLabel(kind) + " · new file",
+        "", "remove-pending-media", i);
     }).join("");
+    html += pendingAttachMedia.map(function (ih, i) {
+      const t = state ? (state.torrents || []).find(function (x) { return x.infohash === ih; }) : null;
+      if (!t) {
+        const preview = attachPreviewHtml({ kind: "file", name: ih });
+        return pendingCardHtml(preview, ih.substring(0, 12) + "…", "Attached media", "",
+          "remove-pending-attach-media", i);
+      }
+      const kind = t.kind || kindFromName(t.name);
+      const preview = attachPreviewForTorrent(t);
+      const snippet = kind === "text" && t.text_preview
+        ? String(t.text_preview).replace(/\s+/g, " ").trim().substring(0, 90) : "";
+      return pendingCardHtml(preview, t.name || ih,
+        kindLabel(kind) + " · " + fmtSize(t.size) + " · attached", snippet,
+        "remove-pending-attach-media", i);
+    }).join("");
+    html += pendingAttachPosts.map(function (pid, i) {
+      const p = state ? (state.posts || []).find(function (x) { return x.id === pid; }) : null;
+      if (!p) {
+        const preview = attachPreviewHtml({ kind: "file", name: pid });
+        return pendingCardHtml(preview, pid, "Attached post", "", "remove-pending-attach-post", i);
+      }
+      const media = p.media || [];
+      const preview = media.length
+        ? attachPreviewForMedia(media[0])
+        : '<div class="attach-thumb"><span class="badge-initial">' +
+          esc((p.author_name || "?").trim().charAt(0).toUpperCase() || "?") + '</span><span class="badge-sub">Post</span></div>';
+      const snippet = String(p.text || p.title || "(media post)").replace(/\s+/g, " ").trim().substring(0, 90);
+      const sub = (media.length ? media.length + " media item" + (media.length === 1 ? "" : "s") : "Text post") + " · attached";
+      return pendingCardHtml(preview, (p.author_name || "Unknown") + " · Post", sub, snippet,
+        "remove-pending-attach-post", i);
+    }).join("");
+    $("post-media-chips").innerHTML = html;
+    updateAttachToggle();
+  }
+
+  function renderRepostBanner() {
+    const el = $("repost-banner");
+    if (!repostTarget) {
+      el.classList.add("hidden");
+      $("repost-banner-text").textContent = "";
+      return;
+    }
+    el.classList.remove("hidden");
+    const preview = repostTarget.text || repostTarget.title || repostTarget.authorName;
+    $("repost-banner-text").textContent = "Sharing " + repostTarget.authorName + "'s post" +
+      (preview ? ": " + (preview.length > 80 ? preview.substring(0, 77) + "…" : preview) : "");
+  }
+
+  function renderAttachPanel() {
+    updateAttachToggle();
+    const panel = $("attach-panel");
+    if (!attachPanelOpen || !state) {
+      panel.classList.add("hidden");
+      hideGalleryTooltip();
+      lastAttachPanelKey = "";
+      return;
+    }
+    const media = (state.torrents || []).filter(function (t) {
+      return t.is_seed && !t.is_profile && !t.is_post;
+    });
+    const posts = state.posts || [];
+    const panelKey = JSON.stringify({
+      media: media.map(function (t) {
+        return [t.infohash, t.name, t.kind, t.size, !!t.is_seed, t.text_preview || ""];
+      }),
+      posts: posts.map(function (p) {
+        return [p.id, p.author_name, p.timestamp, p.text, p.title,
+          (p.media || []).map(function (m) {
+            return [m.infohash, m.name, m.kind, m.size, !!m.available, m.text_preview || ""];
+          })];
+      }),
+      pendingMedia: pendingAttachMedia,
+      pendingPosts: pendingAttachPosts,
+      repost: repostTarget ? repostTarget.id : ""
+    });
+    if (panelKey === lastAttachPanelKey)
+      return;
+    lastAttachPanelKey = panelKey;
+    hideGalleryTooltip();
+    panel.classList.remove("hidden");
+    const mediaEl = $("attach-media-list");
+    if (!media.length) {
+      mediaEl.className = "attach-list";
+      mediaEl.innerHTML = '<div class="hint" style="margin:0">Nothing shared yet. Share a post with media or drop files in the shared folder.</div>';
+    } else {
+      mediaEl.className = "attach-gallery";
+      mediaEl.innerHTML = media.map(function (t) {
+        const attached = pendingAttachMedia.indexOf(t.infohash) >= 0;
+        return '<button type="button" class="gallery-tile' + (attached ? " selected" : "") +
+          '" data-action="attach-existing-media" data-ih="' + esc(t.infohash) +
+          '" aria-label="' + esc(t.name || t.infohash) + '">' +
+          attachPreviewForTorrent(t) +
+          (attached
+            ? '<span class="tile-check">✓</span><span class="tile-state">✓ Attached</span>'
+            : '<span class="tile-hover-label">Click to attach</span>') +
+          '</button>';
+      }).join("");
+      mediaEl.onscroll = hideGalleryTooltip;
+      mediaEl.querySelectorAll(".gallery-tile").forEach(function (tileEl) {
+        const ih = tileEl.getAttribute("data-ih");
+        const t = media.find(function (x) { return x.infohash === ih; });
+        if (t) bindGalleryHover(tileEl, t);
+      });
+    }
+    const postsEl = $("attach-posts-list");
+    if (!posts.length) {
+      postsEl.innerHTML = '<div class="hint" style="margin:0">No posts to attach yet.</div>';
+    } else {
+      postsEl.innerHTML = posts.map(function (p) {
+        const reposting = !!(repostTarget && repostTarget.id === p.id);
+        const attached = pendingAttachPosts.indexOf(p.id) >= 0 || reposting;
+        const pmedia = p.media || [];
+        const preview = pmedia.length
+          ? attachPreviewForMedia(pmedia[0])
+          : '<div class="attach-thumb"><span class="badge-initial">' +
+            esc((p.author_name || "?").trim().charAt(0).toUpperCase() || "?") + '</span><span class="badge-sub">Post</span></div>';
+        const snippet = String(p.text || p.title || "(media post)").replace(/\s+/g, " ").trim().substring(0, 140);
+        const sub = "Post · " +
+          (pmedia.length ? pmedia.length + " media item" + (pmedia.length === 1 ? "" : "s") : "Text") +
+          " · " + fmtDateTime(p.timestamp);
+        return '<div class="attach-row' + (attached ? " selected" : "") + '">' + preview +
+          '<div class="attach-meta">' +
+            '<div class="attach-name">' + esc(p.author_name || "Unknown") + '</div>' +
+            '<div class="attach-sub">' + esc(sub) + '</div>' +
+            '<div class="attach-text-snippet">' + esc(snippet) + '</div>' +
+          '</div>' +
+          '<button class="btn small' + (attached ? " selected" : "") +
+            '" data-action="attach-existing-post" data-id="' + esc(p.id) + '">' +
+            (reposting ? "Sharing ✓" : (attached ? "✓ Attached" : "Attach")) + '</button></div>';
+      }).join("");
+    }
   }
 
   function renderFeed() {
@@ -812,14 +1148,50 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         media = [];
       const mediaHtml = renderMediaGrid(media, p.author_pk);
       const titleSuffix = (p.title && p.text) ? " · " + esc(p.title) : "";
+      const stats = p.stats || { seen: 0, reacted: 0, reshares: 0, reactions: {}, my_reaction: "" };
+      let embeddedHtml = "";
+      (p.embedded_posts || []).forEach(function (e) {
+        const ename = e.author_name || (e.author_pk ? e.author_pk.substring(0, 8) : "Unknown");
+        const einitial = (ename.trim().charAt(0) || "?").toUpperCase();
+        let emedia = e.media || [];
+        if (e.text && emedia.length === 1 && emedia[0].kind === "text" && emedia[0].infohash === e.id)
+          emedia = [];
+        embeddedHtml += '<div class="embedded-post">' +
+          '<div class="embedded-label">Shared post</div>' +
+          '<div class="post-header"><div class="avatar small">' + esc(einitial) + '</div>' +
+          '<div><div class="post-author">' + esc(ename) + '</div>' +
+          '<div class="post-time">' + esc(fmtDateTime(e.timestamp)) + '</div></div></div>' +
+          (e.text ? '<div class="post-text">' + esc(e.text) + '</div>' : '') +
+          renderMediaGrid(emedia, e.author_pk) +
+          '</div>';
+      });
+      let reactionBreakdown = "";
+      const rkeys = Object.keys(stats.reactions || {});
+      if (rkeys.length) {
+        reactionBreakdown = rkeys.map(function (k) { return esc(k) + " " + (stats.reactions[k] || 0); }).join(" ");
+      }
+      const reacted = !!(stats.my_reaction && stats.my_reaction.length);
       return '<article class="post">' +
         '<div class="post-header"><div class="avatar small">' + esc(initial) + '</div>' +
         '<div><div class="post-author">' + esc(name) +
-          (p.self ? ' <span class="pill accent">You</span>' : '') + '</div>' +
+          (p.self ? ' <span class="pill accent">You</span>' : '') +
+          (p.repost_of ? ' <span class="pill">Shared post</span>' : '') + '</div>' +
         '<div class="post-time">' + esc(fmtDateTime(p.timestamp)) + titleSuffix + '</div>' +
         '</div></div>' +
         (p.text ? '<div class="post-text">' + esc(p.text) + '</div>' : '') +
-        mediaHtml +
+        mediaHtml + embeddedHtml +
+        '<div class="post-actions">' +
+          '<button class="btn small' + (reacted ? " primary" : "") + '" data-action="react-post" data-post-id="' +
+            esc(p.id) + '" data-infohash="' + esc(p.infohash || "") + '" data-reaction="❤️" data-remove="' +
+            (reacted ? "true" : "false") + '">' + (reacted ? "❤️ Reacted" : "❤️ React") + '</button>' +
+          '<button class="btn small" data-action="share-post" data-post-id="' + esc(p.id) + '">Share</button>' +
+          '<div class="post-stats">' +
+            '<span>👁 ' + (stats.seen || 0) + ' seen</span>' +
+            '<span>❤️ ' + (stats.reacted || 0) + ' reacted</span>' +
+            '<span>🔁 ' + (stats.reshares || 0) + ' shared</span>' +
+            (reactionBreakdown ? '<span>' + reactionBreakdown + '</span>' : '') +
+          '</div>' +
+        '</div>' +
         '</article>';
     }).join("");
   }
@@ -945,6 +1317,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderFeed();
     renderMessages();
     syncSettings();
+    renderPostChips();
+    renderRepostBanner();
+    renderAttachPanel();
   }
 
   async function refresh() {
@@ -1081,17 +1456,101 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         pendingMedia.splice(idx, 1);
         renderPostChips();
       }
+    } else if (action === "remove-pending-attach-media") {
+      const idx = Number(el.getAttribute("data-index"));
+      if (idx >= 0 && idx < pendingAttachMedia.length) {
+        pendingAttachMedia.splice(idx, 1);
+        renderPostChips();
+        renderAttachPanel();
+      }
+    } else if (action === "remove-pending-attach-post") {
+      const idx = Number(el.getAttribute("data-index"));
+      if (idx >= 0 && idx < pendingAttachPosts.length) {
+        pendingAttachPosts.splice(idx, 1);
+        renderPostChips();
+        renderAttachPanel();
+      }
+    } else if (action === "toggle-attach-panel") {
+      attachPanelOpen = !attachPanelOpen;
+      renderAttachPanel();
+    } else if (action === "attach-existing-media") {
+      const ih = el.getAttribute("data-ih");
+      if (ih) {
+        const idx = pendingAttachMedia.indexOf(ih);
+        if (idx >= 0) pendingAttachMedia.splice(idx, 1);
+        else pendingAttachMedia.push(ih);
+        renderPostChips();
+        renderAttachPanel();
+      }
+    } else if (action === "attach-existing-post") {
+      const id = el.getAttribute("data-id");
+      if (id && !(repostTarget && repostTarget.id === id)) {
+        const idx = pendingAttachPosts.indexOf(id);
+        if (idx >= 0) pendingAttachPosts.splice(idx, 1);
+        else pendingAttachPosts.push(id);
+        renderPostChips();
+        renderAttachPanel();
+      }
+    } else if (action === "share-post") {
+      const postId = el.getAttribute("data-post-id");
+      const post = (state && state.posts || []).find(function (x) { return x.id === postId; });
+      if (!post) return;
+      repostTarget = {
+        id: post.id,
+        infohash: post.infohash || "",
+        authorName: post.author_name || "Unknown",
+        text: post.text || "",
+        title: post.title || ""
+      };
+      attachPanelOpen = false;
+      renderRepostBanner();
+      renderAttachPanel();
+      showToast("Sharing post — add optional text or media and press Post");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } else if (action === "cancel-repost") {
+      repostTarget = null;
+      renderRepostBanner();
+      renderAttachPanel();
+    } else if (action === "react-post") {
+      const postId = el.getAttribute("data-post-id");
+      const infohash = el.getAttribute("data-infohash");
+      const reaction = el.getAttribute("data-reaction") || "❤️";
+      const remove = el.getAttribute("data-remove") === "true";
+      try {
+        await postJson("/api/posts/react", {
+          post_id: postId, infohash: infohash, reaction: reaction, remove: remove
+        });
+        showToast(remove ? "Reaction removed" : "Reaction sent");
+        await refresh();
+      } catch (e) { showToast(e.message || "Reaction failed", true); }
     } else if (action === "create-post") {
       const text = $("post-text").value.trim();
-      if (!text && pendingMedia.length === 0) { showToast("Write something or attach a media file first", true); return; }
-      const res = await perform("/api/posts", {
+      if (!text && pendingMedia.length === 0 && pendingAttachMedia.length === 0 &&
+          pendingAttachPosts.length === 0 && !repostTarget) {
+        showToast("Write something, attach media or share/attach an existing item first", true);
+        return;
+      }
+      const body = {
         text: text,
-        media: pendingMedia.map(function (m) { return { path: m.path, name: m.name }; })
-      }, "Post shared");
+        media: pendingMedia.map(function (m) { return { path: m.path, name: m.name }; }),
+        attach_media: pendingAttachMedia.slice(),
+        attach_posts: pendingAttachPosts.slice()
+      };
+      if (repostTarget) {
+        body.repost_of = repostTarget.id;
+        if (repostTarget.infohash) body.repost_infohash = repostTarget.infohash;
+      }
+      const res = await perform("/api/posts", body, repostTarget ? "Post shared" : "Post shared");
       if (res) {
         $("post-text").value = "";
         pendingMedia = [];
+        pendingAttachMedia = [];
+        pendingAttachPosts = [];
+        repostTarget = null;
+        attachPanelOpen = false;
         renderPostChips();
+        renderRepostBanner();
+        renderAttachPanel();
       }
     } else if (action === "download-media") {
       const ih = el.getAttribute("data-ih");
@@ -1188,6 +1647,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (ev.key === "Escape" && !$("lightbox").classList.contains("hidden"))
       closeLightbox();
   });
+  window.addEventListener("scroll", hideGalleryTooltip, true);
 
   refresh();
   setInterval(function () { if (!document.hidden) refresh(); }, 2000);

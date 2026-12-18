@@ -233,6 +233,25 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   http://127.0.0.1:8787/api/contacts
 ```
 
+## Multi-peer test harness
+
+For repeatable multi-peer scenarios (feed posts, media auto-fetch, reactions,
+re-shares, embedded messages, restart/offline queueing), use the headless
+multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
+
+```sh
+# Run every scenario (also part of ctest as test_multi_peer)
+./scripts/run-multi-peer-tests.sh
+
+# Focused debugging run, keeping node data dirs and logs
+./scripts/run-multi-peer-tests.sh --scenario social --keep
+```
+
+It starts several isolated `p2ppd` nodes on unique ports/data directories and
+drives them solely through the HTTP API; roles map to parent, companion node,
+contacts and an unconnected observer. This harness is the foundation for the
+Phase 7.5 companion-node SSH-gateway/NAT tests.
+
 ## Testing with the desktop app
 
 1. Start Peeria Node on the VM/container and open the Web UI to copy its

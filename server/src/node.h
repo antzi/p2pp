@@ -5,8 +5,10 @@
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -58,6 +60,25 @@ struct MediaItem {
     std::string text_preview;
 };
 
+struct PostStatsInfo {
+    int seen = 0;
+    int reacted = 0;
+    int reshares = 0;
+    std::map<std::string, int> reactions; /* emoji -> count */
+    std::string my_reaction;
+    bool reshared_by_me = false;
+};
+
+struct EmbeddedPostItem {
+    std::string id;
+    std::string infohash;
+    std::string author_pk_hex;
+    std::string author_name;
+    uint64_t timestamp = 0;
+    std::string text;
+    std::vector<MediaItem> media;
+};
+
 struct PostItem {
     std::string id;
     std::string descriptor_infohash;
@@ -67,7 +88,11 @@ struct PostItem {
     uint64_t timestamp = 0;
     std::string text;
     std::string title;
+    std::string repost_of;
+    std::string repost_infohash;
     std::vector<MediaItem> media;
+    std::vector<EmbeddedPostItem> embedded;
+    PostStatsInfo stats;
 };
 
 struct MessageItem {
@@ -134,6 +159,11 @@ public:
     void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
     void addActivity(const std::string &type, const std::string &text);
 
+    bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
+                     const std::string &reaction, bool remove, std::string &error);
+    bool notePostReshare(const std::string &post_id, const std::string &post_author_pk,
+                         const std::string &new_post_infohash);
+
     bool backupAll();
     bool setBackupAll(bool enabled);
 
@@ -153,9 +183,33 @@ private:
     void threadMain();
     void onEvent(const p2pp_event_t *event);
 
+    struct PostStatsRecord {
+        std::string author_pk;
+        std::string infohash;
+        std::set<std::string> seen;
+        std::map<std::string, std::string> reactions; /* user pk -> emoji */
+        std::set<std::string> reshares;
+        int remote_seen = 0;
+        int remote_reacted = 0;
+        int remote_reshares = 0;
+        std::map<std::string, int> remote_reactions;
+        bool has_remote = false;
+        std::string my_reaction;
+        bool seen_sent = false;
+        bool reshared_by_me = false;
+    };
+
     void loadMessages();
     void appendMessageFile(const MessageItem &msg);
     void storeMessage(const MessageItem &msg);
+    void loadPostStats();
+    void savePostStats() const;
+    bool handlePostEvent(const std::string &sender_pk_hex, const std::string &raw);
+    void sendEventTo(p2pp_daemon_t *d, const std::string &peer_pk_hex,
+                     const std::string &event_json);
+    void broadcastPostStats(p2pp_daemon_t *d, const std::string &post_id);
+    void fillPostStats(PostItem &post, p2pp_daemon_t *d);
+    std::string statsBroadcastJson(const std::string &post_id) const;
 
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
@@ -175,6 +229,7 @@ private:
     std::vector<ActivityItem> m_activity;
     std::string m_identity_pk_hex;
     std::unordered_set<std::string> m_requested_media;
+    std::map<std::string, PostStatsRecord> m_postStats;
 };
 
 #endif

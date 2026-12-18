@@ -19,7 +19,11 @@ bool FeedModel::samePost(const FeedPost &a, const FeedPost &b)
            a.timestamp == b.timestamp &&
            a.text == b.text &&
            a.title == b.title &&
-           a.media == b.media;
+           a.repostOf == b.repostOf &&
+           a.repostInfohash == b.repostInfohash &&
+           a.media == b.media &&
+           a.embedded == b.embedded &&
+           a.stats == b.stats;
 }
 
 QVariant FeedModel::data(const QModelIndex &index, int role) const
@@ -37,6 +41,10 @@ QVariant FeedModel::data(const QModelIndex &index, int role) const
     case TextRole: return p.text;
     case TitleRole: return p.title;
     case MediaRole: return p.media;
+    case RepostOfRole: return p.repostOf;
+    case RepostInfohashRole: return p.repostInfohash;
+    case EmbeddedRole: return p.embedded;
+    case StatsRole: return p.stats;
     default: return QVariant();
     }
 }
@@ -53,6 +61,10 @@ QHash<int, QByteArray> FeedModel::roleNames() const
         {TextRole, "text"},
         {TitleRole, "title"},
         {MediaRole, "media"},
+        {RepostOfRole, "repostOf"},
+        {RepostInfohashRole, "repostInfohash"},
+        {EmbeddedRole, "embedded"},
+        {StatsRole, "stats"},
     };
 }
 
@@ -79,6 +91,20 @@ void FeedModel::setPosts(const QVector<FeedPost> &posts)
             m_posts[i] = posts[i];
             const QModelIndex idx = index(i, 0);
             emit dataChanged(idx, idx);
+        }
+    }
+}
+
+void FeedModel::updatePostStats(const QString &postId, const QVariantMap &stats)
+{
+    for (int i = 0; i < m_posts.size(); ++i) {
+        if (m_posts[i].id == postId) {
+            if (m_posts[i].stats == stats)
+                return;
+            m_posts[i].stats = stats;
+            const QModelIndex idx = index(i, 0);
+            emit dataChanged(idx, idx, {StatsRole});
+            return;
         }
     }
 }

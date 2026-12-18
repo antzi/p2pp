@@ -9,12 +9,32 @@ scripts/
 ├── package-peeria-desktop.sh   Build Linux .deb for the Qt 6 Quick/QML desktop app
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
+├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
 └── README.md
 ```
 
 The GitHub Actions workflow **`.github/workflows/release.yml`** automates tag
 releases: it builds the Linux packages, pushes the Docker image to Docker Hub,
-and attaches the artifacts to the GitHub Release.
+and attaches the artifacts to the GitHub Release. **`.github/workflows/ci.yml`**
+runs the build and full test suite (including multi-peer tests) on pushes and
+pull requests.
+
+## Multi-peer test harness
+
+Peeria Node can be run as several isolated headless peers on one machine to
+test feed, messaging, contacts, re-shares and event propagation before trying
+the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/README.md).
+
+```sh
+# after building build/server/p2ppd
+./scripts/run-multi-peer-tests.sh                       # all scenarios
+./scripts/run-multi-peer-tests.sh --scenario social --keep
+./scripts/run-multi-peer-tests.sh --p2ppd /path/to/p2ppd --scenario smoke
+```
+
+Scenarios currently cover: `smoke` (two peers), `social` (five nodes with a
+media post, reactions/stats, re-share, message media and observer isolation)
+and `offline` (queued message delivery after reconnect + restart persistence).
 
 ---
 

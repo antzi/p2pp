@@ -28,8 +28,7 @@ MainWindow::MainWindow(QWidget *parent)
 MainWindow::~MainWindow()
 {
     if (m_coreThread) {
-        m_coreThread->requestStop();
-        m_coreThread->wait(5000);
+        m_coreThread->stopAndWait();
         delete m_coreThread;
     }
 }

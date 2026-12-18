@@ -1,5 +1,6 @@
 #include "torrent_model.h"
 #include "peeria_util.h"
+#include <QVariantMap>
 
 TorrentModel::TorrentModel(QObject *parent) : QAbstractListModel(parent) {}
 
@@ -23,6 +24,34 @@ int TorrentModel::rowFor(const QString &infohash) const
 bool TorrentModel::contains(const QString &infohash) const
 {
     return rowFor(infohash) >= 0;
+}
+
+QVariantList TorrentModel::sharedMedia() const
+{
+    QVariantList out;
+    for (const Entry &e : m_entries) {
+        if (!e.seeding)
+            continue;
+        if (e.name == QLatin1String("profile") ||
+            e.name.startsWith(QStringLiteral("peeria-post-")))
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("infohash"), e.infohash);
+        m.insert(QStringLiteral("name"),
+                 e.name.isEmpty() ? e.infohash.left(12) : e.name);
+        m.insert(QStringLiteral("kind"),
+                 e.kind.isEmpty() ? QStringLiteral("file") : e.kind);
+        m.insert(QStringLiteral("sizeText"),
+                 peeriaFormatSize(e.total > 0 ? e.total : e.downloaded));
+        m.insert(QStringLiteral("size"),
+                 QVariant::fromValue<qulonglong>(e.total > 0 ? e.total : e.downloaded));
+        m.insert(QStringLiteral("fileUrl"), e.fileUrl);
+        m.insert(QStringLiteral("filePath"), e.filePath);
+        m.insert(QStringLiteral("textPreview"), e.textPreview);
+        m.insert(QStringLiteral("available"), true);
+        out.append(m);
+    }
+    return out;
 }
 
 QString TorrentModel::statusKind(const Entry &e) const
@@ -81,6 +110,10 @@ QVariant TorrentModel::data(const QModelIndex &index, int role) const
     case PeersRole: return e.peers;
     case CompleteRole: return e.complete;
     case SeedingRole: return e.seeding;
+    case KindRole: return e.kind.isEmpty() ? QStringLiteral("file") : e.kind;
+    case FileUrlRole: return e.fileUrl;
+    case FilePathRole: return e.filePath;
+    case TextPreviewRole: return e.textPreview;
     default: return QVariant();
     }
 }
@@ -102,6 +135,10 @@ QHash<int, QByteArray> TorrentModel::roleNames() const
         {PeersRole, "peers"},
         {CompleteRole, "complete"},
         {SeedingRole, "seeding"},
+        {KindRole, "kind"},
+        {FileUrlRole, "fileUrl"},
+        {FilePathRole, "filePath"},
+        {TextPreviewRole, "textPreview"},
     };
 }
 
@@ -111,6 +148,14 @@ void TorrentModel::notifyRow(int row)
         return;
     const QModelIndex idx = index(row, 0);
     emit dataChanged(idx, idx);
+}
+
+void TorrentModel::applyMediaInfo(Entry &entry, const MediaInfo &info) const
+{
+    entry.kind = info.kind;
+    entry.fileUrl = info.fileUrl;
+    entry.filePath = info.filePath;
+    entry.textPreview = info.textPreview;
 }
 
 void TorrentModel::addTorrent(const QString &infohash, const QString &name, quint64 total)
@@ -124,6 +169,9 @@ void TorrentModel::addTorrent(const QString &infohash, const QString &name, quin
         e.infohash = ih;
         e.name = name;
         e.total = total;
+        const auto cached = m_mediaCache.constFind(ih);
+        if (cached != m_mediaCache.constEnd())
+            applyMediaInfo(e, cached.value());
         beginInsertRows(QModelIndex(), m_entries.size(), m_entries.size());
         m_entries.append(e);
         endInsertRows();
@@ -140,8 +188,11 @@ void TorrentModel::addTorrent(const QString &infohash, const QString &name, quin
         e.total = total;
         changed = true;
     }
-    if (changed)
+    if (changed) {
         notifyRow(row);
+        if (e.seeding)
+            emit sharedMediaChanged();
+    }
 }
 
 void TorrentModel::updateProgress(const QString &infohash, size_t downloaded, size_t total)
@@ -155,6 +206,8 @@ void TorrentModel::updateProgress(const QString &infohash, size_t downloaded, si
             return;
     }
     Entry &e = m_entries[row];
+    const bool wasSeeding = e.seeding;
+    const quint64 oldTotal = e.total;
     e.downloaded = static_cast<quint64>(downloaded);
     e.total = static_cast<quint64>(total);
     if (e.total > 0 && e.downloaded >= e.total) {
@@ -162,6 +215,8 @@ void TorrentModel::updateProgress(const QString &infohash, size_t downloaded, si
         e.seeding = true;
     }
     notifyRow(row);
+    if (e.seeding && (!wasSeeding || e.total != oldTotal))
+        emit sharedMediaChanged();
 }
 
 void TorrentModel::markComplete(const QString &infohash)
@@ -175,6 +230,7 @@ void TorrentModel::markComplete(const QString &infohash)
             return;
     }
     Entry &e = m_entries[row];
+    const bool wasSeeding = e.seeding;
     e.complete = true;
     e.seeding = true;
     if (e.total == 0)
@@ -182,6 +238,8 @@ void TorrentModel::markComplete(const QString &infohash)
     else
         e.downloaded = e.total;
     notifyRow(row);
+    if (!wasSeeding)
+        emit sharedMediaChanged();
 }
 
 void TorrentModel::updateSeeding(const QString &infohash, const QString &name,
@@ -196,6 +254,9 @@ void TorrentModel::updateSeeding(const QString &infohash, const QString &name,
             return;
     }
     Entry &e = m_entries[row];
+    const bool wasSeeding = e.seeding;
+    const QString oldName = e.name;
+    const quint64 oldTotal = e.total;
     if (!name.isEmpty())
         e.name = name;
     if (totalSize > 0)
@@ -207,6 +268,34 @@ void TorrentModel::updateSeeding(const QString &infohash, const QString &name,
     if (e.total > 0)
         e.downloaded = e.total;
     notifyRow(row);
+    if (!wasSeeding || e.name != oldName || e.total != oldTotal)
+        emit sharedMediaChanged();
+}
+
+void TorrentModel::updateMediaInfo(const QString &infohash, const QString &kind,
+                                   const QString &fileUrl, const QString &filePath,
+                                   const QString &textPreview)
+{
+    const QString ih = normalize(infohash);
+    if (ih.isEmpty())
+        return;
+    MediaInfo info;
+    info.kind = kind;
+    info.fileUrl = fileUrl;
+    info.filePath = filePath;
+    info.textPreview = textPreview;
+    m_mediaCache.insert(ih, info);
+    const int row = rowFor(ih);
+    if (row < 0)
+        return;
+    Entry &e = m_entries[row];
+    if (e.kind == kind && e.fileUrl == fileUrl &&
+        e.filePath == filePath && e.textPreview == textPreview)
+        return;
+    applyMediaInfo(e, info);
+    notifyRow(row);
+    if (e.seeding)
+        emit sharedMediaChanged();
 }
 
 void TorrentModel::removeTorrent(const QString &infohash)
@@ -214,8 +303,11 @@ void TorrentModel::removeTorrent(const QString &infohash)
     const int row = rowFor(infohash);
     if (row < 0)
         return;
+    const bool wasSeeding = m_entries[row].seeding;
     beginRemoveRows(QModelIndex(), row, row);
     m_entries.remove(row);
     endRemoveRows();
     emit countChanged();
+    if (wasSeeding)
+        emit sharedMediaChanged();
 }

@@ -6,8 +6,42 @@ import "../components"
 
 Item {
     id: root
+    objectName: "feedPage"
     property string attachedPath: ""
     property string attachedName: ""
+    property var pendingAttachMedia: []
+    property var pendingAttachPosts: []
+    property var repostTarget: null
+    property bool attachPanelOpen: false
+    property var galleryHoverItem: null
+    property real galleryHoverX: 0
+    property real galleryHoverTop: 0
+    property real galleryHoverBottom: 0
+    property bool galleryTooltipVisible: false
+    readonly property var galleryItem: root.galleryHoverItem || ({})
+    readonly property var attachedPreview: root.attachedPath.length > 0
+                                             ? app.localMediaPreview(root.attachedPath, root.attachedName)
+                                             : ({})
+    onAttachPanelOpenChanged: {
+        if (!attachPanelOpen)
+            endGalleryHover();
+    }
+
+    function startGalleryHover(item, tile) {
+        galleryHoverItem = item;
+        var p = tile.mapToItem(root, 0, 0);
+        galleryHoverX = p.x + tile.width / 2;
+        galleryHoverTop = p.y;
+        galleryHoverBottom = p.y + tile.height;
+        galleryTooltipVisible = false;
+        galleryTooltipTimer.restart();
+    }
+
+    function endGalleryHover() {
+        galleryTooltipTimer.stop();
+        galleryTooltipVisible = false;
+        galleryHoverItem = null;
+    }
 
     function urlToPath(u) {
         var s = u.toString();
@@ -25,6 +59,139 @@ Item {
     function formatTimestamp(ts) {
         if (!ts) return "Just now";
         return Qt.formatDateTime(new Date(Number(ts) * 1000), "MMM d, hh:mm");
+    }
+
+    function fmtSize(bytes) {
+        var n = Number(bytes || 0);
+        var units = ["B", "KiB", "MiB", "GiB", "TiB"];
+        var i = 0;
+        while (n >= 1024 && i < units.length - 1) {
+            n /= 1024;
+            i++;
+        }
+        return (i === 0 ? Math.round(n) : n.toFixed(1)) + " " + units[i];
+    }
+
+    function kindLabel(kind) {
+        if (kind === "image") return "Image";
+        if (kind === "video") return "Video";
+        if (kind === "audio") return "Audio";
+        if (kind === "text") return "Text";
+        return "File";
+    }
+
+    function previewSnippet(text, maxLen) {
+        var t = String(text || "").replace(/\s+/g, " ").trim();
+        if (t.length > maxLen)
+            return t.substring(0, maxLen - 1) + "…";
+        return t;
+    }
+
+    function mediaAttached(ih) {
+        for (var i = 0; i < pendingAttachMedia.length; i++) {
+            if (pendingAttachMedia[i].infohash === ih)
+                return true;
+        }
+        return false;
+    }
+
+    function postAttached(id) {
+        if (repostTarget && repostTarget.id === id)
+            return true;
+        for (var i = 0; i < pendingAttachPosts.length; i++) {
+            if (pendingAttachPosts[i].id === id)
+                return true;
+        }
+        return false;
+    }
+
+    function addAttachMedia(ih, name, kind, sizeText, textPreview, fileUrl) {
+        if (mediaAttached(ih))
+            return;
+        var list = pendingAttachMedia.slice();
+        list.push({
+            infohash: ih,
+            name: name,
+            kind: kind || "file",
+            sizeText: sizeText || "",
+            media: {
+                infohash: ih,
+                name: name,
+                kind: kind || "file",
+                fileUrl: fileUrl || "",
+                textPreview: textPreview || "",
+                available: true
+            }
+        });
+        pendingAttachMedia = list;
+    }
+
+    function removeAttachMedia(index) {
+        var list = pendingAttachMedia.slice();
+        list.splice(index, 1);
+        pendingAttachMedia = list;
+    }
+
+    function removeAttachMediaByIh(ih) {
+        for (var i = 0; i < pendingAttachMedia.length; i++) {
+            if (pendingAttachMedia[i].infohash === ih) {
+                removeAttachMedia(i);
+                return;
+            }
+        }
+    }
+
+    function postMediaPreview(item) {
+        if (item && item.media && item.media.length > 0)
+            return item.media[0];
+        return {};
+    }
+
+    function addAttachPost(id, authorPk, authorName, timestamp, text, title, media) {
+        if (postAttached(id))
+            return;
+        var list = pendingAttachPosts.slice();
+        list.push({
+            id: id,
+            authorPk: authorPk || "",
+            authorName: authorName || "",
+            timestamp: timestamp || 0,
+            text: text || "",
+            title: title || "",
+            media: media || []
+        });
+        pendingAttachPosts = list;
+    }
+
+    function removeAttachPost(index) {
+        var list = pendingAttachPosts.slice();
+        list.splice(index, 1);
+        pendingAttachPosts = list;
+    }
+
+    function startRepost(id, infohash, authorPk, authorName, text, title) {
+        repostTarget = {
+            id: id,
+            infohash: infohash,
+            authorPk: authorPk,
+            authorName: authorName,
+            text: text || "",
+            title: title || ""
+        };
+        attachPanelOpen = false;
+        feedList.positionViewAtBeginning();
+    }
+
+    function submitPost() {
+        var mediaIhs = [];
+        for (var i = 0; i < pendingAttachMedia.length; i++)
+            mediaIhs.push(pendingAttachMedia[i].infohash);
+        var postIds = [];
+        for (var j = 0; j < pendingAttachPosts.length; j++)
+            postIds.push(pendingAttachPosts[j].id);
+        app.createPostAdvanced(postText.text, root.attachedPath, root.attachedName,
+                               mediaIhs, postIds,
+                               root.repostTarget ? root.repostTarget.id : "");
     }
 
     PageHeader {
@@ -92,6 +259,388 @@ Item {
                 }
             }
 
+            /* Repost banner */
+            Rectangle {
+                visible: root.repostTarget !== null
+                Layout.fillWidth: true
+                implicitHeight: repostRow.implicitHeight + 18
+                radius: 10
+                color: theme.accentSoft
+                border.width: 1
+                border.color: "#1E5E59"
+
+                RowLayout {
+                    id: repostRow
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 9
+                    spacing: 8
+
+                    Text {
+                        text: "🔁"
+                        font.pixelSize: 13
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: {
+                            if (!root.repostTarget)
+                                return "";
+                            var preview = root.repostTarget.text || root.repostTarget.title ||
+                                          root.repostTarget.authorName;
+                            if (preview.length > 80)
+                                preview = preview.substring(0, 77) + "…";
+                            return "Sharing " + root.repostTarget.authorName + "'s post" +
+                                   (preview.length > 0 ? ": " + preview : "");
+                        }
+                        color: theme.text
+                        font.pixelSize: 12
+                        elide: Text.ElideRight
+                    }
+                    AppButton {
+                        text: "Cancel"
+                        variant: "ghost"
+                        small: true
+                        onClicked: root.repostTarget = null
+                    }
+                }
+            }
+
+            /* Attach existing items panel */
+            Rectangle {
+                id: attachPanel
+                visible: root.attachPanelOpen
+                Layout.fillWidth: true
+                Layout.preferredHeight: visible ? attachCol.implicitHeight + 24 : 0
+                radius: 12
+                color: theme.surfaceAlt
+                border.width: 1
+                border.color: theme.border
+                clip: true
+
+                ColumnLayout {
+                    id: attachCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 12
+                    spacing: 8
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Attach an item already being shared"
+                            color: theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            text: root.pendingAttachMedia.length + root.pendingAttachPosts.length > 0
+                                  ? (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + " selected"
+                                  : "Select items to include"
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                        }
+                    }
+
+                    Flickable {
+                        id: attachFlick
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(320, Math.max(120, attachContent.implicitHeight))
+                        contentWidth: width
+                        contentHeight: attachContent.implicitHeight
+                        clip: true
+                        boundsBehavior: Flickable.StopAtBounds
+                        onMovementStarted: root.endGalleryHover()
+                        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                        ColumnLayout {
+                            id: attachContent
+                            width: attachFlick.width
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Shared media"
+                                    color: theme.textMuted
+                                    font.pixelSize: 11
+                                    font.weight: Font.DemiBold
+                                }
+                                Text {
+                                    visible: torrents.sharedMedia.length > 0
+                                    text: torrents.sharedMedia.length +
+                                          (torrents.sharedMedia.length === 1 ? " item" : " items") +
+                                          " · hover for details"
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                }
+                            }
+                            Text {
+                                visible: torrents.sharedMedia.length === 0
+                                text: "No shared media yet."
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                            }
+
+                            /* Thumbnail gallery: click a tile to attach/detach.
+                               Filename and details appear as a delayed tooltip. */
+                            Flow {
+                                id: mediaGallery
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: implicitHeight
+                                spacing: 8
+
+                                Repeater {
+                                    model: torrents.sharedMedia
+                                    delegate: Rectangle {
+                                        id: mediaTile
+                                        readonly property bool attached: root.mediaAttached(modelData.infohash)
+                                        readonly property bool hovered: tileMouse.containsMouse
+                                        width: 108
+                                        height: 108
+                                        radius: 10
+                                        color: theme.surface
+                                        border.width: mediaTile.attached ? 2 : 1
+                                        border.color: mediaTile.attached ? theme.accent
+                                                     : (mediaTile.hovered ? theme.accentHover : theme.border)
+                                        clip: true
+                                        Behavior on border.color { ColorAnimation { duration: 80 } }
+
+                                        MediaThumb {
+                                            anchors.centerIn: parent
+                                            size: 96
+                                            media: ({
+                                                infohash: modelData.infohash,
+                                                name: modelData.name,
+                                                kind: modelData.kind,
+                                                fileUrl: modelData.fileUrl,
+                                                textPreview: modelData.textPreview,
+                                                available: true
+                                            })
+                                        }
+
+                                        Rectangle {
+                                            visible: mediaTile.attached
+                                            anchors.top: parent.top
+                                            anchors.right: parent.right
+                                            anchors.margins: 5
+                                            width: 22
+                                            height: 22
+                                            radius: 11
+                                            color: theme.accent
+                                            border.width: 2
+                                            border.color: theme.surface
+                                            Icon {
+                                                anchors.centerIn: parent
+                                                name: "check"
+                                                size: 12
+                                                color: theme.onAccent
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            visible: mediaTile.attached
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            height: 22
+                                            color: "#E6123A38"
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "✓ Attached"
+                                                color: theme.accent
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            visible: mediaTile.hovered && !mediaTile.attached
+                                            anchors.left: parent.left
+                                            anchors.right: parent.right
+                                            anchors.bottom: parent.bottom
+                                            height: 22
+                                            color: "#CC0D1117"
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "Click to attach"
+                                                color: theme.text
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+
+                                        MouseArea {
+                                            id: tileMouse
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: {
+                                                if (mediaTile.attached) {
+                                                    root.removeAttachMediaByIh(modelData.infohash);
+                                                } else {
+                                                    root.addAttachMedia(modelData.infohash, modelData.name,
+                                                                        modelData.kind, modelData.sizeText,
+                                                                        modelData.textPreview, modelData.fileUrl);
+                                                }
+                                            }
+                                            onEntered: root.startGalleryHover(modelData, mediaTile)
+                                            onExited: root.endGalleryHover()
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                Layout.topMargin: 4
+                                text: "Posts"
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                visible: feed.count === 0
+                                text: "No posts to attach yet."
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                            }
+                            Repeater {
+                                model: feed
+                                delegate: Rectangle {
+                                    id: postAttachRow
+                                    readonly property bool attached: root.postAttached(model.postId)
+                                    readonly property bool hasMedia: model.media &&
+                                                                     model.media.length > 0
+                                    readonly property var firstMedia: hasMedia
+                                                                        ? model.media[0] : ({})
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: 76
+                                    radius: 10
+                                    color: attached ? theme.accentSoft : theme.surface
+                                    border.width: 1
+                                    border.color: attached ? theme.accent : theme.border
+                                    Behavior on color { ColorAnimation { duration: 100 } }
+
+                                    RowLayout {
+                                        anchors.fill: parent
+                                        anchors.margins: 8
+                                        spacing: 10
+
+                                        MediaThumb {
+                                            visible: postAttachRow.hasMedia
+                                            Layout.preferredWidth: 58
+                                            Layout.preferredHeight: 58
+                                            media: postAttachRow.firstMedia
+                                        }
+                                        Rectangle {
+                                            visible: !postAttachRow.hasMedia
+                                            Layout.preferredWidth: 58
+                                            Layout.preferredHeight: 58
+                                            radius: 8
+                                            color: theme.surfaceAlt
+                                            border.width: 1
+                                            border.color: theme.border
+                                            Avatar {
+                                                anchors.centerIn: parent
+                                                name: model.authorName
+                                                pk: model.authorPk
+                                                size: 36
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 2
+
+                                            RowLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 6
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    text: model.authorName
+                                                    color: theme.text
+                                                    font.pixelSize: 12
+                                                    font.weight: Font.DemiBold
+                                                    elide: Text.ElideRight
+                                                }
+                                                Rectangle {
+                                                    width: postKindTxt.implicitWidth + 12
+                                                    height: 17
+                                                    radius: 8
+                                                    color: theme.surfaceAlt
+                                                    border.width: 1
+                                                    border.color: theme.border
+                                                    Text {
+                                                        id: postKindTxt
+                                                        anchors.centerIn: parent
+                                                        text: "Post"
+                                                        color: theme.textMuted
+                                                        font.pixelSize: 9
+                                                        font.weight: Font.DemiBold
+                                                    }
+                                                }
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: root.previewSnippet(
+                                                    (model.text || "").length > 0
+                                                        ? model.text
+                                                        : ((model.title || "").length > 0
+                                                               ? model.title : "(media post)"), 150)
+                                                color: theme.textMuted
+                                                font.pixelSize: 10
+                                                wrapMode: Text.Wrap
+                                                maximumLineCount: 2
+                                                elide: Text.ElideRight
+                                                textFormat: Text.PlainText
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: (postAttachRow.hasMedia
+                                                       ? model.media.length +
+                                                         (model.media.length === 1 ? " media item" : " media items")
+                                                       : "Text post") +
+                                                      " · " + root.formatTimestamp(model.timestamp)
+                                                color: theme.textMuted
+                                                font.pixelSize: 10
+                                                elide: Text.ElideRight
+                                            }
+                                        }
+
+                                        AppButton {
+                                            text: postAttachRow.attached ? "Attached" : "Attach"
+                                            iconName: postAttachRow.attached ? "check" : "plus"
+                                            variant: postAttachRow.attached ? "primary" : "secondary"
+                                            small: true
+                                            onClicked: {
+                                                if (postAttachRow.attached) {
+                                                    for (var i = 0; i < root.pendingAttachPosts.length; i++) {
+                                                        if (root.pendingAttachPosts[i].id === model.postId) {
+                                                            root.removeAttachPost(i);
+                                                            break;
+                                                        }
+                                                    }
+                                                } else {
+                                                    root.addAttachPost(model.postId, model.authorPk,
+                                                                       model.authorName, model.timestamp,
+                                                                       model.text, model.title, model.media);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -101,33 +650,106 @@ Item {
                     iconName: "plus"
                     onClicked: attachDialog.open()
                 }
+                AppButton {
+                    text: root.attachPanelOpen
+                          ? "Hide attach list"
+                          : (root.pendingAttachMedia.length + root.pendingAttachPosts.length > 0
+                                 ? "Attach existing (" +
+                                   (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + ")"
+                                 : "Attach existing")
+                    variant: root.attachPanelOpen ? "ghost" : "secondary"
+                    onClicked: root.attachPanelOpen = !root.attachPanelOpen
+                }
 
+                Item { Layout.fillWidth: true }
+
+                AppButton {
+                    text: "Post"
+                    iconName: "send"
+                    variant: "primary"
+                    enabled: postText.text.trim().length > 0 || root.attachedPath.length > 0 ||
+                             root.pendingAttachMedia.length > 0 ||
+                             root.pendingAttachPosts.length > 0 ||
+                             root.repostTarget !== null
+                    onClicked: root.submitPost()
+                }
+            }
+
+            /* Rich previews for the media/posts attached to this new post */
+            Flow {
+                id: pendingFlow
+                visible: root.pendingAttachMedia.length + root.pendingAttachPosts.length +
+                         (root.attachedPath.length > 0 ? 1 : 0) > 0
+                Layout.fillWidth: true
+                spacing: 8
+
+                /* Freshly picked local media file */
                 Rectangle {
                     visible: root.attachedPath.length > 0
-                    height: 30
-                    radius: 15
-                    color: theme.accentSoft
+                    width: 270
+                    height: 76
+                    radius: 10
+                    color: theme.surfaceAlt
                     border.width: 1
                     border.color: "#1E5E59"
-                    implicitWidth: attachRow.implicitWidth + 20
 
                     RowLayout {
-                        id: attachRow
-                        anchors.centerIn: parent
-                        spacing: 6
-                        Text {
-                            text: root.attachedName.length > 0 ? root.attachedName : "media"
-                            color: theme.accent
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 9
+
+                        MediaThumb {
+                            Layout.preferredWidth: 58
+                            Layout.preferredHeight: 58
+                            media: root.attachedPreview
                         }
-                        Text {
-                            text: "✕"
-                            color: theme.textMuted
-                            font.pixelSize: 12
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            spacing: 2
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.attachedName.length > 0 ? root.attachedName : "media"
+                                color: theme.text
+                                font.pixelSize: 12
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.kindLabel(root.attachedPreview.kind) + " · " +
+                                      root.fmtSize(root.attachedPreview.size) + " · new"
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                            }
+                            Text {
+                                visible: root.attachedPreview.kind === "text" &&
+                                         (root.attachedPreview.textPreview || "").length > 0
+                                Layout.fillWidth: true
+                                text: root.previewSnippet(root.attachedPreview.textPreview, 90)
+                                color: theme.textMuted
+                                font.family: "monospace"
+                                font.pixelSize: 9
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                textFormat: Text.PlainText
+                            }
+                        }
+                        Rectangle {
+                            Layout.preferredWidth: 22
+                            Layout.preferredHeight: 22
+                            radius: 11
+                            color: localRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
+                            Text {
+                                anchors.centerIn: parent
+                                text: "✕"
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                            }
                             MouseArea {
+                                id: localRemoveMouse
                                 anchors.fill: parent
-                                anchors.margins: -4
+                                hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.attachedPath = "";
@@ -138,20 +760,190 @@ Item {
                     }
                 }
 
-                Item { Layout.fillWidth: true }
+                /* Existing shared media attached to the new post */
+                Repeater {
+                    model: root.pendingAttachMedia
+                    delegate: Rectangle {
+                        width: 270
+                        height: 76
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
 
-                AppButton {
-                    text: "Post"
-                    iconName: "send"
-                    variant: "primary"
-                    enabled: postText.text.trim().length > 0 || root.attachedPath.length > 0
-                    onClicked: app.createPost(postText.text, root.attachedPath, root.attachedName)
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 9
+
+                            MediaThumb {
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 58
+                                media: modelData.media
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name || "media"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.kindLabel(modelData.kind) +
+                                          ((modelData.sizeText || "").length > 0
+                                               ? " · " + modelData.sizeText : "") + " · attached"
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    visible: modelData.kind === "text" &&
+                                             (modelData.media &&
+                                              (modelData.media.textPreview || "").length > 0)
+                                    Layout.fillWidth: true
+                                    text: root.previewSnippet(modelData.media.textPreview, 90)
+                                    color: theme.textMuted
+                                    font.family: "monospace"
+                                    font.pixelSize: 9
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    textFormat: Text.PlainText
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: mediaRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✕"
+                                    color: theme.textMuted
+                                    font.pixelSize: 11
+                                }
+                                MouseArea {
+                                    id: mediaRemoveMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.removeAttachMedia(index)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                /* Existing posts attached to the new post */
+                Repeater {
+                    model: root.pendingAttachPosts
+                    delegate: Rectangle {
+                        id: pendingPostCard
+                        readonly property bool hasMedia: modelData.media &&
+                                                         modelData.media.length > 0
+                        readonly property var firstMedia: root.postMediaPreview(modelData)
+                        width: 288
+                        height: 76
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 9
+
+                            MediaThumb {
+                                visible: pendingPostCard.hasMedia
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 58
+                                media: pendingPostCard.firstMedia
+                            }
+                            Rectangle {
+                                visible: !pendingPostCard.hasMedia
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 58
+                                radius: 8
+                                color: theme.bg
+                                border.width: 1
+                                border.color: theme.border
+                                Avatar {
+                                    anchors.centerIn: parent
+                                    name: modelData.authorName || ""
+                                    pk: modelData.authorPk || ""
+                                    size: 36
+                                }
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: (modelData.authorName || "Post") + " · Post"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.previewSnippet(
+                                        (modelData.text || "").length > 0
+                                            ? modelData.text
+                                            : ((modelData.title || "").length > 0
+                                                   ? modelData.title : "(media post)"), 110)
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: (pendingPostCard.hasMedia
+                                           ? modelData.media.length +
+                                             (modelData.media.length === 1 ? " media item" : " media items")
+                                           : "Text post") + " · attached"
+                                    color: theme.textMuted
+                                    font.pixelSize: 9
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Rectangle {
+                                Layout.preferredWidth: 22
+                                Layout.preferredHeight: 22
+                                radius: 11
+                                color: postRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: "✕"
+                                    color: theme.textMuted
+                                    font.pixelSize: 11
+                                }
+                                MouseArea {
+                                    id: postRemoveMouse
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.removeAttachPost(index)
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
             Text {
                 Layout.fillWidth: true
-                text: "Text, images, videos and audio become one post. Media files are seeded independently so contacts can preview, zoom and play them right in their feed."
+                text: "Text, images, videos and audio become one post. Media files are seeded independently so contacts can preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
                 color: theme.textMuted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
@@ -181,6 +973,18 @@ Item {
                 id: postCard
                 readonly property string authorPk: model.authorPk
                 readonly property var postMedia: model.media || []
+                readonly property var embeddedPosts: model.embedded || []
+                readonly property var postStats: model.stats || ({})
+                readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
+                readonly property bool reshared: !!postStats.resharedByMe
+                readonly property string reactionBreakdown: {
+                    var r = postStats.reactions || {};
+                    var keys = Object.keys(r);
+                    var parts = [];
+                    for (var i = 0; i < keys.length; i++)
+                        parts.push(keys[i] + " " + r[keys[i]]);
+                    return parts.join(" ");
+                }
                 width: feedList.width
                 height: postCol.implicitHeight + 32
                 radius: 14
@@ -230,6 +1034,23 @@ Item {
                                         font.weight: Font.DemiBold
                                     }
                                 }
+                                Rectangle {
+                                    visible: model.repostOf.length > 0
+                                    width: repostTxt.implicitWidth + 14
+                                    height: 18
+                                    radius: 9
+                                    color: theme.surfaceAlt
+                                    border.width: 1
+                                    border.color: theme.border
+                                    Text {
+                                        id: repostTxt
+                                        anchors.centerIn: parent
+                                        text: "Shared post"
+                                        color: theme.textMuted
+                                        font.pixelSize: 10
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
                             }
                             Text {
                                 text: root.formatTimestamp(model.timestamp) +
@@ -271,6 +1092,128 @@ Item {
                             }
                         }
                     }
+
+                    /* Embedded / attached posts */
+                    Repeater {
+                        model: postCard.embeddedPosts
+                        delegate: Rectangle {
+                            id: embeddedCard
+                            readonly property string embAuthorPk: modelData.authorPk || ""
+                            Layout.fillWidth: true
+                            implicitHeight: embCol.implicitHeight + 24
+                            radius: 12
+                            color: theme.surfaceAlt
+                            border.width: 1
+                            border.color: theme.border
+
+                            ColumnLayout {
+                                id: embCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 12
+                                spacing: 8
+
+                                Text {
+                                    text: "Shared post"
+                                    color: theme.accent
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                                RowLayout {
+                                    spacing: 8
+                                    Avatar {
+                                        name: modelData.authorName || ""
+                                        pk: modelData.authorPk || ""
+                                        size: 26
+                                    }
+                                    ColumnLayout {
+                                        spacing: 0
+                                        Text {
+                                            text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
+                                            color: theme.text
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            text: root.formatTimestamp(modelData.timestamp || 0)
+                                            color: theme.textMuted
+                                            font.pixelSize: 10
+                                        }
+                                    }
+                                    Item { Layout.fillWidth: true }
+                                }
+                                Text {
+                                    visible: (modelData.text || "").length > 0
+                                    Layout.fillWidth: true
+                                    text: modelData.text || ""
+                                    color: theme.text
+                                    font.pixelSize: 13
+                                    wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
+                                }
+                                GridLayout {
+                                    visible: (modelData.media || []).length > 0
+                                    Layout.fillWidth: true
+                                    columns: (modelData.media || []).length > 1 ? 2 : 1
+                                    columnSpacing: 8
+                                    rowSpacing: 8
+
+                                    Repeater {
+                                        model: modelData.media || []
+                                        delegate: MediaView {
+                                            Layout.fillWidth: true
+                                            media: modelData
+                                            senderPk: embeddedCard.embAuthorPk
+                                            compact: true
+                                            onOpenImage: function(src, name) {
+                                                imageViewer.show(src, name);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.fillWidth: true
+                        height: 1
+                        color: theme.border
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+
+                        AppButton {
+                            text: postCard.reacted ? "❤️ Reacted" : "❤️ React"
+                            variant: postCard.reacted ? "primary" : "secondary"
+                            small: true
+                            onClicked: app.reactToPost(model.postId, model.infohash,
+                                                       model.authorPk, "❤️", postCard.reacted)
+                        }
+                        AppButton {
+                            text: "Share"
+                            iconName: "share"
+                            small: true
+                            onClicked: root.startRepost(model.postId, model.infohash,
+                                                        model.authorPk, model.authorName,
+                                                        model.text, model.title)
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: "👁 " + (postCard.postStats.seen || 0) + " seen · ❤️ " +
+                                  (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
+                                  (postCard.postStats.reshares || 0) + " shared" +
+                                  (postCard.reactionBreakdown.length > 0
+                                       ? "  " + postCard.reactionBreakdown : "")
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                            elide: Text.ElideRight
+                            Layout.maximumWidth: 420
+                        }
+                    }
                 }
             }
         }
@@ -298,12 +1241,88 @@ Item {
         id: imageViewer
     }
 
+    /* Delayed tooltip for gallery tiles */
+    Timer {
+        id: galleryTooltipTimer
+        interval: 550
+        repeat: false
+        onTriggered: {
+            if (root.galleryHoverItem !== null)
+                root.galleryTooltipVisible = true;
+        }
+    }
+
+    Rectangle {
+        id: galleryTooltip
+        visible: root.galleryTooltipVisible && root.galleryHoverItem !== null
+        z: 500
+        width: 300
+        height: tooltipCol.implicitHeight + 20
+        radius: 10
+        color: theme.surfaceAlt
+        border.width: 1
+        border.color: theme.accent
+        x: Math.max(8, Math.min(root.width - width - 8, root.galleryHoverX - width / 2))
+        y: {
+            var below = root.galleryHoverBottom + 8;
+            if (below + height <= root.height - 8)
+                return below;
+            return Math.max(8, root.galleryHoverTop - height - 8);
+        }
+
+        ColumnLayout {
+            id: tooltipCol
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.margins: 10
+            spacing: 3
+
+            Text {
+                Layout.fillWidth: true
+                text: root.galleryItem.name || "media"
+                color: theme.text
+                font.pixelSize: 12
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                maximumLineCount: 2
+                elide: Text.ElideMiddle
+            }
+            Text {
+                Layout.fillWidth: true
+                text: root.kindLabel(root.galleryItem.kind) + " · " +
+                      (root.galleryItem.sizeText || root.fmtSize(root.galleryItem.size)) +
+                      " · Shared media"
+                color: theme.textMuted
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+            }
+            Text {
+                visible: root.galleryItem.kind === "text" &&
+                         (root.galleryItem.textPreview || "").length > 0
+                Layout.fillWidth: true
+                text: root.previewSnippet(root.galleryItem.textPreview, 220)
+                color: theme.textMuted
+                font.family: "monospace"
+                font.pixelSize: 10
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                textFormat: Text.PlainText
+            }
+        }
+    }
+
     Connections {
         target: app
         function onPostShared() {
             postText.text = "";
             root.attachedPath = "";
             root.attachedName = "";
+            root.pendingAttachMedia = [];
+            root.pendingAttachPosts = [];
+            root.repostTarget = null;
+            root.attachPanelOpen = false;
         }
     }
 }

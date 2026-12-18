@@ -225,6 +225,20 @@ std::string mediaFieldsJson(const MediaItem &m)
     return out.str();
 }
 
+std::string mediaItemsJson(const std::vector<MediaItem> &media)
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const MediaItem &m : media) {
+        if (!first) out << ",";
+        first = false;
+        out << mediaFieldsJson(m);
+    }
+    out << "]";
+    return out.str();
+}
+
 std::string mediaRefsJson(const std::vector<MediaRef> &refs, const NodeSnapshot &snap)
 {
     std::ostringstream out;
@@ -271,6 +285,7 @@ std::string torrentsJson(const NodeSnapshot &snap)
             : (t.total_size > 0 ? std::min(1.0, static_cast<double>(t.downloaded) /
                                                    static_cast<double>(t.total_size)) : 0.0);
         const bool is_post = t.name.rfind("peeria-post-", 0) == 0;
+        const std::string kind = mediaKind(t.name);
         out << "{\"infohash\":" << quote(t.infohash)
             << ",\"name\":" << quote(t.name)
             << ",\"size\":" << t.total_size
@@ -281,7 +296,11 @@ std::string torrentsJson(const NodeSnapshot &snap)
             << ",\"is_seed\":" << (t.is_seed ? "true" : "false")
             << ",\"is_profile\":" << (t.is_profile ? "true" : "false")
             << ",\"is_post\":" << (is_post ? "true" : "false")
-            << ",\"bytes_served\":" << t.bytes_served
+            << ",\"mime\":" << quote(mediaMime(t.name))
+            << ",\"kind\":" << quote(kind);
+        if (t.is_seed && kind == "text" && !t.filepath.empty())
+            out << ",\"text_preview\":" << quote(readTextFileLimited(t.filepath, 1200));
+        out << ",\"bytes_served\":" << t.bytes_served
             << ",\"peers\":" << t.connected_peers
             << ",\"times_completed\":" << t.times_completed
             << "}";
@@ -324,14 +343,36 @@ std::string postsJson(const NodeSnapshot &snap)
             << ",\"timestamp\":" << p.timestamp
             << ",\"text\":" << quote(p.text)
             << ",\"title\":" << quote(p.title)
-            << ",\"media\":[";
-        bool mfirst = true;
-        for (const MediaItem &m : p.media) {
-            if (!mfirst) out << ",";
-            mfirst = false;
-            out << mediaFieldsJson(m);
+            << ",\"repost_of\":" << quote(p.repost_of)
+            << ",\"repost_infohash\":" << quote(p.repost_infohash)
+            << ",\"media\":" << mediaItemsJson(p.media)
+            << ",\"embedded_posts\":[";
+        bool efirst = true;
+        for (const EmbeddedPostItem &e : p.embedded) {
+            if (!efirst) out << ",";
+            efirst = false;
+            out << "{\"id\":" << quote(e.id)
+                << ",\"infohash\":" << quote(e.infohash)
+                << ",\"author_pk\":" << quote(e.author_pk_hex)
+                << ",\"author_name\":" << quote(e.author_name)
+                << ",\"timestamp\":" << e.timestamp
+                << ",\"text\":" << quote(e.text)
+                << ",\"media\":" << mediaItemsJson(e.media)
+                << "}";
         }
-        out << "]}";
+        out << "],\"stats\":{\"seen\":" << p.stats.seen
+            << ",\"reacted\":" << p.stats.reacted
+            << ",\"reshares\":" << p.stats.reshares
+            << ",\"reactions\":{";
+        bool rfirst = true;
+        for (const auto &r : p.stats.reactions) {
+            if (!rfirst) out << ",";
+            rfirst = false;
+            out << quote(r.first) << ":" << r.second;
+        }
+        out << "},\"my_reaction\":" << quote(p.stats.my_reaction)
+            << ",\"reshared_by_me\":" << (p.stats.reshared_by_me ? "true" : "false")
+            << "}}";
     }
     out << "]";
     return out.str();
@@ -523,6 +564,54 @@ bool createMediaTorrents(p2pp_daemon_t *d, const std::vector<MediaInput> &inputs
         refs.push_back(std::move(ref));
     }
     return true;
+}
+
+std::vector<std::string> parseFieldStringList(const Value &body,
+                                               const std::string &field,
+                                               const std::string &object_key = "")
+{
+    std::vector<std::string> out;
+    const Value *v = body.get(field);
+    if (!v)
+        return out;
+    if (v->isString()) {
+        out.push_back(v->string);
+    } else if (v->isArray()) {
+        for (const Value &item : v->array) {
+            if (item.isString()) {
+                if (!item.string.empty())
+                    out.push_back(item.string);
+            } else if (item.isObject()) {
+                std::string s = item.getString(object_key, "");
+                if (s.empty() && object_key != "id")
+                    s = item.getString("id", "");
+                if (!s.empty())
+                    out.push_back(s);
+            }
+        }
+    }
+    return out;
+}
+
+EmbeddedPostRef snapshotEmbedded(const PostItem &p)
+{
+    EmbeddedPostRef e;
+    e.id = p.id;
+    e.infohash = p.descriptor_infohash;
+    e.author_pk_hex = p.author_pk_hex;
+    e.author_name = p.self ? std::string() : p.author_name;
+    e.timestamp = p.timestamp;
+    e.text = p.text;
+    for (const MediaItem &m : p.media) {
+        MediaRef r;
+        r.infohash = m.infohash;
+        r.name = m.name;
+        r.mime = m.mime;
+        r.kind = m.kind;
+        r.size = m.size;
+        e.media.push_back(std::move(r));
+    }
+    return e;
 }
 
 } // namespace
@@ -814,13 +903,89 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
+    if (path == "/api/posts/react") {
+        const std::string post_id = body.getString("post_id", "");
+        const std::string post_ih = lower(body.getString("infohash",
+                                        body.getString("post_infohash", "")));
+        if (post_id.empty() && post_ih.empty())
+            return jsonError(400, "post_id or infohash is required");
+        NodeSnapshot snap = node.snapshot();
+        if (!snap.ok)
+            return jsonError(503, snap.error);
+        const PostItem *target = nullptr;
+        for (const PostItem &p : snap.posts) {
+            if ((!post_id.empty() && (p.id == post_id || p.descriptor_infohash == post_id)) ||
+                (!post_ih.empty() && p.descriptor_infohash == post_ih)) {
+                target = &p;
+                break;
+            }
+        }
+        if (!target)
+            return jsonError(404, "post not found");
+        const std::string reaction = body.getString("reaction", "");
+        const bool remove = body.getBool("remove", false);
+        std::string err;
+        if (!node.reactToPost(target->id.empty() ? target->descriptor_infohash : target->id,
+                              target->author_pk_hex, reaction, remove, err))
+            return jsonError(503, err);
+        return jsonOk();
+    }
+
     if (path == "/api/posts") {
         const std::string text = body.getString("text", "");
         std::vector<MediaInput> media_inputs;
         if (!parseMediaInputs(body, media_inputs, parse_error))
             return jsonError(400, parse_error);
-        if (text.empty() && media_inputs.empty())
-            return jsonError(400, "text or media is required");
+        const std::vector<std::string> attach_media =
+            parseFieldStringList(body, "attach_media", "infohash");
+        const std::vector<std::string> attach_posts =
+            parseFieldStringList(body, "attach_posts", "id");
+        const std::string repost_of = body.getString("repost_of", "");
+        std::string repost_infohash = lower(body.getString("repost_infohash", ""));
+        const bool needs_snapshot = !attach_posts.empty() || !repost_of.empty();
+
+        NodeSnapshot snap;
+        if (needs_snapshot) {
+            snap = node.snapshot();
+            if (!snap.ok)
+                return jsonError(503, snap.error);
+        }
+        auto findPost = [&](const std::string &ref) -> const PostItem * {
+            const std::string low = lower(ref);
+            for (const PostItem &p : snap.posts) {
+                if (p.id == ref || lower(p.id) == low ||
+                    p.descriptor_infohash == ref || p.descriptor_infohash == low)
+                    return &p;
+            }
+            return nullptr;
+        };
+        std::vector<EmbeddedPostRef> embedded;
+        const PostItem *repost_target = nullptr;
+        if (!repost_of.empty()) {
+            repost_target = findPost(repost_of);
+            if (!repost_target)
+                return jsonError(400, "repost_of post not found");
+            if (repost_infohash.empty())
+                repost_infohash = repost_target->descriptor_infohash;
+            embedded.push_back(snapshotEmbedded(*repost_target));
+        }
+        for (const std::string &ref : attach_posts) {
+            const PostItem *p = findPost(ref);
+            if (!p)
+                return jsonError(400, "attached post not found: " + ref);
+            bool dup = false;
+            for (const EmbeddedPostRef &e : embedded) {
+                if ((!e.infohash.empty() && e.infohash == p->descriptor_infohash) ||
+                    (!e.id.empty() && e.id == p->id)) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup)
+                embedded.push_back(snapshotEmbedded(*p));
+        }
+        if (text.empty() && media_inputs.empty() && attach_media.empty() && embedded.empty())
+            return jsonError(400, "text, media or attached items are required");
 
         bool created_ok = true;
         std::string created_error;
@@ -836,12 +1001,53 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 created_error = "failed to seed one of the media files";
                 return;
             }
+            if (!attach_media.empty()) {
+                p2pp_torrent_info_t tors[128];
+                int nt = 0;
+                if (p2pp_daemon_list_torrents(d, tors, 128, &nt) != 0)
+                    nt = 0;
+                for (const std::string &raw_ih : attach_media) {
+                    const std::string ih = lower(raw_ih);
+                    if (!looksLikeHex(ih, 40)) {
+                        created_ok = false;
+                        created_error = "invalid attached media infohash";
+                        return;
+                    }
+                    bool dup = false;
+                    for (const MediaRef &r : refs)
+                        if (r.infohash == ih) dup = true;
+                    if (dup)
+                        continue;
+                    const p2pp_torrent_info_t *found = nullptr;
+                    for (int i = 0; i < nt; ++i) {
+                        if (hexEncode(tors[i].infohash, 20) == ih) {
+                            found = &tors[i];
+                            break;
+                        }
+                    }
+                    if (!found || !found->is_seed || found->is_profile) {
+                        created_ok = false;
+                        created_error = "attached media is not available/seeding: " + ih;
+                        return;
+                    }
+                    MediaRef ref;
+                    ref.infohash = ih;
+                    ref.name = found->name;
+                    ref.mime = mediaMime(ref.name);
+                    ref.kind = mediaKind(ref.name);
+                    ref.size = found->total_size;
+                    refs.push_back(std::move(ref));
+                }
+            }
             ParsedPost post;
             post.id = makePostId();
             post.author_pk_hex = author_pk_hex;
             post.timestamp = static_cast<uint64_t>(std::time(nullptr));
             post.text = text;
             post.media = refs;
+            post.repost_of = repost_of;
+            post.repost_infohash = repost_infohash;
+            post.embedded = embedded;
             const std::string descriptor = buildPostJson(post);
 
             std::error_code ec;
@@ -880,9 +1086,16 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(503, "daemon unavailable");
         if (!created_ok)
             return jsonError(400, created_error);
-        node.addActivity("post", text.empty()
-                                      ? "New media post shared"
-                                      : "New post: " + text.substr(0, 60));
+        if (repost_target) {
+            node.notePostReshare(repost_target->id.empty()
+                                     ? repost_target->descriptor_infohash
+                                     : repost_target->id,
+                                 repost_target->author_pk_hex, descriptor_infohash);
+        }
+        node.addActivity("post", repost_target ? "Shared a post"
+                                               : (text.empty()
+                                                      ? "New post shared"
+                                                      : "New post: " + text.substr(0, 60)));
         return jsonOk("\"post_id\":" + quote(post_id) +
                       ",\"infohash\":" + quote(descriptor_infohash) +
                       ",\"magnet\":" + quote(descriptor_magnet));

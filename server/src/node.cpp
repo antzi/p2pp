@@ -11,6 +11,7 @@
 #include <sstream>
 #include <unordered_map>
 
+#include "json.h"
 #include "media.h"
 
 extern "C" {
@@ -177,6 +178,7 @@ bool Node::start(std::string &error)
     }
 
     loadMessages();
+    loadPostStats();
 
     p2pp_config_t *def = p2pp_config_default();
     if (!def) {
@@ -357,6 +359,398 @@ void Node::recordOutgoingMessage(const std::string &peer_pk_hex, const std::stri
     addActivity("message", "Message to " + peer_pk_hex.substr(0, 8));
 }
 
+void Node::loadPostStats()
+{
+    std::ifstream f(m_cfg.data_dir + "/post_stats.json");
+    if (!f)
+        return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    peeria::json::Value root;
+    if (!peeria::json::parse(ss.str(), root) || !root.isObject())
+        return;
+    const peeria::json::Value *posts = root.get("posts");
+    if (!posts || !posts->isObject())
+        return;
+    for (const auto &kv : posts->object) {
+        if (!kv.second.isObject())
+            continue;
+        const peeria::json::Value &o = kv.second;
+        PostStatsRecord rec;
+        rec.author_pk = o.getString("author", "");
+        rec.infohash = o.getString("infohash", "");
+        if (const peeria::json::Value *arr = o.get("seen")) {
+            if (arr->isArray())
+                for (const auto &v : arr->array)
+                    if (v.isString()) rec.seen.insert(v.string);
+        }
+        if (const peeria::json::Value *r = o.get("reactions")) {
+            if (r->isObject())
+                for (const auto &rv : r->object)
+                    if (rv.second.isString())
+                        rec.reactions[rv.first] = rv.second.string;
+        }
+        if (const peeria::json::Value *arr = o.get("reshares")) {
+            if (arr->isArray())
+                for (const auto &v : arr->array)
+                    if (v.isString()) rec.reshares.insert(v.string);
+        }
+        rec.has_remote = o.getBool("has_remote", false);
+        if (const peeria::json::Value *rem = o.get("remote")) {
+            if (rem->isObject()) {
+                rec.remote_seen = static_cast<int>(rem->getInt("seen", 0));
+                rec.remote_reacted = static_cast<int>(rem->getInt("reacted", 0));
+                rec.remote_reshares = static_cast<int>(rem->getInt("reshares", 0));
+                if (const peeria::json::Value *rr = rem->get("reactions")) {
+                    if (rr->isObject())
+                        for (const auto &rv : rr->object)
+                            if (rv.second.isNumber())
+                                rec.remote_reactions[rv.first] =
+                                    static_cast<int>(rv.second.number);
+                }
+            }
+        }
+        rec.my_reaction = o.getString("my_reaction", "");
+        rec.seen_sent = o.getBool("seen_sent", false);
+        rec.reshared_by_me = o.getBool("reshared_by_me", false);
+        m_postStats[kv.first] = std::move(rec);
+    }
+}
+
+void Node::savePostStats() const
+{
+    std::ostringstream out;
+    out << "{\"posts\":{";
+    bool first = true;
+    for (const auto &kv : m_postStats) {
+        if (!first) out << ",";
+        first = false;
+        const PostStatsRecord &rec = kv.second;
+        out << peeria::json::quote(kv.first) << ":{"
+            << "\"author\":" << peeria::json::quote(rec.author_pk)
+            << ",\"infohash\":" << peeria::json::quote(rec.infohash)
+            << ",\"seen\":[";
+        bool f2 = true;
+        for (const std::string &pk : rec.seen) {
+            if (!f2) out << ",";
+            f2 = false;
+            out << peeria::json::quote(pk);
+        }
+        out << "],\"reactions\":{";
+        f2 = true;
+        for (const auto &r : rec.reactions) {
+            if (!f2) out << ",";
+            f2 = false;
+            out << peeria::json::quote(r.first) << ":" << peeria::json::quote(r.second);
+        }
+        out << "},\"reshares\":[";
+        f2 = true;
+        for (const std::string &pk : rec.reshares) {
+            if (!f2) out << ",";
+            f2 = false;
+            out << peeria::json::quote(pk);
+        }
+        out << "],\"has_remote\":" << (rec.has_remote ? "true" : "false")
+            << ",\"remote\":{\"seen\":" << rec.remote_seen
+            << ",\"reacted\":" << rec.remote_reacted
+            << ",\"reshares\":" << rec.remote_reshares
+            << ",\"reactions\":{";
+        f2 = true;
+        for (const auto &r : rec.remote_reactions) {
+            if (!f2) out << ",";
+            f2 = false;
+            out << peeria::json::quote(r.first) << ":" << r.second;
+        }
+        out << "}},\"my_reaction\":" << peeria::json::quote(rec.my_reaction)
+            << ",\"seen_sent\":" << (rec.seen_sent ? "true" : "false")
+            << ",\"reshared_by_me\":" << (rec.reshared_by_me ? "true" : "false")
+            << "}";
+    }
+    out << "}}\n";
+    std::ofstream f(m_cfg.data_dir + "/post_stats.json", std::ios::binary | std::ios::trunc);
+    if (f)
+        f << out.str();
+}
+
+std::string Node::statsBroadcastJson(const std::string &post_id) const
+{
+    auto it = m_postStats.find(post_id);
+    if (it == m_postStats.end())
+        return std::string();
+    const PostStatsRecord &rec = it->second;
+    std::map<std::string, int> counts;
+    for (const auto &r : rec.reactions)
+        counts[r.second]++;
+    std::ostringstream out;
+    out << "{\"peeria_event\":1,\"event\":\"post_stats\""
+        << ",\"post_id\":" << peeria::json::quote(post_id)
+        << ",\"post_infohash\":" << peeria::json::quote(rec.infohash)
+        << ",\"author\":" << peeria::json::quote(rec.author_pk)
+        << ",\"seen\":" << rec.seen.size()
+        << ",\"reacted\":" << rec.reactions.size()
+        << ",\"reshares\":" << rec.reshares.size()
+        << ",\"reactions\":{";
+    bool first = true;
+    for (const auto &c : counts) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(c.first) << ":" << c.second;
+    }
+    out << "}}";
+    return out.str();
+}
+
+void Node::sendEventTo(p2pp_daemon_t *d, const std::string &peer_pk_hex,
+                       const std::string &event_json)
+{
+    if (!d || !looksLikeHex(peer_pk_hex, 64) || event_json.empty())
+        return;
+    uint8_t pk[32];
+    if (!parseHexBytes(peer_pk_hex, pk, 32))
+        return;
+    p2pp_send_message(d, pk, event_json.data(), event_json.size());
+}
+
+void Node::broadcastPostStats(p2pp_daemon_t *d, const std::string &post_id)
+{
+    if (!d)
+        return;
+    const std::string json = statsBroadcastJson(post_id);
+    if (json.empty())
+        return;
+    p2pp_contact_t contacts[128];
+    int count = 0;
+    if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+        return;
+    for (int i = 0; i < count; ++i) {
+        const std::string pk = toHex(contacts[i].pk, 32);
+        if (pk != m_identity_pk_hex)
+            sendEventTo(d, pk, json);
+    }
+}
+
+void Node::fillPostStats(PostItem &post, p2pp_daemon_t *d)
+{
+    const std::string key = post.id.empty() ? post.descriptor_infohash : post.id;
+    if (key.empty())
+        return;
+    PostStatsRecord &rec = m_postStats[key];
+    if (!post.author_pk_hex.empty())
+        rec.author_pk = post.author_pk_hex;
+    if (!post.descriptor_infohash.empty())
+        rec.infohash = post.descriptor_infohash;
+    if (post.self) {
+        post.stats.seen = static_cast<int>(rec.seen.size());
+        post.stats.reacted = static_cast<int>(rec.reactions.size());
+        post.stats.reshares = static_cast<int>(rec.reshares.size());
+        post.stats.reactions.clear();
+        for (const auto &r : rec.reactions)
+            post.stats.reactions[r.second]++;
+    } else if (rec.has_remote) {
+        post.stats.seen = rec.remote_seen;
+        post.stats.reacted = rec.remote_reacted;
+        post.stats.reshares = rec.remote_reshares;
+        post.stats.reactions = rec.remote_reactions;
+    }
+    post.stats.my_reaction = rec.my_reaction;
+    post.stats.reshared_by_me = rec.reshared_by_me;
+
+    /* Notify the original author that this user has seen the post (once). */
+    if (!post.self && looksLikeHex(post.author_pk_hex, 64) &&
+        post.author_pk_hex != m_identity_pk_hex && !rec.seen_sent) {
+        rec.seen_sent = true;
+        std::ostringstream ev;
+        ev << "{\"peeria_event\":1,\"event\":\"post_seen\""
+           << ",\"post_id\":" << peeria::json::quote(key)
+           << ",\"post_infohash\":" << peeria::json::quote(post.descriptor_infohash)
+           << ",\"author\":" << peeria::json::quote(post.author_pk_hex) << "}";
+        sendEventTo(d, post.author_pk_hex, ev.str());
+        savePostStats();
+    }
+}
+
+bool Node::handlePostEvent(const std::string &sender_pk_hex, const std::string &raw)
+{
+    if (raw.empty() || raw[0] != '{')
+        return false;
+    peeria::json::Value obj;
+    if (!peeria::json::parse(raw, obj) || !obj.isObject())
+        return false;
+    const peeria::json::Value *evv = obj.get("peeria_event");
+    if (!evv || !evv->isNumber() || evv->number != 1)
+        return false;
+    const std::string event = obj.getString("event", "");
+    const std::string post_id = obj.getString("post_id", "");
+    const std::string author = obj.getString("author", "");
+    if (post_id.empty())
+        return true;
+
+    if (event == "post_seen" || event == "post_reaction" || event == "post_reshare") {
+        if (author != m_identity_pk_hex)
+            return true;
+        PostStatsRecord &rec = m_postStats[post_id];
+        rec.author_pk = author;
+        if (rec.infohash.empty())
+            rec.infohash = obj.getString("post_infohash", "");
+        std::string activity;
+        if (event == "post_seen") {
+            rec.seen.insert(sender_pk_hex);
+            activity = "Post seen by " + sender_pk_hex.substr(0, 8);
+        } else if (event == "post_reaction") {
+            const std::string reaction = obj.getString("reaction", "");
+            if (obj.getBool("remove", false) || reaction.empty()) {
+                rec.reactions.erase(sender_pk_hex);
+                activity = "Reaction removed by " + sender_pk_hex.substr(0, 8);
+            } else {
+                rec.reactions[sender_pk_hex] = reaction;
+                activity = "New reaction " + reaction + " from " + sender_pk_hex.substr(0, 8);
+            }
+        } else {
+            rec.reshares.insert(sender_pk_hex);
+            activity = "Post re-shared by " + sender_pk_hex.substr(0, 8);
+        }
+        savePostStats();
+        broadcastPostStats(m_daemon, post_id);
+        addActivity("post", activity);
+        return true;
+    }
+
+    if (event == "post_stats") {
+        if (sender_pk_hex != author || author == m_identity_pk_hex)
+            return true;
+        {
+            auto existing = m_postStats.find(post_id);
+            if (existing != m_postStats.end() && !existing->second.author_pk.empty() &&
+                existing->second.author_pk != author)
+                return true;
+        }
+        PostStatsRecord &rec = m_postStats[post_id];
+        rec.author_pk = author;
+        if (rec.infohash.empty())
+            rec.infohash = obj.getString("post_infohash", "");
+        rec.has_remote = true;
+        rec.remote_seen = static_cast<int>(obj.getInt("seen", 0));
+        rec.remote_reacted = static_cast<int>(obj.getInt("reacted", 0));
+        rec.remote_reshares = static_cast<int>(obj.getInt("reshares", 0));
+        rec.remote_reactions.clear();
+        if (const peeria::json::Value *rr = obj.get("reactions")) {
+            if (rr->isObject())
+                for (const auto &rv : rr->object)
+                    if (rv.second.isNumber())
+                        rec.remote_reactions[rv.first] =
+                            static_cast<int>(rv.second.number);
+        }
+        savePostStats();
+        return true;
+    }
+    return true; /* unknown protocol event: never show as chat */
+}
+
+bool Node::reactToPost(const std::string &post_id, const std::string &post_author_pk,
+                       const std::string &reaction, bool remove, std::string &error)
+{
+    if (post_id.empty()) {
+        error = "post_id is required";
+        return false;
+    }
+    const std::string emoji = reaction.empty() ? std::string("\xE2\x9D\xA4\xEF\xB8\x8F") /* heart */
+                                              : reaction;
+    bool ok = callSync([&](p2pp_daemon_t *d) {
+        PostStatsRecord &rec = m_postStats[post_id];
+        if (!post_author_pk.empty())
+            rec.author_pk = post_author_pk;
+        const bool is_own = post_author_pk == m_identity_pk_hex ||
+                            (post_author_pk.empty() && rec.author_pk == m_identity_pk_hex);
+        if (is_own) {
+            if (remove) {
+                rec.reactions.erase(m_identity_pk_hex);
+                rec.my_reaction.clear();
+            } else {
+                rec.reactions[m_identity_pk_hex] = emoji;
+                rec.my_reaction = emoji;
+            }
+            savePostStats();
+            broadcastPostStats(d, post_id);
+        } else {
+            const bool had = !rec.my_reaction.empty();
+            const std::string old = rec.my_reaction;
+            if (remove) {
+                if (had) {
+                    rec.my_reaction.clear();
+                    if (rec.has_remote) {
+                        if (rec.remote_reacted > 0) rec.remote_reacted--;
+                        auto it = rec.remote_reactions.find(old);
+                        if (it != rec.remote_reactions.end() && --it->second <= 0)
+                            rec.remote_reactions.erase(it);
+                    }
+                }
+            } else {
+                if (had && old != emoji && rec.has_remote) {
+                    auto it = rec.remote_reactions.find(old);
+                    if (it != rec.remote_reactions.end() && --it->second <= 0)
+                        rec.remote_reactions.erase(it);
+                } else if (!had && rec.has_remote) {
+                    rec.remote_reacted++;
+                }
+                if (rec.has_remote)
+                    rec.remote_reactions[emoji]++;
+                rec.my_reaction = emoji;
+            }
+            savePostStats();
+            std::ostringstream ev;
+            ev << "{\"peeria_event\":1,\"event\":\"post_reaction\""
+               << ",\"post_id\":" << peeria::json::quote(post_id)
+               << ",\"author\":" << peeria::json::quote(rec.author_pk)
+               << ",\"reaction\":" << peeria::json::quote(emoji)
+               << ",\"remove\":" << (remove ? "true" : "false") << "}";
+            sendEventTo(d, rec.author_pk, ev.str());
+        }
+    });
+    if (!ok) {
+        error = "daemon unavailable";
+        return false;
+    }
+    addActivity("post", remove ? "Reaction removed" : "Reacted to a post");
+    return true;
+}
+
+bool Node::notePostReshare(const std::string &post_id, const std::string &post_author_pk,
+                           const std::string &new_post_infohash)
+{
+    if (post_id.empty())
+        return false;
+    bool ok = callSync([&](p2pp_daemon_t *d) {
+        PostStatsRecord &rec = m_postStats[post_id];
+        if (!post_author_pk.empty())
+            rec.author_pk = post_author_pk;
+        const bool is_own = post_author_pk == m_identity_pk_hex ||
+                            (post_author_pk.empty() && rec.author_pk == m_identity_pk_hex);
+        if (rec.reshared_by_me)
+            return;
+        rec.reshared_by_me = true;
+        if (is_own) {
+            rec.reshares.insert(m_identity_pk_hex);
+            savePostStats();
+            broadcastPostStats(d, post_id);
+        } else {
+            if (rec.has_remote)
+                rec.remote_reshares++;
+            savePostStats();
+            std::ostringstream ev;
+            ev << "{\"peeria_event\":1,\"event\":\"post_reshare\""
+               << ",\"post_id\":" << peeria::json::quote(post_id)
+               << ",\"post_infohash\":" << peeria::json::quote(rec.infohash)
+               << ",\"author\":" << peeria::json::quote(rec.author_pk)
+               << ",\"new_post_infohash\":" << peeria::json::quote(new_post_infohash)
+               << "}";
+            sendEventTo(d, rec.author_pk, ev.str());
+        }
+    });
+    if (ok)
+        addActivity("post", "Post shared as a new post");
+    return ok;
+}
+
 void Node::eventCallback(const p2pp_event_t *event, void *userdata)
 {
     if (event && userdata)
@@ -385,11 +779,16 @@ void Node::onEvent(const p2pp_event_t *event)
                     toHex(reinterpret_cast<const uint8_t *>(event->u.progress.infohash), 20));
         break;
     case P2PP_EVENT_MESSAGE_RECEIVED: {
+        const std::string sender = toHex(event->u.message.sender_pk, 32);
+        std::string raw;
+        if (event->u.message.msg && event->u.message.msg_len > 0)
+            raw.assign(event->u.message.msg, event->u.message.msg_len);
+        if (handlePostEvent(sender, raw))
+            break;
         MessageItem msg;
         msg.timestamp = static_cast<uint64_t>(std::time(nullptr));
-        msg.peer_pk_hex = toHex(event->u.message.sender_pk, 32);
-        if (event->u.message.msg && event->u.message.msg_len > 0)
-            msg.text.assign(event->u.message.msg, event->u.message.msg_len);
+        msg.peer_pk_hex = sender;
+        msg.text = raw;
         msg.outgoing = false;
         storeMessage(msg);
         addActivity("message", "Message from " + msg.peer_pk_hex.substr(0, 8));
@@ -582,9 +981,16 @@ NodeSnapshot Node::snapshot()
                 continue;
             PostItem post;
             post.descriptor_infohash = t.infohash;
-            auto ai = ann_by_ih.find(t.infohash);
-            std::string author = ai != ann_by_ih.end() ? ai->second->sender_pk_hex
-                                                       : pp.author_pk_hex;
+            /* The descriptor carries the original author. Announcement sender
+               may be a reposter/cache (including other peers re-announcing our
+               own posts), so only fall back to it if the descriptor is missing
+               a valid author key. */
+            std::string author = pp.author_pk_hex;
+            if (!looksLikeHex(author, 64)) {
+                auto ai = ann_by_ih.find(t.infohash);
+                author = ai != ann_by_ih.end() ? ai->second->sender_pk_hex
+                                               : s.identity_pk_hex;
+            }
             if (!looksLikeHex(author, 64))
                 author = s.identity_pk_hex;
             post.author_pk_hex = author;
@@ -593,10 +999,33 @@ NodeSnapshot Node::snapshot()
             post.id = pp.id.empty() ? t.infohash : pp.id;
             post.timestamp = pp.timestamp ? pp.timestamp : t.added_at;
             post.text = pp.text;
+            post.repost_of = pp.repost_of;
+            post.repost_infohash = pp.repost_infohash;
             for (const MediaRef &mr : pp.media) {
                 attached.insert(mr.infohash);
                 post.media.push_back(make_media(mr));
                 ensure_fetch(author, mr.infohash, mr.name);
+            }
+            for (const EmbeddedPostRef &er : pp.embedded) {
+                EmbeddedPostItem emb;
+                emb.id = er.id;
+                emb.infohash = er.infohash;
+                emb.author_pk_hex = looksLikeHex(er.author_pk_hex, 64)
+                                        ? er.author_pk_hex
+                                        : author;
+                emb.author_name = er.author_name;
+                if (emb.author_pk_hex == s.identity_pk_hex)
+                    emb.author_name = "You";
+                else if (emb.author_name.empty() || emb.author_name == "You")
+                    emb.author_name = name_for_pk(emb.author_pk_hex);
+                emb.timestamp = er.timestamp;
+                emb.text = er.text;
+                for (const MediaRef &mr : er.media) {
+                    attached.insert(mr.infohash);
+                    emb.media.push_back(make_media(mr));
+                    ensure_fetch(emb.author_pk_hex, mr.infohash, mr.name);
+                }
+                post.embedded.push_back(std::move(emb));
             }
             posts.push_back(std::move(post));
         }
@@ -663,6 +1092,8 @@ NodeSnapshot Node::snapshot()
                 return a.timestamp > b.timestamp;
             return a.id > b.id;
         });
+        for (PostItem &post : posts)
+            fillPostStats(post, d);
         s.posts = std::move(posts);
     }, 30000);
 

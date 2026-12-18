@@ -42,7 +42,7 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
                     "On Debian/Ubuntu install: sudo apt install qt6-declarative-dev "
                     "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
                     "qml6-module-qtquick-layouts qml6-module-qtquick-window "
-                    "qml6-module-qtquick-templates qt6-svg-plugins")
+                    "qml6-module-qtquick-templates libqt6svg6")
             endif()
         endif()
 

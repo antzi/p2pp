@@ -69,6 +69,7 @@ for pkg in \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
     qml6-module-qtmultimedia \
+    libqt6svg6 \
     qt6-svg-plugins
 do
     if dpkg -s "$pkg" >/dev/null 2>&1; then
