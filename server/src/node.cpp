@@ -1,6 +1,7 @@
 #include "node.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <unordered_map>
 
@@ -17,6 +19,7 @@
 
 extern "C" {
 #include "p2pp/log.h"
+#include "p2pp/bt_metadata.h"
 }
 
 #ifndef PEERIA_VERSION
@@ -24,6 +27,13 @@ extern "C" {
 #endif
 
 namespace {
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
 
 std::string toHex(const uint8_t *data, size_t len)
 {
@@ -111,9 +121,73 @@ std::string urlEncode(const std::string &text)
     return out;
 }
 
+bool isSafeMirrorName(const std::string &name)
+{
+    if (name.empty() || name.size() > 200 || name[0] == '.')
+        return false;
+    for (unsigned char c : name) {
+        if (c == '/' || c == '\\' || c == '\0' || c < 0x20 || c == 0x7f)
+            return false;
+    }
+    return name != "." && name != "..";
+}
+
+bool isSafeMirrorId(const std::string &id)
+{
+    if (id.empty() || id.size() > 128 || id[0] == '.')
+        return false;
+    for (unsigned char c : id) {
+        if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.'))
+            return false;
+    }
+    return id.find("..") == std::string::npos;
+}
+
+bool regularFileExists(const std::string &path)
+{
+    std::error_code ec;
+    return std::filesystem::is_regular_file(path, ec);
+}
+
+bool writeMirrorFile(const std::string &path, const std::string &data,
+                     std::string &error)
+{
+    std::error_code ec;
+    std::filesystem::path p(path);
+    std::filesystem::create_directories(p.parent_path(), ec);
+    if (ec) {
+        error = "cannot create mirror directory: " + ec.message();
+        return false;
+    }
+    const std::string tmp = path + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) {
+            error = "cannot write mirror file: " + path;
+            return false;
+        }
+        f.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!f) {
+            error = "cannot write mirror file: " + path;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        error = "cannot finalize mirror file: " + ec.message();
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
-Node::Node(const ServerConfig &cfg) : m_cfg(cfg), m_backup_all(cfg.backup_all) {}
+Node::Node(const ServerConfig &cfg)
+    : m_cfg(cfg),
+      m_backup_all(cfg.companion_enabled ? false : cfg.backup_all),
+      m_mirror_quota_bytes(static_cast<uint64_t>(cfg.mirror_quota_mb) * 1024ULL * 1024ULL) {}
 
 Node::~Node()
 {
@@ -232,15 +306,27 @@ bool Node::start(std::string &error)
             if (!cur || !cur[0])
                 p2pp_daemon_set_profile_name(d, "Peeria Node");
         }
-        if (!m_cfg.auto_share.empty())
-            p2pp_daemon_set_auto_share(d, 1, m_cfg.auto_share.c_str(),
-                                       m_cfg.auto_share_recursive ? 1 : 0);
-        if (m_cfg.backup_all) {
+        if (m_cfg.companion_enabled) {
+            /* Companion nodes mirror only signed posts from their paired
+               parent: disable general auto-share/backup-all/auto-download. */
+            p2pp_daemon_set_auto_share(d, 0, "", 0);
             p2pp_contact_t contacts[128];
             int count = 0;
             if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
                 for (int i = 0; i < count; ++i)
-                    p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 1);
+                    p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 0);
+            }
+        } else {
+            if (!m_cfg.auto_share.empty())
+                p2pp_daemon_set_auto_share(d, 1, m_cfg.auto_share.c_str(),
+                                           m_cfg.auto_share_recursive ? 1 : 0);
+            if (m_cfg.backup_all) {
+                p2pp_contact_t contacts[128];
+                int count = 0;
+                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+                    for (int i = 0; i < count; ++i)
+                        p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 1);
+                }
             }
         }
         startup_ok = true;
@@ -268,8 +354,17 @@ bool Node::start(std::string &error)
         m_companion.reset();
         return false;
     }
-    if (m_cfg.companion_enabled)
+    if (m_cfg.companion_enabled) {
         addActivity("companion", "Companion gateway enabled");
+        {
+            std::lock_guard<std::mutex> lock(m_mirror_mutex);
+            loadMirrorLocked();
+        }
+        ensureMirrorSeeded();
+        applyCompanionPostFilter();
+        if (m_cfg.backup_all)
+            addActivity("companion", "Companion mode: backup-all disabled");
+    }
 
     addActivity("system", "Peeria Node started");
     return true;
@@ -298,6 +393,13 @@ std::string Node::companionStatusJson()
     return m_companion->statusJson();
 }
 
+std::string Node::companionParentPk() const
+{
+    if (!m_companion)
+        return std::string();
+    return m_companion->parentPkHex();
+}
+
 bool Node::companionPairStart(std::string &response_json, std::string &error)
 {
     if (!m_companion) {
@@ -315,8 +417,10 @@ bool Node::companionCompletePairing(const peeria::json::Value &body,
         return false;
     }
     bool ok = m_companion->completePairing(body, error);
-    if (ok)
+    if (ok) {
         addActivity("companion", "Parent paired for SSH gateway");
+        applyCompanionPostFilter();
+    }
     return ok;
 }
 
@@ -327,9 +431,600 @@ bool Node::companionUnpair(std::string &error)
         return false;
     }
     bool ok = m_companion->unpair(error);
-    if (ok)
+    if (ok) {
         addActivity("companion", "Parent unpaired; tunnel access revoked");
+        applyCompanionPostFilter();
+    }
     return ok;
+}
+
+/* ---- Parent-only companion mirror store -------------------------------- */
+
+std::string Node::mirrorDir() const
+{
+    return m_cfg.data_dir + "/companion/mirror";
+}
+
+std::string Node::mirrorPostsDir() const
+{
+    return mirrorDir() + "/posts";
+}
+
+std::string Node::mirrorMediaDir() const
+{
+    return mirrorDir() + "/media";
+}
+
+std::string Node::mirrorPostPath(const std::string &id) const
+{
+    return mirrorPostsDir() + "/peeria-post-" + id + ".json";
+}
+
+std::string Node::mirrorMediaPath(const std::string &infohash,
+                                  const std::string &name) const
+{
+    return mirrorMediaDir() + "/" + infohash + "/" + name;
+}
+
+bool Node::loadMirrorLocked()
+{
+    m_mirror_posts.clear();
+    m_mirror_media.clear();
+    m_mirror_loaded = true;
+    std::ifstream f(mirrorDir() + "/mirror.json");
+    if (!f)
+        return true;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    peeria::json::Value root;
+    if (!peeria::json::parse(ss.str(), root) || !root.isObject())
+        return false;
+    const peeria::json::Value *media = root.get("media");
+    if (media && media->isObject()) {
+        for (const auto &kv : media->object) {
+            if (!kv.second.isObject())
+                continue;
+            const std::string ih = kv.first;
+            if (!looksLikeHex(ih, 40))
+                continue;
+            const std::string name = kv.second.getString("name", "");
+            if (!isSafeMirrorName(name))
+                continue;
+            const std::string path = mirrorMediaPath(ih, name);
+            if (!regularFileExists(path))
+                continue;
+            MirrorMediaRecord rec;
+            rec.infohash = ih;
+            rec.name = name;
+            rec.size = static_cast<uint64_t>(kv.second.getInt("size", 0));
+            rec.added_at = static_cast<uint64_t>(kv.second.getInt("added_at", 0));
+            m_mirror_media[ih] = rec;
+        }
+    }
+    const peeria::json::Value *posts = root.get("posts");
+    if (posts && posts->isObject()) {
+        for (const auto &kv : posts->object) {
+            if (!kv.second.isObject())
+                continue;
+            const std::string id = kv.first;
+            if (!isSafeMirrorId(id))
+                continue;
+            const std::string path = mirrorPostPath(id);
+            if (!regularFileExists(path))
+                continue;
+            MirrorPostRecord rec;
+            rec.id = id;
+            rec.infohash = kv.second.getString("infohash", "");
+            rec.author_pk = kv.second.getString("author_pk", "");
+            rec.timestamp = static_cast<uint64_t>(kv.second.getInt("timestamp", 0));
+            rec.size = static_cast<uint64_t>(kv.second.getInt("size", 0));
+            const peeria::json::Value *marr = kv.second.get("media");
+            if (marr && marr->isArray()) {
+                for (const auto &mv : marr->array) {
+                    if (mv.isString() && looksLikeHex(mv.string, 40))
+                        rec.media_ihs.push_back(mv.string);
+                }
+            }
+            m_mirror_posts[id] = std::move(rec);
+        }
+    }
+    return true;
+}
+
+void Node::saveMirrorLocked() const
+{
+    std::error_code ec;
+    std::filesystem::create_directories(mirrorDir(), ec);
+    std::ostringstream out;
+    out << "{\"posts\":{";
+    bool first = true;
+    for (const auto &kv : m_mirror_posts) {
+        if (!first) out << ",";
+        first = false;
+        const MirrorPostRecord &p = kv.second;
+        out << peeria::json::quote(p.id) << ":{\"infohash\":"
+            << peeria::json::quote(p.infohash)
+            << ",\"author_pk\":" << peeria::json::quote(p.author_pk)
+            << ",\"timestamp\":" << p.timestamp
+            << ",\"size\":" << p.size << ",\"media\":[";
+        bool mfirst = true;
+        for (const std::string &ih : p.media_ihs) {
+            if (!mfirst) out << ",";
+            mfirst = false;
+            out << peeria::json::quote(ih);
+        }
+        out << "]}";
+    }
+    out << "},\"media\":{";
+    first = true;
+    for (const auto &kv : m_mirror_media) {
+        if (!first) out << ",";
+        first = false;
+        const MirrorMediaRecord &m = kv.second;
+        out << peeria::json::quote(m.infohash) << ":{\"name\":"
+            << peeria::json::quote(m.name)
+            << ",\"size\":" << m.size
+            << ",\"added_at\":" << m.added_at << "}";
+    }
+    out << "}}\n";
+    std::string err;
+    writeMirrorFile(mirrorDir() + "/mirror.json", out.str(), err);
+}
+
+uint64_t Node::mirrorUsedBytesLocked() const
+{
+    uint64_t total = 0;
+    for (const auto &kv : m_mirror_posts)
+        total += kv.second.size;
+    for (const auto &kv : m_mirror_media)
+        total += kv.second.size;
+    return total;
+}
+
+bool Node::mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const
+{
+    if (!m_cfg.companion_enabled) {
+        error = "companion mode is not enabled";
+        return false;
+    }
+    if (!m_companion) {
+        error = "companion not initialized";
+        return false;
+    }
+    parent_pk = m_companion->parentPkHex();
+    if (parent_pk.empty()) {
+        error = "companion node is not paired with a parent";
+        return false;
+    }
+    if (!m_companion->hasCapability("mirror")) {
+        error = "paired parent grant does not include the mirror capability";
+        return false;
+    }
+    return true;
+}
+
+void Node::ensureMirrorSeeded()
+{
+    struct SeedItem {
+        std::string infohash;
+        std::string path;
+        std::string name;
+    };
+    std::vector<SeedItem> items;
+    {
+        std::lock_guard<std::mutex> lock(m_mirror_mutex);
+        for (const auto &kv : m_mirror_media) {
+            const MirrorMediaRecord &m = kv.second;
+            std::string path = mirrorMediaPath(m.infohash, m.name);
+            if (regularFileExists(path))
+                items.push_back({m.infohash, path, m.name});
+        }
+        for (const auto &kv : m_mirror_posts) {
+            const MirrorPostRecord &p = kv.second;
+            std::string path = mirrorPostPath(p.id);
+            if (regularFileExists(path))
+                items.push_back({p.infohash, path, "peeria-post-" + p.id + ".json"});
+        }
+    }
+    if (items.empty())
+        return;
+    callSync([&](p2pp_daemon_t *d) {
+        std::set<std::string> active;
+        p2pp_torrent_info_t tors[128];
+        int count = 0;
+        if (p2pp_daemon_list_torrents(d, tors, 128, &count) == 0) {
+            for (int i = 0; i < count; ++i)
+                if (tors[i].active)
+                    active.insert(toHex(tors[i].infohash, 20));
+        }
+        for (const SeedItem &item : items) {
+            if (active.count(item.infohash))
+                continue;
+            char magnet[512] = {0};
+            if (p2pp_torrent_create(d, item.path.c_str(), item.name.c_str(),
+                                    magnet, sizeof(magnet)) != 0)
+                P2PP_WARN("mirror: failed to re-seed %s", item.path.c_str());
+        }
+    }, 30000);
+}
+
+void Node::applyCompanionPostFilter()
+{
+    if (!m_cfg.companion_enabled) {
+        callSync([&](p2pp_daemon_t *d) {
+            p2pp_daemon_set_parent_post_filter(d, nullptr, 0);
+        });
+        return;
+    }
+    const std::string pk_hex = companionParentPk();
+    uint8_t pk[32] = {0};
+    if (looksLikeHex(pk_hex, 64))
+        parseHexBytes(pk_hex, pk, 32);
+    callSync([&](p2pp_daemon_t *d) {
+        p2pp_daemon_set_parent_post_filter(d, pk, 1);
+    });
+}
+
+std::string Node::mirrorStatusJson()
+{
+    const std::string parent_pk = companionParentPk();
+    std::lock_guard<std::mutex> lock(m_mirror_mutex);
+    std::ostringstream out;
+    out << "{\"parent_pk\":" << peeria::json::quote(parent_pk)
+        << ",\"quota_bytes\":" << m_mirror_quota_bytes
+        << ",\"bytes_used\":" << mirrorUsedBytesLocked()
+        << ",\"posts\":[";
+    bool first = true;
+    for (const auto &kv : m_mirror_posts) {
+        if (!first) out << ",";
+        first = false;
+        const MirrorPostRecord &p = kv.second;
+        out << "{\"id\":" << peeria::json::quote(p.id)
+            << ",\"infohash\":" << peeria::json::quote(p.infohash)
+            << ",\"author_pk\":" << peeria::json::quote(p.author_pk)
+            << ",\"timestamp\":" << p.timestamp
+            << ",\"size\":" << p.size
+            << ",\"media\":[";
+        bool mfirst = true;
+        for (const std::string &ih : p.media_ihs) {
+            if (!mfirst) out << ",";
+            mfirst = false;
+            out << peeria::json::quote(ih);
+        }
+        out << "]}";
+    }
+    out << "],\"media\":[";
+    first = true;
+    for (const auto &kv : m_mirror_media) {
+        if (!first) out << ",";
+        first = false;
+        const MirrorMediaRecord &m = kv.second;
+        out << "{\"infohash\":" << peeria::json::quote(m.infohash)
+            << ",\"name\":" << peeria::json::quote(m.name)
+            << ",\"size\":" << m.size
+            << ",\"added_at\":" << m.added_at << "}";
+    }
+    out << "]}";
+    return out.str();
+}
+
+bool Node::mirrorUploadMedia(const std::string &infohash, const std::string &name,
+                             const std::string &data, std::string &response_fields,
+                             std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_mirror_mutex);
+    std::string parent_pk;
+    if (!mirrorParentAllowedLocked(parent_pk, error))
+        return false;
+    const std::string ih = lower(infohash);
+    if (!looksLikeHex(ih, 40)) {
+        error = "infohash must be 40 hexadecimal characters";
+        return false;
+    }
+    if (!isSafeMirrorName(name)) {
+        error = "invalid media filename";
+        return false;
+    }
+    if (!m_mirror_loaded)
+        loadMirrorLocked();
+
+    auto existing = m_mirror_media.find(ih);
+    if (existing != m_mirror_media.end()) {
+        const MirrorMediaRecord &m = existing->second;
+        if (regularFileExists(mirrorMediaPath(m.infohash, m.name))) {
+            response_fields = "\"infohash\":" + peeria::json::quote(m.infohash) +
+                              ",\"name\":" + peeria::json::quote(m.name) +
+                              ",\"size\":" + std::to_string(m.size);
+            return true;
+        }
+    }
+
+    const uint64_t used = mirrorUsedBytesLocked();
+    if (m_mirror_quota_bytes > 0 &&
+        used + static_cast<uint64_t>(data.size()) > m_mirror_quota_bytes) {
+        error = "mirror storage quota exceeded";
+        return false;
+    }
+
+    const std::string path = mirrorMediaPath(ih, name);
+    if (!writeMirrorFile(path, data, error))
+        return false;
+
+    bool seeded = false;
+    std::string seed_error;
+    const bool posted = callSync([&](p2pp_daemon_t *d) {
+        p2pp_torrent_info_t tors[128];
+        int nt = 0;
+        if (p2pp_daemon_list_torrents(d, tors, 128, &nt) == 0) {
+            for (int i = 0; i < nt; ++i) {
+                if (toHex(tors[i].infohash, 20) == ih)
+                    p2pp_daemon_remove_torrent(d, tors[i].infohash, 0);
+            }
+        }
+        char magnet[512] = {0};
+        if (p2pp_torrent_create(d, path.c_str(), name.c_str(),
+                                magnet, sizeof(magnet)) != 0 || !magnet[0]) {
+            seed_error = "failed to seed mirrored media";
+            return;
+        }
+        uint8_t got[20] = {0};
+        char pname[256] = {0};
+        if (p2pp_parse_magnet(magnet, got, pname, sizeof(pname)) != 0) {
+            seed_error = "invalid media magnet generated";
+            return;
+        }
+        const std::string got_hex = toHex(got, 20);
+        if (got_hex != ih) {
+            p2pp_daemon_remove_torrent(d, got, 0);
+            seed_error = "uploaded media does not match infohash (got " + got_hex + ")";
+            return;
+        }
+        seeded = true;
+    }, 30000);
+    if (!posted)
+        seed_error = "daemon unavailable";
+    if (!seeded) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        error = seed_error.empty() ? "failed to seed mirrored media" : seed_error;
+        return false;
+    }
+
+    MirrorMediaRecord rec;
+    rec.infohash = ih;
+    rec.name = name;
+    rec.size = static_cast<uint64_t>(data.size());
+    rec.added_at = static_cast<uint64_t>(std::time(nullptr));
+    m_mirror_media[ih] = rec;
+    saveMirrorLocked();
+    addActivity("mirror", "Mirrored parent media: " + name);
+    response_fields = "\"infohash\":" + peeria::json::quote(ih) +
+                      ",\"name\":" + peeria::json::quote(name) +
+                      ",\"size\":" + std::to_string(rec.size);
+    return true;
+}
+
+bool Node::mirrorUploadPost(const std::string &descriptor_raw,
+                            std::string &response_fields, std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_mirror_mutex);
+    std::string parent_pk;
+    if (!mirrorParentAllowedLocked(parent_pk, error))
+        return false;
+    if (!m_mirror_loaded)
+        loadMirrorLocked();
+
+    ParsedPost pp;
+    if (!parsePostJson(descriptor_raw, pp)) {
+        error = "invalid post descriptor JSON";
+        return false;
+    }
+    if (pp.version < 3 || pp.sig_hex.empty()) {
+        error = "post descriptor must be signed v3";
+        return false;
+    }
+    if (!verifyPostSignature(pp)) {
+        error = "invalid post signature";
+        return false;
+    }
+    if (lower(pp.author_pk_hex) != parent_pk) {
+        error = "post author is not the paired parent";
+        return false;
+    }
+    if (!isSafeMirrorId(pp.id)) {
+        error = "invalid post id";
+        return false;
+    }
+
+    std::vector<std::string> media_ihs;
+    auto collect_media = [&](const std::vector<MediaRef> &refs) -> bool {
+        for (const MediaRef &mr : refs) {
+            const std::string ih = lower(mr.infohash);
+            auto it = m_mirror_media.find(ih);
+            if (it == m_mirror_media.end() ||
+                !regularFileExists(mirrorMediaPath(it->second.infohash, it->second.name))) {
+                error = "post references media that has not been mirrored: " + ih;
+                return false;
+            }
+            if (std::find(media_ihs.begin(), media_ihs.end(), ih) == media_ihs.end())
+                media_ihs.push_back(ih);
+        }
+        return true;
+    };
+    if (!collect_media(pp.media))
+        return false;
+    for (const EmbeddedPostRef &er : pp.embedded) {
+        if (!collect_media(er.media))
+            return false;
+    }
+
+    const std::string filename = "peeria-post-" + pp.id + ".json";
+    const std::string path = mirrorPostPath(pp.id);
+    auto existing = m_mirror_posts.find(pp.id);
+    if (existing != m_mirror_posts.end()) {
+        const std::string old_raw = readTextFileLimited(path, 512 * 1024);
+        if (old_raw == descriptor_raw) {
+            response_fields = "\"id\":" + peeria::json::quote(existing->second.id) +
+                              ",\"infohash\":" + peeria::json::quote(existing->second.infohash) +
+                              ",\"author_pk\":" + peeria::json::quote(parent_pk) +
+                              ",\"size\":" + std::to_string(existing->second.size);
+            return true;
+        }
+        error = "post already mirrored with different content; unpin it first";
+        return false;
+    }
+
+    const uint64_t used = mirrorUsedBytesLocked();
+    if (m_mirror_quota_bytes > 0 &&
+        used + static_cast<uint64_t>(descriptor_raw.size()) > m_mirror_quota_bytes) {
+        error = "mirror storage quota exceeded";
+        return false;
+    }
+
+    if (!writeMirrorFile(path, descriptor_raw, error))
+        return false;
+
+    bool seeded = false;
+    std::string seed_error;
+    std::string descriptor_infohash;
+    const bool posted = callSync([&](p2pp_daemon_t *d) {
+        p2pp_torrent_info_t tors[128];
+        int nt = 0;
+        if (p2pp_daemon_list_torrents(d, tors, 128, &nt) == 0) {
+            for (int i = 0; i < nt; ++i) {
+                if (filename == tors[i].name)
+                    p2pp_daemon_remove_torrent(d, tors[i].infohash, 0);
+            }
+        }
+        char magnet[512] = {0};
+        if (p2pp_torrent_create(d, path.c_str(), filename.c_str(),
+                                magnet, sizeof(magnet)) != 0 || !magnet[0]) {
+            seed_error = "failed to seed mirrored post descriptor";
+            return;
+        }
+        uint8_t got[20] = {0};
+        char pname[256] = {0};
+        if (p2pp_parse_magnet(magnet, got, pname, sizeof(pname)) != 0) {
+            seed_error = "invalid post magnet generated";
+            return;
+        }
+        descriptor_infohash = toHex(got, 20);
+        seeded = true;
+    }, 30000);
+    if (!posted)
+        seed_error = "daemon unavailable";
+    if (!seeded) {
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+        error = seed_error.empty() ? "failed to seed mirrored post" : seed_error;
+        return false;
+    }
+
+    MirrorPostRecord rec;
+    rec.id = pp.id;
+    rec.infohash = descriptor_infohash;
+    rec.author_pk = parent_pk;
+    rec.timestamp = pp.timestamp;
+    rec.size = static_cast<uint64_t>(descriptor_raw.size());
+    rec.media_ihs = media_ihs;
+    m_mirror_posts[pp.id] = rec;
+    saveMirrorLocked();
+    addActivity("mirror", "Mirrored parent post " + pp.id +
+                         (pp.repost_of.empty() ? "" : " (re-share)"));
+    response_fields = "\"id\":" + peeria::json::quote(rec.id) +
+                      ",\"infohash\":" + peeria::json::quote(rec.infohash) +
+                      ",\"author_pk\":" + peeria::json::quote(parent_pk) +
+                      ",\"size\":" + std::to_string(rec.size);
+    return true;
+}
+
+bool Node::mirrorUnpin(const std::string &post_id, const std::string &infohash,
+                       bool all, std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_mirror_mutex);
+    if (!m_cfg.companion_enabled) {
+        error = "companion mode is not enabled";
+        return false;
+    }
+    if (!m_mirror_loaded)
+        loadMirrorLocked();
+    const std::string ih_ref = lower(infohash);
+
+    std::vector<std::string> target_posts;
+    if (all) {
+        for (const auto &kv : m_mirror_posts)
+            target_posts.push_back(kv.first);
+    } else {
+        if (!post_id.empty() && m_mirror_posts.count(post_id)) {
+            target_posts.push_back(post_id);
+        } else {
+            for (const auto &kv : m_mirror_posts) {
+                if ((!post_id.empty() && kv.second.id == post_id) ||
+                    (!ih_ref.empty() && kv.second.infohash == ih_ref)) {
+                    target_posts.push_back(kv.first);
+                    break;
+                }
+            }
+        }
+        if (target_posts.empty()) {
+            error = "mirrored post not found";
+            return false;
+        }
+    }
+
+    std::vector<std::string> post_ihs, post_ids;
+    for (const std::string &id : target_posts) {
+        auto it = m_mirror_posts.find(id);
+        if (it == m_mirror_posts.end())
+            continue;
+        post_ihs.push_back(it->second.infohash);
+        post_ids.push_back(id);
+        m_mirror_posts.erase(it);
+    }
+
+    std::set<std::string> referenced;
+    for (const auto &kv : m_mirror_posts)
+        for (const std::string &mih : kv.second.media_ihs)
+            referenced.insert(mih);
+
+    std::vector<std::string> media_ihs, media_names;
+    for (auto it = m_mirror_media.begin(); it != m_mirror_media.end();) {
+        const bool remove = all || !referenced.count(it->first);
+        if (remove) {
+            media_ihs.push_back(it->first);
+            media_names.push_back(it->second.name);
+            it = m_mirror_media.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (!post_ihs.empty() || !media_ihs.empty()) {
+        callSync([&](p2pp_daemon_t *d) {
+            for (const std::string &ih : post_ihs) {
+                uint8_t bin[20];
+                if (parseHexBytes(ih, bin, 20))
+                    p2pp_daemon_remove_torrent(d, bin, 1);
+            }
+            for (const std::string &ih : media_ihs) {
+                uint8_t bin[20];
+                if (parseHexBytes(ih, bin, 20))
+                    p2pp_daemon_remove_torrent(d, bin, 1);
+            }
+        }, 30000);
+    }
+
+    std::error_code ec;
+    for (const std::string &id : post_ids)
+        std::filesystem::remove(mirrorPostPath(id), ec);
+    for (size_t i = 0; i < media_ihs.size(); ++i) {
+        std::filesystem::remove(mirrorMediaPath(media_ihs[i], media_names[i]), ec);
+        std::filesystem::remove(mirrorMediaDir() + "/" + media_ihs[i], ec);
+    }
+    saveMirrorLocked();
+    addActivity("mirror", all ? "Unpinned all mirrored parent content"
+                              : "Unpinned mirrored content");
+    return true;
 }
 
 void Node::join()
@@ -881,6 +1576,8 @@ NodeSnapshot Node::snapshot()
     s.identity_pk_hex = identityPkHex();
     s.listen_port = m_cfg.listen_port;
     s.dht_port = m_cfg.dht_port;
+    const bool companion_mode = m_cfg.companion_enabled;
+    const std::string mirror_parent_pk = companionParentPk();
 
     bool ok = callSync([&](p2pp_daemon_t *d) {
         const char *pn = p2pp_daemon_get_profile_name(d);
@@ -1037,6 +1734,15 @@ NodeSnapshot Node::snapshot()
             ParsedPost pp;
             if (!parsePostJson(raw, pp))
                 continue;
+            bool verified = false;
+            if (!pp.sig_hex.empty()) {
+                verified = verifyPostSignature(pp);
+                if (!verified) {
+                    P2PP_WARN("ignoring post descriptor with invalid signature: %s",
+                              t.name.c_str());
+                    continue;
+                }
+            }
             PostItem post;
             post.descriptor_infohash = t.infohash;
             /* The descriptor carries the original author. Announcement sender
@@ -1054,15 +1760,19 @@ NodeSnapshot Node::snapshot()
             post.author_pk_hex = author;
             post.self = author == s.identity_pk_hex;
             post.author_name = name_for_pk(author);
+            post.verified = verified;
             post.id = pp.id.empty() ? t.infohash : pp.id;
             post.timestamp = pp.timestamp ? pp.timestamp : t.added_at;
             post.text = pp.text;
             post.repost_of = pp.repost_of;
             post.repost_infohash = pp.repost_infohash;
+            const bool allow_fetch = !companion_mode ||
+                (verified && author == mirror_parent_pk);
             for (const MediaRef &mr : pp.media) {
                 attached.insert(mr.infohash);
                 post.media.push_back(make_media(mr));
-                ensure_fetch(author, mr.infohash, mr.name);
+                if (allow_fetch)
+                    ensure_fetch(author, mr.infohash, mr.name);
             }
             for (const EmbeddedPostRef &er : pp.embedded) {
                 EmbeddedPostItem emb;
@@ -1081,7 +1791,10 @@ NodeSnapshot Node::snapshot()
                 for (const MediaRef &mr : er.media) {
                     attached.insert(mr.infohash);
                     emb.media.push_back(make_media(mr));
-                    ensure_fetch(emb.author_pk_hex, mr.infohash, mr.name);
+                    if (allow_fetch)
+                        ensure_fetch(companion_mode ? mirror_parent_pk
+                                                    : emb.author_pk_hex,
+                                     mr.infohash, mr.name);
                 }
                 post.embedded.push_back(std::move(emb));
             }
@@ -1123,13 +1836,14 @@ NodeSnapshot Node::snapshot()
             const bool auto_fetch = (kind == "image" || kind == "video" ||
                                      kind == "audio") ||
                                     (kind == "text" && a.size <= 512 * 1024);
-            if (auto_fetch)
+            if (auto_fetch && !companion_mode)
                 ensure_fetch(a.sender_pk_hex, a.infohash, a.name);
             posts.push_back(std::move(post));
         }
 
-        /* Auto-fetch media embedded in structured chat messages. */
-        {
+        /* Auto-fetch media embedded in structured chat messages (not in
+           companion mode, which only stores parent post content). */
+        if (!companion_mode) {
             std::vector<MessageItem> msgs_copy;
             {
                 std::lock_guard<std::mutex> lk(m_state_mutex);

@@ -140,6 +140,17 @@ def load_profile(path: Path) -> dict:
     raise AssertionError("unreachable")
 
 
+def normalize_capabilities(raw: str) -> str:
+    allowed = {"tunnel", "mailbox", "mirror", "seed", "events"}
+    caps = sorted({c.strip() for c in raw.split(",") if c.strip()})
+    bad = [c for c in caps if c not in allowed]
+    if bad:
+        die(f"unknown capabilities: {', '.join(bad)}")
+    if "tunnel" not in caps:
+        die("capabilities must include 'tunnel'")
+    return ",".join(caps)
+
+
 def cmd_pair(args: argparse.Namespace) -> int:
     seed_path = Path(args.identity).expanduser()
     try:
@@ -170,7 +181,7 @@ def cmd_pair(args: argparse.Namespace) -> int:
         parent_pk = identity_pk_from_pem(pem_path)
         issued_at = int(time.time())
         expires_at = issued_at + int(args.expires_days) * 86400
-        capabilities = args.capabilities
+        capabilities = normalize_capabilities(args.capabilities)
         canonical = (
             "peeria-companion-grant-v1\n"
             f"parent_pk={parent_pk}\n"
@@ -293,7 +304,8 @@ def main() -> int:
                    help="parent Peeria identity.seed (default: ~/.peeria/identity.seed)")
     p.add_argument("--ssh-key", default=str(home_dir() / ".peeria" / "companion_ed25519"),
                    help="dedicated parent SSH Ed25519 key path")
-    p.add_argument("--capabilities", default="tunnel")
+    p.add_argument("--capabilities", default="mirror,tunnel",
+                   help="comma-separated grant capabilities (default: mirror,tunnel)")
     p.add_argument("--expires-days", type=int, default=365)
     p.set_defaults(func=cmd_pair)
 

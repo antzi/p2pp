@@ -201,6 +201,19 @@ class PeerNode:
     def post(self, path: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         return self.api("POST", path, body or {})
 
+    def raw_post(self, path: str, data: bytes,
+                 content_type: str = "application/octet-stream",
+                 timeout: float = 30.0) -> dict[str, Any]:
+        url = self.base_url + path
+        req = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Content-Type": content_type})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise ApiError(exc.code, exc.read().decode("utf-8", errors="replace"), path) from None
+        return json.loads(raw.decode("utf-8"))
+
     def state(self) -> dict[str, Any]:
         return self.get("/api/state")
 

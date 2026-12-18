@@ -132,6 +132,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --public-host HOST      Public host advertised for SSH and the parent tunnel
 --tunnel-port N         Public TCP port allocated for the parent reverse tunnel (default: 16881)
 --sshd-bin PATH         Explicit sshd binary path (default: autodetect)
+--mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -143,7 +144,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
 `PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
-`PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`.
+`PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`.
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -194,6 +195,10 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
 | POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant |
 | POST | `/api/companion/unpair` | `{}` | Revoke the parent pairing, clear authorized_keys and terminate active SSH sessions |
+| GET | `/api/companion/mirror` | — | Parent-only mirror index: mirrored posts/re-shares, media, bytes used and quota |
+| POST | `/api/companion/mirror/media/<infohash>?name=<file>` | raw file bytes body | Upload parent media to the mirror; verifies content matches `<infohash>` and seeds it |
+| POST | `/api/companion/mirror/posts` | raw signed post descriptor JSON body (v3 with `sig`) | Mirror a parent-authored signed post/re-share after verifying signature, author, media availability and quota |
+| POST | `/api/companion/mirror/unpin` | `{"post_id":"…"}` or `{"infohash":"…"}` or `{"all":true}` | Unpin mirrored post(s) and remove media no longer referenced by any mirrored parent post |
 
 ### Feed posts and embedded media
 
@@ -313,13 +318,15 @@ ssh -N -T -o ExitOnForwardFailure=yes -o IdentitiesOnly=yes \
 Without the helper script, the API flow is:
 
 1. `POST /api/companion/pair/start` → returns `node_pk`, `nonce`, `expires_at`,
-   `ssh` and `tunnel` connection details.
-2. Parent signs the canonical grant string:
+   `ssh` and `tunnel` connection details, and advertised capabilities
+   (`mirror`, `tunnel`).
+2. Parent signs the canonical grant string (capabilities sorted
+   alphabetically, comma-separated):
    ```text
    peeria-companion-grant-v1
    parent_pk=<hex>
    node_pk=<hex>
-   capabilities=tunnel
+   capabilities=mirror,tunnel
    issued_at=<unix>
    expires_at=<unix>
    nonce=<hex>
@@ -334,6 +341,62 @@ Without the helper script, the API flow is:
 The Web UI Settings page shows companion status, parent key, SSH/tunnel
 endpoints, host key fingerprint, the suggested SSH command, and a button to
 create a pairing request or unpair/revoke the parent.
+
+### Parent-only signed posts and mirroring (Phase 7.5 M2)
+
+Post descriptors created by `p2ppd` and the desktop app are **v3 signed**:
+the author signs a deterministic `peeria-post-sign-v3` payload with its
+Ed25519 key and stores the 64-byte signature as hex in `"sig"`. The node
+verifies signatures before displaying/accepting a descriptor; `/api/feed`
+posts expose `"verified": true|false` (legacy unsigned v2 descriptors remain
+readable as unverified).
+
+In companion mode the node stores and re-shares **only signed posts from its
+paired parent**, including parent-authored re-shares (with their embedded
+snapshot/media):
+
+- `backup-all`, auto-share, contact auto-download, `/api/posts`,
+  `/api/share` and `/api/settings` are disabled in companion mode.
+- Non-parent post descriptors are not auto-fetched/retained; other contacts’
+  content is not durably pinned, seeded, announced or cached (transient
+  feed/stats processing only).
+- Mirror uploads require the paired `mirror` capability and parent signature:
+  1. Upload each referenced media file (including media referenced by a
+     parent re-share’s `embedded_posts`) to
+     `POST /api/companion/mirror/media/<infohash>?name=<file>` as raw bytes.
+     The node seeds it with the exact name and verifies the resulting
+     infohash matches `<infohash>`.
+  2. Upload the signed descriptor bytes to
+     `POST /api/companion/mirror/posts` (raw body). The node verifies the
+     signature and that `author == paired parent`, requires referenced media
+     to be mirrored, stores the exact descriptor bytes under
+     `<data>/companion/mirror/posts/` and seeds it (same infohash as the
+     parent’s descriptor).
+  3. `GET /api/companion/mirror` lists mirrored posts/media and
+     `bytes_used`/`quota_bytes` (`--mirror-quota-mb`/`PEERIA_MIRROR_QUOTA_MB`,
+     0 = unlimited). Over-quota uploads are rejected with HTTP 413.
+  4. `POST /api/companion/mirror/unpin` removes a post (or all) and any media
+     no longer referenced by remaining mirrored posts; unpinning stops
+     seeding and deletes the mirror files.
+- Mirrored content persists in `mirror.json` and is re-seeded on restart.
+  Seeded descriptors/media are announced to the node’s contacts like any
+  other seed, with author attribution preserved by the parent signature.
+
+```sh
+# upload media first (raw bytes), then the signed descriptor
+TOKEN=...
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" \
+  --data-binary @own-photo.png \
+  "http://node:8787/api/companion/mirror/media/<40hex>?name=own-photo.png"
+
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" \
+  --data-binary @$HOME/.peeria/posts/peeria-post-<id>.json \
+  http://node:8787/api/companion/mirror/posts
+
+curl -s -H "X-Peeria-Token: $TOKEN" http://node:8787/api/companion/mirror
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"post_id":"<id>"}' http://node:8787/api/companion/mirror/unpin
+```
 
 ## Multi-peer test harness
 
@@ -358,7 +421,10 @@ drives them solely through the HTTP API; roles map to parent, companion node,
 contacts and an unconnected observer. The `companion` scenario tests managed
 sshd startup, delegated signed pairing, no-open-relay restrictions, parent
 reverse tunnel forwarding, post/media/reaction traffic through the tunnel, and
-unpair revocation.
+unpair revocation. The `mirror` scenario tests signed v3 parent posts/re-shares
+and media uploads, embedded re-share media, companion-mode restrictions,
+non-parent transient/non-retained content, restart persistence, quota wiring
+and unpin cleanup (`test_parent_mirror` when OpenSSH is available).
 
 ## Testing with the desktop app
 

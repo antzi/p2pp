@@ -5,6 +5,8 @@
 #include <string>
 #include <vector>
 
+/* Note: signs raw bytes with libsodium in media.cpp. */
+
 struct MediaRef {
     std::string infohash;
     std::string name;
@@ -24,6 +26,7 @@ struct EmbeddedPostRef {
 };
 
 struct ParsedPost {
+    int version = 2;
     std::string id;
     std::string author_pk_hex;
     uint64_t timestamp = 0;
@@ -32,6 +35,7 @@ struct ParsedPost {
     std::string repost_of;
     std::string repost_infohash;
     std::vector<EmbeddedPostRef> embedded;
+    std::string sig_hex;
 };
 
 std::string mediaExtension(const std::string &name);
@@ -42,6 +46,12 @@ bool looksLikeHex(const std::string &text, size_t hex_chars);
 std::string makePostId();
 std::string buildPostJson(const ParsedPost &post);
 bool parsePostJson(const std::string &text, ParsedPost &out);
+/* Deterministic v3 post signature payload (without the sig field). */
+std::string postSigningBytes(const ParsedPost &post);
+/* Sign a post descriptor with the author's Ed25519 secret key. */
+bool signPostDescriptor(ParsedPost &post, const uint8_t sk[64]);
+/* Verify the descriptor signature against its author public key. */
+bool verifyPostSignature(const ParsedPost &post);
 
 /* Structured chat messages with embedded media (plain text stays plain). */
 bool parseMessagePayload(const std::string &raw, std::string &text,

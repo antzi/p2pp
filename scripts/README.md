@@ -35,16 +35,19 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 
 Scenarios currently cover: `smoke` (two peers), `social` (five nodes with a
 media post, reactions/stats, re-share, message media and observer isolation),
-`offline` (queued message delivery after reconnect + restart persistence) and
+`offline` (queued message delivery after reconnect + restart persistence),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
-unpair revocation; requires `openssh-server`/`sshd` + `ssh` client + `openssl`).
+unpair revocation) and `mirror` (signed parent-only post/re-share mirroring,
+media uploads, unpin cleanup, non-parent non-retention). `companion` and
+`mirror` require `openssh-server`/`sshd` + `ssh` client + `openssl`.
 
 ## Companion SSH gateway helper
 
 `scripts/peeria-companion.py` pairs a parent's Peeria identity/seed with a
-Peeria Node running in `--companion` mode, saves `~/.peeria/companion.json`
-and opens the parent reverse tunnel:
+Peeria Node running in `--companion` mode (default capabilities
+`mirror,tunnel`), saves `~/.peeria/companion.json` and opens the parent
+reverse tunnel:
 
 ```sh
 # On the parent machine (needs openssl, ssh-keygen, ssh)

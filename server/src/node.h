@@ -97,6 +97,7 @@ struct PostItem {
     std::string title;
     std::string repost_of;
     std::string repost_infohash;
+    bool verified = false; /* valid v3 author signature */
     std::vector<MediaItem> media;
     std::vector<EmbeddedPostItem> embedded;
     PostStatsInfo stats;
@@ -180,6 +181,17 @@ public:
                                   std::string &error);
     bool companionUnpair(std::string &error);
 
+    bool companionEnabled() const { return m_cfg.companion_enabled; }
+    std::string companionParentPk() const;
+    std::string mirrorStatusJson();
+    bool mirrorUploadMedia(const std::string &infohash, const std::string &name,
+                           const std::string &data, std::string &response_fields,
+                           std::string &error);
+    bool mirrorUploadPost(const std::string &descriptor_raw,
+                          std::string &response_fields, std::string &error);
+    bool mirrorUnpin(const std::string &post_id, const std::string &infohash,
+                     bool all, std::string &error);
+
     const ServerConfig &config() const { return m_cfg; }
     std::string identityPkHex() const;
 
@@ -224,6 +236,33 @@ private:
     void fillPostStats(PostItem &post, p2pp_daemon_t *d);
     std::string statsBroadcastJson(const std::string &post_id) const;
 
+    struct MirrorMediaRecord {
+        std::string infohash;
+        std::string name;
+        uint64_t size = 0;
+        uint64_t added_at = 0;
+    };
+    struct MirrorPostRecord {
+        std::string id;
+        std::string infohash;
+        std::string author_pk;
+        uint64_t timestamp = 0;
+        uint64_t size = 0;
+        std::vector<std::string> media_ihs;
+    };
+    std::string mirrorDir() const;
+    std::string mirrorPostsDir() const;
+    std::string mirrorMediaDir() const;
+    std::string mirrorPostPath(const std::string &id) const;
+    std::string mirrorMediaPath(const std::string &infohash,
+                                const std::string &name) const;
+    bool loadMirrorLocked();
+    void saveMirrorLocked() const;
+    uint64_t mirrorUsedBytesLocked() const;
+    bool mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const;
+    void ensureMirrorSeeded();
+    void applyCompanionPostFilter();
+
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
     std::thread m_thread;
@@ -244,6 +283,12 @@ private:
     std::unordered_set<std::string> m_requested_media;
     std::map<std::string, PostStatsRecord> m_postStats;
     std::unique_ptr<Companion> m_companion;
+
+    mutable std::mutex m_mirror_mutex;
+    std::map<std::string, MirrorPostRecord> m_mirror_posts;
+    std::map<std::string, MirrorMediaRecord> m_mirror_media;
+    bool m_mirror_loaded = false;
+    uint64_t m_mirror_quota_bytes = 0;
 };
 
 #endif

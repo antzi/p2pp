@@ -131,6 +131,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseInt(value, cfg.tunnel_port)) { error = "invalid tunnel_port"; return false; }
     } else if (key == "sshd_bin") {
         cfg.sshd_bin = value;
+    } else if (key == "mirror_quota_mb") {
+        if (!parseInt(value, cfg.mirror_quota_mb)) { error = "invalid mirror_quota_mb"; return false; }
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -255,6 +257,7 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (const char *v = std::getenv("PEERIA_SSHD_BIN")) {
         cfg.sshd_bin = v;
     }
+    if (!envInt("PEERIA_MIRROR_QUOTA_MB", cfg.mirror_quota_mb, error)) return false;
     return true;
 }
 
@@ -419,6 +422,10 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.sshd_bin = value;
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "mirror-quota-mb", value, missing)) {
+            if (missing || !parseInt(value, cfg.mirror_quota_mb)) { error = "invalid --mirror-quota-mb"; return false; }
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -489,6 +496,7 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.tunnel_port < 1 || cfg.tunnel_port > 65535) { error = "tunnel port out of range"; return false; }
     if (cfg.ssh_bind.empty()) { error = "ssh bind address must not be empty"; return false; }
     if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
+    if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
     if (cfg.companion_enabled &&
         (cfg.ssh_port == cfg.listen_port || cfg.ssh_port == cfg.http_port ||
          cfg.tunnel_port == cfg.listen_port || cfg.tunnel_port == cfg.http_port ||
@@ -528,6 +536,7 @@ void printServerUsage(const char *prog)
         "  --public-host HOST      Public host advertised for SSH and parent tunnel\n"
         "  --tunnel-port N         Public TCP port allocated for parent reverse tunnel (default: 16881)\n"
         "  --sshd-bin PATH         Explicit sshd binary path (default: autodetect)\n"
+        "  --mirror-quota-mb N     Companion parent-only mirror quota in MiB (0 = unlimited)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"

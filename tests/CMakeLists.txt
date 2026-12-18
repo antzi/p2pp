@@ -55,6 +55,11 @@ if(TARGET p2ppd)
                         $<TARGET_FILE:p2ppd> --scenario companion
                         --sshd-bin ${PEERIA_TEST_SSHD})
             set_tests_properties(test_companion_ssh PROPERTIES TIMEOUT 180)
+            add_test(NAME test_parent_mirror
+                COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                        $<TARGET_FILE:p2ppd> --scenario mirror
+                        --sshd-bin ${PEERIA_TEST_SSHD})
+            set_tests_properties(test_parent_mirror PROPERTIES TIMEOUT 180)
         endif()
     endif()
 endif()

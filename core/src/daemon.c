@@ -1228,8 +1228,12 @@ emit:
 
         /* Feed post descriptors are tiny JSON files; fetch them
            automatically so posts appear without enabling auto-download
-           for the contact's whole library. */
-        if (dl < 0 && name && strncmp(name, "peeria-post-", 12) == 0 &&
+           for the contact's whole library.  In companion mode only the
+           paired parent's post descriptors are allowed to be fetched. */
+        int post_filter_ok = !d->config.parent_post_filter ||
+            memcmp(pk, d->config.parent_post_pk, 32) == 0;
+        if (dl < 0 && post_filter_ok && name &&
+            strncmp(name, "peeria-post-", 12) == 0 &&
             size > 0 && size <= 256 * 1024) {
             P2PP_INFO("fetching feed post descriptor: %s", name);
             start_infohash_download(d, ih, name, pk);
@@ -3420,6 +3424,30 @@ int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
     uint8_t ih[20];
     identity_hash(pk, ih);
     return p2pp_connect_peer(d, ip, port, ih);
+}
+
+int p2pp_daemon_sign(p2pp_daemon_t *d, const unsigned char *msg, size_t len,
+                     unsigned char sig[64])
+{
+    if (!d || !msg || !sig) return -1;
+    crypto_sign_detached(sig, NULL, msg, len, d->identity_sk);
+    return 0;
+}
+
+void p2pp_daemon_set_parent_post_filter(p2pp_daemon_t *d,
+                                        const uint8_t parent_pk[32], int enabled)
+{
+    if (!d) return;
+    if (enabled && parent_pk) {
+        memcpy(d->config.parent_post_pk, parent_pk, 32);
+        d->config.parent_post_filter = 1;
+        P2PP_INFO("parent post filter enabled for %02x%02x%02x%02x",
+                  parent_pk[0], parent_pk[1], parent_pk[2], parent_pk[3]);
+    } else {
+        memset(d->config.parent_post_pk, 0, 32);
+        d->config.parent_post_filter = 0;
+        P2PP_INFO("parent post filter disabled");
+    }
 }
 
 int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)

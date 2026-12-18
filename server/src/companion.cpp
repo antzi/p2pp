@@ -924,7 +924,7 @@ bool Companion::pairStart(std::string &response_json, std::string &error)
         << ",\"nonce\":" << quote(m_pending_nonce)
         << ",\"issued_at\":" << nowUnix()
         << ",\"nonce_expires_at\":" << m_pending_expires_at
-        << ",\"capabilities\":[\"tunnel\"]"
+        << ",\"capabilities\":[\"mirror\",\"tunnel\"]"
         << ",\"canonical_format\":\"peeria-companion-grant-v1\""
         << ",\"canonical_fields\":[\"parent_pk\",\"node_pk\",\"capabilities\","
            "\"issued_at\",\"expires_at\",\"nonce\",\"ssh_public_key\"]"
@@ -1038,6 +1038,37 @@ bool Companion::completePairing(const peeria::json::Value &body, std::string &er
     m_last_error.clear();
     P2PP_INFO("companion paired with parent %s", parent_pk.substr(0, 8).c_str());
     return true;
+}
+
+std::string Companion::parentPkHex() const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_parent_pk_hex.empty())
+        return std::string();
+    if (m_expires_at > 0 && m_expires_at < nowUnix())
+        return std::string();
+    return m_parent_pk_hex;
+}
+
+bool Companion::isPaired() const
+{
+    return !parentPkHex().empty();
+}
+
+bool Companion::hasCapability(const std::string &capability) const
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_parent_pk_hex.empty())
+        return false;
+    if (m_expires_at > 0 && m_expires_at < nowUnix())
+        return false;
+    std::stringstream ss(m_capabilities);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+        if (trim(item) == capability)
+            return true;
+    }
+    return false;
 }
 
 bool Companion::unpair(std::string &error)

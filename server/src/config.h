@@ -25,6 +25,7 @@ struct ServerConfig {
     std::string public_host = "127.0.0.1"; /* advertised SSH/tunnel host */
     int tunnel_port = 16881;        /* public reverse-tunnel port for the parent */
     std::string sshd_bin;           /* optional explicit sshd path */
+    int mirror_quota_mb = 0;        /* parent-only mirror quota in MiB (0 = unlimited) */
     std::string config_path;
     bool show_help = false;
     bool show_version = false;

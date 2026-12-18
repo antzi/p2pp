@@ -236,7 +236,8 @@ void HttpServer::worker()
 void HttpServer::handleClient(int fd)
 {
     constexpr size_t kMaxHeaders = 64 * 1024;
-    constexpr size_t kMaxBody = 4 * 1024 * 1024;
+    /* Accommodates parent media uploads for the companion mirror API. */
+    constexpr size_t kMaxBody = 64 * 1024 * 1024;
     constexpr size_t kMaxTotal = kMaxHeaders + kMaxBody;
 
     std::string data;

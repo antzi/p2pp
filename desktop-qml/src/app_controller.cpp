@@ -164,6 +164,65 @@ ParsedMessage parseMessageRaw(const QString &raw)
     return pm;
 }
 
+void appendPostSignField(QByteArray &out, const QByteArray &value)
+{
+    out += QByteArray::number(value.size());
+    out += ':';
+    out += value;
+    out += '\n';
+}
+
+void appendPostSignField(QByteArray &out, const QString &value)
+{
+    appendPostSignField(out, value.toUtf8());
+}
+
+void appendPostSignMedia(QByteArray &out, const QJsonArray &arr)
+{
+    appendPostSignField(out, QByteArray::number(arr.size()));
+    for (const QJsonValue &v : arr) {
+        const QJsonObject mo = v.toObject();
+        appendPostSignField(out, mo.value(QStringLiteral("infohash")).toString());
+        appendPostSignField(out, mo.value(QStringLiteral("name")).toString());
+        appendPostSignField(out, QString::number(
+            static_cast<qulonglong>(mo.value(QStringLiteral("size")).toDouble(0))));
+        appendPostSignField(out, mo.value(QStringLiteral("mime")).toString());
+        appendPostSignField(out, mo.value(QStringLiteral("kind")).toString());
+    }
+}
+
+/* Must stay byte-for-byte compatible with server/src/media.cpp
+   postSigningBytes(). */
+QByteArray buildPostSigningBytes(const QString &id, const QString &author,
+                                 qint64 timestamp, const QString &text,
+                                 const QJsonArray &media,
+                                 const QString &repostOf,
+                                 const QString &repostInfohash,
+                                 const QJsonArray &embedded)
+{
+    QByteArray out("peeria-post-sign-v3\n");
+    appendPostSignField(out, id);
+    appendPostSignField(out, author.toLower());
+    appendPostSignField(out, QString::number(timestamp));
+    appendPostSignField(out, text);
+    appendPostSignMedia(out, media);
+    appendPostSignField(out, repostOf);
+    appendPostSignField(out, repostInfohash);
+    appendPostSignField(out, QByteArray::number(embedded.size()));
+    for (const QJsonValue &v : embedded) {
+        const QJsonObject eo = v.toObject();
+        appendPostSignField(out, eo.value(QStringLiteral("id")).toString());
+        appendPostSignField(out, eo.value(QStringLiteral("infohash")).toString());
+        appendPostSignField(out, eo.value(QStringLiteral("author")).toString().toLower());
+        appendPostSignField(out, eo.value(QStringLiteral("author_name")).toString());
+        appendPostSignField(out, QString::number(
+            static_cast<qint64>(eo.value(QStringLiteral("ts")).toDouble(0))));
+        appendPostSignField(out, eo.value(QStringLiteral("text")).toString());
+        appendPostSignMedia(out, eo.value(QStringLiteral("media")).toArray());
+    }
+    return out;
+}
+
 QByteArray buildStructuredMessage(const QString &text, const QVariantList &media)
 {
     QJsonObject obj;
@@ -1073,12 +1132,13 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
 
         const QString id = QString::number(QDateTime::currentMSecsSinceEpoch()) + "-" +
                            QString::number(QRandomGenerator::global()->generate(), 16);
+        const qint64 timestamp = QDateTime::currentSecsSinceEpoch();
         QJsonObject post;
-        post.insert(QStringLiteral("v"), 2);
+        post.insert(QStringLiteral("v"), 3);
         post.insert(QStringLiteral("type"), QStringLiteral("post"));
         post.insert(QStringLiteral("id"), id);
         post.insert(QStringLiteral("author"), selfPk);
-        post.insert(QStringLiteral("ts"), static_cast<double>(QDateTime::currentSecsSinceEpoch()));
+        post.insert(QStringLiteral("ts"), static_cast<double>(timestamp));
         post.insert(QStringLiteral("text"), body);
         post.insert(QStringLiteral("media"), mediaArr);
         if (!repostTargetId.isEmpty()) {
@@ -1086,6 +1146,15 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
             post.insert(QStringLiteral("repost_infohash"), repostOriginInfohash);
         }
         post.insert(QStringLiteral("embedded_posts"), embeddedArr);
+        const QByteArray signing_bytes = buildPostSigningBytes(
+            id, selfPk, timestamp, body, mediaArr, repostTargetId,
+            repostOriginInfohash, embeddedArr);
+        uint8_t signature[64] = {0};
+        if (p2pp_daemon_sign(d, reinterpret_cast<const unsigned char *>(signing_bytes.constData()),
+                             static_cast<size_t>(signing_bytes.size()), signature) == 0) {
+            post.insert(QStringLiteral("sig"),
+                        QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(signature), 64).toHex()));
+        }
 
         QDir().mkpath(dataDir + QStringLiteral("/posts"));
         const QString filename = QStringLiteral("peeria-post-") + id + QStringLiteral(".json");

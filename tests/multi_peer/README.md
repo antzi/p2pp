@@ -39,7 +39,14 @@ Scenarios:
   unpair terminating the active tunnel. Requires `sshd`/`openssh-server`,
   `ssh-keygen`, `ssh` and `openssl`; pass `--sshd-bin PATH` if `sshd` is not in
   a standard location (CMake registers this as `test_companion_ssh` when
-  `sshd`/`ssh` are found). `all` includes `companion` when `sshd` is found.
+  `sshd`/`ssh` are found).
+- `mirror` — Phase 7.5 M2: signed v3 post/re-share mirroring and media upload,
+  parent re-share of another contact's post (embedded snapshot/media retained),
+  non-parent posts not durably fetched/retained/reshared, companion mode
+  restriction checks, tampered signature/mismatched media rejection, mirror
+  index persistence across restart, selective unpin and unpin-all cleanup
+  (CMake registers this as `test_parent_mirror` when OpenSSH is found). `all`
+  includes `companion` and `mirror` when `sshd` is found.
 
 ## Harness API (`harness.py`)
 
@@ -91,9 +98,9 @@ The harness roles map directly to the Phase 7.5 companion-node tests:
 
 - **parent** — runs with `--no-lan-discovery` and `--advertise-addrs`, so the
   only path from contact to parent is through the companion tunnel
-- **companion** — runs `--companion` with managed sshd and a restricted
-  `permitlisten` reverse-tunnel port; stores/re-seeds only parent posts and
-  re-shares in M2
+- **companion** — runs `--companion` with managed sshd, a restricted
+  `permitlisten` reverse-tunnel port and parent-only signed post mirroring
+  (`mirror` scenario) including re-shares
 - **contact-a / contact-b** — direct peers; in `companion`, the contact uses
   `POST /api/peers/connect` to reach the parent via the tunnel endpoint
 - **observer** — unconnected peer used for isolation and security checks

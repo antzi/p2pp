@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <random>
 #include <sstream>
+
+#include <sodium.h>
 
 #include "json.h"
 
@@ -152,7 +155,8 @@ std::vector<MediaRef> parseMediaArray(const Value *media)
 std::string buildPostJson(const ParsedPost &post)
 {
     std::ostringstream out;
-    out << "{\"v\":2,\"type\":\"post\""
+    const int version = post.version >= 3 || !post.sig_hex.empty() ? 3 : 2;
+    out << "{\"v\":" << version << ",\"type\":\"post\""
         << ",\"id\":" << quote(post.id)
         << ",\"author\":" << quote(post.author_pk_hex)
         << ",\"ts\":" << post.timestamp
@@ -178,7 +182,10 @@ std::string buildPostJson(const ParsedPost &post)
         writeMediaArray(out, e.media);
         out << "}";
     }
-    out << "]}\n";
+    out << "]";
+    if (!post.sig_hex.empty())
+        out << ",\"sig\":" << quote(post.sig_hex);
+    out << "}\n";
     return out.str();
 }
 
@@ -188,13 +195,15 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
     if (!peeria::json::parse(text, root) || !root.isObject())
         return false;
     out = ParsedPost();
+    out.version = static_cast<int>(root.getInt("v", 2));
     out.id = root.getString("id", "");
-    out.author_pk_hex = root.getString("author", "");
+    out.author_pk_hex = lower(root.getString("author", ""));
     out.timestamp = static_cast<uint64_t>(root.getInt("ts", 0));
     out.text = root.getString("text", "");
     out.media = parseMediaArray(root.get("media"));
     out.repost_of = root.getString("repost_of", "");
     out.repost_infohash = root.getString("repost_infohash", "");
+    out.sig_hex = lower(root.getString("sig", ""));
     const Value *embedded = root.get("embedded_posts");
     if (embedded && embedded->isArray()) {
         for (const Value &ev : embedded->array) {
@@ -203,7 +212,7 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
             EmbeddedPostRef e;
             e.id = ev.getString("id", "");
             e.infohash = ev.getString("infohash", "");
-            e.author_pk_hex = ev.getString("author", "");
+            e.author_pk_hex = lower(ev.getString("author", ""));
             e.author_name = ev.getString("author_name", "");
             e.timestamp = static_cast<uint64_t>(ev.getInt("ts", 0));
             e.text = ev.getString("text", "");
@@ -214,6 +223,147 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
         }
     }
     return true;
+}
+
+namespace {
+
+void signField(std::string &out, const std::string &value)
+{
+    out += std::to_string(value.size());
+    out.push_back(':');
+    out += value;
+    out.push_back('\n');
+}
+
+void signField(std::string &out, uint64_t value)
+{
+    signField(out, std::to_string(value));
+}
+
+void signMediaList(std::string &out, const std::vector<MediaRef> &media)
+{
+    signField(out, static_cast<uint64_t>(media.size()));
+    for (const MediaRef &m : media) {
+        signField(out, m.infohash);
+        signField(out, m.name);
+        signField(out, m.size);
+        signField(out, m.mime);
+        signField(out, m.kind);
+    }
+}
+
+} // namespace
+
+std::string postSigningBytes(const ParsedPost &post)
+{
+    std::string out = "peeria-post-sign-v3\n";
+    signField(out, post.id);
+    signField(out, post.author_pk_hex);
+    signField(out, post.timestamp);
+    signField(out, post.text);
+    signMediaList(out, post.media);
+    signField(out, post.repost_of);
+    signField(out, post.repost_infohash);
+    signField(out, static_cast<uint64_t>(post.embedded.size()));
+    for (const EmbeddedPostRef &e : post.embedded) {
+        signField(out, e.id);
+        signField(out, e.infohash);
+        signField(out, e.author_pk_hex);
+        signField(out, e.author_name);
+        signField(out, e.timestamp);
+        signField(out, e.text);
+        signMediaList(out, e.media);
+    }
+    return out;
+}
+
+namespace {
+
+bool parseHex64(const std::string &hex, uint8_t out[32])
+{
+    if (hex.size() != 64)
+        return false;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < 32; ++i) {
+        int hi = nibble(hex[i * 2]);
+        int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+bool parseHex64Bytes(const std::string &hex, uint8_t out[64])
+{
+    if (hex.size() != 128)
+        return false;
+    auto nibble = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < 64; ++i) {
+        int hi = nibble(hex[i * 2]);
+        int lo = nibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0)
+            return false;
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+std::string hexOf(const uint8_t *data, size_t len)
+{
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(len * 2);
+    for (size_t i = 0; i < len; ++i) {
+        out.push_back(hex[data[i] >> 4]);
+        out.push_back(hex[data[i] & 0x0F]);
+    }
+    return out;
+}
+
+} // namespace
+
+bool signPostDescriptor(ParsedPost &post, const uint8_t sk[64])
+{
+    if (!sk)
+        return false;
+    if (sodium_init() < 0)
+        return false;
+    const std::string bytes = postSigningBytes(post);
+    uint8_t sig[64];
+    if (crypto_sign_detached(sig, nullptr,
+                             reinterpret_cast<const unsigned char *>(bytes.data()),
+                             bytes.size(), sk) != 0)
+        return false;
+    post.sig_hex = hexOf(sig, sizeof(sig));
+    post.version = 3;
+    return true;
+}
+
+bool verifyPostSignature(const ParsedPost &post)
+{
+    if (post.sig_hex.empty() || !looksLikeHex(post.author_pk_hex, 64))
+        return false;
+    if (sodium_init() < 0)
+        return false;
+    uint8_t pk[32], sig[64];
+    if (!parseHex64(post.author_pk_hex, pk) ||
+        !parseHex64Bytes(post.sig_hex, sig))
+        return false;
+    const std::string bytes = postSigningBytes(post);
+    return crypto_sign_verify_detached(
+               sig, reinterpret_cast<const unsigned char *>(bytes.data()),
+               bytes.size(), pk) == 0;
 }
 
 bool parseMessagePayload(const std::string &raw, std::string &text,

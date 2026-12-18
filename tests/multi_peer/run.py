@@ -6,12 +6,15 @@ Examples:
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario social --keep
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario companion \
         --sshd-bin /usr/sbin/sshd
+    python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario mirror \
+        --sshd-bin /usr/sbin/sshd
 """
 
 from __future__ import annotations
 
 import argparse
 import base64
+import json
 import os
 import shutil
 import socket
@@ -19,6 +22,7 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 import zlib
 from pathlib import Path
 from typing import Any
@@ -230,17 +234,18 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
     check(start_resp["ssh"]["host"] == "127.0.0.1" and
           int(start_resp["ssh"]["port"]) == ssh_port,
           "pair/start returns SSH connection details")
-    check(start_resp["capabilities"] == ["tunnel"],
-          "pair/start advertises only tunnel capability")
+    check(start_resp["capabilities"] == ["mirror", "tunnel"],
+          "pair/start advertises tunnel and mirror capabilities")
 
     nonce = start_resp["nonce"]
     issued_at = int(time.time())
     expires_at = issued_at + 3600
+    caps = "mirror,tunnel"
     canonical = (
         "peeria-companion-grant-v1\n"
         f"parent_pk={parent_pk}\n"
         f"node_pk={node_pk}\n"
-        "capabilities=tunnel\n"
+        f"capabilities={caps}\n"
         f"issued_at={issued_at}\n"
         f"expires_at={expires_at}\n"
         f"nonce={nonce}\n"
@@ -253,7 +258,7 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
                                           cluster.root / "pair-bad")
     bad_body = {
         "parent_pk": parent_pk, "node_pk": node_pk,
-        "capabilities": "tunnel", "issued_at": issued_at,
+        "capabilities": caps, "issued_at": issued_at,
         "expires_at": expires_at, "nonce": nonce,
         "ssh_public_key": ssh_pub, "signature": bad_sig,
     }
@@ -272,7 +277,8 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
     paired = companion.companion_status()
     check(paired["paired"] and paired["parent_pk"] == parent_pk,
           "companion paired with the parent identity")
-    check("tunnel" in paired["capabilities"], "grant capabilities persisted")
+    check("tunnel" in paired["capabilities"] and "mirror" in paired["capabilities"],
+          "grant capabilities persisted")
     authorized = (companion.data_dir / "companion" / "authorized_keys").read_text()
     check("restrict,port-forwarding,permitlisten=\"0.0.0.0:" +
           str(tunnel_port) + "\"" in authorized,
@@ -294,7 +300,7 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
         "peeria-companion-grant-v1\n"
         f"parent_pk={other_pk}\n"
         f"node_pk={node_pk}\n"
-        "capabilities=tunnel\n"
+        f"capabilities={caps}\n"
         f"issued_at={issued_at}\n"
         f"expires_at={expires_at}\n"
         f"nonce={other_start['nonce']}\n"
@@ -305,7 +311,7 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
     try:
         companion.post("/api/companion/pair", {
             "parent_pk": other_pk, "node_pk": node_pk,
-            "capabilities": "tunnel", "issued_at": issued_at,
+            "capabilities": caps, "issued_at": issued_at,
             "expires_at": expires_at, "nonce": other_start["nonce"],
             "ssh_public_key": ssh_pub, "signature": other_sig,
         })
@@ -604,11 +610,266 @@ def scenario_offline(cluster: Cluster) -> None:
           "posts persisted on node restart")
 
 
+def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
+    print("[scenario: mirror] signed parent-only mirroring/re-share and unpin", flush=True)
+    sshd_bin = sshd_bin or find_executable("sshd", [
+        "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
+    if not sshd_bin or not os.access(sshd_bin, os.X_OK):
+        raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
+
+    fixtures = cluster.root / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    own_photo = fixtures / "own-photo.png"
+    other_photo = fixtures / "other-photo.png"
+    make_png(own_photo)
+    make_png(other_photo, 32, 20)
+
+    ssh_port = cluster.alloc_tcp_port()
+    tunnel_port = cluster.alloc_tcp_port()
+    companion = cluster.add_node(
+        "Mirror-Companion",
+        role="companion",
+        extra_args=[
+            "--companion",
+            "--ssh-bind", "127.0.0.1",
+            "--ssh-port", str(ssh_port),
+            "--public-host", "127.0.0.1",
+            "--tunnel-port", str(tunnel_port),
+            "--sshd-bin", sshd_bin,
+            "--no-lan-discovery",
+        ],
+    )
+    parent = cluster.add_node("Mirror-Parent", role="parent",
+                              extra_args=["--no-lan-discovery"])
+    other = cluster.add_node("Mirror-Other", role="other",
+                             extra_args=["--no-lan-discovery"])
+    cluster.start_all()
+
+    # Companion mode rejects local publishing / legacy mirroring settings.
+    try:
+        companion.post("/api/posts", {"text": "should fail"})
+        raise PeerError("companion mode accepted /api/posts")
+    except ApiError as exc:
+        check(exc.status == 403, "companion rejects local /api/posts")
+    try:
+        companion.post("/api/settings", {"backup_all": True})
+        raise PeerError("companion mode accepted backup_all")
+    except ApiError as exc:
+        check(exc.status == 400, "companion rejects backup-all settings")
+    try:
+        companion.post("/api/share", {"path": str(own_photo)})
+        raise PeerError("companion mode accepted /api/share")
+    except ApiError as exc:
+        check(exc.status == 403, "companion rejects local raw file sharing")
+
+    # Pair the companion with the parent identity (mirror + tunnel capabilities).
+    parent_pk = parent.identity_pk()
+    node_pk = companion.identity_pk()
+    _, ssh_pub = generate_ssh_key(cluster.root / "mirror-ssh")
+    start_resp = companion.post("/api/companion/pair/start", {})["pairing"]
+    nonce = start_resp["nonce"]
+    issued_at = int(time.time())
+    expires_at = issued_at + 3600
+    caps = "mirror,tunnel"
+    canonical = (
+        "peeria-companion-grant-v1\n"
+        f"parent_pk={parent_pk}\n"
+        f"node_pk={node_pk}\n"
+        f"capabilities={caps}\n"
+        f"issued_at={issued_at}\n"
+        f"expires_at={expires_at}\n"
+        f"nonce={nonce}\n"
+        f"ssh_public_key={ssh_pub}\n"
+    )
+    sig = sign_grant_with_parent_seed(parent.identity_seed(), canonical,
+                                      cluster.root / "mirror-pair")
+    companion.post("/api/companion/pair", {
+        "parent_pk": parent_pk, "node_pk": node_pk, "capabilities": caps,
+        "issued_at": issued_at, "expires_at": expires_at, "nonce": nonce,
+        "ssh_public_key": ssh_pub, "signature": sig,
+    })
+    paired = companion.companion_status()
+    check(paired["paired"] and "mirror" in paired["capabilities"],
+          "companion paired with mirror capability")
+    mirror0 = companion.get("/api/companion/mirror")["mirror"]
+    check(not mirror0["posts"] and not mirror0["media"],
+          "fresh companion mirror is empty")
+
+    other_pk = other.identity_pk()
+    other_post = other.create_post(
+        text="Other contact post",
+        media=[{"path": str(other_photo), "name": "other-photo.png"}],
+    )
+    other_post_id = other_post["post_id"]
+    other_ih = other_post["infohash"]
+    other_media_ih = other.find_post(other_post_id)["media"][0]["infohash"]
+    check(other.find_post(other_post_id)["verified"],
+          "other node created a signed v3 post")
+
+    # Companion connects to the non-parent contact: it must not fetch/retain
+    # the other contact's post descriptor or media.
+    companion.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
+    companion.wait_peers(1, timeout=25)
+    time.sleep(2.0)
+    comp_state = companion.state()
+    comp_torrent_ihs = {t["infohash"] for t in comp_state["torrents"]}
+    comp_torrent_names = {t["name"] for t in comp_state["torrents"]}
+    check(companion.find_post(other_post_id) is None and
+          other_ih not in comp_torrent_ihs and
+          other_media_ih not in comp_torrent_ihs and
+          "other-photo.png" not in comp_torrent_names,
+          "companion does not durably fetch/retain a non-parent post or media")
+    try:
+        companion.raw_post("/api/companion/mirror/posts",
+                           (other.data_dir / "posts" /
+                            f"peeria-post-{other_post_id}.json").read_bytes(),
+                           "application/json")
+        raise PeerError("mirror accepted a non-parent post")
+    except ApiError as exc:
+        check(exc.status == 400, "mirror rejects a signed post from a non-parent author")
+
+    # Parent connects to other, fetches its post, and creates a signed re-share.
+    parent.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
+    parent.wait_peers(1, timeout=25)
+    parent.wait_post(other_post_id, timeout=35)
+    check(True, "parent received other contact's post for re-sharing")
+
+    # Parent own media post -> upload signed descriptor + media to mirror.
+    parent_post = parent.create_post(
+        text="Parent own photo post",
+        media=[{"path": str(own_photo), "name": "own-photo.png"}],
+    )
+    parent_post_id = parent_post["post_id"]
+    parent_post_ih = parent_post["infohash"]
+    parent_post_media_ih = parent.find_post(parent_post_id)["media"][0]["infohash"]
+    check(parent.find_post(parent_post_id)["verified"],
+          "parent created a signed v3 post")
+
+    # Bad media hash and tampered descriptor are rejected and not retained.
+    try:
+        companion.raw_post(
+            "/api/companion/mirror/media/" + ("0" * 40) +
+            "?name=" + urllib.parse.quote("bogus.png"),
+            other_photo.read_bytes())
+        raise PeerError("mirror accepted media with mismatched infohash")
+    except ApiError as exc:
+        check(exc.status == 400, "mirror rejects media whose content mismatches infohash")
+
+    own_desc_path = parent.data_dir / "posts" / f"peeria-post-{parent_post_id}.json"
+    own_desc = own_desc_path.read_bytes()
+    tampered = json.loads(own_desc)
+    tampered["sig"] = ("0" if tampered["sig"][0] != "0" else "1") + tampered["sig"][1:]
+    try:
+        companion.raw_post("/api/companion/mirror/posts",
+                           json.dumps(tampered).encode(), "application/json")
+        raise PeerError("mirror accepted a tampered post signature")
+    except ApiError as exc:
+        check(exc.status == 400, "mirror rejects a tampered post signature")
+
+    media_resp = companion.raw_post(
+        f"/api/companion/mirror/media/{parent_post_media_ih}?name=own-photo.png",
+        own_photo.read_bytes())
+    check(media_resp.get("ok") and media_resp.get("infohash") == parent_post_media_ih,
+          "parent media uploaded to mirror with matching infohash")
+    post_resp = companion.raw_post("/api/companion/mirror/posts", own_desc,
+                                   "application/json")
+    check(post_resp.get("ok") and post_resp.get("id") == parent_post_id and
+          post_resp.get("infohash") == parent_post_ih,
+          "parent signed post descriptor mirrored with matching infohash")
+
+    mirrored_parent_post = companion.wait_post(
+        parent_post_id, timeout=15,
+        predicate=lambda p: p.get("verified") and p.get("author_pk") == parent_pk and
+        p.get("media") and p["media"][0].get("available"))
+    check(True, "mirrored parent post is verified and media is available")
+    companion.wait_seeding(parent_post_media_ih, timeout=15)
+    companion.wait_seeding(parent_post_ih, timeout=15)
+    check(True, "mirror seeds parent post descriptor and media")
+
+    # Parent re-share of the other contact's post: embedded snapshot + media
+    # are mirrored as part of the parent re-share, without mirroring the
+    # other contact's original post as a standalone post.
+    repost = parent.create_post(text="Parent re-share of other contact",
+                                repost_of=other_post_id)
+    repost_id = repost["post_id"]
+    repost_ih = repost["infohash"]
+    repost_desc_path = parent.data_dir / "posts" / f"peeria-post-{repost_id}.json"
+    repost_desc = repost_desc_path.read_bytes()
+    repost_obj = json.loads(repost_desc)
+    check(repost_obj.get("repost_of") == other_post_id and
+          repost_obj.get("embedded_posts") and
+          repost_obj["embedded_posts"][0]["author"] == other_pk,
+          "parent re-share descriptor embeds the other author's post snapshot")
+
+    other_media_resp = companion.raw_post(
+        f"/api/companion/mirror/media/{other_media_ih}?name=other-photo.png",
+        other_photo.read_bytes())
+    check(other_media_resp.get("ok") and
+          other_media_resp.get("infohash") == other_media_ih,
+          "embedded re-share media uploaded to mirror")
+    repost_resp = companion.raw_post("/api/companion/mirror/posts", repost_desc,
+                                     "application/json")
+    check(repost_resp.get("ok") and repost_resp.get("id") == repost_id and
+          repost_resp.get("infohash") == repost_ih,
+          "parent re-share descriptor mirrored with matching infohash")
+
+    mirrored_repost = companion.wait_post(
+        repost_id, timeout=15,
+        predicate=lambda p: p.get("verified") and p.get("repost_of") == other_post_id and
+        p.get("embedded_posts") and
+        p["embedded_posts"][0].get("media") and
+        p["embedded_posts"][0]["media"][0].get("available"))
+    check(mirrored_repost["author_pk"] == parent_pk,
+          "mirrored re-share is authored and verified as parent")
+    check(companion.find_post(other_post_id) is None,
+          "other author's original post is not separately mirrored")
+    companion.wait_seeding(other_media_ih, timeout=15)
+
+    mirror1 = companion.get("/api/companion/mirror")["mirror"]
+    check(len(mirror1["posts"]) == 2 and len(mirror1["media"]) == 2 and
+          mirror1["bytes_used"] > 0,
+          "mirror index tracks parent post, re-share and both media items")
+
+    # Restart companion: mirrored content and index persist/re-seed.
+    companion.restart()
+    mirror2 = companion.get("/api/companion/mirror")["mirror"]
+    check(len(mirror2["posts"]) == 2 and len(mirror2["media"]) == 2,
+          "mirror index persists across node restart")
+    mirror2_post = companion.wait_post(parent_post_id, timeout=20,
+                                       predicate=lambda p: p.get("verified"))
+    check(mirror2_post["author_pk"] == parent_pk,
+          "mirrored posts are still served after restart")
+
+    # Unpin own post: its post + media are removed; re-share media stays.
+    companion.post("/api/companion/mirror/unpin", {"post_id": parent_post_id})
+    mirror3 = companion.get("/api/companion/mirror")["mirror"]
+    check([p["id"] for p in mirror3["posts"]] == [repost_id] and
+          [m["infohash"] for m in mirror3["media"]] == [other_media_ih],
+          "unpin removes parent post and unreferenced media only")
+    check(companion.find_post(parent_post_id) is None,
+          "unpinned post no longer appears in companion feed")
+    comp_torrent_ihs = {t["infohash"] for t in companion.state()["torrents"]}
+    check(parent_post_ih not in comp_torrent_ihs and
+          parent_post_media_ih not in comp_torrent_ihs and
+          other_media_ih in comp_torrent_ihs,
+          "unpinned torrents stop seeding while re-share media remains seeded")
+
+    # Unpin all: mirror becomes empty and no mirrored torrents remain.
+    companion.post("/api/companion/mirror/unpin", {"all": True})
+    mirror4 = companion.get("/api/companion/mirror")["mirror"]
+    check(not mirror4["posts"] and not mirror4["media"],
+          "unpin all clears the mirror index")
+    comp_torrent_ihs = {t["infohash"] for t in companion.state()["torrents"]}
+    check(repost_ih not in comp_torrent_ihs and other_media_ih not in comp_torrent_ihs,
+          "unpin all stops seeding mirrored content")
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
     "companion": scenario_companion,
+    "mirror": scenario_mirror,
 }
 
 
@@ -630,19 +891,22 @@ def main() -> int:
     names = list(SCENARIOS) if args.scenario == "all" else [args.scenario]
     if args.scenario == "all":
         if sshd_bin:
-            names = [n for n in names if n != "companion"] + ["companion"]
+            base = [n for n in names if n not in ("companion", "mirror")]
+            names = base + ["companion", "mirror"]
         else:
-            print("skipping 'companion' scenario: sshd not found "
+            print("skipping 'companion' and 'mirror' scenarios: sshd not found "
                   "(install openssh-server or pass --sshd-bin)", flush=True)
-            names.remove("companion")
+            names = [n for n in names if n not in ("companion", "mirror")]
 
     for name in names:
-        if name == "companion" and not sshd_bin:
+        if name in ("companion", "mirror") and not sshd_bin:
             raise PeerError("sshd not found; install openssh-server or pass --sshd-bin")
         cluster = Cluster(args.p2ppd, keep=args.keep, verbose=args.verbose)
         try:
             if name == "companion":
                 scenario_companion(cluster, sshd_bin)
+            elif name == "mirror":
+                scenario_mirror(cluster, sshd_bin)
             else:
                 SCENARIOS[name](cluster)
         except Exception:

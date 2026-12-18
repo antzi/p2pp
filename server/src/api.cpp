@@ -340,6 +340,7 @@ std::string postsJson(const NodeSnapshot &snap)
             << ",\"author_pk\":" << quote(p.author_pk_hex)
             << ",\"author_name\":" << quote(p.author_name)
             << ",\"self\":" << (p.self ? "true" : "false")
+            << ",\"verified\":" << (p.verified ? "true" : "false")
             << ",\"timestamp\":" << p.timestamp
             << ",\"text\":" << quote(p.text)
             << ",\"title\":" << quote(p.title)
@@ -436,7 +437,8 @@ std::string autoShareJson(const NodeSnapshot &snap)
 }
 
 std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool full,
-                      const std::string &companion_json)
+                      const std::string &companion_json,
+                      const std::string &mirror_json)
 {
     std::ostringstream out;
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
@@ -457,6 +459,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"api_token_required\":" << (!cfg.api_token.empty() ? "true" : "false")
         << ",\"companion\":" << (companion_json.empty() ? "{\"enabled\":false,\"paired\":false}"
                                                         : companion_json)
+        << ",\"mirror\":" << (mirror_json.empty() ? "{\"posts\":[],\"media\":[]}"
+                                                  : mirror_json)
         << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"posts\":" << postsJson(snap);
@@ -646,17 +650,26 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok)
             return jsonError(503, snap.error);
-        return jsonResponse(200, stateJson(snap, cfg, true, node.companionStatusJson()));
+        return jsonResponse(200, stateJson(snap, cfg, true,
+                                           node.companionStatusJson(),
+                                           node.mirrorStatusJson()));
     }
     if (path == "/api/status" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok)
             return jsonError(503, snap.error);
-        return jsonResponse(200, stateJson(snap, cfg, false, node.companionStatusJson()));
+        return jsonResponse(200, stateJson(snap, cfg, false,
+                                           node.companionStatusJson(),
+                                           node.mirrorStatusJson()));
     }
     if (path == "/api/companion/status" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"companion\":" +
-                                 node.companionStatusJson() + "}\n");
+                                 node.companionStatusJson() +
+                                 ",\"mirror\":" + node.mirrorStatusJson() + "}\n");
+    }
+    if (path == "/api/companion/mirror" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
+                                 node.mirrorStatusJson() + "}\n");
     }
     if (path == "/api/torrents" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -821,6 +834,30 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (method != "POST")
         return jsonError(405, "method not allowed");
 
+    /* Raw binary media upload for the parent-only mirror. */
+    if (path.rfind("/api/companion/mirror/media/", 0) == 0) {
+        const std::string ih = lower(path.substr(std::string("/api/companion/mirror/media/").size()));
+        std::string name;
+        auto it = req.query.find("name");
+        if (it != req.query.end())
+            name = it->second;
+        std::string fields, err;
+        if (!node.mirrorUploadMedia(ih, name, req.body, fields, err)) {
+            if (err.find("quota") != std::string::npos)
+                return jsonError(413, err);
+            return jsonError(400, err);
+        }
+        return jsonOk(fields);
+    }
+
+    /* Raw signed post descriptor upload for the parent-only mirror. */
+    if (path == "/api/companion/mirror/posts") {
+        std::string fields, err;
+        if (!node.mirrorUploadPost(req.body, fields, err))
+            return jsonError(400, err);
+        return jsonOk(fields);
+    }
+
     Value body;
     std::string parse_error;
     if (!parseJsonBody(req, body, parse_error))
@@ -832,9 +869,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!parseHex(pk_hex, pk, 32))
             return jsonError(400, "pk must be 64 hexadecimal characters");
         const std::string name = body.getString("name", "");
-        const bool auto_dl = body.has("auto_download")
-                                 ? body.getBool("auto_download")
-                                 : node.backupAll();
+        const bool auto_dl = !cfg.companion_enabled &&
+                             (body.has("auto_download")
+                                  ? body.getBool("auto_download")
+                                  : node.backupAll());
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
             p2pp_daemon_add_contact(d, pk, name.c_str());
             p2pp_daemon_set_contact_auto_download(d, pk, auto_dl ? 1 : 0);
@@ -899,6 +937,16 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
+    if (path == "/api/companion/mirror/unpin") {
+        const std::string post_id = body.getString("post_id", "");
+        const std::string infohash = lower(body.getString("infohash", ""));
+        const bool all = body.getBool("all", false);
+        std::string err;
+        if (!node.mirrorUnpin(post_id, infohash, all, err))
+            return jsonError(400, err);
+        return jsonOk();
+    }
+
     if (path == "/api/contacts/remove") {
         const std::string pk_hex = lower(body.getString("pk", body.getString("public_key")));
         uint8_t pk[32];
@@ -919,6 +967,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!parseHex(pk_hex, pk, 32))
             return jsonError(400, "pk must be 64 hexadecimal characters");
         const bool enabled = body.getBool("enabled", false);
+        if (cfg.companion_enabled && enabled)
+            return jsonError(400, "auto-download is disabled in companion mode");
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
             p2pp_daemon_set_contact_auto_download(d, pk, enabled ? 1 : 0);
         });
@@ -992,6 +1042,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     }
 
     if (path == "/api/posts") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode only mirrors signed posts from its paired parent; use /api/companion/mirror/posts");
         const std::string text = body.getString("text", "");
         std::vector<MediaInput> media_inputs;
         if (!parseMediaInputs(body, media_inputs, parse_error))
@@ -1108,6 +1160,17 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             post.repost_of = repost_of;
             post.repost_infohash = repost_infohash;
             post.embedded = embedded;
+            post.version = 3;
+            const std::string signing_bytes = postSigningBytes(post);
+            uint8_t signature[64] = {0};
+            if (p2pp_daemon_sign(d,
+                                 reinterpret_cast<const unsigned char *>(signing_bytes.data()),
+                                 signing_bytes.size(), signature) != 0) {
+                created_ok = false;
+                created_error = "failed to sign post descriptor";
+                return;
+            }
+            post.sig_hex = hexEncode(signature, sizeof(signature));
             const std::string descriptor = buildPostJson(post);
 
             std::error_code ec;
@@ -1217,6 +1280,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     }
 
     if (path == "/api/share") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "file sharing is disabled in companion mode; mirror signed parent posts instead");
         const std::string file_path = body.getString("path", "");
         if (file_path.empty())
             return jsonError(400, "path is required");
@@ -1271,6 +1336,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     }
 
     if (path == "/api/settings") {
+        if (cfg.companion_enabled)
+            return jsonError(400, "auto-share and backup-all settings are disabled in companion mode");
         bool changed = false;
         if (body.has("auto_share_enabled") || body.has("auto_share_folder") ||
             body.has("auto_share_recursive")) {

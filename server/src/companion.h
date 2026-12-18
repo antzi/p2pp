@@ -34,6 +34,10 @@ public:
     bool completePairing(const peeria::json::Value &body, std::string &error);
     bool unpair(std::string &error);
 
+    std::string parentPkHex() const;
+    bool hasCapability(const std::string &capability) const;
+    bool isPaired() const;
+
 private:
     std::string companionDir() const;
     std::string hostKeyPath() const;
