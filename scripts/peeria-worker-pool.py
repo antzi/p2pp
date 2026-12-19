@@ -23,6 +23,7 @@ import argparse
 import json
 import math
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -94,6 +95,8 @@ class Worker:
         self.dht_port = dht_port
         self.http_port = http_port
         self.url = f"http://127.0.0.1:{http_port}"
+        self.endpoint = f"tcp://127.0.0.1:{listen_port}"
+        self.instance: dict = {}
         self.proc: subprocess.Popen | None = None
         self.identity_pk = ""
         self.device_pk = ""
@@ -118,7 +121,42 @@ class Worker:
         self.proc = None
 
 
-def start_worker_process(args, wid: str, used_ports: set[int]) -> Worker:
+class CommandProvisioner:
+    """External provisioner protocol: JSON on stdin, JSON on stdout.
+
+    provision spec -> {"http_url", "endpoint", "instance": {...}}
+    destroy payload -> {"ok": true}
+    """
+
+    def __init__(self, command: str):
+        self.argv = shlex.split(command)
+        if not self.argv:
+            raise RuntimeError("empty provisioner command")
+
+    def _call(self, payload: dict) -> dict:
+        proc = subprocess.run(self.argv, input=json.dumps(payload).encode("utf-8"),
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=120)
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(f"provisioner command failed ({proc.returncode}): {err[:400]}")
+        try:
+            result = json.loads(proc.stdout.decode("utf-8"))
+        except Exception as exc:  # noqa: BLE001
+            raise RuntimeError(f"provisioner returned invalid JSON: {proc.stdout[:300]!r}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError("provisioner response must be a JSON object")
+        return result
+
+    def provision(self, spec: dict) -> dict:
+        return self._call({"action": "provision", "spec": spec})
+
+    def destroy(self, instance: dict) -> dict:
+        return self._call({"action": "destroy", "instance": instance})
+
+
+def start_worker_process(args, wid: str, used_ports: set[int],
+                         provisioner: CommandProvisioner | None = None) -> Worker:
     base = Path(args.workers_dir) / wid
     data_dir = base / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -127,27 +165,50 @@ def start_worker_process(args, wid: str, used_ports: set[int]) -> Worker:
     http_port = alloc_port(socket.SOCK_STREAM, used_ports)
     log_path = base / "p2ppd.log"
     worker = Worker(wid, data_dir, log_path, listen_port, dht_port, http_port)
-    cmd = [
-        str(Path(args.p2ppd).resolve()),
-        "--data-dir", str(data_dir),
-        "--listen-port", str(listen_port),
-        "--dht-port", str(dht_port),
-        "--http-bind", "127.0.0.1",
-        "--http-port", str(http_port),
-        "--name", f"Peeria Worker {wid}",
-        "--log-level", "info",
-        "--no-upnp",
-        "--no-lan-discovery",
-    ]
-    log = open(log_path, "ab")
-    try:
-        worker.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                       stdin=subprocess.DEVNULL)
-    finally:
-        log.close()
+    if provisioner is None:
+        cmd = [
+            str(Path(args.p2ppd).resolve()),
+            "--data-dir", str(data_dir),
+            "--listen-port", str(listen_port),
+            "--dht-port", str(dht_port),
+            "--http-bind", "127.0.0.1",
+            "--http-port", str(http_port),
+            "--name", f"Peeria Worker {wid}",
+            "--log-level", "info",
+            "--no-upnp",
+            "--no-lan-discovery",
+        ]
+        log = open(log_path, "ab")
+        try:
+            worker.proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                           stdin=subprocess.DEVNULL)
+        finally:
+            log.close()
+    else:
+        spec = {
+            "worker_id": wid,
+            "p2ppd": str(Path(args.p2ppd).resolve()),
+            "data_dir": str(data_dir),
+            "log_path": str(log_path),
+            "listen_port": listen_port,
+            "dht_port": dht_port,
+            "http_port": http_port,
+            "name": f"Peeria Worker {wid}",
+        }
+        result = provisioner.provision(spec)
+        if result.get("ok") is False:
+            raise RuntimeError(f"provisioner failed for {wid}: {result}")
+        if result.get("http_url"):
+            worker.url = str(result["http_url"]).rstrip("/")
+        if result.get("endpoint"):
+            worker.endpoint = str(result["endpoint"])
+        elif result.get("listen_port"):
+            worker.listen_port = int(result["listen_port"])
+            worker.endpoint = f"tcp://127.0.0.1:{worker.listen_port}"
+        worker.instance = result.get("instance") or {}
 
     def healthy():
-        if worker.proc.poll() is not None:
+        if worker.proc is not None and worker.proc.poll() is not None:
             raise RuntimeError(f"{wid} exited early:\n{worker.log_tail()}")
         data = http_json(worker.url + "/api/health", timeout=1.0)
         return bool(data.get("ok"))
@@ -161,8 +222,10 @@ def start_worker_process(args, wid: str, used_ports: set[int]) -> Worker:
 
 
 class WorkerPool:
-    def __init__(self, args, primary_url: str, primary_pk: str, primary_port: int):
+    def __init__(self, args, primary_url: str, primary_pk: str, primary_port: int,
+                 provisioner: CommandProvisioner | None = None):
         self.args = args
+        self.provisioner = provisioner
         self.primary_url = primary_url
         self.primary_pk = primary_pk
         self.primary_port = primary_port
@@ -215,13 +278,14 @@ class WorkerPool:
     def spawn_worker(self) -> Worker:
         wid = f"worker-{self.next_index}"
         self.next_index += 1
-        worker = start_worker_process(self.args, wid, self.used_ports)
+        worker = start_worker_process(self.args, wid, self.used_ports,
+                                      self.provisioner)
         enroll = http_json(self.primary_url + "/api/workers", "POST", {
             "id": wid,
             "identity_pk": worker.identity_pk,
             "device_pk": worker.device_pk,
             "device_cert": worker.device_cert,
-            "endpoints": [f"tcp://127.0.0.1:{worker.listen_port}"],
+            "endpoints": [worker.endpoint],
             "roles": "content",
             "host": f"local-{wid}",
             "provider": "local",
@@ -255,6 +319,15 @@ class WorkerPool:
             raise
         self.workers[wid] = worker
         return worker
+
+    def destroy_worker(self, worker: Worker):
+        if worker.proc is not None:
+            worker.stop()
+        elif self.provisioner is not None:
+            try:
+                self.provisioner.destroy(worker.instance)
+            except Exception:
+                pass
 
     def sync_catalog(self, worker: Worker, seq: int):
         if seq <= 0:
@@ -326,7 +399,7 @@ class WorkerPool:
                 "identity_pk": w.identity_pk,
                 "device_pk": w.device_pk,
                 "http_url": w.url,
-                "endpoints": [f"tcp://127.0.0.1:{w.listen_port}"],
+                "endpoints": [w.endpoint],
                 "listen_port": w.listen_port,
             } for w in self.workers.values()],
             "assignments": self.assignments,
@@ -373,7 +446,7 @@ class WorkerPool:
             for key in [k for k in self.ensured if k[0] == victim]:
                 self.ensured.discard(key)
             self.refresh_assignments(True)
-            victim_worker.stop()
+            self.destroy_worker(victim_worker)
             removed.append(victim)
         return removed
 
@@ -388,6 +461,8 @@ def main() -> int:
     parser.add_argument("--auto-scale", action="store_true")
     parser.add_argument("--collections-per-worker", type=int, default=0)
     parser.add_argument("--scale-interval", type=float, default=2.0)
+    parser.add_argument("--provisioner", choices=["local", "command"], default="local")
+    parser.add_argument("--provisioner-command", default="")
     parser.add_argument("--workers-dir", default="")
     parser.add_argument("--replicas", type=int, default=1)
     parser.add_argument("--collections", default="",
@@ -416,7 +491,13 @@ def main() -> int:
         primary_state = http_json(primary_url + "/api/state")
         primary_pk = primary_state["identity_pk"]
         primary_port = int(primary_state["listen_port"])
-        pool = WorkerPool(args, primary_url, primary_pk, primary_port)
+        command_provisioner = None
+        if args.provisioner == "command":
+            if not args.provisioner_command:
+                raise RuntimeError("--provisioner command requires --provisioner-command")
+            command_provisioner = CommandProvisioner(args.provisioner_command)
+        pool = WorkerPool(args, primary_url, primary_pk, primary_port,
+                          command_provisioner)
         pool.scale_up(args.count)
         seq = pool.primary_head_seq()
         for worker in pool.workers.values():
@@ -453,7 +534,7 @@ def main() -> int:
     finally:
         if pool is not None:
             for worker in pool.workers.values():
-                worker.stop()
+                pool.destroy_worker(worker)
             for wid in pool.enrolled:
                 try:
                     http_json(primary_url + "/api/workers/remove", "POST",

@@ -131,7 +131,11 @@ directory; no root/identity seed on rented hosts.
 ## Current status
 
 - Implemented: local worker auto-deployment/auto-scaling, signed independent
-  worker identities, placement API, autoscale plan API, content diagnostics.
-- Future: implement the provider interface and external backends above; keep
-  all provider work outside routine CI and validate provider changes as
-  infrastructure redesign changes.
+  worker identities, placement API, autoscale plan API, content diagnostics, and
+  a provider-agnostic command provisioner protocol in
+  `scripts/peeria-worker-pool.py` (`--provisioner command` JSON stdin/stdout for
+  provision/destroy; reference `tests/multi_peer/mock_local_provisioner.py`,
+  validated by `validation_provider_command.py`).
+- Future: implement concrete Docker/Podman/Kubernetes/VPS provider commands
+  producing the same protocol, then add credential management, budgets/audit and
+  multi-provider failure-domain tests; keep provider work outside routine CI.

@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Mock external provisioner for the worker-pool command protocol.
+
+Starts/stops a local p2ppd process from the JSON provision spec so provider
+integration can be validated without cloud credentials. Real Docker/SSH/VPS
+provider commands implement the same stdin/stdout JSON protocol.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def provision(spec: dict) -> dict:
+    wid = spec["worker_id"]
+    data_dir = Path(spec["data_dir"])
+    data_dir.mkdir(parents=True, exist_ok=True)
+    log_path = Path(spec["log_path"])
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        spec["p2ppd"],
+        "--data-dir", str(data_dir),
+        "--listen-port", str(spec["listen_port"]),
+        "--dht-port", str(spec["dht_port"]),
+        "--http-bind", "127.0.0.1",
+        "--http-port", str(spec["http_port"]),
+        "--name", spec.get("name", f"Peeria Worker {wid}"),
+        "--log-level", "info",
+        "--no-upnp",
+        "--no-lan-discovery",
+    ]
+    log = open(log_path, "ab")
+    try:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, start_new_session=True)
+    finally:
+        log.close()
+    return {
+        "ok": True,
+        "http_url": f"http://127.0.0.1:{spec['http_port']}",
+        "endpoint": f"tcp://127.0.0.1:{spec['listen_port']}",
+        "instance": {"worker_id": wid, "pid": proc.pid},
+    }
+
+
+def destroy(instance: dict) -> dict:
+    pid = int(instance.get("pid", 0))
+    if pid > 0 and alive(pid):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        deadline = time.time() + 10
+        while time.time() < deadline and alive(pid):
+            time.sleep(0.1)
+        if alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    return {"ok": True}
+
+
+def main() -> int:
+    payload = json.loads(sys.stdin.read())
+    action = payload.get("action")
+    if action == "provision":
+        result = provision(payload.get("spec") or {})
+    elif action == "destroy":
+        result = destroy(payload.get("instance") or {})
+    else:
+        result = {"ok": False, "error": f"unknown action: {action}"}
+    print(json.dumps(result))
+    return 0 if result.get("ok") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
