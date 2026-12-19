@@ -1089,6 +1089,17 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, "{\"ok\":true,\"pins\":" +
                                  node.catalogPinsJson() + "}\n");
     }
+    if (path == "/api/catalog/collections" && method == "GET") {
+        size_t limit = 100;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end() && !lit->second.empty())
+            limit = static_cast<size_t>(
+                std::strtoull(lit->second.c_str(), nullptr, 10));
+        std::string response, err;
+        if (!node.catalogCollectionsJson(limit, response, err))
+            return jsonError(500, err);
+        return jsonResponse(200, response);
+    }
     if (path.rfind("/api/catalog/collections/", 0) == 0 &&
         (method == "GET" || method == "HEAD")) {
         const std::string prefix = "/api/catalog/collections/";

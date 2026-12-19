@@ -293,8 +293,13 @@ Initial implementation scope remains local processes/systemd/containers.
   profile-magnet UI, legacy torrent transfer signals and delete-by-infohash UI
   are removed; desktop auto-share now scans the configured folder and publishes
   signed catalog collections + feed posts (persisted dedupe state, core legacy
-  torrent auto-share disabled). Remaining M2 work: retire server/Web UI legacy
-  feed, profile, auto-share and mirror torrent paths.
+  torrent auto-share disabled). Web UI: the legacy Feed tab/composer and magnet/
+  raw-file transfer forms are removed; the Catalog tab is the feed surface,
+  profile publish uses signed catalog `profile` entries, and the Collections tab
+  lists catalog collections from new `GET /api/catalog/collections` with fetch
+  and pin/unpin actions. Remaining M2 work: retire server legacy backend
+  post/profile/auto-share/mirror torrent paths (still present for existing
+  companion/legacy API compatibility).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

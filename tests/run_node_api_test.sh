@@ -215,6 +215,10 @@ CAT_ID=$(echo "$CATF" | python3 -c 'import json,sys; print(json.load(sys.stdin)[
 curl -fsS "$BASE/api/catalog/collections/$CAT_ID" | json '
 assert d["ok"] and d["blocks_known"] and d["block_count"] >= 1 and d["collection"]["files"]
 '
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+cols = {c["id"]: c for c in d["collections"]}
+assert "'"$CAT_ID"'" in cols and cols["'"$CAT_ID"'"]["blocks_known"] and cols["'"$CAT_ID"'"]["complete"]
+'
 echo "  ok: folder sharing batches files into bounded collections"
 
 echo "[5/7] stop and restart (persistence)"

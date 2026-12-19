@@ -674,6 +674,58 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     return true;
 }
 
+bool Node::catalogCollectionsJson(size_t limit, std::string &response_json,
+                                  std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (limit == 0)
+        limit = 100;
+    if (limit > 500)
+        limit = 500;
+    std::vector<cat::CollectionMeta> metas;
+    if (!m_catalog->listAllCollections(limit, metas, error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"collections\":[";
+    bool first = true;
+    for (const cat::CollectionMeta &meta : metas) {
+        bool blocks_known = false;
+        uint64_t blocks_present = 0;
+        bool pinned = false;
+        std::string ierr;
+        m_catalog->hasCollectionBlockHashes(meta.id, blocks_known, ierr);
+        m_catalog->countPresentBlocks(meta.id, blocks_present, ierr);
+        m_catalog->isCollectionPinned(meta.id, pinned, ierr);
+        const uint64_t block_count = meta.block_size > 0
+            ? (meta.total_size + meta.block_size - 1) / meta.block_size
+            : 0;
+        if (!first)
+            out << ",";
+        first = false;
+        out << "{\"id\":" << quote(meta.id)
+            << ",\"author\":" << quote(meta.author)
+            << ",\"title\":" << quote(meta.title)
+            << ",\"ts\":" << meta.ts
+            << ",\"total_size\":" << meta.total_size
+            << ",\"file_count\":" << meta.file_count
+            << ",\"block_size\":" << meta.block_size
+            << ",\"blocks_known\":" << (blocks_known ? "true" : "false")
+            << ",\"block_count\":" << block_count
+            << ",\"blocks_present\":" << blocks_present
+            << ",\"complete\":"
+            << (block_count > 0 && blocks_present >= block_count ? "true"
+                                                                  : "false")
+            << ",\"pinned\":" << (pinned ? "true" : "false")
+            << "}";
+    }
+    out << "]}\n";
+    response_json = out.str();
+    return true;
+}
+
 bool Node::catalogCollectionJson(const std::string &id,
                                  std::string &response_json,
                                  std::string &error)

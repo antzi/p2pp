@@ -277,6 +277,8 @@ public:
     bool catalogCollectionJson(const std::string &id,
                                std::string &response_json,
                                std::string &error);
+    bool catalogCollectionsJson(size_t limit, std::string &response_json,
+                                std::string &error);
     bool fetchCatalogCollectionContent(const std::string &id,
                                        const std::vector<std::string> &files,
                                        std::string &response_json,

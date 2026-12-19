@@ -325,10 +325,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="overview">Overview</button>
-  <button class="tab" data-tab="transfers">Transfers</button>
-  <button class="tab" data-tab="people">People</button>
-  <button class="tab" data-tab="feed">Feed</button>
   <button class="tab" data-tab="catalog">Catalog</button>
+  <button class="tab" data-tab="transfers">Collections</button>
+  <button class="tab" data-tab="people">People</button>
   <button class="tab" data-tab="messages">Messages</button>
   <button class="tab" data-tab="settings">Settings</button>
 </nav>
@@ -356,10 +355,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           <span class="pill" id="profile-badge">Not published</span>
           <button class="btn small primary" data-action="publish-profile">Publish profile</button>
         </div>
-        <div class="copy-row hidden" id="profile-magnet-wrap">
-          <code class="code" id="profile-magnet"></code>
-          <button class="btn small" data-copy="profile-magnet">Copy</button>
-        </div>
+        <div class="hint" id="profile-catalog-state" style="margin-top:8px"></div>
         <div class="hint" id="own-endorsement-summary" style="margin-top:10px"></div>
       </div>
 
@@ -385,32 +381,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   </section>
 
   <section class="page" id="page-transfers">
-    <div class="grid two">
-      <div class="card">
-        <div class="card-title">Add download</div>
-        <div class="hint">Paste a magnet link or a 40-character infohash.</div>
-        <div class="form-row">
-          <input id="magnet-input" class="mono" placeholder="magnet:?xt=urn:btih:…">
-          <button class="btn primary" data-action="download-magnet">Download</button>
-        </div>
-      </div>
-      <div class="card">
-        <div class="card-title">Share a file directly</div>
-        <div class="hint">Shares a raw file torrent (path inside this server/container). To share a post with text and embedded media, use the Feed tab.</div>
-        <div class="form-row">
-          <input id="share-path" class="mono" placeholder="/shared/file">
-          <input id="share-name" placeholder="Display name">
-          <button class="btn primary" data-action="share-file">Share</button>
-        </div>
-        <div class="copy-row hidden" id="share-result">
-          <code class="code" id="share-magnet"></code>
-          <button class="btn small" data-copy="share-magnet">Copy</button>
-        </div>
-      </div>
-    </div>
-    <div class="card" style="margin-top:16px">
-      <div class="card-title">Transfers</div>
-      <div class="list" id="torrents-list"></div>
+    <div class="card">
+      <div class="card-title">Collections</div>
+      <div class="hint">Signed catalog collections hosted, cached or pinned by this node. Share new folders from the Catalog tab.</div>
+      <div class="list" id="catalog-collections-list" style="margin-top:12px"></div>
     </div>
   </section>
 
@@ -452,35 +426,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       </div>
       <div class="list" id="endorsements-list" style="margin-top:12px"></div>
     </div>
-  </section>
-
-  <section class="page" id="page-feed">
-    <div class="card composer">
-      <div class="card-title">Share a post</div>
-      <textarea id="post-text" placeholder="Share something with your contacts…"></textarea>
-      <div class="form-row" style="margin-top:10px">
-        <input id="post-media-path" class="mono" list="shared-files" placeholder="Attach media: /shared/photo.jpg or /shared/clip.mp4">
-        <button class="btn" data-action="post-add-media">Attach file</button>
-        <button class="btn" id="attach-existing-btn" data-action="toggle-attach-panel">Attach existing</button>
-      </div>
-      <datalist id="shared-files"></datalist>
-      <div class="repost-banner hidden" id="repost-banner">
-        <div class="meta" id="repost-banner-text"></div>
-        <button class="btn small ghost" data-action="cancel-repost">Cancel</button>
-      </div>
-      <div class="attach-panel hidden" id="attach-panel">
-        <h4>Already shared media</h4>
-        <div class="attach-list" id="attach-media-list"></div>
-        <h4>Posts</h4>
-        <div class="attach-list" id="attach-posts-list"></div>
-      </div>
-      <div class="chips" id="post-media-chips" style="margin-top:10px"></div>
-      <div class="row-between" style="margin-top:12px">
-        <div class="hint" style="margin:0">Media files are shared independently, then embedded in the post so contacts can preview, zoom and play them in their feed. You can also attach items already being shared or share an existing post with new text/media.</div>
-        <button class="btn primary" data-action="create-post">Post</button>
-      </div>
-    </div>
-    <div class="feed-list" id="feed-list"></div>
   </section>
 
   <section class="page" id="page-catalog">
@@ -536,10 +481,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <button class="btn" data-action="save-profile">Save name</button>
         <button class="btn primary" data-action="publish-profile-settings">Save &amp; publish</button>
       </div>
-      <div class="copy-row hidden" id="settings-magnet-wrap">
-        <code class="code" id="settings-profile-magnet"></code>
-        <button class="btn small" data-copy="settings-profile-magnet">Copy</button>
-      </div>
+      <div class="hint" id="settings-profile-status" style="margin-top:8px"></div>
     </div>
 
     <div class="card">
@@ -613,6 +555,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   </section>
 </main>
 
+<datalist id="shared-files"></datalist>
 <div class="toast" id="toast"></div>
 <div class="gallery-tooltip" id="gallery-tooltip"></div>
 
@@ -649,6 +592,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   let state = null;
   let catalogFeedData = null;
+  let catalogCollectionsData = null;
   let selectedPeer = "";
   let activeTab = "overview";
   let refreshing = false;
@@ -771,18 +715,87 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       el.classList.toggle("active", el.id === "page-" + name);
     });
     if (name === "messages" && state) renderMessages();
-    if (name === "feed") { refreshFiles(); if (state) renderFeed(); }
-    if (name === "catalog") refreshCatalog();
+    if (name === "catalog" || name === "transfers") refreshCatalog();
   }
 
   async function refreshCatalog() {
     try {
       catalogFeedData = await apiFetch("/api/catalog/feed?limit=50");
+      catalogCollectionsData = await apiFetch("/api/catalog/collections?limit=200");
       renderCatalog();
+      renderCatalogCollections();
+      renderProfileCatalogState();
     } catch (e) {
       const el = $("catalog-feed");
       if (el) el.innerHTML = '<div class="card"><div class="hint">' + esc(e.message || "Catalog unavailable") + '</div></div>';
+      const cl = $("catalog-collections-list");
+      if (cl) cl.innerHTML = '<div class="empty">' + esc(e.message || "Catalog unavailable") + '</div>';
     }
+  }
+
+  function ownCatalogProfileEntry() {
+    const entries = (catalogFeedData && catalogFeedData.entries) || [];
+    const selfPk = (state && state.identity_pk) || "";
+    let found = null;
+    entries.forEach(function (e) {
+      if (e.kind !== "profile" || e.author !== selfPk) return;
+      if (!found || Number(e.ts || 0) >= Number(found.ts || 0)) found = e;
+    });
+    return found;
+  }
+
+  function renderProfileCatalogState() {
+    const entry = ownCatalogProfileEntry();
+    const pub = !!entry;
+    const badge = $("profile-badge");
+    if (badge) {
+      badge.textContent = pub ? "Published" : "Not published";
+      badge.className = "pill " + (pub ? "seeding" : "");
+    }
+    const stateEl = $("profile-catalog-state");
+    if (stateEl)
+      stateEl.textContent = pub
+        ? "Signed catalog profile entry " + String(entry.id || "").substring(0, 16) + "…"
+        : "No signed catalog profile entry yet.";
+    const settingsEl = $("settings-profile-status");
+    if (settingsEl)
+      settingsEl.textContent = pub
+        ? "Signed catalog profile entry: " + String(entry.id || "")
+        : "Profile not yet published to the catalog.";
+  }
+
+  function renderCatalogCollections() {
+    const el = $("catalog-collections-list");
+    if (!el) return;
+    const list = (catalogCollectionsData && catalogCollectionsData.collections) || [];
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">No collections yet. Share a folder from the Catalog tab.</div>';
+      return;
+    }
+    el.innerHTML = list.map(function (c) {
+      const total = Number(c.total_size) || 0;
+      const blockCount = Number(c.block_count) || 0;
+      const present = Number(c.blocks_present) || 0;
+      const pct = blockCount > 0 ? Math.max(0, Math.min(100, Math.round(100 * present / blockCount))) : (c.complete ? 100 : 0);
+      const status = c.complete ? "seeding" : (present > 0 ? "downloading" : "stalled");
+      const title = c.title || (String(c.id || "").substring(0, 12) + "…");
+      const detail = fmtSize(total) + " · " + (Number(c.file_count) || 0) + " file(s) · " +
+        pct + "% · " + present + "/" + blockCount + " blocks";
+      return '<div class="item"><div class="item-col">' +
+        '<div class="row-between"><div class="item-title">' + esc(title) +
+          (c.pinned ? ' <span class="pill seeding">Pinned</span>' : '') + '</div>' +
+        '<span class="pill ' + status + '">' + status + '</span></div>' +
+        '<div class="item-sub mono">' + esc(c.id) + '</div>' +
+        '<div class="progress ' + status + '"><div style="width:' + pct + '%"></div></div>' +
+        '<div class="item-sub">' + esc(detail) + '</div></div>' +
+        '<div class="item-actions">' +
+          (c.complete ? '' : '<button class="btn small" data-action="catalog-collection-fetch" data-id="' +
+            esc(c.id) + '">Fetch</button>') +
+          '<button class="btn small" data-action="catalog-collection-pin" data-id="' +
+            esc(c.id) + '" data-pinned="' + (c.pinned ? "1" : "0") + '">' +
+            (c.pinned ? "Unpin" : "Pin") + '</button>' +
+        '</div></div>';
+    }).join("");
   }
 
   function renderCatalog() {
@@ -863,10 +876,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   async function refreshFiles() {
     filesFetchedAt = Date.now();
+    const dl = $("shared-files");
+    if (!dl) return;
     try {
       const data = await apiFetch("/api/files");
       const list = data.files || [];
-      $("shared-files").innerHTML = list.map(function (f) {
+      dl.innerHTML = list.map(function (f) {
         return '<option value="' + esc(f.path) + '">' + esc(f.name) + ' · ' + esc(fmtSize(f.size)) + '</option>';
       }).join("");
     } catch (e) { /* ignore */ }
@@ -899,12 +914,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("profile-name").textContent = state.profile_name || "(unnamed node)";
     $("profile-avatar").textContent = (name.trim().charAt(0) || "P").toUpperCase();
     $("identity-pk").textContent = state.identity_pk || "";
-    const pub = !!state.profile_published;
-    const badge = $("profile-badge");
-    badge.textContent = pub ? "Published" : "Not published";
-    badge.className = "pill " + (pub ? "seeding" : "");
-    $("profile-magnet").textContent = state.profile_magnet || "";
-    $("profile-magnet-wrap").classList.toggle("hidden", !state.profile_magnet);
+    renderProfileCatalogState();
     const ownSummary = state.endorsement_summary || {};
     const ownEndorsed = Number(ownSummary.trusted_contacts || 0);
     const ownEl = $("own-endorsement-summary");
@@ -914,13 +924,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         : "Not yet endorsed by your contacts";
     }
 
-    const torrents = (state.torrents || []).filter(function (t) {
-      return !t.is_profile && !t.is_post;
+    const collections = (catalogCollectionsData && catalogCollectionsData.collections) || [];
+    let seedingCount = 0, downloadingCount = 0;
+    collections.forEach(function (c) {
+      if (c.complete) seedingCount++;
+      else downloadingCount++;
     });
     $("stat-dht").textContent = net.dht_good || 0;
     $("stat-peers").textContent = net.peers || 0;
-    $("stat-seeding").textContent = torrents.filter(function (t) { return t.is_seed; }).length;
-    $("stat-downloading").textContent = torrents.filter(function (t) { return !t.is_seed; }).length;
+    $("stat-seeding").textContent = seedingCount;
+    $("stat-downloading").textContent = downloadingCount;
     $("stat-listen").textContent = state.listen_port || "";
     $("stat-dhtport").textContent = state.dht_port || "";
     let uploaded = 0;
@@ -941,39 +954,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   }
 
   function renderTransfers() {
-    if (!state) return;
-    const list = (state.torrents || []).filter(function (t) {
-      return !t.is_profile && !t.is_post;
-    });
-    const el = $("torrents-list");
-    if (!list.length) {
-      el.innerHTML = '<div class="empty">No transfers yet. Share a post with media or add a magnet link.</div>';
-      return;
-    }
-    el.innerHTML = list.map(function (t) {
-      const status = t.status || "waiting";
-      const pct = Math.max(0, Math.min(100, Number(t.progress_percent) || 0));
-      const holders = Number(t.availability || 0);
-      const detail = t.is_seed
-        ? (t.peers + (t.peers === 1 ? " peer" : " peers") + " · held by " + holders +
-           (holders === 1 ? " node" : " nodes") + " · " + fmtSize(t.bytes_served) + " uploaded")
-        : (pct + "% · " + fmtSize(t.downloaded) + " of " + fmtSize(t.size) + " · " + t.peers + " peers");
-      return '<div class="item">' +
-        '<div class="item-col">' +
-          '<div class="row-between"><div class="item-title">' + esc(t.name || t.infohash) +
-            (t.pinned ? ' <span class="pill seeding">Pinned</span>' : '') + '</div>' +
-          '<span class="pill ' + esc(status) + '">' + esc(status) + '</span></div>' +
-          '<div class="item-sub mono">' + esc(t.infohash) + '</div>' +
-          '<div class="progress ' + esc(status) + '"><div style="width:' + pct + '%"></div></div>' +
-          '<div class="item-sub">' + esc(detail) + '</div>' +
-        '</div>' +
-        '<div class="item-actions">' +
-          '<button class="btn small" data-action="torrent-pin" data-ih="' + esc(t.infohash) +
-            '" data-pinned="' + (t.pinned ? "1" : "0") + '">' +
-            (t.pinned ? "Unpin" : "Pin") + '</button>' +
-          '<button class="btn small danger" data-action="remove-torrent" data-ih="' + esc(t.infohash) + '">Remove</button>' +
-        '</div></div>';
-    }).join("");
+    renderCatalogCollections();
   }
 
   function renderPeople() {
@@ -1507,8 +1488,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("about-token").textContent = state.api_token_required ? "Required (configured)" : "Not set";
     if (document.activeElement !== $("settings-name"))
       $("settings-name").value = state.profile_name || "";
-    $("settings-profile-magnet").textContent = state.profile_magnet || "";
-    $("settings-magnet-wrap").classList.toggle("hidden", !state.profile_magnet);
     const share = state.auto_share || {};
     if (document.activeElement !== $("autoshare-folder"))
       $("autoshare-folder").value = share.folder || "";
@@ -1521,6 +1500,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       contactAutoInitialized = true;
       $("contact-auto").checked = !!state.backup_all;
     }
+    renderProfileCatalogState();
   }
 
   function syncCache() {
@@ -1790,15 +1770,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderTransfers();
     renderPeople();
     renderEndorsements();
-    renderFeed();
     renderMessages();
     syncSettings();
     syncCache();
     syncCompanion();
     syncDevices();
-    renderPostChips();
-    renderRepostBanner();
-    renderAttachPanel();
+    renderProfileCatalogState();
   }
 
   async function refresh() {
@@ -1808,10 +1785,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const data = await apiFetch("/api/state");
       state = data;
       renderAll();
-      if (activeTab === "feed" && Date.now() - filesFetchedAt > 8000)
-        refreshFiles();
-      if (activeTab === "catalog")
-        refreshCatalog();
+      refreshCatalog();
     } catch (e) {
       if (String(e.message) !== "unauthorized") {
         $("net-label").textContent = "Offline";
@@ -1871,11 +1845,21 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const action = el.getAttribute("data-action");
 
     if (action === "publish-profile") {
-      await perform("/api/profile", { publish: true }, "Profile published");
+      const name = ((state && state.profile_name) || "").trim() || "Peeria Node";
+      try {
+        await postJson("/api/catalog/profile", { name: name });
+        showToast("Signed catalog profile entry queued");
+        setTimeout(function () { refreshCatalog(); refresh(); }, 1300);
+      } catch (e) { showToast(e.message || "Profile publish failed", true); }
     } else if (action === "publish-profile-settings") {
       const name = $("settings-name").value.trim();
-      const res = await perform("/api/profile", { name: name, publish: true }, "Profile saved and published");
-      if (res && !res.profile_magnet) showToast("Profile name saved", false);
+      if (!name) { showToast("Enter a display name", true); return; }
+      try {
+        await postJson("/api/profile", { name: name });
+        await postJson("/api/catalog/profile", { name: name });
+        showToast("Profile saved and signed catalog entry queued");
+        setTimeout(function () { refreshCatalog(); refresh(); }, 1300);
+      } catch (e) { showToast(e.message || "Profile publish failed", true); }
     } else if (action === "save-profile") {
       const name = $("settings-name").value.trim();
       await perform("/api/profile", { name: name }, "Display name saved");
@@ -2121,7 +2105,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Requested " + (res.requested_blocks || 0) + " block(s)");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Fetch failed", true); }
-        } else if (action === "download-media") {
+    } else if (action === "catalog-collection-fetch") {
+      const id = el.getAttribute("data-id") || "";
+      try {
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/fetch", {});
+        showToast("Requested " + (res.requested_blocks || 0) + " block(s)");
+        await refreshCatalog();
+      } catch (e) { showToast(e.message || "Fetch failed", true); }
+    } else if (action === "catalog-collection-pin") {
+      const id = el.getAttribute("data-id") || "";
+      const pinned = el.getAttribute("data-pinned") !== "1";
+      try {
+        await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/pin", { pinned: pinned });
+        showToast(pinned ? "Collection pinned" : "Collection unpinned");
+        await refreshCatalog();
+      } catch (e) { showToast(e.message || "Pin failed", true); }
+    } else if (action === "download-media") {
       const ih = el.getAttribute("data-ih");
       const name = el.getAttribute("data-name");
       const sender = el.getAttribute("data-sender");
