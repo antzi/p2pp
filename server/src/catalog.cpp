@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <ctime>
 #include <sstream>
 
 #include "json.h"
+#include "media.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -273,6 +275,169 @@ void Node::flushPendingCatalog()
         if (segment.last_seq == pending.back().entry.seq)
             break;
     }
+}
+
+bool Node::publishCatalogCollectionsFromFolder(
+    const std::string &folder, bool recursive, const std::string &title,
+    size_t max_files, uint64_t max_bytes, std::string &response_json,
+    std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (max_files == 0)
+        max_files = 64;
+    if (max_files > 256)
+        max_files = 256;
+    if (max_bytes == 0)
+        max_bytes = 1024ULL * 1024ULL * 1024ULL;
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::weakly_canonical(folder, ec);
+    if (ec || !std::filesystem::is_directory(root, ec) || ec) {
+        error = "folder does not exist or is not a directory";
+        return false;
+    }
+    const std::filesystem::path data_root =
+        std::filesystem::weakly_canonical(m_cfg.data_dir, ec);
+    struct Found {
+        std::string rel;
+        std::string path;
+        uint64_t size = 0;
+    };
+    std::vector<Found> found;
+    auto consider = [&](const std::filesystem::directory_entry &entry) {
+        std::error_code sec;
+        if (!entry.is_regular_file(sec) || sec)
+            return;
+        const std::filesystem::path p =
+            std::filesystem::weakly_canonical(entry.path(), sec);
+        if (sec)
+            return;
+        if (!data_root.empty()) {
+            auto it = data_root.begin();
+            auto pit = p.begin();
+            bool inside = true;
+            for (; it != data_root.end(); ++it, ++pit) {
+                if (it->empty())
+                    continue;
+                if (pit == p.end() || *pit != *it) {
+                    inside = false;
+                    break;
+                }
+            }
+            if (inside)
+                return;
+        }
+        std::filesystem::path rel = std::filesystem::relative(p, root, sec);
+        if (sec || rel.empty())
+            return;
+        const std::string rel_str = rel.generic_string();
+        if (rel_str.empty() || rel_str[0] == '/' ||
+            rel_str.find('\\') != std::string::npos)
+            return;
+        size_t start = 0;
+        while (start <= rel_str.size()) {
+            size_t slash = rel_str.find('/', start);
+            const std::string part = rel_str.substr(
+                start, slash == std::string::npos ? std::string::npos : slash - start);
+            if (part.empty() || part[0] == '.')
+                return;
+            if (slash == std::string::npos)
+                break;
+            start = slash + 1;
+        }
+        const uint64_t size =
+            static_cast<uint64_t>(std::filesystem::file_size(p, sec));
+        if (sec || size == 0)
+            return;
+        Found f;
+        f.rel = rel_str;
+        f.path = p.string();
+        f.size = size;
+        found.push_back(std::move(f));
+    };
+    if (recursive) {
+        for (std::filesystem::recursive_directory_iterator it(root, ec), end;
+             !ec && it != end; it.increment(ec))
+            consider(*it);
+    } else {
+        for (std::filesystem::directory_iterator it(root, ec), end;
+             !ec && it != end; it.increment(ec))
+            consider(*it);
+    }
+    if (ec) {
+        error = "folder scan failed: " + ec.message();
+        return false;
+    }
+    if (found.empty()) {
+        error = "folder has no shareable non-empty files";
+        return false;
+    }
+    std::sort(found.begin(), found.end(),
+              [](const Found &a, const Found &b) { return a.rel < b.rel; });
+    const std::string base_title = title.empty()
+        ? root.filename().string()
+        : title;
+    std::vector<std::vector<Found>> batches;
+    std::vector<Found> current;
+    uint64_t current_bytes = 0;
+    for (const Found &f : found) {
+        if (!current.empty() &&
+            (current.size() >= max_files ||
+             current_bytes + f.size > max_bytes)) {
+            batches.push_back(current);
+            current.clear();
+            current_bytes = 0;
+        }
+        current.push_back(f);
+        current_bytes += f.size;
+    }
+    if (!current.empty())
+        batches.push_back(current);
+
+    std::ostringstream out;
+    out << "{\"ok\":true,\"folder\":" << quote(root.string())
+        << ",\"collections\":[";
+    uint64_t total_files = 0;
+    uint64_t total_bytes = 0;
+    bool first_batch = true;
+    for (size_t i = 0; i < batches.size(); ++i) {
+        std::vector<cat::ContentFileSource> sources;
+        for (const Found &f : batches[i]) {
+            const size_t slash = f.rel.rfind('/');
+            const std::string name =
+                slash == std::string::npos ? f.rel : f.rel.substr(slash + 1);
+            sources.push_back({f.rel, f.path, mediaMime(name), mediaKind(name)});
+            total_bytes += f.size;
+        }
+        total_files += batches[i].size();
+        const std::string btitle = batches.size() > 1
+            ? base_title + " (" + std::to_string(i + 1) + "/" +
+                  std::to_string(batches.size()) + ")"
+            : base_title;
+        std::string one_response;
+        if (!publishCatalogCollectionLocal(btitle, sources, one_response,
+                                           error))
+            return false;
+        peeria::json::Value parsed;
+        if (!peeria::json::parse(one_response, parsed) || !parsed.isObject()) {
+            error = "internal collection response parse error";
+            return false;
+        }
+        if (!first_batch) out << ",";
+        first_batch = false;
+        out << "{\"id\":" << quote(parsed.getString("id", ""))
+            << ",\"infohash\":" << quote(parsed.getString("infohash", ""))
+            << ",\"files\":" << parsed.getInt("files", 0)
+            << ",\"blocks\":" << parsed.getInt("block_count", 0) << "}";
+    }
+    out << "],\"total_files\":" << total_files
+        << ",\"total_bytes\":" << total_bytes << "}\n";
+    response_json = out.str();
+    return true;
 }
 
 bool Node::importCatalogCollectionRaw(const std::string &raw,

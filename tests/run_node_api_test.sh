@@ -200,6 +200,23 @@ print(t["infohash"])
 post /api/torrents/pin '{"infohash":"'"$SHARED_IH"'","pinned":true}' >/dev/null
 echo "  ok: pins protect from automatic cache pruning; quota and manual prune work"
 
+# Catalog folder share: batch files into bounded collections
+CAT_FOLDER="$TMPDIR/catalog-folder"
+mkdir -p "$CAT_FOLDER/sub"
+printf 'cat file one\n' > "$CAT_FOLDER/f1.txt"
+printf 'cat file two\n' > "$CAT_FOLDER/f2.txt"
+printf 'cat file three\n' > "$CAT_FOLDER/sub/f3.txt"
+CATF=$(post /api/catalog/collections/folder '{"folder":"'"$CAT_FOLDER"'","recursive":true,"title":"Batch","max_files":2}')
+echo "$CATF" | json '
+assert d["ok"] and len(d["collections"]) == 2 and d["total_files"] == 3, d
+assert all(len(c["id"]) == 64 and c["blocks"] >= 1 for c in d["collections"])
+'
+CAT_ID=$(echo "$CATF" | python3 -c 'import json,sys; print(json.load(sys.stdin)["collections"][0]["id"])')
+curl -fsS "$BASE/api/catalog/collections/$CAT_ID" | json '
+assert d["ok"] and d["blocks_known"] and d["block_count"] >= 1 and d["collection"]["files"]
+'
+echo "  ok: folder sharing batches files into bounded collections"
+
 echo "[5/7] stop and restart (persistence)"
 IDENTITY=$(curl -fsS "$BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin)["identity_pk"])')
 stop_node

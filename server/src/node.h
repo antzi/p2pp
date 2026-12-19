@@ -261,6 +261,10 @@ public:
         const std::string &title,
         const std::vector<peeria::catalog::ContentFileSource> &sources,
         std::string &response_json, std::string &error);
+    bool publishCatalogCollectionsFromFolder(
+        const std::string &folder, bool recursive, const std::string &title,
+        size_t max_files, uint64_t max_bytes, std::string &response_json,
+        std::string &error);
     bool catalogFeedJson(size_t limit, uint64_t before_ts,
                          const std::string &before_id,
                          const std::vector<std::string> &authors,

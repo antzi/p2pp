@@ -493,6 +493,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       </div>
     </div>
     <div class="card">
+      <div class="card-title">Share a folder as collections</div>
+      <div class="form-row">
+        <input id="catalog-folder-path" class="mono" placeholder="Folder path on the node, e.g. /shared/albums/trip">
+        <label class="check"><input type="checkbox" id="catalog-folder-recursive"> Recursive</label>
+        <button class="btn" data-action="share-catalog-folder">Share folder</button>
+      </div>
+      <div class="hint" style="margin:8px 0 0">Files are bundled into bounded multi-file collections (max 64 files / ~1 GiB per collection by default).</div>
+    </div>
+    <div class="card">
       <div class="card-title">Catalog directory</div>
       <div id="catalog-heads" class="hint" style="margin:0">No signed feed segments yet.</div>
     </div>
@@ -2040,6 +2049,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await refresh();
         setTimeout(function () { refreshCatalog(); refresh(); }, 1300);
       } catch (e) { showToast(e.message || "Catalog post failed", true); }
+    } else if (action === "share-catalog-folder") {
+      const folder = ($("catalog-folder-path") && $("catalog-folder-path").value || "").trim();
+      if (!folder) { showToast("Enter a folder path", true); return; }
+      try {
+        const res = await postJson("/api/catalog/collections/folder", {
+          folder: folder,
+          recursive: !!($("catalog-folder-recursive") && $("catalog-folder-recursive").checked),
+          title: folder.split("/").filter(Boolean).pop() || "Folder",
+        });
+        showToast("Shared " + (res.collections || []).length + " collection(s)");
+        await refreshCatalog();
+        await refresh();
+      } catch (e) { showToast(e.message || "Folder share failed", true); }
     } else if (action === "catalog-fetch") {
       const collection = el.getAttribute("data-collection") || "";
       const filePath = el.getAttribute("data-path") || "";

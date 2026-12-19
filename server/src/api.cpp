@@ -1864,6 +1864,29 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         }
     }
 
+    if (path == "/api/catalog/collections/folder" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot share collections");
+        Value fbody;
+        std::string fparse_error;
+        if (!parseJsonBody(req, fbody, fparse_error))
+            return jsonError(400, fparse_error);
+        const std::string folder = fbody.getString("folder", "");
+        if (folder.empty())
+            return jsonError(400, "folder is required");
+        const bool recursive = fbody.getBool("recursive", false);
+        const std::string title = fbody.getString("title", "");
+        const size_t max_files = static_cast<size_t>(
+            std::max<long long>(0, fbody.getInt("max_files", 64)));
+        const uint64_t max_bytes = static_cast<uint64_t>(
+            std::max<long long>(0, fbody.getInt("max_bytes",
+                                                 1024LL * 1024 * 1024)));
+        std::string response, err;
+        if (!node.publishCatalogCollectionsFromFolder(
+                folder, recursive, title, max_files, max_bytes, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/collections/local" && method == "POST") {
         if (cfg.companion_enabled)
             return jsonError(403, "companion mode cannot create collections");
