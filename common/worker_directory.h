@@ -13,6 +13,7 @@ namespace catalog {
 
 struct WorkerEntry {
     std::string id;
+    std::string identity_pk; /* optional independent worker identity */
     std::string device_pk;
     std::string device_cert; /* restricted serve-* certificate */
     std::vector<std::string> endpoints;

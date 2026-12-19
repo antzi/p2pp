@@ -21,6 +21,9 @@ python3 "$REPO_ROOT/tests/multi_peer/run.py" --p2ppd "$P2PPD" --scenario worker_
 echo "== redesign validation: catalog_pex =="
 python3 "$REPO_ROOT/tests/multi_peer/run.py" --p2ppd "$P2PPD" --scenario catalog_pex
 
+echo "== redesign validation: auto-deployed worker pool =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_workers.py"     --p2ppd "$P2PPD"     --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py"
+
 echo "== redesign validation: catalog burst scale =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_burst.py" --p2ppd "$P2PPD" --posts 150
 

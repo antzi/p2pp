@@ -80,7 +80,8 @@ bool validateWorkerDirectory(const WorkerDirectory &directory,
             return false;
         }
         previous_id = w.id;
-        if (!isHex(w.device_pk, 64) || w.device_cert.empty()) {
+        if ((!w.identity_pk.empty() && !isHex(w.identity_pk, 64)) ||
+            !isHex(w.device_pk, 64) || w.device_cert.empty()) {
             error = "worker has invalid transport identity";
             return false;
         }
@@ -125,6 +126,7 @@ std::string workerDirectoryPayload(const WorkerDirectory &directory)
     appendField(out, static_cast<uint64_t>(directory.workers.size()));
     for (const WorkerEntry &w : directory.workers) {
         appendField(out, w.id);
+        appendField(out, w.identity_pk);
         appendField(out, w.device_pk);
         appendField(out, w.device_cert);
         appendField(out, static_cast<uint64_t>(w.endpoints.size()));
@@ -217,6 +219,7 @@ std::string buildWorkerDirectoryJson(const WorkerDirectory &directory)
         if (!first) out << ",";
         first = false;
         out << "{\"id\":" << json::quote(w.id)
+            << ",\"identity_pk\":" << json::quote(w.identity_pk)
             << ",\"device_pk\":" << json::quote(w.device_pk)
             << ",\"device_cert\":" << json::quote(w.device_cert)
             << ",\"endpoints\":[";
@@ -282,6 +285,7 @@ bool parseWorkerDirectoryJson(const std::string &raw, WorkerDirectory &out,
         }
         WorkerEntry w;
         w.id = wv.getString("id", "");
+        w.identity_pk = wv.getString("identity_pk", "");
         w.device_pk = wv.getString("device_pk", "");
         w.device_cert = wv.getString("device_cert", "");
         if (const json::Value *eps = wv.get("endpoints")) {
@@ -358,19 +362,29 @@ bool verifyWorkerDirectory(const WorkerDirectory &directory, uint64_t now,
             error = "worker certificate key mismatch for " + w.id;
             return false;
         }
-        if (std::memcmp(cert.root_pk, root_pk, 32) != 0) {
-            error = "worker certificate root mismatch for " + w.id;
-            return false;
-        }
-        if (hasRoleToken(w.roles, "content") &&
-            !p2pp_device_cert_has_capability(&cert, "serve-content")) {
-            error = "content worker lacks serve-content capability: " + w.id;
-            return false;
-        }
-        if (hasRoleToken(w.roles, "catalog") &&
-            !p2pp_device_cert_has_capability(&cert, "serve-catalog")) {
-            error = "catalog worker lacks serve-catalog capability: " + w.id;
-            return false;
+        if (!w.identity_pk.empty()) {
+            /* Independently rooted worker authorized by the signed directory. */
+            uint8_t wid_pk[32];
+            if (!fromHex(w.identity_pk, wid_pk, 32) ||
+                std::memcmp(cert.root_pk, wid_pk, 32) != 0) {
+                error = "worker certificate root mismatch for " + w.id;
+                return false;
+            }
+        } else {
+            if (std::memcmp(cert.root_pk, root_pk, 32) != 0) {
+                error = "worker certificate root mismatch for " + w.id;
+                return false;
+            }
+            if (hasRoleToken(w.roles, "content") &&
+                !p2pp_device_cert_has_capability(&cert, "serve-content")) {
+                error = "content worker lacks serve-content capability: " + w.id;
+                return false;
+            }
+            if (hasRoleToken(w.roles, "catalog") &&
+                !p2pp_device_cert_has_capability(&cert, "serve-catalog")) {
+                error = "catalog worker lacks serve-catalog capability: " + w.id;
+                return false;
+            }
         }
     }
     return true;

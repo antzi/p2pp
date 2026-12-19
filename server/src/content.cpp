@@ -958,6 +958,13 @@ bool Node::contentStatusJson(std::string &response_json, std::string &error)
         size_t attempts;
     };
     std::vector<PendingView> pending;
+    struct ProviderView {
+        std::string collection;
+        std::string provider;
+        std::string endpoint;
+        uint64_t last_seen;
+    };
+    std::vector<ProviderView> provider_views;
     {
         std::lock_guard<std::mutex> lock(m_content_mutex);
         pending_count = m_pending_blocks.size();
@@ -972,8 +979,19 @@ bool Node::contentStatusJson(std::string &response_json, std::string &error)
             pending.push_back(std::move(v));
         }
         hint_collections = m_content_providers.size();
-        for (const auto &kv : m_content_providers)
+        for (const auto &kv : m_content_providers) {
             hint_count += kv.second.size();
+            for (const auto &pk : kv.second) {
+                if (provider_views.size() >= 64)
+                    break;
+                ProviderView v;
+                v.collection = kv.first;
+                v.provider = pk.first;
+                v.endpoint = pk.second.endpoint;
+                v.last_seen = pk.second.last_seen;
+                provider_views.push_back(std::move(v));
+            }
+        }
     }
     std::ostringstream out;
     out << "{\"ok\":true,\"pending_blocks\":" << pending_count
@@ -991,6 +1009,14 @@ bool Node::contentStatusJson(std::string &response_json, std::string &error)
             << ",\"block\":" << pending[i].block
             << ",\"provider\":" << quote(pending[i].provider)
             << ",\"attempts\":" << pending[i].attempts << "}";
+    }
+    out << "],\"providers\":[";
+    for (size_t i = 0; i < provider_views.size(); ++i) {
+        if (i) out << ",";
+        out << "{\"collection\":" << quote(provider_views[i].collection)
+            << ",\"provider\":" << quote(provider_views[i].provider)
+            << ",\"endpoint\":" << quote(provider_views[i].endpoint)
+            << ",\"last_seen\":" << provider_views[i].last_seen << "}";
     }
     out << "]}\n";
     response_json = out.str();

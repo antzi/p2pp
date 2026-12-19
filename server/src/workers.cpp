@@ -80,6 +80,7 @@ void Node::loadWorkers()
             continue;
         cat::WorkerEntry w;
         w.id = wv.getString("id", "");
+        w.identity_pk = wv.getString("identity_pk", "");
         w.device_pk = wv.getString("device_pk", "");
         w.device_cert = wv.getString("device_cert", "");
         if (const peeria::json::Value *eps = wv.get("endpoints")) {
@@ -116,6 +117,7 @@ bool Node::saveWorkersLocked(std::string &error) const
         const cat::WorkerEntry &w = m_workers[i];
         if (i) out << ",";
         out << "{\"id\":" << quote(w.id)
+            << ",\"identity_pk\":" << quote(w.identity_pk)
             << ",\"device_pk\":" << quote(w.device_pk)
             << ",\"device_cert\":" << quote(w.device_cert)
             << ",\"endpoints\":[";
@@ -186,6 +188,8 @@ bool Node::enrollWorker(const peeria::json::Value &body,
                         std::string &response_json, std::string &error)
 {
     const std::string id = body.getString("id", "");
+    const std::string identity_pk = body.getString("identity_pk", "");
+    const std::string supplied_cert = body.getString("device_cert", "");
     const std::string device_pk = body.getString("device_pk", "");
     const std::string roles = body.getString("roles", "content");
     if (id.empty() || id.size() > 128) {
@@ -194,6 +198,10 @@ bool Node::enrollWorker(const peeria::json::Value &body,
     }
     if (!cat::isHex(device_pk, 64)) {
         error = "device_pk must be 64 hexadecimal characters";
+        return false;
+    }
+    if (!identity_pk.empty() && !cat::isHex(identity_pk, 64)) {
+        error = "identity_pk must be 64 hexadecimal characters";
         return false;
     }
     std::vector<std::string> endpoints;
@@ -232,19 +240,30 @@ bool Node::enrollWorker(const peeria::json::Value &body,
         return false;
     }
     char cert_token[1024] = {0};
-    int cert_rc = -1;
-    bool synced = callSync([&](p2pp_daemon_t *d) {
-        cert_rc = p2pp_daemon_sign_device_cert(
-            d, device_pk_bytes, ("Worker " + id).c_str(), "content-worker",
-            cap_string.c_str(), now, now + 90ULL * 86400ULL, cert_token,
-            sizeof(cert_token));
-    }, 10000);
-    if (!synced || cert_rc != 0) {
-        error = "failed to issue delegated content-worker certificate (primary root key required)";
-        return false;
+    if (!identity_pk.empty()) {
+        if (supplied_cert.empty() ||
+            supplied_cert.size() >= sizeof(cert_token)) {
+            error = "independent workers require device_cert";
+            return false;
+        }
+        std::snprintf(cert_token, sizeof(cert_token), "%s",
+                      supplied_cert.c_str());
+    } else {
+        int cert_rc = -1;
+        bool synced = callSync([&](p2pp_daemon_t *d) {
+            cert_rc = p2pp_daemon_sign_device_cert(
+                d, device_pk_bytes, ("Worker " + id).c_str(), "content-worker",
+                cap_string.c_str(), now, now + 90ULL * 86400ULL, cert_token,
+                sizeof(cert_token));
+        }, 10000);
+        if (!synced || cert_rc != 0) {
+            error = "failed to issue delegated content-worker certificate (primary root key required)";
+            return false;
+        }
     }
     cat::WorkerEntry entry;
     entry.id = id;
+    entry.identity_pk = identity_pk;
     entry.device_pk = device_pk;
     entry.device_cert = cert_token;
     entry.endpoints = endpoints;
@@ -338,6 +357,7 @@ bool Node::workersStatusJson(std::string &response_json, std::string &error)
         const cat::WorkerEntry &w = m_workers[i];
         if (i) out << ",";
         out << "{\"id\":" << quote(w.id)
+            << ",\"identity_pk\":" << quote(w.identity_pk)
             << ",\"device_pk\":" << quote(w.device_pk)
             << ",\"roles\":" << quote(w.roles)
             << ",\"status\":" << quote(w.status)

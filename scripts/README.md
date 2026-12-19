@@ -303,4 +303,8 @@ cd peeria-node-0.1.0-linux-x86_64
 
 ## Redesign validation (run only during protocol/infrastructure redesign)
 
-`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, worker directory enrollment/placement, and a 150-post catalog burst/pagination/persistence/zero-torrent check.
+`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, local worker auto-deploy (`scripts/peeria-worker-pool.py`), worker directory enrollment/placement, and a 150-post catalog burst/pagination/persistence/zero-torrent check.
+
+## Local worker-pool auto-deployer
+
+`scripts/peeria-worker-pool.py --primary-url http://127.0.0.1:8787 --p2ppd build/server/p2ppd --count N --workers-dir DIR` spawns independent `p2ppd` workers, enrolls their identities in the primary worker directory, syncs catalog metadata, fetches placement-assigned collections, and keeps them running as independent content providers until SIGTERM.
