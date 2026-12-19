@@ -237,6 +237,10 @@ case "$HTML" in
     *Peeria*) ;;
     *) echo "web UI missing branding" >&2; exit 1 ;;
 esac
+case "$HTML" in
+    *"Catalog post (new signed feed)"*) ;;
+    *) echo "web UI missing catalog panel" >&2; exit 1 ;;
+esac
 stop_node
 [ ! -e "$UNIX_SOCK" ] || { echo "unix socket was not removed on shutdown" >&2; exit 1; }
 echo "  ok: web UI served, Unix socket cleaned, SIGTERM shutdown clean"

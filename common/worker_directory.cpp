@@ -147,12 +147,11 @@ std::string computeWorkerDirectoryHash(const WorkerDirectory &directory)
     return sha256Hex(workerDirectoryPayload(directory));
 }
 
-bool buildWorkerDirectory(WorkerDirectory &directory,
-                          const uint8_t signing_sk[64],
-                          uint64_t now,
-                          std::string &error)
+bool prepareWorkerDirectory(WorkerDirectory &directory, uint64_t now,
+                            std::string &signing_bytes, std::string &error)
 {
     error.clear();
+    signing_bytes.clear();
     directory.version = 1;
     directory.updated_at = now;
     if (directory.epoch == 0) {
@@ -165,14 +164,33 @@ bool buildWorkerDirectory(WorkerDirectory &directory,
               });
     if (!validateWorkerDirectory(directory, error))
         return false;
+    if (!isHex(directory.auth.root_pk, 64) ||
+        !isHex(directory.auth.device_pk, 64) ||
+        directory.auth.device_cert.empty()) {
+        error = "worker directory auth fields are incomplete";
+        return false;
+    }
     directory.hash = computeWorkerDirectoryHash(directory);
+    directory.auth.sig.clear();
     const std::string payload = workerDirectoryPayload(directory);
-    return signEnvelopePayload("peeria-worker-directory-v1", payload,
-                               directory.identity, directory.auth.root_pk,
-                               directory.auth.device_pk,
-                               directory.auth.device_cert,
-                               directory.auth.root_chain, signing_sk,
-                               directory.auth.sig, error);
+    return envelopeSigningBytes("peeria-worker-directory-v1", payload,
+                                directory.identity, directory.auth.root_pk,
+                                directory.auth.device_pk,
+                                directory.auth.device_cert,
+                                directory.auth.root_chain, signing_bytes,
+                                error);
+}
+
+bool buildWorkerDirectory(WorkerDirectory &directory,
+                          const uint8_t signing_sk[64],
+                          uint64_t now,
+                          std::string &error)
+{
+    std::string signing_bytes;
+    if (!prepareWorkerDirectory(directory, now, signing_bytes, error))
+        return false;
+    return signBytesDetached(signing_bytes, signing_sk, directory.auth.sig,
+                             error);
 }
 
 std::string buildWorkerDirectoryJson(const WorkerDirectory &directory)

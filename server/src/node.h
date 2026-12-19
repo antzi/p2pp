@@ -19,6 +19,7 @@
 #include "collection_content.h"
 #include "content_sync.h"
 #include "catalog_sync.h"
+#include "worker_directory.h"
 #include "config.h"
 #include "media.h"
 extern "C" {
@@ -281,6 +282,16 @@ public:
     std::string catalogPinsJson() const;
     bool catalogCacheStats(uint64_t &bytes, uint64_t &pinned_count,
                            std::string &error) const;
+    bool enrollWorker(const peeria::json::Value &body,
+                      std::string &response_json, std::string &error);
+    bool removeWorker(const std::string &id, std::string &response_json,
+                      std::string &error);
+    bool workersStatusJson(std::string &response_json, std::string &error);
+    bool workerDirectoryJson(std::string &response_json, std::string &error);
+    bool collectionPlacementJson(const std::string &id, size_t replicas,
+                                 std::string &response_json,
+                                 std::string &error);
+    bool contentStatusJson(std::string &response_json, std::string &error);
 
     bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
                      const std::string &reaction, bool remove, std::string &error);
@@ -518,6 +529,9 @@ private:
                                    const std::string &failed_provider);
     void contentMaintenanceLoop();
     void runContentMaintenance();
+    void loadWorkers();
+    bool saveWorkersLocked(std::string &error) const;
+    bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);
     bool ingestContactDirectory(const std::string &expected_identity,
                                 const std::string &raw, std::string &error);
     bool handleDirectoryEnvelope(const std::string &author_hex,
@@ -660,6 +674,14 @@ private:
     mutable std::mutex m_content_mutex;
     std::map<std::string, PendingContentBlock> m_pending_blocks;
     std::map<std::string, std::map<std::string, ContentProviderHint>> m_content_providers;
+    std::atomic<uint64_t> m_content_blocks_received{0};
+    std::atomic<uint64_t> m_content_blocks_served{0};
+    std::atomic<uint64_t> m_content_retries{0};
+    mutable std::mutex m_workers_mutex;
+    std::vector<peeria::catalog::WorkerEntry> m_workers;
+    uint64_t m_worker_epoch = 0;
+    std::string m_worker_directory_raw;
+    bool m_workers_loaded = false;
 
     mutable std::mutex m_presence_mutex;
     uint64_t m_parent_last_seen = 0;

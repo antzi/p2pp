@@ -41,6 +41,11 @@ bool validateWorkerDirectory(const WorkerDirectory &directory,
 std::string workerDirectoryPayload(const WorkerDirectory &directory);
 std::string computeWorkerDirectoryHash(const WorkerDirectory &directory);
 
+/* Normalize/sort/validate/hash a directory and produce canonical envelope
+   signing bytes without signing. */
+bool prepareWorkerDirectory(WorkerDirectory &directory, uint64_t now,
+                            std::string &signing_bytes, std::string &error);
+
 /* Sign a directory with a control-capable device/root key. Workers are
    sorted by id for deterministic content addressing. */
 bool buildWorkerDirectory(WorkerDirectory &directory,

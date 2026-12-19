@@ -1,0 +1,24 @@
+#!/bin/bash
+# Redesign-only validation suite (not part of routine CI).
+# Covers catalog/collection teardown resilience, worker directory controls and
+# burst catalog publishing without post torrents.
+# Usage: scripts/validate-redesign.sh [path/to/p2ppd]
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+P2PPD="${1:-$REPO_ROOT/build/server/p2ppd}"
+if [ ! -x "$P2PPD" ]; then
+    echo "usage: $0 /path/to/p2ppd (binary not executable: $P2PPD)" >&2
+    exit 2
+fi
+
+echo "== redesign validation: catalog_sync =="
+python3 "$REPO_ROOT/tests/multi_peer/run.py" --p2ppd "$P2PPD" --scenario catalog_sync
+
+echo "== redesign validation: worker_pool =="
+python3 "$REPO_ROOT/tests/multi_peer/run.py" --p2ppd "$P2PPD" --scenario worker_pool
+
+echo "== redesign validation: catalog burst scale =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_burst.py" --p2ppd "$P2PPD" --posts 150
+
+echo "redesign validation: all checks passed"

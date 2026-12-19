@@ -423,6 +423,7 @@ bool Node::start(std::string &error)
             addActivity("companion", "Companion mode: backup-all disabled");
     }
 
+    loadWorkers();
     m_content_stop.store(false);
     m_content_thread = std::thread(&Node::contentMaintenanceLoop, this);
     addActivity("system", "Peeria Node started");

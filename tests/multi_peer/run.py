@@ -2992,8 +2992,96 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
             timeout=30,
             description="Bob retries timed-out block from Alice")
         check(True, "silent provider timeout triggers background retry and completion")
+        status = bob.get("/api/catalog/content/status")
+        check(status["ok"] and status["pending_blocks"] == 0 and
+              status["retries"] >= 1 and status["blocks_received"] >= 1 and
+              status["provider_hints"] >= 1,
+              "content diagnostics report retry and transfer counters")
     finally:
         os.kill(carol.proc.pid, signal.SIGCONT)
+
+
+def scenario_worker_pool(cluster: Cluster) -> None:
+    print("[scenario: worker_pool] signed worker directory, cert enrollment, placement", flush=True)
+    node = cluster.add_node("Worker-Primary", role="primary",
+                            extra_args=["--no-lan-discovery"])
+    node.start()
+    node_pk = node.identity_pk()
+    pk1, _ = device_key_info(secrets.token_bytes(32))
+    pk2, _ = device_key_info(secrets.token_bytes(32))
+
+    empty_dir = node.get("/api/workers/directory")["directory"]
+    check(empty_dir["type"] == "worker_directory" and
+          empty_dir["identity"] == node_pk and
+          empty_dir["workers"] == [] and len(empty_dir["sig"]) == 128,
+          "primary serves signed empty worker directory")
+
+    w1 = node.post("/api/workers", {
+        "id": "worker-a",
+        "device_pk": pk1,
+        "endpoints": ["tcp://10.0.0.10:6881"],
+        "roles": "content",
+        "host": "host-a", "provider": "prov-a", "asn": "asn-a", "region": "eu",
+        "weight": 2.0, "capacity_bytes": 1000000000,
+    })
+    check(w1["ok"] and w1["epoch"] == 2 and
+          w1["worker"]["device_cert"].startswith("peeria-device-cert-v1.") and
+          len(w1["directory_hash"]) == 64,
+          "primary issues restricted content-worker certificate and signs directory")
+    w2 = node.post("/api/workers", {
+        "id": "worker-b",
+        "device_pk": pk2,
+        "endpoints": ["tcp://10.0.0.20:6881", "quic://10.0.0.20:6882"],
+        "roles": "content,catalog",
+        "host": "host-b", "provider": "prov-b", "asn": "asn-b", "region": "us",
+        "weight": 1.0,
+    })
+    check(w2["ok"] and w2["epoch"] == 3,
+          "second worker enrollment bumps directory epoch")
+
+    status = node.get("/api/workers")
+    check(len(status["workers"]) == 2 and status["epoch"] == 3 and
+          len(status["directory_hash"]) == 64,
+          "worker status lists enrolled workers and directory hash")
+    directory = node.get("/api/workers/directory")["directory"]
+    check(directory["epoch"] == 3 and len(directory["workers"]) == 2 and
+          directory["hash"] == status["directory_hash"] and
+          any(w["id"] == "worker-a" and w["status"] == "online"
+              for w in directory["workers"]),
+          "signed directory includes enrolled workers")
+
+    collection = "ab" * 32
+    placement = node.get(
+        f"/api/catalog/collections/{collection}/placement?replicas=2")
+    check(placement["ok"] and len(placement["replicas"]) == 2 and
+          placement["replicas"][0]["failure_domain"] !=
+          placement["replicas"][1]["failure_domain"],
+          "placement selects replicas across distinct failure domains")
+    check({r["worker"] for r in placement["replicas"]} == {"worker-a", "worker-b"},
+          "placement uses both enrolled workers")
+
+    # Persistence across restart.
+    node.restart()
+    node.wait_healthy()
+    after = node.get("/api/workers")
+    check(after["epoch"] == 3 and len(after["workers"]) == 2 and
+          after["directory_hash"] == status["directory_hash"],
+          "worker directory and epoch persist across restart")
+
+    removed = node.post("/api/workers/remove", {"id": "worker-b"})
+    check(removed["ok"] and removed["epoch"] == 4,
+          "removing worker bumps directory epoch")
+    status = node.get("/api/workers")
+    check(len(status["workers"]) == 1 and
+          status["workers"][0]["id"] == "worker-a",
+          "removed worker absent from directory")
+    placement = node.get(
+        f"/api/catalog/collections/{collection}/placement?replicas=2")
+    check(len(placement["replicas"]) == 1 and
+          placement["replicas"][0]["worker"] == "worker-a",
+          "placement shrinks to remaining workers")
+    expect_api_error(node, "POST", "/api/workers/remove", {"id": "nope"},
+                     404, "removing unknown worker rejected")
 
 
 SCENARIOS = {
@@ -3004,6 +3092,7 @@ SCENARIOS = {
     "sync": scenario_sync,
     "endorse": scenario_endorse,
     "catalog_sync": scenario_catalog_sync,
+    "worker_pool": scenario_worker_pool,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,

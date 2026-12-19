@@ -1051,6 +1051,24 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/catalog/content/status" && method == "GET") {
+        std::string response, err;
+        if (!node.contentStatusJson(response, err))
+            return jsonError(503, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/workers" && method == "GET") {
+        std::string response, err;
+        if (!node.workersStatusJson(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/workers/directory" && method == "GET") {
+        std::string response, err;
+        if (!node.workerDirectoryJson(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/pins" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"pins\":" +
                                  node.catalogPinsJson() + "}\n");
@@ -1059,6 +1077,22 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         (method == "GET" || method == "HEAD")) {
         const std::string prefix = "/api/catalog/collections/";
         const std::string rest = path.substr(prefix.size());
+        const std::string placement_suffix = "/placement";
+        if (rest.size() > placement_suffix.size() &&
+            rest.compare(rest.size() - placement_suffix.size(),
+                         placement_suffix.size(), placement_suffix) == 0) {
+            const std::string id =
+                lower(rest.substr(0, rest.size() - placement_suffix.size()));
+            size_t replicas = 2;
+            auto rit = req.query.find("replicas");
+            if (rit != req.query.end() && !rit->second.empty())
+                replicas = static_cast<size_t>(
+                    std::strtoull(rit->second.c_str(), nullptr, 10));
+            std::string response, err;
+            if (!node.collectionPlacementJson(id, replicas, response, err))
+                return jsonError(err == "no workers enrolled" ? 409 : 400, err);
+            return jsonResponse(200, response);
+        }
         const size_t files_pos = rest.find("/files/");
         if (files_pos != std::string::npos) {
             const std::string id = lower(rest.substr(0, files_pos));
@@ -1696,6 +1730,27 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
+    if (path == "/api/workers" && method == "POST") {
+        Value wbody;
+        std::string wparse_error;
+        if (!parseJsonBody(req, wbody, wparse_error))
+            return jsonError(400, wparse_error);
+        std::string response, err;
+        if (!node.enrollWorker(wbody, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/workers/remove" && method == "POST") {
+        Value wbody;
+        std::string wparse_error;
+        if (!parseJsonBody(req, wbody, wparse_error))
+            return jsonError(400, wparse_error);
+        const std::string id = wbody.getString("id", "");
+        std::string response, err;
+        if (!node.removeWorker(id, response, err))
+            return jsonError(err == "worker not found" ? 404 : 400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/posts" && method == "POST") {
         if (cfg.companion_enabled)
             return jsonError(403, "companion mode cannot publish catalog posts");

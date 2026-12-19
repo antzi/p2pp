@@ -328,6 +328,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   <button class="tab" data-tab="transfers">Transfers</button>
   <button class="tab" data-tab="people">People</button>
   <button class="tab" data-tab="feed">Feed</button>
+  <button class="tab" data-tab="catalog">Catalog</button>
   <button class="tab" data-tab="messages">Messages</button>
   <button class="tab" data-tab="settings">Settings</button>
 </nav>
@@ -482,6 +483,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     <div class="feed-list" id="feed-list"></div>
   </section>
 
+  <section class="page" id="page-catalog">
+    <div class="card composer">
+      <div class="card-title">Catalog post (new signed feed)</div>
+      <textarea id="catalog-post-text" placeholder="Publish a signed post to the catalog feed…"></textarea>
+      <div class="row-between" style="margin-top:12px">
+        <div class="hint" style="margin:0">Posts are signed and batched into immutable feed segments. Publishing a catalog post creates no torrent or post descriptor.</div>
+        <button class="btn primary" data-action="create-catalog-post">Publish catalog post</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title">Catalog directory</div>
+      <div id="catalog-heads" class="hint" style="margin:0">No signed feed segments yet.</div>
+    </div>
+    <div class="feed-list" id="catalog-feed"></div>
+  </section>
+
   <section class="page" id="page-messages">
     <div class="messenger">
       <div class="card">
@@ -622,6 +639,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   "use strict";
 
   let state = null;
+  let catalogFeedData = null;
   let selectedPeer = "";
   let activeTab = "overview";
   let refreshing = false;
@@ -745,6 +763,54 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     });
     if (name === "messages" && state) renderMessages();
     if (name === "feed") { refreshFiles(); if (state) renderFeed(); }
+    if (name === "catalog") refreshCatalog();
+  }
+
+  async function refreshCatalog() {
+    try {
+      catalogFeedData = await apiFetch("/api/catalog/feed?limit=50");
+      renderCatalog();
+    } catch (e) {
+      const el = $("catalog-feed");
+      if (el) el.innerHTML = '<div class="card"><div class="hint">' + esc(e.message || "Catalog unavailable") + '</div></div>';
+    }
+  }
+
+  function renderCatalog() {
+    const data = catalogFeedData;
+    if (!data) return;
+    const heads = data.heads || [];
+    const headsEl = $("catalog-heads");
+    if (headsEl) {
+      headsEl.textContent = heads.length
+        ? heads.map(function (h) {
+            return String(h.author || "").substring(0, 12) + "… seq " + h.head_seq;
+          }).join(" · ")
+        : "No signed feed segments yet.";
+    }
+    const el = $("catalog-feed");
+    if (!el) return;
+    const entries = data.entries || [];
+    if (!entries.length) {
+      el.innerHTML = '<div class="card"><div class="hint">No catalog posts yet.</div></div>';
+      return;
+    }
+    el.innerHTML = entries.map(function (e) {
+      const author = (e.author || "").substring(0, 12);
+      const ts = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
+      const media = (e.media || []).map(function (m) {
+        const encodedPath = String(m.path || "").split("/").map(encodeURIComponent).join("/");
+        const url = "/api/catalog/collections/" + encodeURIComponent(m.collection || "") +
+                    "/files/" + encodedPath;
+        return '<div class="form-row" style="margin-top:8px">' +
+          '<a href="' + url + '" target="_blank" rel="noopener">' + esc(m.name || m.path || "file") + '</a>' +
+          '<button class="btn small" data-action="catalog-fetch" data-collection="' +
+          esc(m.collection || "") + '" data-path="' + esc(m.path || "") + '">Fetch</button>' +
+          '</div>';
+      }).join("");
+      return '<div class="card"><div class="meta">' + esc(author) + '… · ' + esc(ts) +
+        '</div><div style="margin-top:6px">' + esc(e.text || "") + '</div>' + media + '</div>';
+    }).join("");
   }
 
   async function refreshFiles() {
@@ -1696,6 +1762,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       renderAll();
       if (activeTab === "feed" && Date.now() - filesFetchedAt > 8000)
         refreshFiles();
+      if (activeTab === "catalog")
+        refreshCatalog();
     } catch (e) {
       if (String(e.message) !== "unauthorized") {
         $("net-label").textContent = "Offline";
@@ -1961,7 +2029,26 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         renderRepostBanner();
         renderAttachPanel();
       }
-    } else if (action === "download-media") {
+    } else if (action === "create-catalog-post") {
+      const text = ($("catalog-post-text") && $("catalog-post-text").value || "").trim();
+      if (!text) { showToast("Write something to publish", true); return; }
+      try {
+        await postJson("/api/catalog/posts", { text: text });
+        $("catalog-post-text").value = "";
+        showToast("Catalog post published");
+        await refreshCatalog();
+        await refresh();
+      } catch (e) { showToast(e.message || "Catalog post failed", true); }
+    } else if (action === "catalog-fetch") {
+      const collection = el.getAttribute("data-collection") || "";
+      const filePath = el.getAttribute("data-path") || "";
+      try {
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(collection) + "/fetch",
+                                   { files: filePath ? [filePath] : [] });
+        showToast("Requested " + (res.requested_blocks || 0) + " block(s)");
+        await refreshCatalog();
+      } catch (e) { showToast(e.message || "Fetch failed", true); }
+        } else if (action === "download-media") {
       const ih = el.getAttribute("data-ih");
       const name = el.getAttribute("data-name");
       const sender = el.getAttribute("data-sender");

@@ -224,6 +224,7 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
             }
             offset += chunk_len;
         }
+        m_content_blocks_served.fetch_add(1);
         return;
     }
 
@@ -320,6 +321,7 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
                       error.c_str());
             return;
         }
+        m_content_blocks_received.fetch_add(1);
         std::vector<uint64_t> present;
         if (m_catalog->listPresentBlocks(collection, present, error) &&
             !present.empty()) {
@@ -456,6 +458,7 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
             it->second.tried_providers.insert(provider);
             it->second.requested_at = now;
         }
+        m_content_retries.fetch_add(1);
         std::ostringstream ev;
         ev << "{\"type\":\"block_retry\",\"collection\":" << quote(collection)
            << ",\"block\":" << block << ",\"provider\":" << quote(provider)
@@ -797,5 +800,57 @@ bool Node::catalogCacheStats(uint64_t &bytes, uint64_t &pinned_count,
         if (pinned)
             ++pinned_count;
     }
+    return true;
+}
+
+bool Node::contentStatusJson(std::string &response_json, std::string &error)
+{
+    error.clear();
+    size_t pending_count = 0;
+    size_t hint_collections = 0;
+    size_t hint_count = 0;
+    struct PendingView {
+        std::string collection;
+        uint64_t block;
+        std::string provider;
+        size_t attempts;
+    };
+    std::vector<PendingView> pending;
+    {
+        std::lock_guard<std::mutex> lock(m_content_mutex);
+        pending_count = m_pending_blocks.size();
+        for (const auto &kv : m_pending_blocks) {
+            if (pending.size() >= 64)
+                break;
+            PendingView v;
+            v.collection = kv.second.collection;
+            v.block = kv.second.block;
+            v.provider = kv.second.provider_pk;
+            v.attempts = kv.second.tried_providers.size();
+            pending.push_back(std::move(v));
+        }
+        hint_collections = m_content_providers.size();
+        for (const auto &kv : m_content_providers)
+            hint_count += kv.second.size();
+    }
+    std::ostringstream out;
+    out << "{\"ok\":true,\"pending_blocks\":" << pending_count
+        << ",\"provider_hint_collections\":" << hint_collections
+        << ",\"provider_hints\":" << hint_count
+        << ",\"blocks_received\":" << m_content_blocks_received.load()
+        << ",\"blocks_served\":" << m_content_blocks_served.load()
+        << ",\"retries\":" << m_content_retries.load()
+        << ",\"limits\":{\"max_pending_blocks_per_fetch\":2048,"
+        << "\"request_timeout_seconds\":5,\"chunk_bytes\":"
+        << cat::kContentChunkSize << "},\"pending\":[";
+    for (size_t i = 0; i < pending.size(); ++i) {
+        if (i) out << ",";
+        out << "{\"collection\":" << quote(pending[i].collection)
+            << ",\"block\":" << pending[i].block
+            << ",\"provider\":" << quote(pending[i].provider)
+            << ",\"attempts\":" << pending[i].attempts << "}";
+    }
+    out << "]}\n";
+    response_json = out.str();
     return true;
 }

@@ -238,7 +238,19 @@ Initial implementation scope remains local processes/systemd/containers.
   the fetch. A background content maintenance loop (1s tick, 5s response
   timeout) retries silent providers using the same failover path; the scenario
   verifies a suspended provider's block is retried from another peer and the
-  file completes.
+  file completes. Diagnostics are exposed at `GET /api/catalog/content/status`
+  (pending blocks, provider hints, received/served block counters, retries,
+  limits). Worker-pool control plane APIs are available: `POST /api/workers`
+  enrolls a worker and issues a root-signed restricted `serve-content` /
+  `serve-catalog` device certificate, `GET /api/workers` /
+  `GET /api/workers/directory` expose the signed directory, `POST
+  /api/workers/remove` bumps the epoch, and `GET
+  /api/catalog/collections/<id>/placement?replicas=N` computes failure-domain
+  aware placements. The Web UI now has a Catalog tab for signed catalog posts,
+  collection media fetch buttons, and directory heads. Redesign-only validation
+  lives in `scripts/validate-redesign.sh` (catalog_sync, worker_pool, and
+  `validation_burst.py` 150-post burst/pagination/zero-torrent-slot/restart
+  checks) and is intentionally outside routine CTest.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI
