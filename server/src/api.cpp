@@ -2329,18 +2329,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             const bool enabled = body.getBool("auto_share_enabled", false);
             const std::string folder = body.getString("auto_share_folder", "");
             const bool recursive = body.getBool("auto_share_recursive", false);
-            bool ok = node.callSync([&](p2pp_daemon_t *d) {
-                int cur_en = 0, cur_rec = 0;
-                char cur_folder[1024] = {0};
-                p2pp_daemon_get_auto_share(d, &cur_en, cur_folder,
-                                           sizeof(cur_folder), &cur_rec);
-                const int en = has_enabled ? (enabled ? 1 : 0) : cur_en;
-                const int rec = has_recursive ? (recursive ? 1 : 0) : cur_rec;
-                const std::string f = has_folder ? folder : std::string(cur_folder);
-                p2pp_daemon_set_auto_share(d, en, f.c_str(), rec);
-            });
-            if (!ok)
-                return jsonError(503, "daemon unavailable");
+            NodeSnapshot snap = node.snapshot();
+            const bool en = has_enabled ? enabled : snap.auto_share_enabled;
+            const bool rec = has_recursive ? recursive : snap.auto_share_recursive;
+            const std::string f = has_folder ? folder : snap.auto_share_folder;
+            std::string auto_err;
+            if (!node.setAutoShare(en, f, rec, auto_err))
+                return jsonError(400, auto_err);
             node.addActivity("settings", "Auto-share settings updated");
             changed = true;
         }

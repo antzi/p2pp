@@ -314,6 +314,8 @@ public:
 
     bool backupAll();
     bool setBackupAll(bool enabled);
+    bool setAutoShare(bool enabled, const std::string &folder,
+                      bool recursive, std::string &error);
 
     std::string companionStatusJson();
     bool companionPairStart(std::string &response_json, std::string &error);
@@ -483,6 +485,9 @@ private:
     std::string mirrorMediaPath(const std::string &infohash,
                                 const std::string &name) const;
     bool loadMirrorLocked();
+    void loadAutoShare();
+    void saveAutoShare() const;
+    void scanAutoShareFolder();
     void saveMirrorLocked() const;
     uint64_t mirrorUsedBytesLocked() const;
     bool mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const;
@@ -659,6 +664,14 @@ private:
     mutable std::mutex m_pins_mutex;
     std::set<std::string> m_pins;
     uint64_t m_cache_quota_bytes = 0;
+    mutable std::mutex m_auto_share_mutex;
+    bool m_auto_share_loaded = false;
+    bool m_auto_share_enabled = false;
+    std::string m_auto_share_folder;
+    bool m_auto_share_recursive = false;
+    std::set<std::string> m_auto_share_published;
+    std::atomic<bool> m_auto_share_scanning{false};
+    uint64_t m_auto_share_last_scan = 0;
 
     mutable std::mutex m_mirror_mutex;
     std::map<std::string, MirrorPostRecord> m_mirror_posts;

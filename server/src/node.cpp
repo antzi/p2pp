@@ -326,6 +326,11 @@ bool Node::start(std::string &error)
     m_lastProfileSeq.store(static_cast<uint64_t>(std::time(nullptr)));
     p2pp_daemon_set_event_cb(m_daemon, &Node::eventCallback, this);
 
+    loadAutoShare();
+    int legacy_auto_enabled = 0;
+    int legacy_auto_recursive = 0;
+    std::string legacy_auto_folder;
+
     m_running.store(true);
     m_finished.store(false);
     m_result.store(0);
@@ -341,10 +346,22 @@ bool Node::start(std::string &error)
             if (!cur || !cur[0])
                 p2pp_daemon_set_profile_name(d, "Peeria Node");
         }
+        {
+            int cur_en = 0, cur_rec = 0;
+            char cur_folder[1024] = {0};
+            if (p2pp_daemon_get_auto_share(d, &cur_en, cur_folder,
+                                           sizeof(cur_folder), &cur_rec) == 0) {
+                legacy_auto_enabled = cur_en;
+                legacy_auto_recursive = cur_rec;
+                legacy_auto_folder = cur_folder;
+            }
+            /* Retire legacy core torrent auto-share; server publishes signed
+               catalog collections + feed posts instead. */
+            p2pp_daemon_set_auto_share(d, 0, "", 0);
+        }
         if (m_cfg.companion_enabled) {
             /* Companion nodes mirror only signed posts from their paired
                parent: disable general auto-share/backup-all/auto-download. */
-            p2pp_daemon_set_auto_share(d, 0, "", 0);
             p2pp_contact_t contacts[128];
             int count = 0;
             if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
@@ -352,9 +369,6 @@ bool Node::start(std::string &error)
                     p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 0);
             }
         } else {
-            if (!m_cfg.auto_share.empty())
-                p2pp_daemon_set_auto_share(d, 1, m_cfg.auto_share.c_str(),
-                                           m_cfg.auto_share_recursive ? 1 : 0);
             if (m_cfg.backup_all) {
                 p2pp_contact_t contacts[128];
                 int count = 0;
@@ -375,6 +389,29 @@ bool Node::start(std::string &error)
         join();
         return false;
     }
+
+    {
+        std::lock_guard<std::mutex> alock(m_auto_share_mutex);
+        if (m_cfg.companion_enabled) {
+            m_auto_share_enabled = false;
+            m_auto_share_folder.clear();
+            m_auto_share_recursive = false;
+        } else {
+            if (!m_auto_share_loaded && legacy_auto_enabled) {
+                m_auto_share_enabled = true;
+                m_auto_share_folder = legacy_auto_folder;
+                m_auto_share_recursive = legacy_auto_recursive != 0;
+                m_auto_share_loaded = true;
+            }
+            if (!m_cfg.auto_share.empty()) {
+                m_auto_share_enabled = true;
+                m_auto_share_folder = m_cfg.auto_share;
+                m_auto_share_recursive = m_cfg.auto_share_recursive;
+                m_auto_share_loaded = true;
+            }
+        }
+    }
+    saveAutoShare();
 
     {
         std::string device_error;
@@ -426,6 +463,7 @@ bool Node::start(std::string &error)
     loadWorkers();
     m_content_stop.store(false);
     m_content_thread = std::thread(&Node::contentMaintenanceLoop, this);
+    scanAutoShareFolder();
     addActivity("system", "Peeria Node started");
     return true;
 }
@@ -2318,6 +2356,12 @@ NodeSnapshot Node::snapshot()
     }
     const bool companion_mode = m_cfg.companion_enabled;
     const std::string mirror_parent_pk = companionParentPk();
+    {
+        std::lock_guard<std::mutex> alock(m_auto_share_mutex);
+        s.auto_share_enabled = m_auto_share_enabled;
+        s.auto_share_folder = m_auto_share_folder;
+        s.auto_share_recursive = m_auto_share_recursive;
+    }
 
     bool ok = callSync([&](p2pp_daemon_t *d) {
         const char *pn = p2pp_daemon_get_profile_name(d);
@@ -2327,14 +2371,6 @@ NodeSnapshot Node::snapshot()
         if (p2pp_daemon_get_profile_magnet(d, magnet, sizeof(magnet)) == 0) {
             s.profile_magnet = magnet;
             s.profile_published = !s.profile_magnet.empty();
-        }
-
-        int enabled = 0, recursive = 0;
-        char folder[1024] = {0};
-        if (p2pp_daemon_get_auto_share(d, &enabled, folder, sizeof(folder), &recursive) == 0) {
-            s.auto_share_enabled = enabled != 0;
-            s.auto_share_folder = folder;
-            s.auto_share_recursive = recursive != 0;
         }
 
         p2pp_contact_t contacts[128];
@@ -2699,6 +2735,261 @@ bool Node::publishProfile(std::string &magnet, std::string &error)
     } else {
         addActivity("profile", "Profile published");
     }
+    return true;
+}
+
+void Node::loadAutoShare()
+{
+    std::ifstream f(m_cfg.data_dir + "/autoshare.json");
+    if (!f)
+        return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    peeria::json::Value root;
+    if (!peeria::json::parse(ss.str(), root) || !root.isObject())
+        return;
+    std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+    m_auto_share_enabled = root.getBool("enabled", false);
+    m_auto_share_folder = root.getString("folder", "");
+    m_auto_share_recursive = root.getBool("recursive", false);
+    m_auto_share_published.clear();
+    if (const peeria::json::Value *pv = root.get("published")) {
+        if (pv->isArray()) {
+            for (const peeria::json::Value &entry : pv->array)
+                if (entry.isString() && !entry.string.empty())
+                    m_auto_share_published.insert(entry.string);
+        }
+    }
+    m_auto_share_loaded = true;
+}
+
+void Node::saveAutoShare() const
+{
+    bool enabled = false;
+    bool recursive = false;
+    std::string folder;
+    std::set<std::string> published;
+    {
+        std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+        enabled = m_auto_share_enabled;
+        recursive = m_auto_share_recursive;
+        folder = m_auto_share_folder;
+        published = m_auto_share_published;
+    }
+    std::ostringstream out;
+    out << "{\"enabled\":" << (enabled ? "true" : "false")
+        << ",\"folder\":" << peeria::json::quote(folder)
+        << ",\"recursive\":" << (recursive ? "true" : "false")
+        << ",\"published\":[";
+    bool first = true;
+    for (const std::string &key : published) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(key);
+    }
+    out << "]}\n";
+    const std::string path = m_cfg.data_dir + "/autoshare.json";
+    const std::string tmp = path + ".tmp";
+    std::ofstream f(tmp, std::ios::trunc);
+    if (!f)
+        return;
+    f << out.str();
+    f.close();
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        std::filesystem::remove(path, ec);
+        std::filesystem::rename(tmp, path, ec);
+    }
+}
+
+void Node::scanAutoShareFolder()
+{
+    if (m_auto_share_scanning.exchange(true))
+        return;
+    struct ScanGuard {
+        std::atomic<bool> &flag;
+        ~ScanGuard() { flag.store(false); }
+    } guard{m_auto_share_scanning};
+    if (!m_catalog || !m_catalog_sync || !m_running.load() || m_finished.load())
+        return;
+    bool enabled = false;
+    bool recursive = false;
+    std::string folder;
+    std::set<std::string> published;
+    {
+        std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+        enabled = m_auto_share_enabled;
+        recursive = m_auto_share_recursive;
+        folder = m_auto_share_folder;
+        published = m_auto_share_published;
+    }
+    if (!enabled || folder.empty())
+        return;
+    const uint64_t now_sec = static_cast<uint64_t>(std::time(nullptr));
+    {
+        std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+        if (m_auto_share_last_scan != 0 &&
+            now_sec - m_auto_share_last_scan < 15)
+            return;
+        m_auto_share_last_scan = now_sec;
+    }
+    std::error_code ec;
+    const std::filesystem::path root =
+        std::filesystem::weakly_canonical(folder, ec);
+    if (ec || !std::filesystem::is_directory(root, ec) || ec)
+        return;
+    const std::filesystem::path data_root =
+        std::filesystem::weakly_canonical(m_cfg.data_dir, ec);
+    struct Candidate {
+        std::string path;
+        std::string rel;
+        std::string name;
+        std::string key;
+        std::string mime;
+        std::string kind;
+        uint64_t size = 0;
+    };
+    std::vector<Candidate> candidates;
+    auto consider = [&](const std::filesystem::directory_entry &entry) {
+        std::error_code sec;
+        if (!entry.is_regular_file(sec) || sec)
+            return;
+        const std::filesystem::path p =
+            std::filesystem::weakly_canonical(entry.path(), sec);
+        if (sec)
+            return;
+        if (!data_root.empty()) {
+            auto it = data_root.begin();
+            auto pit = p.begin();
+            bool inside = true;
+            for (; it != data_root.end(); ++it, ++pit) {
+                if (it->empty())
+                    continue;
+                if (pit == p.end() || *pit != *it) {
+                    inside = false;
+                    break;
+                }
+            }
+            if (inside)
+                return;
+        }
+        const std::filesystem::path relp =
+            std::filesystem::relative(p, root, sec);
+        if (sec || relp.empty())
+            return;
+        const std::string rel = relp.generic_string();
+        if (rel.empty() || rel[0] == '/' ||
+            rel.find('\\') != std::string::npos)
+            return;
+        size_t start = 0;
+        while (start <= rel.size()) {
+            size_t slash = rel.find('/', start);
+            const std::string part = rel.substr(
+                start, slash == std::string::npos ? std::string::npos
+                                                  : slash - start);
+            if (part.empty() || part[0] == '.')
+                return;
+            if (slash == std::string::npos)
+                break;
+            start = slash + 1;
+        }
+        const uint64_t size =
+            static_cast<uint64_t>(std::filesystem::file_size(p, sec));
+        if (sec || size == 0)
+            return;
+        std::error_code tec;
+        const auto mtime = std::filesystem::last_write_time(p, tec);
+        const long long mcount = tec
+            ? 0
+            : static_cast<long long>(mtime.time_since_epoch().count());
+        const std::string name = p.filename().string();
+        const std::string key = rel + "|" + std::to_string(size) + "|" +
+                                std::to_string(mcount);
+        if (published.count(key))
+            return;
+        Candidate c;
+        c.path = p.string();
+        c.rel = rel;
+        c.name = name;
+        c.key = key;
+        c.mime = mediaMime(name);
+        c.kind = mediaKind(name);
+        c.size = size;
+        candidates.push_back(std::move(c));
+    };
+    if (recursive) {
+        for (std::filesystem::recursive_directory_iterator it(root, ec), end;
+             !ec && it != end && candidates.size() < 64; it.increment(ec))
+            consider(*it);
+    } else {
+        for (std::filesystem::directory_iterator it(root, ec), end;
+             !ec && it != end && candidates.size() < 64; it.increment(ec))
+            consider(*it);
+    }
+    if (ec || candidates.empty())
+        return;
+
+    std::vector<std::string> newly_published;
+    for (const Candidate &c : candidates) {
+        peeria::catalog::ContentFileSource src;
+        src.path = c.rel;
+        src.source_path = c.path;
+        src.mime = c.mime;
+        src.kind = c.kind;
+        std::string response;
+        std::string err;
+        if (!publishCatalogCollectionLocal(c.rel, {src}, response, err))
+            continue;
+        peeria::json::Value parsed;
+        if (!peeria::json::parse(response, parsed) || !parsed.isObject())
+            continue;
+        const std::string collection_id = parsed.getString("id", "");
+        if (!peeria::catalog::isHex(collection_id, 64))
+            continue;
+        peeria::catalog::FeedMediaRef ref;
+        ref.collection = collection_id;
+        ref.path = c.rel;
+        ref.name = c.name;
+        ref.size = c.size;
+        ref.mime = c.mime;
+        ref.kind = c.kind;
+        if (!publishCatalogEntry("post", "", {ref}, "", "", response, err))
+            continue;
+        newly_published.push_back(c.key);
+    }
+    if (newly_published.empty())
+        return;
+    {
+        std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+        for (const std::string &key : newly_published)
+            m_auto_share_published.insert(key);
+    }
+    saveAutoShare();
+    flushPendingCatalog();
+    addActivity("catalog", "Auto-shared " +
+                               std::to_string(newly_published.size()) +
+                               " file(s) from auto-share folder");
+}
+
+bool Node::setAutoShare(bool enabled, const std::string &folder,
+                        bool recursive, std::string &error)
+{
+    if (m_cfg.companion_enabled) {
+        error = "auto-share is disabled in companion mode";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_auto_share_mutex);
+        m_auto_share_enabled = enabled;
+        m_auto_share_folder = folder;
+        m_auto_share_recursive = recursive;
+        m_auto_share_loaded = true;
+        m_auto_share_last_scan = 0;
+    }
+    saveAutoShare();
+    if (enabled)
+        scanAutoShareFolder();
     return true;
 }
 

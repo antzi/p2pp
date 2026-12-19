@@ -297,8 +297,12 @@ Initial implementation scope remains local processes/systemd/containers.
   raw-file transfer forms are removed; the Catalog tab is the feed surface,
   profile publish uses signed catalog `profile` entries, and the Collections tab
   lists catalog collections from new `GET /api/catalog/collections` with fetch
-  and pin/unpin actions. Remaining M2 work: retire server legacy backend
-  post/profile/auto-share/mirror torrent paths (still present for existing
+  and pin/unpin actions. Server auto-share is retired from legacy core torrents:
+  `--auto-share`/settings now persist folder config + dedupe state in
+  `autoshare.json`, disable core torrent auto-share, and periodically publish
+  new files as signed catalog collections + feed posts (with legacy core
+  auto-share config migrated once). Remaining M2 work: retire server legacy
+  backend post/profile/mirror torrent paths (still present for existing
   companion/legacy API compatibility).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication

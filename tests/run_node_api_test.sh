@@ -90,9 +90,16 @@ json '
 assert d["ok"] and d["profile_name"] == "Test Node", d
 assert len(d["identity_pk"]) == 64
 assert d["auto_share"]["enabled"] and d["auto_share"]["folder"] == "'"$SHARE"'"
-names = [t["name"] for t in d["torrents"]]
-assert "sample.txt" in names, names
 ' < <(curl -fsS "$BASE/api/state")
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+assert any(c["title"] == "sample.txt" and c["complete"] for c in d["collections"]), d
+'
+curl -fsS "$BASE/api/catalog/feed?limit=50" | json '
+assert any(e.get("kind") == "post" and
+           any(m.get("name") == "sample.txt" for m in e.get("media", []))
+           for e in d["entries"]), d
+'
+
 [ -S "$UNIX_SOCK" ] || { echo "unix socket not created" >&2; exit 1; }
 json 'assert d["ok"] and d["status"] == "ok"' < <(curl -fsS --unix-socket "$UNIX_SOCK" http://localhost/api/health)
 json 'assert d["profile_name"] == "Test Node" and len(d["identity_pk"]) == 64' \
@@ -220,6 +227,14 @@ cols = {c["id"]: c for c in d["collections"]}
 assert "'"$CAT_ID"'" in cols and cols["'"$CAT_ID"'"]["blocks_known"] and cols["'"$CAT_ID"'"]["complete"]
 '
 echo "  ok: folder sharing batches files into bounded collections"
+
+# Auto-share folder publishes new files as catalog collections/posts and persists settings.
+printf 'auto-share after startup\n' > "$SHARE/later.txt"
+post /api/settings '{"auto_share_enabled":true,"auto_share_folder":"'"$SHARE"'","auto_share_recursive":false}' >/dev/null
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+assert any(c["title"] == "later.txt" and c["complete"] for c in d["collections"]), d
+'
+echo "  ok: auto-share folder publishes catalog collections and feed posts"
 
 echo "[5/7] stop and restart (persistence)"
 IDENTITY=$(curl -fsS "$BASE/api/state" | python3 -c 'import json,sys; print(json.load(sys.stdin)["identity_pk"])')

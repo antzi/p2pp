@@ -11,11 +11,11 @@ NAS, Raspberry Pi or a Docker container.
 
 - Participates in the BitTorrent DHT and LAN discovery with a persistent
   Ed25519 identity in `~/.peeria` (or `/data` in Docker).
-- Runs as a **personal backup / seed node**: auto-shares files from a folder,
-  can mirror everything contacts share (`backup-all` mode), persists downloads
-  and resumes seeding on restart.
-- Keeps contacts, auto-download settings, profile name, published profile
-  magnet and the full auto-share state across restarts.
+- Runs as a **personal backup / seed node**: auto-shares files from a folder as
+  signed catalog collections and feed posts, mirrors everything contacts share
+  (`backup-all` mode), persists downloads and resumes seeding on restart.
+- Keeps contacts, auto-download settings, profile name/state and the full
+  auto-share folder/dedupe state across restarts.
 - **Social feed of posts, not a file list:** text posts, images, videos, audio
   and other files are shared as posts. Images render inline with click-to-zoom
   and wheel zoom controls; videos play inline; audio has player controls; text
@@ -124,7 +124,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --http-bind ADDR        Web/API bind address (default: 127.0.0.1)
 --http-port N           Web/API port (default: 8787)
 --name NAME             Profile display name
---auto-share DIR        Share and seed every file in DIR
+--auto-share DIR        Publish and seed every file in DIR as catalog content
 --recursive             Include sub-folders for --auto-share
 --backup-all            Auto-download everything shared by contacts
 --publish-profile       Publish the profile on startup
@@ -766,9 +766,9 @@ rejection, session termination on revoke and unpair cleanup
 2. On the desktop, add that public key as a contact (People → Add person).
 3. Copy the desktop's public key from Profile → Public key; add it to the node
    (Web UI → People, or `POST /api/contacts`).
-4. Put files in the node's `/shared` folder (auto-share) or use the Feed tab
-   to compose a post with text and attached media files; they are announced to
-   contacts and appear as posts with inline previews in the desktop Feed.
+4. Put files in the node's `/shared` folder (auto-share) or share a folder from
+   the Web UI Catalog tab; signed catalog collections and feed posts are
+   announced to contacts and appear in the desktop Feed with inline previews.
 5. Messages sent from the desktop appear in the node's Messages tab (and are
    written to `/data/messages.log`); messages sent from the Web UI are queued
    and delivered to the desktop contact. Use the Attach button in Feed/Messages

@@ -601,6 +601,7 @@ void Node::contentMaintenanceLoop()
             break;
         lock.unlock();
         runContentMaintenance();
+        scanAutoShareFolder();
         flushPendingCatalog();
     }
 }
