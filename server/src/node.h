@@ -122,6 +122,8 @@ struct AnnouncedItem {
 
 struct MediaItem {
     std::string infohash;
+    std::string collection;
+    std::string path;
     std::string name;
     std::string mime;
     std::string kind;
@@ -181,6 +183,16 @@ struct ActivityItem {
     std::string text;
 };
 
+struct CatalogMediaStatus {
+    bool known = false;
+    uint64_t blocks_present = 0;
+    uint64_t block_count = 0;
+    bool available = false;
+    uint64_t size = 0;
+    std::string mime;
+    std::string text_preview;
+};
+
 struct NodeSnapshot {
     bool ok = false;
     std::string error;
@@ -217,6 +229,7 @@ struct NodeSnapshot {
     uint64_t cache_quota_bytes = 0;
     uint64_t cache_used_bytes = 0;
     int cache_pinned_count = 0;
+    std::map<std::string, CatalogMediaStatus> catalog_media;
 };
 
 struct StreamEvent {
@@ -279,6 +292,9 @@ public:
                                std::string &error);
     bool catalogCollectionsJson(size_t limit, std::string &response_json,
                                 std::string &error);
+    bool requestCatalogCollectionMessage(const std::string &peer_pk_hex,
+                                         const std::string &collection_id,
+                                         bool blocks_only);
     bool fetchCatalogCollectionContent(const std::string &id,
                                        const std::vector<std::string> &files,
                                        std::string &response_json,
@@ -488,6 +504,9 @@ private:
     void loadAutoShare();
     void saveAutoShare() const;
     void scanAutoShareFolder();
+    void enqueueMessageMediaFetch(const std::string &sender_pk_hex,
+                                  const std::string &raw_message);
+    void processPendingMessageMediaFetches();
     void saveMirrorLocked() const;
     uint64_t mirrorUsedBytesLocked() const;
     bool mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const;
@@ -650,6 +669,14 @@ private:
     bool m_profile_signed = false;
     std::string m_profile_entry_id;
     std::atomic<bool> m_profile_republish_pending{false};
+    struct PendingMessageMedia {
+        std::string sender_pk;
+        std::string collection;
+        std::string path;
+        int attempts = 0;
+    };
+    mutable std::mutex m_message_media_mutex;
+    std::vector<PendingMessageMedia> m_pending_message_media;
 
     struct StoredEndorsementRecord {
         std::string token;

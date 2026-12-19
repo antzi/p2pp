@@ -211,8 +211,11 @@ const TorrentItem *findTorrent(const NodeSnapshot &snap, const std::string &ih)
 std::string mediaFieldsJson(const MediaItem &m)
 {
     std::ostringstream out;
-    out << "{\"infohash\":" << quote(m.infohash)
-        << ",\"name\":" << quote(m.name)
+    out << "{\"infohash\":" << quote(m.infohash);
+    if (!m.collection.empty() && !m.path.empty())
+        out << ",\"collection\":" << quote(m.collection)
+            << ",\"path\":" << quote(m.path);
+    out << ",\"name\":" << quote(m.name)
         << ",\"mime\":" << quote(m.mime)
         << ",\"kind\":" << quote(m.kind)
         << ",\"size\":" << m.size
@@ -249,11 +252,39 @@ std::string mediaRefsJson(const std::vector<MediaRef> &refs, const NodeSnapshot 
         first = false;
         MediaItem m;
         m.infohash = mr.infohash;
-        m.name = mr.name.empty() ? mr.infohash.substr(0, 12) : mr.name;
+        m.collection = mr.collection;
+        m.path = mr.path;
+        const bool catalog = !mr.collection.empty() && !mr.path.empty();
+        m.name = mr.name.empty()
+            ? (catalog ? mr.path.substr(mr.path.find_last_of('/') == std::string::npos
+                                             ? 0
+                                             : mr.path.find_last_of('/') + 1)
+                       : mr.infohash.substr(0, 12))
+            : mr.name;
         m.mime = mr.mime.empty() ? mediaMime(m.name) : mr.mime;
         m.kind = mr.kind.empty() ? mediaKind(m.name) : mr.kind;
         m.size = mr.size;
-        if (const TorrentItem *t = findTorrent(snap, mr.infohash)) {
+        if (catalog) {
+            auto it = snap.catalog_media.find(mr.collection + ":" + mr.path);
+            if (it != snap.catalog_media.end()) {
+                const CatalogMediaStatus &st = it->second;
+                m.available = st.available;
+                if (st.size > 0)
+                    m.size = st.size;
+                if (!st.mime.empty())
+                    m.mime = st.mime;
+                if (st.available) {
+                    m.progress = 1.0;
+                    m.downloaded = m.size;
+                    m.text_preview = st.text_preview;
+                } else if (st.block_count > 0) {
+                    m.progress = static_cast<double>(st.blocks_present) /
+                                 static_cast<double>(st.block_count);
+                    m.downloaded = static_cast<uint64_t>(
+                        static_cast<double>(m.size) * m.progress);
+                }
+            }
+        } else if (const TorrentItem *t = findTorrent(snap, mr.infohash)) {
             m.available = t->is_seed;
             m.downloaded = t->downloaded;
             if (m.size == 0)
@@ -1687,18 +1718,38 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (text.empty() && media_inputs.empty())
             return jsonError(400, "text or media is required");
 
-        std::string payload = text;
-        bool created_media = true;
+        std::vector<MediaRef> refs;
+        for (const MediaInput &in : media_inputs) {
+            peeria::catalog::ContentFileSource src;
+            const std::string safe = sanitizeName(in.name);
+            src.path = "media/" + safe;
+            src.source_path = in.path;
+            src.mime = in.mime;
+            src.kind = in.kind;
+            std::string response, err;
+            if (!node.publishCatalogCollectionLocal(in.name, {src}, response,
+                                                    err))
+                return jsonError(400, err);
+            Value parsed;
+            if (!peeria::json::parse(response, parsed) || !parsed.isObject())
+                return jsonError(500, "invalid catalog collection response");
+            const std::string id = parsed.getString("id", "");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(500, "invalid catalog collection id");
+            MediaRef ref;
+            ref.collection = id;
+            ref.path = src.path;
+            ref.name = in.name;
+            ref.size = in.size;
+            ref.mime = in.mime;
+            ref.kind = in.kind;
+            refs.push_back(std::move(ref));
+        }
+        const std::string payload = refs.empty()
+            ? text
+            : buildMessagePayload(text, refs);
         int send_rc = -1;
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            std::vector<MediaRef> refs;
-            if (!media_inputs.empty()) {
-                if (!createMediaTorrents(d, media_inputs, refs)) {
-                    created_media = false;
-                    return;
-                }
-                payload = buildMessagePayload(text, refs);
-            }
             std::string wire = payload;
             if (p2pp_daemon_should_sign_v4(d)) {
                 const uint8_t *root_pk = p2pp_daemon_get_identity_pk(d);
@@ -1721,8 +1772,6 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
-        if (!created_media)
-            return jsonError(400, "failed to share one of the media files");
         if (send_rc != 0)
             return jsonError(500, "failed to queue message");
         node.recordOutgoingMessage(peer_hex, payload);

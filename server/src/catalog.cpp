@@ -98,6 +98,29 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
     }
 }
 
+bool Node::requestCatalogCollectionMessage(const std::string &peer_pk_hex,
+                                           const std::string &collection_id,
+                                           bool blocks_only)
+{
+    uint8_t pk[32];
+    if (!cat::fromHex(peer_pk_hex, pk, 32) ||
+        !cat::isHex(collection_id, 64) || !m_catalog_sync)
+        return false;
+    cat::CatalogSyncMessage msg;
+    msg.type = blocks_only ? cat::CatalogSyncType::WantCollectionBlocks
+                           : cat::CatalogSyncType::WantCollections;
+    msg.ids.push_back(collection_id);
+    std::string wire;
+    std::string err;
+    if (!cat::encodeCatalogSyncMessage(msg, wire, err))
+        return false;
+    bool sent = false;
+    callSync([&](p2pp_daemon_t *d) {
+        sent = p2pp_send_catalog_message(d, pk, wire.data(), wire.size()) == 0;
+    }, 10000);
+    return sent;
+}
+
 bool Node::publishCatalogPost(
     const std::string &text,
     const std::vector<cat::FeedMediaRef> &media,

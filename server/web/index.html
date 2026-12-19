@@ -685,6 +685,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     return "/api/media/" + encodeURIComponent(ih) + (token ? "?token=" + encodeURIComponent(token) : "");
   }
 
+  function catalogMediaUrl(collection, path) {
+    const encodedPath = String(path || "").split("/").map(encodeURIComponent).join("/");
+    return "/api/catalog/collections/" + encodeURIComponent(collection) +
+      "/files/" + encodedPath + (token ? "?token=" + encodeURIComponent(token) : "");
+  }
+
+  function mediaUrlFor(m) {
+    if (m && m.collection && m.path)
+      return catalogMediaUrl(m.collection, m.path);
+    return mediaUrl(m && m.infohash);
+  }
+
   async function apiFetch(path, options) {
     const opts = Object.assign({ method: "GET" }, options || {});
     const headers = Object.assign({}, opts.headers || {});
@@ -1010,7 +1022,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   function renderMediaItem(m, senderPk) {
     const kind = m.kind || "file";
-    const url = mediaUrl(m.infohash);
+    const url = mediaUrlFor(m);
     const pct = Math.max(0, Math.min(100, Math.round((Number(m.progress) || 0) * 100)));
     if (kind === "image") {
       if (!m.available) return placeholderHtml(m, pct, "Fetching image…");
@@ -1035,11 +1047,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '</div><div class="item-sub">' + esc(fmtSize(m.size)) + '</div></div>' +
         '<a class="btn small" href="' + esc(url) + '" download="' + esc(m.name) + '">Download</a></div>';
     }
+    const fetchButton = m.collection
+      ? '<button class="btn small primary" data-action="catalog-fetch" data-collection="' +
+        esc(m.collection) + '" data-path="' + esc(m.path || "") + '">Download</button>'
+      : (senderPk ? '<button class="btn small primary" data-action="download-media" data-ih="' + esc(m.infohash) +
+        '" data-name="' + esc(m.name) + '" data-sender="' + esc(senderPk) + '">Download</button>' : '');
     return '<div class="media-tile media-file"><div><div class="item-title">' + esc(m.name) +
       '</div><div class="item-sub">' + esc(fmtSize(m.size)) + '</div></div>' +
-      (senderPk ? '<button class="btn small primary" data-action="download-media" data-ih="' + esc(m.infohash) +
-        '" data-name="' + esc(m.name) + '" data-sender="' + esc(senderPk) + '">Download</button>' : '') +
-      '</div>';
+      fetchButton + '</div>';
   }
 
   function renderMediaGrid(media, senderPk) {
@@ -1119,7 +1134,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     return attachPreviewHtml({
       kind: kind,
       name: m.name,
-      url: m.available ? mediaUrl(m.infohash) : "",
+      url: m.available ? mediaUrlFor(m) : "",
       textPreview: m.text_preview || "",
       available: !!m.available
     });

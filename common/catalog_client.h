@@ -99,6 +99,10 @@ public:
 
     /* Catalog sync (pull-based; call on peer frame events and reconnect). */
     void sendHello(const std::string &recipient_pk_hex);
+    /* Ask a peer for a collection manifest + block index (used by message
+       media references not present in the feed). */
+    void requestCollection(const std::string &recipient_pk_hex,
+                           const std::string &collection_id);
     void handleCatalogMessage(const std::string &sender_pk_hex,
                               const std::string &raw, uint64_t now);
 

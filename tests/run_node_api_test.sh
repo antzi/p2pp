@@ -158,6 +158,7 @@ post /api/messages '{"peer":"'"$PK"'","text":"hello from node test"}' >/dev/null
 json '
 msgs = [m for m in d["messages"] if m["text"] == "look at this"]
 assert msgs and msgs[0]["outgoing"] and msgs[0]["media"][0]["kind"] == "text" and msgs[0]["media"][0]["available"]
+assert len(msgs[0]["media"][0].get("collection", "")) == 64 and msgs[0]["media"][0].get("path")
 assert any(m["text"] == "hello from node test" and m["outgoing"] for m in d["messages"])
 ' < <(curl -fsS "$BASE/api/state")
 

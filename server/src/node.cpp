@@ -2286,6 +2286,7 @@ void Node::onEvent(const p2pp_event_t *event)
         if (hasRecentIncomingMessage(msg.peer_pk_hex, msg.text, msg.timestamp))
             break;
         storeMessage(msg);
+        enqueueMessageMediaFetch(msg.peer_pk_hex, msg.text);
         addActivity("message", "Message from " + msg.peer_pk_hex.substr(0, 8));
         if (!m_cfg.companion_enabled)
             sendOwnStateSync();
@@ -2652,8 +2653,11 @@ NodeSnapshot Node::snapshot()
                 std::vector<MediaRef> refs;
                 if (!parseMessagePayload(m.text, msg_text, refs))
                     continue;
-                for (const MediaRef &mr : refs)
+                for (const MediaRef &mr : refs) {
+                    if (!mr.collection.empty() && !mr.path.empty())
+                        continue;
                     ensure_fetch(m.peer_pk_hex, mr.infohash, mr.name);
+                }
             }
         }
 
@@ -2683,14 +2687,65 @@ NodeSnapshot Node::snapshot()
             s.fork_warnings.push_back(kv.second);
     }
     fillEndorsementSnapshot(s);
-    std::lock_guard<std::mutex> lock(m_state_mutex);
-    s.dht_good = m_dht_good;
-    s.dht_dubious = m_dht_dubious;
-    s.dht_cached = m_dht_cached;
-    s.dht_incoming = m_dht_incoming;
-    s.backup_all = m_backup_all;
-    s.messages = m_messages;
-    s.activity = m_activity;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        s.dht_good = m_dht_good;
+        s.dht_dubious = m_dht_dubious;
+        s.dht_cached = m_dht_cached;
+        s.dht_incoming = m_dht_incoming;
+        s.backup_all = m_backup_all;
+        s.messages = m_messages;
+        s.activity = m_activity;
+    }
+    if (m_catalog) {
+        for (const MessageItem &m : s.messages) {
+            std::string text;
+            std::vector<MediaRef> refs;
+            if (!parseMessagePayload(m.text, text, refs))
+                continue;
+            for (const MediaRef &ref : refs) {
+                if (!peeria::catalog::isHex(ref.collection, 64) ||
+                    ref.path.empty())
+                    continue;
+                const std::string key = ref.collection + ":" + ref.path;
+                CatalogMediaStatus st;
+                peeria::catalog::CollectionManifest manifest;
+                std::string cerr;
+                if (m_catalog->getCollection(ref.collection, manifest,
+                                             cerr)) {
+                    st.known = true;
+                    bool have_hashes = false;
+                    m_catalog->hasCollectionBlockHashes(
+                        ref.collection, have_hashes, cerr);
+                    if (have_hashes) {
+                        st.block_count = manifest.block_size > 0
+                            ? (manifest.total_size + manifest.block_size - 1) /
+                                  manifest.block_size
+                            : 0;
+                        m_catalog->countPresentBlocks(ref.collection,
+                                                      st.blocks_present, cerr);
+                    }
+                    std::string local, mime;
+                    uint64_t size = 0;
+                    if (catalogCollectionFileInfo(ref.collection, ref.path,
+                                                  local, mime, size, cerr)) {
+                        st.available = true;
+                        st.size = size;
+                        st.mime = mime;
+                        const std::string kind = ref.kind.empty()
+                            ? mediaKind(ref.name)
+                            : ref.kind;
+                        if (kind == "text")
+                            st.text_preview = readTextFileLimited(local, 8192);
+                    } else {
+                        st.size = ref.size;
+                        st.mime = ref.mime;
+                    }
+                }
+                s.catalog_media[key] = std::move(st);
+            }
+        }
+    }
     return s;
 }
 
@@ -2742,6 +2797,87 @@ bool Node::publishProfile(std::string &entry_id, std::string &error)
     broadcastProfileEnvelope(clean);
     addActivity("profile", "Profile published");
     return true;
+}
+
+void Node::enqueueMessageMediaFetch(const std::string &sender_pk_hex,
+                                    const std::string &raw_message)
+{
+    std::string text;
+    std::vector<MediaRef> refs;
+    if (!parseMessagePayload(raw_message, text, refs))
+        return;
+    if (m_cfg.companion_enabled) {
+        const std::string parent = companionParentPk();
+        if (!parent.empty() && sender_pk_hex != parent)
+            return;
+    }
+    std::lock_guard<std::mutex> lock(m_message_media_mutex);
+    for (const MediaRef &ref : refs) {
+        if (!peeria::catalog::isHex(ref.collection, 64) || ref.path.empty())
+            continue;
+        bool exists = false;
+        for (const PendingMessageMedia &p : m_pending_message_media) {
+            if (p.collection == ref.collection && p.path == ref.path) {
+                exists = true;
+                break;
+            }
+        }
+        if (!exists) {
+            PendingMessageMedia pending;
+            pending.sender_pk = sender_pk_hex;
+            pending.collection = ref.collection;
+            pending.path = ref.path;
+            m_pending_message_media.push_back(std::move(pending));
+        }
+    }
+}
+
+void Node::processPendingMessageMediaFetches()
+{
+    if (!m_catalog || !m_catalog_sync)
+        return;
+    std::vector<PendingMessageMedia> items;
+    {
+        std::lock_guard<std::mutex> lock(m_message_media_mutex);
+        if (m_pending_message_media.empty())
+            return;
+        items.swap(m_pending_message_media);
+    }
+    const std::string parent_pk = companionParentPk();
+    for (PendingMessageMedia &item : items) {
+        if (m_cfg.companion_enabled && !parent_pk.empty() &&
+            item.sender_pk != parent_pk)
+            continue;
+        std::string err;
+        bool exists = false;
+        m_catalog->hasCollection(item.collection, exists, err);
+        if (!exists) {
+            requestCatalogCollectionMessage(item.sender_pk, item.collection, false);
+            if (++item.attempts < 40) {
+                std::lock_guard<std::mutex> lock(m_message_media_mutex);
+                m_pending_message_media.push_back(std::move(item));
+            }
+            continue;
+        }
+        bool have_hashes = false;
+        m_catalog->hasCollectionBlockHashes(item.collection, have_hashes, err);
+        if (!have_hashes) {
+            requestCatalogCollectionMessage(item.sender_pk, item.collection, true);
+            if (++item.attempts < 40) {
+                std::lock_guard<std::mutex> lock(m_message_media_mutex);
+                m_pending_message_media.push_back(std::move(item));
+            }
+            continue;
+        }
+        std::string response;
+        if (!fetchCatalogCollectionContent(item.collection, {item.path},
+                                           response, err)) {
+            if (++item.attempts < 40) {
+                std::lock_guard<std::mutex> lock(m_message_media_mutex);
+                m_pending_message_media.push_back(std::move(item));
+            }
+        }
+    }
 }
 
 void Node::loadAutoShare()

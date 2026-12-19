@@ -104,6 +104,20 @@ void CatalogClient::sendHello(const std::string &recipient_pk_hex)
     m_cb.send_catalog(recipient_pk_hex, wire);
 }
 
+void CatalogClient::requestCollection(const std::string &recipient_pk_hex,
+                                      const std::string &collection_id)
+{
+    if (!m_sync || !m_cb.send_catalog || !isHex(recipient_pk_hex, 64) ||
+        !isHex(collection_id, 64))
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::WantCollections;
+    msg.ids.push_back(collection_id);
+    std::string wire, error;
+    if (encodeCatalogSyncMessage(msg, wire, error))
+        m_cb.send_catalog(recipient_pk_hex, wire);
+}
+
 void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
                                          const std::string &raw, uint64_t now)
 {

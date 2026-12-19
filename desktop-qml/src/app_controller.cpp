@@ -1022,7 +1022,7 @@ void AppController::refreshFeed()
     for (const StoredMessage &sm : m_messages) {
         const ParsedMessage pm = parseMessageRaw(sm.text);
         for (const QVariant &v : pm.media) {
-            const QVariantMap m = v.toMap();
+            QVariantMap m = v.toMap();
             const QString collection =
                 lowerStr(m.value(QStringLiteral("collection")).toString());
             const QString path = m.value(QStringLiteral("path")).toString();
@@ -1032,6 +1032,7 @@ void AppController::refreshFeed()
             if (chatKeys.contains(key))
                 continue;
             chatKeys.insert(key);
+            m.insert(QStringLiteral("_peer"), sm.peerPkHex);
             chatRefs.append(m);
         }
     }
@@ -1161,7 +1162,7 @@ void AppController::refreshFeed()
                         ? double(st.blocks_present) / double(st.block_count)
                         : 0.0;
                     out.insert(QStringLiteral("progress"), progress);
-                    if (st.blocks_present < st.block_count) {
+                    if (st.blocks_known && st.blocks_present < st.block_count) {
                         cat::CatalogFetchResult fetch;
                         std::string fetch_err;
                         catalog.fetchCollection(collection.toStdString(),
@@ -1218,6 +1219,16 @@ void AppController::refreshFeed()
             const QString path = m.value(QStringLiteral("path")).toString();
             if (!cat::isHex(collection.toStdString(), 64) || path.isEmpty())
                 continue;
+            cat::CatalogCollectionStatus mst;
+            std::string merr;
+            const bool have = catalog.collectionStatus(
+                collection.toStdString(), mst, merr);
+            if (!have || !mst.blocks_known) {
+                const QString peer = m.value(QStringLiteral("_peer")).toString();
+                if (!peer.isEmpty())
+                    catalog.requestCollection(peer.toStdString(),
+                                              collection.toStdString());
+            }
             const QVariantMap info = resolveMedia(
                 collection, path, m.value(QStringLiteral("name")).toString(),
                 m.value(QStringLiteral("size")).toULongLong(),

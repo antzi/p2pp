@@ -305,9 +305,14 @@ Initial implementation scope remains local processes/systemd/containers.
   profile torrents: `POST /api/profile` with `publish=true` (and
   `--publish-profile`) queues/seals a signed catalog profile entry, returns
   `profile_entry_id`, persists the entry id/state, and keeps signed profile
-  envelopes for linked-device/contact profile-name propagation. Remaining M2
-  work: retire server legacy backend post/mirror torrent paths (still present
-  for existing companion/legacy API compatibility).
+  envelopes for linked-device/contact profile-name propagation. Server message
+  attachments use catalog collections (`collection`/`path` refs in structured
+  messages) and receivers request missing collection manifests/block indices
+  from the sender via catalog sync, then fetch verified blocks; structured
+  message parsing/JSON/Web UI media URLs support catalog refs (legacy infohash
+  message refs remain readable). Remaining M2 work: retire server legacy backend
+  post/mirror torrent paths (still present for existing companion/legacy API
+  compatibility).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

@@ -120,8 +120,14 @@ void writeMediaArray(std::ostringstream &out, const std::vector<MediaRef> &media
     for (const MediaRef &m : media) {
         if (!first) out << ",";
         first = false;
-        out << "{\"infohash\":" << quote(m.infohash)
-            << ",\"name\":" << quote(m.name)
+        out << "{";
+        if (!m.collection.empty() && !m.path.empty()) {
+            out << "\"collection\":" << quote(m.collection)
+                << ",\"path\":" << quote(m.path);
+        } else {
+            out << "\"infohash\":" << quote(m.infohash);
+        }
+        out << ",\"name\":" << quote(m.name)
             << ",\"size\":" << m.size
             << ",\"mime\":" << quote(m.mime)
             << ",\"kind\":" << quote(m.kind)
@@ -522,9 +528,19 @@ bool parseMessagePayload(const std::string &raw, std::string &text,
                 continue;
             MediaRef m;
             m.infohash = mv.getString("infohash", "");
-            if (!looksLikeHex(m.infohash, 40))
+            m.collection = mv.getString("collection", "");
+            m.path = mv.getString("path", "");
+            const bool catalog = looksLikeHex(m.collection, 64) && !m.path.empty();
+            if (!catalog && !looksLikeHex(m.infohash, 40))
                 continue;
-            m.name = mv.getString("name", m.infohash.substr(0, 12));
+            if (catalog) {
+                size_t slash = m.path.find_last_of('/');
+                m.name = mv.getString("name", slash == std::string::npos
+                                                  ? m.path
+                                                  : m.path.substr(slash + 1));
+            } else {
+                m.name = mv.getString("name", m.infohash.substr(0, 12));
+            }
             m.size = static_cast<uint64_t>(mv.getInt("size", 0));
             m.mime = mv.getString("mime", mediaMime(m.name));
             m.kind = mv.getString("kind", mediaKind(m.name));
@@ -543,8 +559,14 @@ std::string buildMessagePayload(const std::string &text,
     for (const MediaRef &m : media) {
         if (!first) out << ",";
         first = false;
-        out << "{\"infohash\":" << quote(m.infohash)
-            << ",\"name\":" << quote(m.name)
+        out << "{";
+        if (!m.collection.empty() && !m.path.empty()) {
+            out << "\"collection\":" << quote(m.collection)
+                << ",\"path\":" << quote(m.path);
+        } else {
+            out << "\"infohash\":" << quote(m.infohash);
+        }
+        out << ",\"name\":" << quote(m.name)
             << ",\"size\":" << m.size
             << ",\"mime\":" << quote(m.mime)
             << ",\"kind\":" << quote(m.kind)

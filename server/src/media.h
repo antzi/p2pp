@@ -13,6 +13,8 @@ extern "C" {
 
 struct MediaRef {
     std::string infohash;
+    std::string collection; /* catalog collection id (new media refs) */
+    std::string path;       /* path inside collection */
     std::string name;
     std::string mime;
     std::string kind; /* image | video | audio | text | file */
