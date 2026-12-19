@@ -235,6 +235,80 @@ bool Node::importCatalogCollectionRaw(const std::string &raw,
     return true;
 }
 
+bool Node::publishCatalogCollectionLocal(
+    const std::string &title,
+    const std::vector<cat::ContentFileSource> &sources,
+    std::string &response_json, std::string &error)
+{
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    const std::string author = m_identity_pk_hex;
+    if (!cat::isHex(author, 64) || !cat::isHex(m_root_pk_hex, 64) ||
+        !cat::isHex(m_device_pk_hex, 64) || m_device_cert_token.empty()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    cat::CollectionContent content;
+    content.manifest.author = author;
+    content.manifest.ts = now;
+    content.manifest.title = title;
+    content.manifest.auth.root_pk = m_root_pk_hex;
+    content.manifest.auth.device_pk = m_device_pk_hex;
+    content.manifest.auth.device_cert = m_device_cert_token;
+    content.manifest.auth.root_chain = m_root_chain_tokens;
+    if (!cat::buildCollectionContent(content, sources, 0, error))
+        return false;
+    std::string signing_bytes;
+    if (!cat::prepareCollectionManifest(content.manifest, signing_bytes, error))
+        return false;
+    bool signed_ok = false;
+    bool synced = callSync([&](p2pp_daemon_t *d) {
+        uint8_t sig[64] = {0};
+        if (p2pp_daemon_sign(
+                d, reinterpret_cast<const unsigned char *>(signing_bytes.data()),
+                signing_bytes.size(), sig) == 0) {
+            content.manifest.auth.sig = cat::toHex(sig, sizeof(sig));
+            signed_ok = true;
+        }
+    }, 10000);
+    if (!synced || !signed_ok) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    if (!cat::verifyCollectionManifest(content.manifest, now, 300, "post",
+                                       error))
+        return false;
+    if (!m_catalog->addCollection(content.manifest, now, error))
+        return false;
+    const std::string blocks_raw = cat::buildCollectionBlockHashesJson(content);
+    if (!m_catalog->setCollectionBlockHashes(content.manifest.id, blocks_raw,
+                                             now, error))
+        return false;
+    std::map<std::string, std::string> source_map;
+    for (const cat::ContentFileSource &src : sources)
+        source_map[src.path] = src.source_path;
+    if (!m_catalog->setCollectionSources(content.manifest.id, source_map,
+                                        error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"id\":" << quote(content.manifest.id)
+        << ",\"infohash\":" << quote(content.manifest.infohash)
+        << ",\"block_size\":" << content.manifest.block_size
+        << ",\"block_count\":" << content.block_hashes.size()
+        << ",\"files\":" << content.manifest.files.size()
+        << ",\"manifest\":"
+        << trimTrailingNewline(cat::buildCollectionJson(content.manifest))
+        << "}\n";
+    response_json = out.str();
+    addActivity("catalog", "Created collection " +
+                               content.manifest.id.substr(0, 12));
+    return true;
+}
+
 bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
                            const std::string &before_id,
                            const std::vector<std::string> &authors,
@@ -311,7 +385,24 @@ bool Node::catalogCollectionJson(const std::string &id,
     std::string raw;
     if (!m_catalog->getCollectionRaw(id, raw, error))
         return false;
+    cat::CollectionManifest manifest;
+    if (!cat::parseCollectionJson(raw, manifest, error))
+        return false;
+    bool blocks_known = false;
+    if (!m_catalog->hasCollectionBlockHashes(id, blocks_known, error))
+        return false;
+    uint64_t blocks_present = 0;
+    if (!m_catalog->countPresentBlocks(id, blocks_present, error))
+        return false;
+    const uint64_t block_count = manifest.block_size > 0
+        ? (manifest.total_size + manifest.block_size - 1) / manifest.block_size
+        : 0;
     response_json = "{\"ok\":true,\"collection\":" +
-                    trimTrailingNewline(raw) + "}\n";
+                    trimTrailingNewline(raw) +
+                    ",\"blocks_known\":" +
+                    (blocks_known ? "true" : "false") +
+                    ",\"block_count\":" + std::to_string(block_count) +
+                    ",\"blocks_present\":" +
+                    std::to_string(blocks_present) + "}\n";
     return true;
 }

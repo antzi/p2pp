@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "catalog_store.h"
+#include "collection_content.h"
+#include "content_sync.h"
 #include "catalog_sync.h"
 #include "config.h"
 #include "media.h"
@@ -254,6 +256,10 @@ public:
                             std::string &response_json, std::string &error);
     bool importCatalogCollectionRaw(const std::string &raw,
                                     std::string &response_json, std::string &error);
+    bool publishCatalogCollectionLocal(
+        const std::string &title,
+        const std::vector<peeria::catalog::ContentFileSource> &sources,
+        std::string &response_json, std::string &error);
     bool catalogFeedJson(size_t limit, uint64_t before_ts,
                          const std::string &before_id,
                          const std::vector<std::string> &authors,
@@ -261,6 +267,14 @@ public:
     bool catalogCollectionJson(const std::string &id,
                                std::string &response_json,
                                std::string &error);
+    bool fetchCatalogCollectionContent(const std::string &id,
+                                       const std::vector<std::string> &files,
+                                       std::string &response_json,
+                                       std::string &error);
+    bool catalogCollectionFileInfo(const std::string &id,
+                                   const std::string &path,
+                                   std::string &local_path, std::string &mime,
+                                   uint64_t &size, std::string &error);
 
     bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
                      const std::string &reaction, bool remove, std::string &error);
@@ -490,6 +504,8 @@ private:
     void sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32]);
     void handleCatalogMessage(const std::string &sender_pk_hex,
                               const std::string &raw);
+    void handleContentMessage(const std::string &sender_pk_hex,
+                              const std::string &raw);
     bool ingestContactDirectory(const std::string &expected_identity,
                                 const std::string &raw, std::string &error);
     bool handleDirectoryEnvelope(const std::string &author_hex,
@@ -613,6 +629,14 @@ private:
     std::mutex m_catalog_publish_mutex;
     std::unique_ptr<peeria::catalog::CatalogStore> m_catalog;
     std::unique_ptr<peeria::catalog::CatalogSyncSession> m_catalog_sync;
+    struct PendingContentBlock {
+        std::string collection;
+        uint64_t block = 0;
+        uint64_t requested_at = 0;
+        peeria::catalog::BlockAssembly assembly;
+    };
+    mutable std::mutex m_content_mutex;
+    std::map<std::string, PendingContentBlock> m_pending_blocks;
 
     mutable std::mutex m_presence_mutex;
     uint64_t m_parent_last_seen = 0;

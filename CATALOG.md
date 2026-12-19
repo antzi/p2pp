@@ -205,7 +205,16 @@ Initial implementation scope remains local processes/systemd/containers.
   contact-online hello, segment/collection pull sync, `/api/catalog/posts`,
   `/api/catalog/collections`, `/api/catalog/feed`, `/api/catalog/collections/<id>`)
   validated end-to-end by the `catalog_sync` multi-peer scenario (no torrent
-  descriptor is created for catalog posts).
+  descriptor is created for catalog posts). Content plane slice now working:
+  collection manifests/block indices sync, local collections are created from
+  files with signed manifests + Merkle block hashes, `content` peer extension
+  (ext id 7) exchanges `want_block`/`block_chunk`/`block_unavailable` frames in
+  128 KiB chunks, blocks are verified against the collection Merkle root before
+  writing to content-addressed `collections/<id>/` storage, selective file
+  block ranges are fetched via `POST /api/catalog/collections/<id>/fetch`, and
+  completed files are served from `GET /api/catalog/collections/<id>/files/<path>`
+  (survives restart). `test_content_sync` + the extended `catalog_sync`
+  scenario cover selective cross-file block download and restart persistence.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI

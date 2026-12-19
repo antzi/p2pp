@@ -16,6 +16,7 @@ add_executable(p2ppd
     src/devices.cpp
     src/sync.cpp
     src/catalog.cpp
+    src/content.cpp
     src/endorsements.cpp
     src/node.cpp
     src/companion.cpp

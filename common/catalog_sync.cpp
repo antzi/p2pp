@@ -1,5 +1,6 @@
 #include "catalog_sync.h"
 #include "catalog_protocol.h"
+#include "collection_content.h"
 
 #include <cstdlib>
 #include <set>
@@ -72,6 +73,8 @@ const char *catalogSyncTypeName(CatalogSyncType type)
     case CatalogSyncType::Segments: return "segments";
     case CatalogSyncType::WantCollections: return "want_collections";
     case CatalogSyncType::Collections: return "collections";
+    case CatalogSyncType::WantCollectionBlocks: return "want_collection_blocks";
+    case CatalogSyncType::CollectionBlocks: return "collection_blocks";
     }
     return "unknown";
 }
@@ -84,6 +87,10 @@ bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out)
     else if (name == "segments") out = CatalogSyncType::Segments;
     else if (name == "want_collections") out = CatalogSyncType::WantCollections;
     else if (name == "collections") out = CatalogSyncType::Collections;
+    else if (name == "want_collection_blocks")
+        out = CatalogSyncType::WantCollectionBlocks;
+    else if (name == "collection_blocks")
+        out = CatalogSyncType::CollectionBlocks;
     else return false;
     return true;
 }
@@ -182,9 +189,10 @@ bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
         }
         break;
     case CatalogSyncType::Collections:
+    case CatalogSyncType::CollectionBlocks:
         if (message.items.size() > kMaxItems) {
             freeTree(root);
-            error = "too many collections in sync response";
+            error = "too many collection items in sync response";
             return false;
         }
         {
@@ -192,6 +200,26 @@ bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
             for (const std::string &item : message.items)
                 bencode_list_append(items, makeString(item));
             bencode_dict_insert(root, "items", items);
+        }
+        break;
+    case CatalogSyncType::WantCollectionBlocks:
+        if (message.ids.empty() || message.ids.size() > kMaxIds) {
+            freeTree(root);
+            error = "invalid want_collection_blocks request";
+            return false;
+        }
+        {
+            bencode_t *ids = bencode_new_list();
+            for (const std::string &id : message.ids) {
+                if (!isHex(id, 64)) {
+                    freeTree(ids);
+                    freeTree(root);
+                    error = "invalid collection id in block request";
+                    return false;
+                }
+                bencode_list_append(ids, makeString(id));
+            }
+            bencode_dict_insert(root, "ids", ids);
         }
         break;
     default:
@@ -324,12 +352,15 @@ bool decodeCatalogSyncMessage(const std::string &raw,
         }
         break;
     }
-    case CatalogSyncType::WantCollections: {
+    case CatalogSyncType::WantCollections:
+    case CatalogSyncType::WantCollectionBlocks: {
         const bencode_t *ids = nullptr;
         if (!getListField(root, "ids", ids) || ids->u.list.count == 0 ||
             ids->u.list.count > kMaxIds) {
             freeTree(root);
-            error = "malformed want_collections request";
+            error = msg.type == CatalogSyncType::WantCollections
+                        ? "malformed want_collections request"
+                        : "malformed want_collection_blocks request";
             return false;
         }
         for (size_t i = 0; i < ids->u.list.count; ++i) {
@@ -344,12 +375,15 @@ bool decodeCatalogSyncMessage(const std::string &raw,
         }
         break;
     }
-    case CatalogSyncType::Collections: {
+    case CatalogSyncType::Collections:
+    case CatalogSyncType::CollectionBlocks: {
         const bencode_t *items = nullptr;
         if (!getListField(root, "items", items) ||
             items->u.list.count > kMaxItems) {
             freeTree(root);
-            error = "malformed collections response";
+            error = msg.type == CatalogSyncType::Collections
+                        ? "malformed collections response"
+                        : "malformed collection_blocks response";
             return false;
         }
         for (size_t i = 0; i < items->u.list.count; ++i) {
@@ -549,9 +583,69 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
             error = "invalid collections response";
             return false;
         }
+        CatalogSyncMessage want;
+        want.type = CatalogSyncType::WantCollectionBlocks;
         for (const std::string &raw : in.items) {
             CollectionManifest manifest;
             if (!m_store.importCollectionRaw(raw, now, &manifest, error))
+                return false;
+            bool have_blocks = false;
+            if (!m_store.hasCollectionBlockHashes(manifest.id, have_blocks,
+                                                  error))
+                return false;
+            if (!have_blocks && want.ids.size() < kMaxIds)
+                want.ids.push_back(manifest.id);
+        }
+        if (!want.ids.empty())
+            replies.push_back(std::move(want));
+        return true;
+    }
+    case CatalogSyncType::WantCollectionBlocks: {
+        if (in.ids.empty() || in.ids.size() > kMaxIds) {
+            error = "invalid want_collection_blocks request";
+            return false;
+        }
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::CollectionBlocks;
+        size_t bytes = 0;
+        for (const std::string &id : in.ids) {
+            if (!isHex(id, 64)) {
+                error = "invalid collection id";
+                return false;
+            }
+            std::string raw;
+            std::string ignored;
+            if (!m_store.getCollectionBlockHashesRaw(id, raw, ignored))
+                continue;
+            if (raw.size() > kMaxResponseBytes) {
+                error = "collection block index exceeds sync frame limit";
+                return false;
+            }
+            if (!out.items.empty() &&
+                bytes + raw.size() > kMaxResponseBytes)
+                break;
+            bytes += raw.size();
+            out.items.push_back(std::move(raw));
+            if (out.items.size() >= kMaxItems)
+                break;
+        }
+        if (!out.items.empty())
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::CollectionBlocks: {
+        if (in.items.size() > kMaxItems) {
+            error = "invalid collection_blocks response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            std::string collection_id;
+            std::vector<std::string> hashes;
+            if (!parseCollectionBlockHashesJson(raw, collection_id, hashes,
+                                                 error))
+                return false;
+            if (!m_store.setCollectionBlockHashes(collection_id, raw, now,
+                                                  error))
                 return false;
         }
         return true;

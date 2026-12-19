@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <mutex>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -113,6 +114,28 @@ public:
     bool collectionFiles(const std::string &id,
                          std::vector<CollectionFile> &out,
                          std::string &error) const;
+    bool setCollectionBlockHashes(const std::string &id,
+                                  const std::string &raw,
+                                  uint64_t now, std::string &error);
+    bool getCollectionBlockHashesRaw(const std::string &id, std::string &raw,
+                                     std::string &error) const;
+    bool getCollectionBlockHashes(const std::string &id,
+                                  std::vector<std::string> &out,
+                                  std::string &error) const;
+    bool hasCollectionBlockHashes(const std::string &id, bool &exists,
+                                  std::string &error) const;
+    bool setCollectionSources(const std::string &id,
+                              const std::map<std::string, std::string> &sources,
+                              std::string &error);
+    bool getCollectionSources(const std::string &id,
+                              std::map<std::string, std::string> &out,
+                              std::string &error) const;
+    bool markBlockPresent(const std::string &id, uint64_t block_index,
+                          std::string &error);
+    bool blockPresent(const std::string &id, uint64_t block_index,
+                      bool &present, std::string &error) const;
+    bool countPresentBlocks(const std::string &id, uint64_t &count,
+                            std::string &error) const;
 
 private:
     bool exec(const char *sql, std::string &error);

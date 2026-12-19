@@ -2203,6 +2203,14 @@ void Node::onEvent(const p2pp_event_t *event)
         handleCatalogMessage(sender, raw);
         break;
     }
+    case P2PP_EVENT_CONTENT_MESSAGE: {
+        const std::string sender = toHex(event->u.content.sender_pk, 32);
+        std::string raw;
+        if (event->u.content.data && event->u.content.len > 0)
+            raw.assign(event->u.content.data, event->u.content.len);
+        handleContentMessage(sender, raw);
+        break;
+    }
     default:
         break;
     }

@@ -1051,9 +1051,32 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
-    if (path.rfind("/api/catalog/collections/", 0) == 0 && method == "GET") {
-        const std::string id = lower(path.substr(
-            std::string("/api/catalog/collections/").size()));
+    if (path.rfind("/api/catalog/collections/", 0) == 0 &&
+        (method == "GET" || method == "HEAD")) {
+        const std::string prefix = "/api/catalog/collections/";
+        const std::string rest = path.substr(prefix.size());
+        const size_t files_pos = rest.find("/files/");
+        if (files_pos != std::string::npos) {
+            const std::string id = lower(rest.substr(0, files_pos));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            const std::string file_path =
+                urlDecode(rest.substr(files_pos + std::string("/files/").size()));
+            std::string local_path, mime, err;
+            uint64_t size = 0;
+            if (!node.catalogCollectionFileInfo(id, file_path, local_path,
+                                                mime, size, err))
+                return jsonError(404, err);
+            HttpResponse resp;
+            resp.status = 200;
+            resp.contentType = mime;
+            resp.filePath = local_path;
+            resp.fileLength = size;
+            if (method == "HEAD")
+                resp.suppressBody = true;
+            return resp;
+        }
+        const std::string id = lower(rest);
         if (!peeria::catalog::isHex(id, 64))
             return jsonError(400, "collection id must be 64 hexadecimal characters");
         std::string response, err;
@@ -1708,6 +1731,86 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/catalog/collections" && method == "POST") {
         std::string response, err;
         if (!node.importCatalogCollectionRaw(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/catalog/collections/", 0) == 0 && method == "POST") {
+        const std::string prefix = "/api/catalog/collections/";
+        const std::string rest = path.substr(prefix.size());
+        const std::string suffix = "/fetch";
+        if (rest.size() > suffix.size() &&
+            rest.compare(rest.size() - suffix.size(), suffix.size(), suffix) == 0) {
+            const std::string id = lower(rest.substr(0, rest.size() - suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            std::vector<std::string> files;
+            if (!req.body.empty()) {
+                Value fbody;
+                std::string fparse_error;
+                if (!parseJsonBody(req, fbody, fparse_error))
+                    return jsonError(400, fparse_error);
+                if (const Value *fv = fbody.get("files")) {
+                    if (!fv->isArray())
+                        return jsonError(400, "files must be an array");
+                    for (const Value &item : fv->array) {
+                        if (!item.isString())
+                            return jsonError(400, "files entries must be strings");
+                        files.push_back(item.string);
+                    }
+                }
+            }
+            std::string response, err;
+            if (!node.fetchCatalogCollectionContent(id, files, response, err))
+                return jsonError(400, err);
+            return jsonResponse(200, response);
+        }
+    }
+
+    if (path == "/api/catalog/collections/local" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot create collections");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        const std::string title = cbody.getString("title", "");
+        const Value *files = cbody.get("files");
+        if (!files || !files->isArray() || files->array.empty())
+            return jsonError(400, "files array is required");
+        std::vector<peeria::catalog::ContentFileSource> sources;
+        for (const Value &fv : files->array) {
+            if (!fv.isObject())
+                return jsonError(400, "file entries must be objects");
+            const std::string source_path = fv.getString("path", "");
+            if (source_path.empty())
+                return jsonError(400, "file path is required");
+            std::string collection_path = fv.getString("collection_path", "");
+            std::string name = fv.getString("name", "");
+            if (collection_path.empty()) {
+                if (name.empty()) {
+                    const size_t slash = source_path.rfind('/');
+                    name = slash == std::string::npos
+                               ? source_path
+                               : source_path.substr(slash + 1);
+                }
+                collection_path = name;
+            }
+            if (name.empty()) {
+                const size_t slash = collection_path.rfind('/');
+                name = slash == std::string::npos
+                           ? collection_path
+                           : collection_path.substr(slash + 1);
+            }
+            std::string mime = fv.getString("mime", "");
+            std::string kind = fv.getString("kind", "");
+            if (mime.empty())
+                mime = mediaMime(name);
+            if (kind.empty())
+                kind = mediaKind(name);
+            sources.push_back({collection_path, source_path, mime, kind});
+        }
+        std::string response, err;
+        if (!node.publishCatalogCollectionLocal(title, sources, response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

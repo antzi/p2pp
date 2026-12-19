@@ -17,6 +17,8 @@ enum class CatalogSyncType {
     Segments,
     WantCollections,
     Collections,
+    WantCollectionBlocks,
+    CollectionBlocks,
 };
 
 struct CatalogSyncMessage {
@@ -32,10 +34,11 @@ struct CatalogSyncMessage {
     uint32_t limit = 0;
     bool more = false;
 
-    /* Segments: raw signed segment JSON. Collections: raw collection JSON. */
+    /* Segments: raw signed segment JSON. Collections: raw collection JSON.
+       CollectionBlocks: raw block-hash JSON objects. */
     std::vector<std::string> items;
 
-    /* WantCollections: requested collection ids. */
+    /* WantCollections / WantCollectionBlocks: requested collection ids. */
     std::vector<std::string> ids;
 };
 

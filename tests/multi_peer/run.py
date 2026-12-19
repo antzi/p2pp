@@ -2764,9 +2764,113 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     check(alice.get("/api/catalog/feed")["heads"][0]["head_seq"] == 3,
           "Alice catalog head is sequence 3")
 
-    # Malformed collection manifest is rejected.
+    # Collection manifest + block index sync alongside a media-reference post.
+    asset_a = cluster.root / "catalog-asset-a.bin"
+    asset_b = cluster.root / "catalog-asset-b.bin"
+    data_a = bytes((i * 7) % 256 for i in range(300 * 1024))
+    data_b = bytes((i * 13 + 5) % 256 for i in range(600 * 1024))
+    asset_a.write_bytes(data_a)
+    asset_b.write_bytes(data_b)
+    made = alice.post("/api/catalog/collections/local", {
+        "title": "Catalog Asset Collection",
+        "files": [
+            {
+                "path": str(asset_a),
+                "collection_path": "assets/catalog-asset-a.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            },
+            {
+                "path": str(asset_b),
+                "collection_path": "assets/catalog-asset-b.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            },
+        ],
+    })
+    check(made["ok"] and len(made["id"]) == 64 and len(made["infohash"]) == 64 and
+          made["block_count"] == 4 and made["files"] == 2,
+          "Alice creates signed multi-file collection manifest and block index")
+    media_post = alice.post("/api/catalog/posts", {
+        "text": "catalog media post",
+        "media": [{
+            "collection": made["id"],
+            "path": "assets/catalog-asset-b.bin",
+            "name": "catalog-asset-b.bin",
+            "size": len(data_b),
+            "mime": "application/octet-stream",
+            "kind": "file",
+        }],
+    })
+    check(media_post["seq"] == 4 and
+          media_post["entry"]["media"][0]["collection"] == made["id"],
+          "catalog post references collection item")
+    wait_until(lambda: "catalog media post" in bob_catalog_texts(), timeout=25,
+               description="Bob syncs collection post")
+
+    def bob_collection_ready():
+        data = bob.get(f"/api/catalog/collections/{made['id']}")
+        return data if data.get("blocks_known") and data.get("block_count") == 4 else None
+
+    bob_coll = wait_until(bob_collection_ready, timeout=25,
+                          description="Bob syncs collection manifest and block index")
+    check(bob_coll["collection"]["title"] == "Catalog Asset Collection" and
+          bob_coll["collection"]["author"] == alice_pk and
+          bob_coll["collection"]["files"][0]["path"] == "assets/catalog-asset-a.bin",
+          "Bob stored verified collection manifest")
+    check(bob_coll["blocks_present"] == 0,
+          "block index synced separately from content blocks")
+
+    # Fetch only file B (blocks 1..3; block 1 crosses the file boundary).
+    fetch_b = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
+        "files": ["assets/catalog-asset-b.bin"],
+    })
+    check(fetch_b["ok"] and fetch_b["requested_blocks"] == 3 and
+          fetch_b["wanted_blocks"] == 3,
+          "Bob requests only block range for selected file B")
+
+    def fetch_file_bytes(node: PeerNode, coll_id: str, path: str):
+        url = node.base_url + f"/api/catalog/collections/{coll_id}/files/{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return resp.read()
+        except urllib.error.HTTPError:
+            return None
+
+    bob_b = wait_until(
+        lambda: (lambda b: b if b == data_b else None)(
+            fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin")),
+        timeout=25, description="Bob downloads selected collection file B")
+    check(True, "Bob downloaded and assembled file B via P2P block exchange")
+    bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
+    check(bob_coll["blocks_present"] == 3,
+          "selective download persisted exactly three blocks")
+    check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") is None,
+          "unselected file A remains unavailable before its block is fetched")
+
+    fetch_a = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
+        "files": ["assets/catalog-asset-a.bin"],
+    })
+    check(fetch_a["ok"] and fetch_a["requested_blocks"] == 1,
+          "Bob fetches the remaining boundary block for file A")
+    wait_until(
+        lambda: fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") == data_a,
+        timeout=25, description="Bob downloads remaining block for file A")
+    bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
+    check(bob_coll["blocks_present"] == 4,
+          "all collection blocks present after fetching file A")
+    bob.restart()
+    bob.wait_healthy()
+    check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") == data_b,
+          "downloaded collection file persists across restart")
+
+    # Malformed inputs are rejected.
     expect_api_error(bob, "POST", "/api/catalog/collections", {"bogus": True},
                      400, "invalid catalog collection manifest rejected")
+    expect_api_error(alice, "POST", "/api/catalog/collections/local", {
+        "title": "bad",
+        "files": [{"path": str(asset_a), "collection_path": "../escape.bin"}],
+    }, 400, "unsafe collection path rejected")
 
 
 SCENARIOS = {

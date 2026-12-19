@@ -22,6 +22,7 @@ typedef enum {
     P2PP_EVENT_ERROR,
     P2PP_EVENT_CONTACT_ONLINE,
     P2PP_EVENT_CATALOG_MESSAGE,
+    P2PP_EVENT_CONTENT_MESSAGE,
 } p2pp_event_type_t;
 
 typedef struct {
@@ -69,6 +70,11 @@ typedef struct {
             const char *data;      /* valid only during the callback */
             size_t len;
         } catalog;
+        struct {
+            uint8_t sender_pk[32];
+            const char *data;      /* valid only during the callback */
+            size_t len;
+        } content;
     } u;
 } p2pp_event_t;
 
@@ -156,6 +162,11 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
    recipient identity. Returns 0 if sent to at least one peer, -1 otherwise.
    Catalog sync is pull/anti-entropy based; delivery is retried on reconnect. */
 int p2pp_send_catalog_message(p2pp_daemon_t *d,
+                              const uint8_t recipient_pk[32],
+                              const char *data, size_t len);
+
+/* Send a content block-exchange frame to connected devices of the recipient. */
+int p2pp_send_content_message(p2pp_daemon_t *d,
                               const uint8_t recipient_pk[32],
                               const char *data, size_t len);
 

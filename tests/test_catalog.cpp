@@ -454,15 +454,18 @@ int main()
                                      reinterpret_cast<const uint8_t *>(block0.data()),
                                      block0.size() - 1, e),
               "wrong block length rejected");
-        std::vector<std::string> hashes;
-        CHECK(parseCollectionBlockHashesJson(
-                  buildCollectionBlockHashesJson(content), hashes, e) &&
-                  e.empty() && hashes.size() == 2,
-              "block hashes JSON round-trip");
         CHECK(buildCollectionManifest(content.manifest, root_sk, now, e),
               "built content manifest signed");
         CHECK(verifyCollectionManifest(content.manifest, now, 300, "post", e),
               "built content manifest verifies");
+        std::vector<std::string> hashes;
+        std::string blocks_collection_id;
+        CHECK(parseCollectionBlockHashesJson(
+                  buildCollectionBlockHashesJson(content), blocks_collection_id,
+                  hashes, e) &&
+                  e.empty() && hashes.size() == 2 &&
+                  blocks_collection_id == content.manifest.id,
+              "block hashes JSON round-trip");
         CHECK(chooseCollectionBlockSize(1024) == 256ULL * 1024,
               "small content default block size");
         CHECK(chooseCollectionBlockSize(8ULL * 1024 * 1024 * 1024, 8192) >=

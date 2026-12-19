@@ -4,6 +4,7 @@
 #include "collection.h"
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -47,9 +48,32 @@ bool verifyCollectionBlock(const CollectionContent &content,
                            size_t len,
                            std::string &error);
 
+/* Read a block from local files. actual_paths maps manifest paths to local
+   file paths. */
+bool readCollectionBlock(const CollectionManifest &manifest,
+                         const std::map<std::string, std::string> &actual_paths,
+                         uint64_t block_index, std::vector<uint8_t> &out,
+                         std::string &error);
+
+/* Write verified block bytes into files under root_dir, creating/extending
+   files to manifest sizes. */
+bool writeCollectionBlock(const CollectionManifest &manifest,
+                          const std::string &root_dir, uint64_t block_index,
+                          const uint8_t *data, size_t len, std::string &error);
+
+/* Blocks needed to fetch the selected files (empty = all files). */
+bool collectionBlocksForFiles(const CollectionManifest &manifest,
+                              const std::vector<std::string> &files,
+                              std::vector<uint64_t> &out_blocks,
+                              std::string &error);
+
 std::string buildCollectionBlockHashesJson(
     const CollectionContent &content);
 bool parseCollectionBlockHashesJson(const std::string &raw,
+                                    std::vector<std::string> &out,
+                                    std::string &error);
+bool parseCollectionBlockHashesJson(const std::string &raw,
+                                    std::string &collection_id,
                                     std::vector<std::string> &out,
                                     std::string &error);
 

@@ -197,15 +197,15 @@ const char *collectionPublishCapability()
     return "post";
 }
 
-bool buildCollectionManifest(CollectionManifest &manifest,
-                             const uint8_t signing_sk[64],
-                             uint64_t now,
-                             std::string &error)
+bool prepareCollectionManifest(CollectionManifest &manifest,
+                               std::string &signing_bytes,
+                               std::string &error)
 {
     error.clear();
+    signing_bytes.clear();
     manifest.version = 1;
-    manifest.ts = now;
-    if (!isHex(manifest.auth.root_pk, 64) ||
+    if (!isHex(manifest.author, 64) ||
+        !isHex(manifest.auth.root_pk, 64) ||
         !isHex(manifest.auth.device_pk, 64) ||
         manifest.auth.device_cert.empty()) {
         error = "collection auth fields are incomplete";
@@ -215,12 +215,27 @@ bool buildCollectionManifest(CollectionManifest &manifest,
         return false;
     manifest.id = computeCollectionId(manifest);
     const std::string payload = collectionPayload(manifest);
-    if (!signEnvelopePayload("peeria-collection-v1", payload, manifest.author,
-                             manifest.auth.root_pk, manifest.auth.device_pk,
-                             manifest.auth.device_cert, manifest.auth.root_chain,
-                             signing_sk, manifest.auth.sig, error))
+    manifest.auth.sig.clear();
+    return envelopeSigningBytes("peeria-collection-v1", payload,
+                                manifest.author, manifest.auth.root_pk,
+                                manifest.auth.device_pk,
+                                manifest.auth.device_cert,
+                                manifest.auth.root_chain, signing_bytes, error);
+}
+
+bool buildCollectionManifest(CollectionManifest &manifest,
+                             const uint8_t signing_sk[64],
+                             uint64_t now,
+                             std::string &error)
+{
+    error.clear();
+    manifest.version = 1;
+    manifest.ts = now;
+    std::string signing_bytes;
+    if (!prepareCollectionManifest(manifest, signing_bytes, error))
         return false;
-    return true;
+    return signBytesDetached(signing_bytes, signing_sk, manifest.auth.sig,
+                             error);
 }
 
 std::string buildCollectionJson(const CollectionManifest &manifest)

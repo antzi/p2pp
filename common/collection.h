@@ -46,6 +46,9 @@ bool layoutCollectionFiles(CollectionManifest &manifest, std::string &error);
 std::string collectionPayload(const CollectionManifest &manifest);
 std::string computeCollectionId(const CollectionManifest &manifest);
 
+bool prepareCollectionManifest(CollectionManifest &manifest,
+                               std::string &signing_bytes,
+                               std::string &error);
 bool buildCollectionManifest(CollectionManifest &manifest,
                              const uint8_t signing_sk[64],
                              uint64_t now,

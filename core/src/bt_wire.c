@@ -431,6 +431,10 @@ static int handle_message(p2pp_bt_peer_t *peer)
                         if (cat && cat->type == BENCODE_INT) {
                             peer->ut_catalog_id = (int)cat->u.integer;
                         }
+                        const bencode_t *cont = bencode_dict_get(m, "content");
+                        if (cont && cont->type == BENCODE_INT) {
+                            peer->ut_content_id = (int)cont->u.integer;
+                        }
                     }
 
                     const bencode_t *pk = bencode_dict_get(b, "p2pp_pk");
@@ -778,7 +782,7 @@ int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
     if (p2pp_ext_handshake_encode_ex(buf, sizeof(buf), metadata_size,
                                      identity_pk, root_pk, cert_token,
                                      root_chain_csv,
-                                     "ut_metadata,ut_pex,chat,torrents,outbox,catalog",
+                                     "ut_metadata,ut_pex,chat,torrents,outbox,catalog,content",
                                      conn_status, listen_port,
                                      &out_len) < 0) {
         return -1;

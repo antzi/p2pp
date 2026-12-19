@@ -1,4 +1,5 @@
 #include "catalog_store.h"
+#include "collection_content.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -165,6 +166,23 @@ bool CatalogStore::initSchema()
         "  block_start INTEGER NOT NULL,"
         "  block_end INTEGER NOT NULL,"
         "  PRIMARY KEY(collection_id, path),"
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS collection_block_hashes ("
+        "  collection_id TEXT PRIMARY KEY,"
+        "  raw TEXT NOT NULL,"
+        "  block_count INTEGER NOT NULL,"
+        "  received_at INTEGER NOT NULL,"
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS collection_sources ("
+        "  collection_id TEXT NOT NULL,"
+        "  path TEXT NOT NULL,"
+        "  source_path TEXT NOT NULL,"
+        "  PRIMARY KEY(collection_id, path),"
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS collection_have_blocks ("
+        "  collection_id TEXT NOT NULL,"
+        "  block_index INTEGER NOT NULL,"
+        "  PRIMARY KEY(collection_id, block_index),"
         "  FOREIGN KEY(collection_id) REFERENCES collections(id));";
     std::string err;
     if (!exec(schema, err)) {
@@ -951,6 +969,319 @@ bool CatalogStore::collectionFiles(const std::string &id,
             return false;
         }
     }
+    return true;
+}
+
+
+bool CatalogStore::setCollectionBlockHashes(const std::string &id,
+                                            const std::string &raw,
+                                            uint64_t now,
+                                            std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!getCollection(id, manifest, error))
+        return false;
+    std::string declared_id;
+    std::vector<std::string> hashes;
+    if (!parseCollectionBlockHashesJson(raw, declared_id, hashes, error))
+        return false;
+    if (declared_id != id) {
+        error = "block-hash collection id mismatch";
+        return false;
+    }
+    CollectionContent content;
+    content.manifest = manifest;
+    content.block_hashes = hashes;
+    if (manifest.infohash.size() != 64) {
+        error = "collection manifest does not use a 64-hex Merkle root";
+        return false;
+    }
+    if (!verifyCollectionContent(content, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    {
+        Stmt sel;
+        if (!prepare(m_db,
+                     "SELECT raw FROM collection_block_hashes WHERE collection_id = ?;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            if (colText(sel.stmt, 0) == raw)
+                return true;
+            error = "collection block hashes already exist with different content";
+            return false;
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO collection_block_hashes(collection_id, raw, block_count, received_at) "
+                 "VALUES(?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, id);
+    bindText(ins.stmt, 2, raw);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(hashes.size()));
+    sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::getCollectionBlockHashesRaw(const std::string &id,
+                                               std::string &raw,
+                                               std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw FROM collection_block_hashes WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        raw = colText(sel.stmt, 0);
+        return true;
+    }
+    error = rc == SQLITE_DONE ? "collection block hashes not found"
+                              : sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::getCollectionBlockHashes(const std::string &id,
+                                            std::vector<std::string> &out,
+                                            std::string &error) const
+{
+    error.clear();
+    out.clear();
+    std::string raw;
+    if (!getCollectionBlockHashesRaw(id, raw, error))
+        return false;
+    return parseCollectionBlockHashesJson(raw, out, error);
+}
+
+bool CatalogStore::hasCollectionBlockHashes(const std::string &id,
+                                            bool &exists,
+                                            std::string &error) const
+{
+    error.clear();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT 1 FROM collection_block_hashes WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        exists = true;
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::setCollectionSources(
+    const std::string &id, const std::map<std::string, std::string> &sources,
+    std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!getCollection(id, manifest, error))
+        return false;
+    if (sources.size() != manifest.files.size()) {
+        error = "collection source map does not match manifest files";
+        return false;
+    }
+    for (const CollectionFile &f : manifest.files) {
+        auto it = sources.find(f.path);
+        if (it == sources.end() || it->second.empty()) {
+            error = "missing local source for " + f.path;
+            return false;
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!exec("BEGIN IMMEDIATE;", error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    {
+        Stmt del;
+        if (!prepare(m_db,
+                     "DELETE FROM collection_sources WHERE collection_id = ?;",
+                     del, error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        bindText(del.stmt, 1, id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            exec("ROLLBACK;", error);
+            return false;
+        }
+    }
+    for (const auto &kv : sources) {
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO collection_sources(collection_id, path, source_path) "
+                     "VALUES(?, ?, ?);",
+                     ins, error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        bindText(ins.stmt, 1, id);
+        bindText(ins.stmt, 2, kv.first);
+        bindText(ins.stmt, 3, kv.second);
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            exec("ROLLBACK;", error);
+            return false;
+        }
+    }
+    if (!exec("COMMIT;", error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::getCollectionSources(
+    const std::string &id, std::map<std::string, std::string> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT path, source_path FROM collection_sources "
+                 "WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            out[colText(sel.stmt, 0)] = colText(sel.stmt, 1);
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::markBlockPresent(const std::string &id,
+                                    uint64_t block_index,
+                                    std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT OR IGNORE INTO collection_have_blocks(collection_id, block_index) "
+                 "VALUES(?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, id);
+    sqlite3_bind_int64(ins.stmt, 2, static_cast<sqlite3_int64>(block_index));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::blockPresent(const std::string &id, uint64_t block_index,
+                                bool &present, std::string &error) const
+{
+    error.clear();
+    present = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT 1 FROM collection_have_blocks "
+                 "WHERE collection_id = ? AND block_index = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(block_index));
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        present = true;
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::countPresentBlocks(const std::string &id, uint64_t &count,
+                                      std::string &error) const
+{
+    error.clear();
+    count = 0;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT COUNT(*) FROM collection_have_blocks WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    if (sqlite3_step(sel.stmt) != SQLITE_ROW) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    count = colInt64(sel.stmt, 0);
     return true;
 }
 

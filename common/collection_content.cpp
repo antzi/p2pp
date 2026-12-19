@@ -7,11 +7,14 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <set>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace peeria {
 namespace catalog {
@@ -304,10 +307,201 @@ bool verifyCollectionBlock(const CollectionContent &content,
     return true;
 }
 
+bool readCollectionBlock(const CollectionManifest &manifest,
+                         const std::map<std::string, std::string> &actual_paths,
+                         uint64_t block_index, std::vector<uint8_t> &out,
+                         std::string &error)
+{
+    error.clear();
+    out.clear();
+    if (manifest.block_size == 0 || manifest.total_size == 0) {
+        error = "collection has invalid layout";
+        return false;
+    }
+    const uint64_t block_count =
+        (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+    if (block_index >= block_count) {
+        error = "block index out of range";
+        return false;
+    }
+    const uint64_t start = block_index * manifest.block_size;
+    const uint64_t expected_len = std::min<uint64_t>(
+        manifest.block_size, manifest.total_size - start);
+    out.reserve(static_cast<size_t>(expected_len));
+    uint64_t cursor = start;
+    const uint64_t end = start + expected_len;
+    for (const CollectionFile &f : manifest.files) {
+        if (cursor >= end)
+            break;
+        const uint64_t file_start = f.offset;
+        const uint64_t file_end = f.offset + f.size;
+        if (file_end <= cursor)
+            continue;
+        if (file_start >= end)
+            break;
+        auto it = actual_paths.find(f.path);
+        if (it == actual_paths.end() || it->second.empty()) {
+            error = "missing local path for collection file " + f.path;
+            return false;
+        }
+        const uint64_t read_start = std::max(cursor, file_start);
+        const uint64_t read_end = std::min(end, file_end);
+        const uint64_t len = read_end - read_start;
+        std::ifstream in(it->second, std::ios::binary);
+        if (!in) {
+            error = "cannot open collection source file: " + it->second;
+            return false;
+        }
+        in.seekg(static_cast<std::streamoff>(read_start - file_start));
+        if (!in) {
+            error = "cannot seek collection source file";
+            return false;
+        }
+        std::vector<char> buf(static_cast<size_t>(len));
+        in.read(buf.data(), static_cast<std::streamsize>(len));
+        if (!in || static_cast<uint64_t>(in.gcount()) != len) {
+            error = "short read from collection source file";
+            return false;
+        }
+        out.insert(out.end(), buf.begin(), buf.end());
+        cursor = read_end;
+    }
+    if (out.size() != expected_len) {
+        error = "collection block read size mismatch";
+        return false;
+    }
+    return true;
+}
+
+bool writeCollectionBlock(const CollectionManifest &manifest,
+                          const std::string &root_dir, uint64_t block_index,
+                          const uint8_t *data, size_t len, std::string &error)
+{
+    error.clear();
+    if (!data && len > 0) {
+        error = "missing block data";
+        return false;
+    }
+    if (manifest.block_size == 0 || manifest.total_size == 0) {
+        error = "collection has invalid layout";
+        return false;
+    }
+    const uint64_t block_count =
+        (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+    if (block_index >= block_count) {
+        error = "block index out of range";
+        return false;
+    }
+    const uint64_t start = block_index * manifest.block_size;
+    const uint64_t expected_len = std::min<uint64_t>(
+        manifest.block_size, manifest.total_size - start);
+    if (len != expected_len) {
+        error = "block length mismatch";
+        return false;
+    }
+    std::error_code ec;
+    const std::filesystem::path root = std::filesystem::path(root_dir);
+    std::filesystem::create_directories(root, ec);
+    if (ec) {
+        error = "cannot create collection root: " + ec.message();
+        return false;
+    }
+    uint64_t cursor = start;
+    size_t written = 0;
+    const uint64_t end = start + len;
+    for (const CollectionFile &f : manifest.files) {
+        if (cursor >= end)
+            break;
+        const uint64_t file_start = f.offset;
+        const uint64_t file_end = f.offset + f.size;
+        if (file_end <= cursor)
+            continue;
+        if (file_start >= end)
+            break;
+        if (!isSafeCollectionPath(f.path)) {
+            error = "unsafe collection file path";
+            return false;
+        }
+        const std::filesystem::path target = root / f.path;
+        std::filesystem::path parent = target.parent_path();
+        if (!parent.empty()) {
+            std::filesystem::create_directories(parent, ec);
+            if (ec) {
+                error = "cannot create collection directory: " + ec.message();
+                return false;
+            }
+        }
+        const uint64_t write_start = std::max(cursor, file_start);
+        const uint64_t write_end = std::min(end, file_end);
+        const uint64_t chunk_len = write_end - write_start;
+        const int fd = ::open(target.c_str(), O_CREAT | O_RDWR, 0644);
+        if (fd < 0) {
+            error = "cannot open collection target file: " + target.string();
+            return false;
+        }
+        if (::ftruncate(fd, static_cast<off_t>(f.size)) != 0) {
+            ::close(fd);
+            error = "cannot size collection target file";
+            return false;
+        }
+        const ssize_t n = ::pwrite(
+            fd, data + written, static_cast<size_t>(chunk_len),
+            static_cast<off_t>(write_start - file_start));
+        ::close(fd);
+        if (n < 0 || static_cast<uint64_t>(n) != chunk_len) {
+            error = "cannot write collection block";
+            return false;
+        }
+        written += static_cast<size_t>(chunk_len);
+        cursor = write_end;
+    }
+    if (written != len) {
+        error = "collection block write size mismatch";
+        return false;
+    }
+    return true;
+}
+
+bool collectionBlocksForFiles(const CollectionManifest &manifest,
+                              const std::vector<std::string> &files,
+                              std::vector<uint64_t> &out_blocks,
+                              std::string &error)
+{
+    error.clear();
+    out_blocks.clear();
+    std::set<uint64_t> blocks;
+    auto add_file = [&](const CollectionFile &f) {
+        for (uint64_t b = f.block_start; b <= f.block_end; ++b)
+            blocks.insert(b);
+    };
+    if (files.empty()) {
+        for (const CollectionFile &f : manifest.files)
+            add_file(f);
+    } else {
+        for (const std::string &wanted : files) {
+            const CollectionFile *found = nullptr;
+            for (const CollectionFile &f : manifest.files) {
+                if (f.path == wanted) {
+                    found = &f;
+                    break;
+                }
+            }
+            if (!found) {
+                error = "collection file not found: " + wanted;
+                return false;
+            }
+            add_file(*found);
+        }
+    }
+    out_blocks.assign(blocks.begin(), blocks.end());
+    return true;
+}
+
 std::string buildCollectionBlockHashesJson(const CollectionContent &content)
 {
     std::ostringstream out;
-    out << "{\"v\":1,\"type\":\"collection_blocks\",\"blocks\":[";
+    out << "{\"v\":1,\"type\":\"collection_blocks\",\"collection\":"
+        << json::quote(content.manifest.id) << ",\"blocks\":[";
     for (size_t i = 0; i < content.block_hashes.size(); ++i) {
         if (i) out << ",";
         out << json::quote(content.block_hashes[i]);
@@ -317,16 +511,23 @@ std::string buildCollectionBlockHashesJson(const CollectionContent &content)
 }
 
 bool parseCollectionBlockHashesJson(const std::string &raw,
+                                    std::string &collection_id,
                                     std::vector<std::string> &out,
                                     std::string &error)
 {
     error.clear();
     out.clear();
+    collection_id.clear();
     json::Value root;
     if (!json::parse(raw, root) || !root.isObject() ||
         root.getInt("v", 0) != 1 ||
         root.getString("type", "") != "collection_blocks") {
         error = "invalid collection block-hash JSON";
+        return false;
+    }
+    collection_id = root.getString("collection", "");
+    if (!isHex(collection_id, 64)) {
+        error = "collection block-hash JSON has invalid collection id";
         return false;
     }
     const json::Value *blocks = root.get("blocks");
@@ -342,6 +543,14 @@ bool parseCollectionBlockHashesJson(const std::string &raw,
         out.push_back(v.string);
     }
     return true;
+}
+
+bool parseCollectionBlockHashesJson(const std::string &raw,
+                                    std::vector<std::string> &out,
+                                    std::string &error)
+{
+    std::string ignored;
+    return parseCollectionBlockHashesJson(raw, ignored, out, error);
 }
 
 } // namespace catalog
