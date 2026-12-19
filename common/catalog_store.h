@@ -139,6 +139,19 @@ public:
     bool listPresentBlocks(const std::string &id,
                            std::vector<uint64_t> &blocks,
                            std::string &error) const;
+    bool listCollectionsWithPresentBlocks(size_t limit,
+                                          std::vector<std::string> &ids,
+                                          std::string &error) const;
+    bool clearPresentBlocks(const std::string &id, std::string &error);
+    bool setCollectionPinned(const std::string &id, bool pinned,
+                             uint64_t now, std::string &error);
+    bool isCollectionPinned(const std::string &id, bool &pinned,
+                            std::string &error) const;
+    bool listPinnedCollections(std::vector<std::string> &ids,
+                               std::string &error) const;
+    bool listDownloadedCollectionsWithBlocks(
+        std::vector<std::pair<std::string, uint64_t>> &out,
+        std::string &error) const;
 
 private:
     bool exec(const char *sql, std::string &error);

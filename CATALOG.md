@@ -222,7 +222,15 @@ Initial implementation scope remains local processes/systemd/containers.
   that a third node fetches from Bob after the author goes offline. Pending
   block requests are bounded (2048/request, 30s stale cleanup, assigned-provider
   checks) and block hashes are exposed through `/api/catalog/collections/<id>`
-  (`blocks_known`, `block_count`, `blocks_present`).
+  (`blocks_known`, `block_count`, `blocks_present`). Availability resilience:
+  nodes announce cached collection block ranges when contacts reconnect,
+  authored collections mark blocks locally present/announce them, and
+  `have_blocks` provider hints rebuild after restarts. Collection cache/pin
+  controls are integrated: `POST /api/catalog/collections/<id>/pin`,
+  `GET /api/catalog/pins`, DB-persisted pins, catalog cache usage/pinned counts
+  in `/api/state` `cache`, and `/api/cache/prune` evicts oldest unpinned
+  downloaded collections (files + block state) while preserving pinned
+  collections and never pruning authored source collections.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI

@@ -294,6 +294,34 @@ bool Node::publishCatalogCollectionLocal(
     if (!m_catalog->setCollectionSources(content.manifest.id, source_map,
                                         error))
         return false;
+    for (uint64_t block = 0; block < content.block_hashes.size(); ++block) {
+        if (!m_catalog->markBlockPresent(content.manifest.id, block, error))
+            return false;
+    }
+    /* Announce newly authored content blocks to connected contacts. */
+    {
+        std::vector<uint64_t> all_blocks(content.block_hashes.size());
+        for (size_t i = 0; i < all_blocks.size(); ++i)
+            all_blocks[i] = i;
+        cat::ContentMessage have;
+        have.type = cat::ContentMessageType::HaveBlocks;
+        have.collection = content.manifest.id;
+        have.ranges = cat::compressBlockRanges(all_blocks);
+        std::string have_wire;
+        std::string enc_error;
+        if (cat::encodeContentMessage(have, have_wire, enc_error)) {
+            callSync([&](p2pp_daemon_t *d) {
+                p2pp_contact_t contacts[128];
+                int count = 0;
+                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+                    for (int i = 0; i < count; ++i)
+                        p2pp_send_content_message(d, contacts[i].pk,
+                                                  have_wire.data(),
+                                                  have_wire.size());
+                }
+            }, 10000);
+        }
+    }
     std::ostringstream out;
     out << "{\"ok\":true,\"id\":" << quote(content.manifest.id)
         << ",\"infohash\":" << quote(content.manifest.infohash)

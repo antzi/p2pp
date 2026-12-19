@@ -2777,8 +2777,8 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     # Collection manifest + block index sync alongside a media-reference post.
     asset_a = cluster.root / "catalog-asset-a.bin"
     asset_b = cluster.root / "catalog-asset-b.bin"
-    data_a = bytes((i * 7) % 256 for i in range(300 * 1024))
-    data_b = bytes((i * 13 + 5) % 256 for i in range(600 * 1024))
+    data_a = bytes((i * 7) % 256 for i in range(600 * 1024))
+    data_b = bytes((i * 13 + 5) % 256 for i in range(900 * 1024))
     asset_a.write_bytes(data_a)
     asset_b.write_bytes(data_b)
     made = alice.post("/api/catalog/collections/local", {
@@ -2799,7 +2799,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
         ],
     })
     check(made["ok"] and len(made["id"]) == 64 and len(made["infohash"]) == 64 and
-          made["block_count"] == 4 and made["files"] == 2,
+          made["block_count"] == 6 and made["files"] == 2,
           "Alice creates signed multi-file collection manifest and block index")
     media_post = alice.post("/api/catalog/posts", {
         "text": "catalog media post",
@@ -2820,7 +2820,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
 
     def bob_collection_ready():
         data = bob.get(f"/api/catalog/collections/{made['id']}")
-        return data if data.get("blocks_known") and data.get("block_count") == 4 else None
+        return data if data.get("blocks_known") and data.get("block_count") == 6 else None
 
     bob_coll = wait_until(bob_collection_ready, timeout=25,
                           description="Bob syncs collection manifest and block index")
@@ -2833,7 +2833,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
 
     def carol_collection_ready():
         data = carol.get(f"/api/catalog/collections/{made['id']}")
-        return data if data.get("blocks_known") and data.get("block_count") == 4 else None
+        return data if data.get("blocks_known") and data.get("block_count") == 6 else None
 
     wait_until(carol_collection_ready, timeout=25,
                description="Carol syncs collection manifest and block index")
@@ -2842,8 +2842,8 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     fetch_b = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
         "files": ["assets/catalog-asset-b.bin"],
     })
-    check(fetch_b["ok"] and fetch_b["requested_blocks"] == 3 and
-          fetch_b["wanted_blocks"] == 3,
+    check(fetch_b["ok"] and fetch_b["requested_blocks"] == 4 and
+          fetch_b["wanted_blocks"] == 4,
           "Bob requests only block range for selected file B")
 
     def fetch_file_bytes(node: PeerNode, coll_id: str, path: str):
@@ -2860,26 +2860,49 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
         timeout=25, description="Bob downloads selected collection file B")
     check(True, "Bob downloaded and assembled file B via P2P block exchange")
     bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
-    check(bob_coll["blocks_present"] == 3,
-          "selective download persisted exactly three blocks")
+    check(bob_coll["blocks_present"] == 4,
+          "selective download persisted exactly four blocks")
     check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") is None,
           "unselected file A remains unavailable before its block is fetched")
 
     fetch_a = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
         "files": ["assets/catalog-asset-a.bin"],
     })
-    check(fetch_a["ok"] and fetch_a["requested_blocks"] == 1,
-          "Bob fetches the remaining boundary block for file A")
+    check(fetch_a["ok"] and fetch_a["requested_blocks"] == 2,
+          "Bob fetches the remaining boundary blocks for file A")
     wait_until(
         lambda: fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") == data_a,
         timeout=25, description="Bob downloads remaining block for file A")
     bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
-    check(bob_coll["blocks_present"] == 4,
+    check(bob_coll["blocks_present"] == 6,
           "all collection blocks present after fetching file A")
+
+    # Pin collection before restart; pins and content persist.
+    pin_resp = bob.post(f"/api/catalog/collections/{made['id']}/pin",
+                        {"pinned": True})
+    check(pin_resp["ok"] and pin_resp["pinned"] is True,
+          "Bob pins downloaded catalog collection")
     bob.restart()
     bob.wait_healthy()
+    check(made["id"] in bob.get("/api/catalog/pins")["pins"],
+          "catalog collection pin persists across restart")
     check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") == data_b,
           "downloaded collection file persists across restart")
+
+    # Pinned collection is protected from cache-quota pruning.
+    bob.post("/api/settings", {"cache_quota_mb": 1})
+    prune_pinned = bob.post("/api/cache/prune", {})
+    st = bob.get("/api/state")
+    check(prune_pinned["ok"] and prune_pinned["removed"] == 0 and
+          prune_pinned["freed_bytes"] == 0,
+          "cache prune preserves pinned collection over quota")
+    check(st["cache"]["used_bytes"] >= 1500 * 1024 and
+          st["cache"]["pinned_count"] >= 1,
+          "cache stats include downloaded catalog collections")
+    check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") == data_b,
+          "pinned collection content remains available after prune")
+    carol.restart()
+    carol.wait_healthy()
     carol.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
     bob.connect_contact_addr(carol_pk, "127.0.0.1", carol.listen_port)
     bob.wait_peers(1, timeout=30)
@@ -2899,7 +2922,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     fetch_carol = carol.post(f"/api/catalog/collections/{made['id']}/fetch", {
         "files": ["assets/catalog-asset-b.bin"],
     })
-    check(fetch_carol["ok"] and fetch_carol["requested_blocks"] == 3 and
+    check(fetch_carol["ok"] and fetch_carol["requested_blocks"] == 4 and
           bob_pk in fetch_carol["providers_used"] and
           alice_pk not in fetch_carol["providers_used"],
           "Carol fetches blocks from independent seed Bob while author is offline")
@@ -2907,6 +2930,21 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
         lambda: fetch_file_bytes(carol, made["id"], "assets/catalog-asset-b.bin") == data_b,
         timeout=25, description="Carol downloads file B from Bob")
     check(True, "independent peer reshared verified collection blocks")
+
+    # Unpin + prune now evicts the unpinned cached collection content.
+    unpin_resp = bob.post(f"/api/catalog/collections/{made['id']}/pin",
+                          {"pinned": False})
+    check(unpin_resp["ok"] and unpin_resp["pinned"] is False,
+          "Bob unpins cached collection")
+    prune_resp = bob.post("/api/cache/prune", {})
+    check(prune_resp["ok"] and prune_resp["removed"] >= 1 and
+          prune_resp["freed_bytes"] >= 1500 * 1024,
+          "cache prune evicts unpinned catalog collection")
+    bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
+    check(bob_coll["blocks_present"] == 0 and
+          fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") is None,
+          "pruned collection content removed from cache")
+    bob.post("/api/settings", {"cache_quota_mb": 0})
 
 
 SCENARIOS = {

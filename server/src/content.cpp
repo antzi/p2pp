@@ -78,6 +78,34 @@ bool collectionActualPaths(peeria::catalog::CatalogStore &store,
     return true;
 }
 
+bool collectionPresentBytes(peeria::catalog::CatalogStore &store,
+                            const std::string &id, uint64_t &bytes,
+                            std::string &error)
+{
+    bytes = 0;
+    cat::CollectionManifest manifest;
+    if (!store.getCollection(id, manifest, error))
+        return false;
+    if (manifest.block_size == 0 || manifest.total_size == 0) {
+        error = "invalid collection layout";
+        return false;
+    }
+    std::vector<uint64_t> blocks;
+    if (!store.listPresentBlocks(id, blocks, error))
+        return false;
+    const uint64_t block_count =
+        (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+    for (uint64_t block : blocks) {
+        if (block >= block_count)
+            continue;
+        const uint64_t start = block * manifest.block_size;
+        const uint64_t len = std::min<uint64_t>(
+            manifest.block_size, manifest.total_size - start);
+        bytes += len;
+    }
+    return true;
+}
+
 void sendHaveBlocksToContacts(p2pp_daemon_t *d,
                               const std::string &collection,
                               const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
@@ -307,6 +335,30 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
            << ",\"block\":" << block << "}";
         publishStreamEvent("catalog", ev.str());
         return;
+    }
+}
+
+void Node::sendContentAvailability(p2pp_daemon_t *d,
+                                   const uint8_t recipient_pk[32])
+{
+    if (!d || !recipient_pk || !m_catalog)
+        return;
+    std::vector<std::string> ids;
+    std::string error;
+    if (!m_catalog->listCollectionsWithPresentBlocks(32, ids, error))
+        return;
+    for (const std::string &id : ids) {
+        std::vector<uint64_t> blocks;
+        if (!m_catalog->listPresentBlocks(id, blocks, error) || blocks.empty())
+            continue;
+        cat::ContentMessage msg;
+        msg.type = cat::ContentMessageType::HaveBlocks;
+        msg.collection = id;
+        msg.ranges = cat::compressBlockRanges(blocks);
+        std::string wire;
+        if (!cat::encodeContentMessage(msg, wire, error))
+            continue;
+        p2pp_send_content_message(d, recipient_pk, wire.data(), wire.size());
     }
 }
 
@@ -540,5 +592,68 @@ bool Node::catalogCollectionFileInfo(const std::string &id,
     local_path = it->second;
     mime = target->mime.empty() ? "application/octet-stream" : target->mime;
     size = target->size;
+    return true;
+}
+
+bool Node::setCatalogCollectionPinned(const std::string &id, bool pinned,
+                                      std::string &response_json,
+                                      std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!cat::isHex(id, 64)) {
+        error = "collection id must be 64 hexadecimal characters";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    if (!m_catalog->setCollectionPinned(id, pinned, now, error))
+        return false;
+    addActivity("cache", std::string(pinned ? "Pinned collection " : "Unpinned collection ") +
+                            id.substr(0, 12));
+    response_json = "{\"ok\":true,\"id\":" + quote(id) +
+                    ",\"pinned\":" + (pinned ? "true" : "false") + "}\n";
+    return true;
+}
+
+std::string Node::catalogPinsJson() const
+{
+    std::vector<std::string> ids;
+    std::string error;
+    if (m_catalog)
+        m_catalog->listPinnedCollections(ids, error);
+    std::ostringstream out;
+    out << "[";
+    for (size_t i = 0; i < ids.size(); ++i) {
+        if (i) out << ",";
+        out << quote(ids[i]);
+    }
+    out << "]";
+    return out.str();
+}
+
+bool Node::catalogCacheStats(uint64_t &bytes, uint64_t &pinned_count,
+                             std::string &error) const
+{
+    bytes = 0;
+    pinned_count = 0;
+    error.clear();
+    if (!m_catalog)
+        return false;
+    std::vector<std::pair<std::string, uint64_t>> downloaded;
+    if (!m_catalog->listDownloadedCollectionsWithBlocks(downloaded, error))
+        return false;
+    for (const auto &entry : downloaded) {
+        uint64_t cbytes = 0;
+        if (!collectionPresentBytes(*m_catalog, entry.first, cbytes, error))
+            return false;
+        bytes += cbytes;
+        bool pinned = false;
+        if (!m_catalog->isCollectionPinned(entry.first, pinned, error))
+            return false;
+        if (pinned)
+            ++pinned_count;
+    }
     return true;
 }

@@ -1457,6 +1457,52 @@ int Node::pruneCacheOnDaemon(p2pp_daemon_t *d, uint64_t *freed_out)
         memcpy(c.ih, tors[i].infohash, 20);
         candidates.push_back(c);
     }
+    struct CatalogCandidate {
+        uint64_t received_at;
+        uint64_t size;
+        std::string id;
+    };
+    std::vector<CatalogCandidate> catalog_candidates;
+    if (m_catalog) {
+        std::vector<std::pair<std::string, uint64_t>> downloaded;
+        std::string cerr;
+        if (m_catalog->listDownloadedCollectionsWithBlocks(downloaded, cerr)) {
+            for (const auto &entry : downloaded) {
+                uint64_t cbytes = 0;
+                peeria::catalog::CollectionManifest manifest;
+                if (!m_catalog->getCollection(entry.first, manifest, cerr) ||
+                    manifest.block_size == 0 ||
+                    manifest.total_size == 0)
+                    continue;
+                std::vector<uint64_t> blocks;
+                if (!m_catalog->listPresentBlocks(entry.first, blocks, cerr))
+                    continue;
+                const uint64_t block_count =
+                    (manifest.total_size + manifest.block_size - 1) /
+                    manifest.block_size;
+                for (uint64_t block : blocks) {
+                    if (block >= block_count)
+                        continue;
+                    const uint64_t start = block * manifest.block_size;
+                    cbytes += std::min<uint64_t>(
+                        manifest.block_size, manifest.total_size - start);
+                }
+                if (cbytes == 0)
+                    continue;
+                used += cbytes;
+                bool pinned = false;
+                if (!m_catalog->isCollectionPinned(entry.first, pinned, cerr))
+                    continue;
+                if (!pinned) {
+                    CatalogCandidate cc;
+                    cc.received_at = entry.second;
+                    cc.size = cbytes;
+                    cc.id = entry.first;
+                    catalog_candidates.push_back(std::move(cc));
+                }
+            }
+        }
+    }
     if (used <= quota) return 0;
     std::sort(candidates.begin(), candidates.end(),
               [](const Candidate &a, const Candidate &b) {
@@ -1472,6 +1518,38 @@ int Node::pruneCacheOnDaemon(p2pp_daemon_t *d, uint64_t *freed_out)
             freed += c.size;
             removed++;
         }
+    }
+    std::sort(catalog_candidates.begin(), catalog_candidates.end(),
+              [](const CatalogCandidate &a, const CatalogCandidate &b) {
+                  if (a.received_at != b.received_at)
+                      return a.received_at < b.received_at;
+                  return a.id < b.id;
+              });
+    for (const CatalogCandidate &c : catalog_candidates) {
+        if (used <= quota) break;
+        bool in_flight = false;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            for (const auto &kv : m_pending_blocks) {
+                if (kv.second.collection == c.id) {
+                    in_flight = true;
+                    break;
+                }
+            }
+        }
+        if (in_flight) continue;
+        std::error_code ec;
+        const std::string root =
+            (std::filesystem::path(m_cfg.data_dir) / "collections" / c.id)
+                .string();
+        std::filesystem::remove_all(root, ec);
+        if (ec) continue;
+        std::string cerr;
+        if (m_catalog && !m_catalog->clearPresentBlocks(c.id, cerr))
+            continue;
+        used = used > c.size ? used - c.size : 0;
+        freed += c.size;
+        removed++;
     }
     if (freed_out) *freed_out = freed;
     if (removed > 0) {
@@ -2314,6 +2392,14 @@ NodeSnapshot Node::snapshot()
             }
         }
 
+        {
+            uint64_t catalog_bytes = 0, catalog_pinned = 0;
+            std::string cerr;
+            if (catalogCacheStats(catalog_bytes, catalog_pinned, cerr)) {
+                s.cache_used_bytes += catalog_bytes;
+                s.cache_pinned_count += static_cast<int>(catalog_pinned);
+            }
+        }
         s.peers = p2pp_get_peer_count(d);
 
         /* Build the social feed as posts with embedded media. Posts are

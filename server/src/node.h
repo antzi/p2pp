@@ -275,6 +275,12 @@ public:
                                    const std::string &path,
                                    std::string &local_path, std::string &mime,
                                    uint64_t &size, std::string &error);
+    bool setCatalogCollectionPinned(const std::string &id, bool pinned,
+                                    std::string &response_json,
+                                    std::string &error);
+    std::string catalogPinsJson() const;
+    bool catalogCacheStats(uint64_t &bytes, uint64_t &pinned_count,
+                           std::string &error) const;
 
     bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
                      const std::string &reaction, bool remove, std::string &error);
@@ -506,6 +512,8 @@ private:
                               const std::string &raw);
     void handleContentMessage(const std::string &sender_pk_hex,
                               const std::string &raw);
+    void sendContentAvailability(p2pp_daemon_t *d,
+                                 const uint8_t recipient_pk[32]);
     bool ingestContactDirectory(const std::string &expected_identity,
                                 const std::string &raw, std::string &error);
     bool handleDirectoryEnvelope(const std::string &author_hex,

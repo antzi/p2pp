@@ -183,6 +183,10 @@ bool CatalogStore::initSchema()
         "  collection_id TEXT NOT NULL,"
         "  block_index INTEGER NOT NULL,"
         "  PRIMARY KEY(collection_id, block_index),"
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS collection_pins ("
+        "  collection_id TEXT PRIMARY KEY,"
+        "  pinned_at INTEGER NOT NULL,"
         "  FOREIGN KEY(collection_id) REFERENCES collections(id));";
     std::string err;
     if (!exec(schema, err)) {
@@ -1308,6 +1312,200 @@ bool CatalogStore::listPresentBlocks(const std::string &id,
         int rc = sqlite3_step(sel.stmt);
         if (rc == SQLITE_ROW) {
             blocks.push_back(colInt64(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+
+bool CatalogStore::listCollectionsWithPresentBlocks(
+    size_t limit, std::vector<std::string> &ids, std::string &error) const
+{
+    error.clear();
+    ids.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0)
+        return true;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT DISTINCT collection_id FROM collection_have_blocks "
+                 "ORDER BY collection_id ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            ids.push_back(colText(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+
+bool CatalogStore::clearPresentBlocks(const std::string &id,
+                                      std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt del;
+    if (!prepare(m_db,
+                 "DELETE FROM collection_have_blocks WHERE collection_id = ?;",
+                 del, error))
+        return false;
+    bindText(del.stmt, 1, id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::setCollectionPinned(const std::string &id, bool pinned,
+                                       uint64_t now, std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    bool exists = false;
+    if (!hasCollection(id, exists, error))
+        return false;
+    if (!exists) {
+        error = "collection not found";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (pinned) {
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO collection_pins(collection_id, pinned_at) "
+                     "VALUES(?, ?) ON CONFLICT(collection_id) DO UPDATE SET "
+                     "pinned_at = excluded.pinned_at;",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, id);
+        sqlite3_bind_int64(ins.stmt, 2, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    } else {
+        Stmt del;
+        if (!prepare(m_db,
+                     "DELETE FROM collection_pins WHERE collection_id = ?;",
+                     del, error))
+            return false;
+        bindText(del.stmt, 1, id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::isCollectionPinned(const std::string &id, bool &pinned,
+                                      std::string &error) const
+{
+    error.clear();
+    pinned = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT 1 FROM collection_pins WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        pinned = true;
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::listPinnedCollections(std::vector<std::string> &ids,
+                                         std::string &error) const
+{
+    error.clear();
+    ids.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT collection_id FROM collection_pins "
+                 "ORDER BY pinned_at ASC, collection_id ASC;",
+                 sel, error))
+        return false;
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            ids.push_back(colText(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listDownloadedCollectionsWithBlocks(
+    std::vector<std::pair<std::string, uint64_t>> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT c.id, c.received_at FROM collections c "
+                 "WHERE EXISTS (SELECT 1 FROM collection_have_blocks b "
+                 "              WHERE b.collection_id = c.id) "
+                 "AND NOT EXISTS (SELECT 1 FROM collection_sources s "
+                 "                WHERE s.collection_id = c.id) "
+                 "ORDER BY c.received_at ASC, c.id ASC;",
+                 sel, error))
+        return false;
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            out.emplace_back(colText(sel.stmt, 0), colInt64(sel.stmt, 1));
         } else if (rc == SQLITE_DONE) {
             break;
         } else {

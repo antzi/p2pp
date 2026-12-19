@@ -1051,6 +1051,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/catalog/pins" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"pins\":" +
+                                 node.catalogPinsJson() + "}\n");
+    }
     if (path.rfind("/api/catalog/collections/", 0) == 0 &&
         (method == "GET" || method == "HEAD")) {
         const std::string prefix = "/api/catalog/collections/";
@@ -1737,6 +1741,29 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path.rfind("/api/catalog/collections/", 0) == 0 && method == "POST") {
         const std::string prefix = "/api/catalog/collections/";
         const std::string rest = path.substr(prefix.size());
+        const std::string pin_suffix = "/pin";
+        if (rest.size() > pin_suffix.size() &&
+            rest.compare(rest.size() - pin_suffix.size(), pin_suffix.size(),
+                         pin_suffix) == 0) {
+            const std::string id = lower(rest.substr(0, rest.size() - pin_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            bool pinned = true;
+            if (!req.body.empty()) {
+                Value pbody;
+                std::string pparse_error;
+                if (!parseJsonBody(req, pbody, pparse_error))
+                    return jsonError(400, pparse_error);
+                if (pbody.has("pinned"))
+                    pinned = pbody.getBool("pinned", true);
+                else
+                    pinned = !pbody.getBool("remove", false);
+            }
+            std::string response, err;
+            if (!node.setCatalogCollectionPinned(id, pinned, response, err))
+                return jsonError(err == "collection not found" ? 404 : 400, err);
+            return jsonResponse(200, response);
+        }
         const std::string suffix = "/fetch";
         if (rest.size() > suffix.size() &&
             rest.compare(rest.size() - suffix.size(), suffix.size(), suffix) == 0) {
