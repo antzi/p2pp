@@ -1,0 +1,204 @@
+# Peeria Catalog, Collections & Worker-Pool Redesign
+
+This document is the clean-slate design for scaling Peeria to millions of peers,
+hundreds of posts per day per active creator, and content distribution across
+independent peers. Legacy post descriptors, per-file torrent seeding, legacy
+post formats and torrent state are intentionally **not** kept compatible: there
+is no network data that needs migration.
+
+## Goals and non-goals
+
+- **Scale:** no global feed/content index or broadcast. Work per node is bounded
+  by its contacts, visible catalog pages and active content sessions.
+- **Post throughput:** hundreds of posts/day are batched into a few signed feed
+  segments; publishing a post never creates a torrent or DHT record.
+- **Media:** files are grouped into immutable multi-file **collections** with a
+  Merkle block index. One collection is one swarm; only needed files/ranges are
+  downloaded and verified independently.
+- **Resilience:** origin workers provide speed and baseline availability;
+  independent peers holding/caching blocks provide censorship resilience.
+  Discovery and metadata must not depend on the original author once copies
+  exist.
+- **Worker pool:** a logical peer can run a primary/controller node plus one or
+  more auto-deployed content/catalog workers under the same identity.
+- **No legacy compatibility:** no v3/v4 post parser, no `peeria-post-*.json`
+  descriptor torrents, no single-file seed table, no legacy `torrent_state`
+  migration.
+
+Identity keys, device certificates, contacts, messages and endorsement
+cryptography remain the foundational primitives. Profiles move into the new
+catalog/identity records; profile torrents are removed.
+
+## Architecture
+
+```text
+Peer identity (root key, contacts, feed author)
+|
++-- Primary / controller node
+|     feed/catalog writes, signing, public API, placement, supervision
++-- Content worker A/B/...   (delegated serve-content certs)
+|     block storage, swarm sessions, direct P2P endpoints
++-- optional catalog replicas/companions
+      immutable feed segment/cache replicas
+```
+
+### 1. Catalog plane
+
+Each identity owns an append-only feed log:
+
+- **Entry:** signed post/reaction/reshare/profile event with an author-local
+  monotonically increasing `seq`. Every entry is independently verifiable.
+- **Segment:** immutable, content-addressed batch of contiguous entries
+  (target by size/count/age, e.g. ~256 KiB / 100 entries / 15 min), signed and
+  hash-linked to the previous segment. Segment ID is SHA-256 of canonical
+  segment bytes.
+- **Head:** author feed cursor `(seq, segment_id)` exchanged on connect; no DHT
+  write per post. Online contacts get a small coalesced head notification and
+  pull missing segments; offline contacts catch up on reconnect. DHT identity
+  records are low-frequency rendezvous hints only.
+- Feed segments are cached/replicated by followers/companions/catalog workers.
+  Entries and segments are verified before storage. A node keeps only its own
+  feed plus followed/visible windows, paginated from SQLite.
+
+Wire protocol objects are canonical, signed and content-addressed; JSON is used
+at HTTP/UI edges and persisted raw objects, with transport batching/compression
+allowed by the segment layer.
+
+### 2. Content plane: collections
+
+A collection manifest is signed by the author/device and lists files inside one
+multi-file bundle:
+
+```json
+{
+  "v": 1, "type": "collection",
+  "id": "<sha256 of canonical payload>",
+  "author": "<identity_id>",
+  "ts": 0, "infohash": "<torrent/content root>",
+  "title": "",
+  "block_size": 262144, "total_size": 0,
+  "files": [
+    {"path": "photos/a.jpg", "name": "a.jpg", "size": 0,
+     "mime": "image/jpeg", "kind": "image",
+     "offset": 0, "block_start": 0, "block_end": 0}
+  ],
+  "auth/signature fields": "..."
+}
+```
+
+- One collection is one swarm identity regardless of file count. Text-only
+  posts create zero collections. Attaching existing media references the same
+  collection (same swarm). Auto-share folders create bounded batches.
+- Blocks are verified against a Merkle root; peers can download/stream a single
+  file or byte range, seed partial ranges, and share blocks before a whole
+  download completes.
+- Paths are validated: relative only, no `..`/absolute paths/duplicates;
+  downloads are stored under a content-addressed collection directory.
+- Block/task sizes scale dynamically with collection size; no fixed 64-slot
+  table or per-torrent TCP connections.
+
+### 3. Transfer sessions and peer swarming
+
+- Catalog/collections are metadata; **content sessions** are ephemeral and
+  bounded by configurable budgets (active swarms, swarm degree, connections,
+  bandwidth, cache quota). Idle unpinned sessions park; local files remain
+  cataloged and can be activated on demand (including on peer request).
+- Peer connections are multiplexed across catalog sync and collection swarms.
+- Swarm discovery is tiered: origin worker directory/contacts first, peer
+  exchange in the swarm, DHT provider lookup only on demand/debounced for
+  public/hot content. No full seed-list broadcasts.
+- Interested peers cache and seed blocks within quota/pins; auto-cache/seed of
+  recent contact media is an explicit policy. Origin workers are ordinary
+  swarm peers plus always-on baseline capacity. Reposts reuse the same
+  collection ID so demand converges on one swarm.
+- Any holder may announce/relay content; clients race all available peers.
+  Metadata (post entry + collection manifest) is retained with cached content.
+
+### 4. Worker pool and auto-deployment
+
+- Workers use their own transport/device keys and root-signed delegated
+  certificates restricted to `serve-content` (optionally `serve-catalog`).
+  Workers never hold the root/feed-signing key and cannot publish posts,
+  manage devices or endorse.
+- A signed **worker directory** lists worker id/device key/cert, endpoints,
+  capacity/weight, supported roles, failure domains (host/provider/ASN/region)
+  and directory epoch. Directory updates are coalesced.
+- Placement uses weighted rendezvous hashing over collections (minimal
+  movement on join/leave), with signed overrides for replicas, hot content,
+  block-range shards and draining workers. Large collections split by Merkle
+  block ranges across workers; pinned content gets replicas across distinct
+  failure domains.
+- Local auto-deployment: primary supervisor spawns worker processes/systemd
+  units/containers with isolated data dirs, ports, quotas and restricted certs;
+  control API on Unix socket/localhost; health/heartbeat, drain, restart,
+  revocation and hysteresis-based scale-up/down. A remote-worker registration
+  interface is kept generic for later providers.
+- Workers cache signed assignments and manifests so they keep serving if the
+  primary is offline. Seizure of the primary pauses new publishing/placement;
+  cached feed segments, workers and independent peers continue serving.
+
+### 5. APIs and UI
+
+- Cursor-paginated feed/catalog APIs and incremental SSE events replace full
+  snapshot polling.
+- Collection-level fetch/pin/seed/session APIs and local HTTP range streaming;
+  desktop Transfers groups collections/sessions and shows cached/seeding
+  state, replicas and pins.
+- Desktop and server share the catalog/protocol/store library to avoid format
+  and verification drift.
+
+## Threat model and resilience
+
+| Threat | Effect | Mitigation |
+|---|---|---|
+| Primary host seized/offline | No new posts/placements | Signed segments/collection manifests cached by contacts/workers; authorized backup device resumes publishing; workers serve cached assignments; optional standby primary later |
+| One worker seized/fails | Missing collection/ranges | Replicas, block-range sharding, peer fallback, reassignment; Merkle verification |
+| Whole co-located worker pool seized | All origin copies lost together | Failure-domain-aware replica placement; multi-host/remote workers; independent peer caching/seeding; auto-deploy must not treat same-host workers as resilience |
+| Hosting/provider takedown, IP/port/DNS blocking | Origin unreachable | Multiple bootstrap/DHT relays, PEX/cached peer lists, outbound-only workers/relays, endpoint/port rotation, multiple addresses/transports |
+| Device/worker key compromise | Forged worker data or (for primary) posts until revoked | Worker certs are serve-only/short-lived/revocable; offline root authority + existing rotation/witness/revocation; Merkle + signatures reject tampered blocks |
+| Malicious peer/Sybil/spam/eclipsing | Noise, withholding, fake metadata | Signed objects, contact-scoped private sync, rate/size limits, multi-path lookups, quotas, verification before store |
+| Traffic analysis | Leaks contact/content interest/IPs | Contacts-first fetch, cached peer lists, optional no-DHT private mode, encrypted transport, pluggable transports; no anonymity claim by default |
+| Origin disappears, no peers hold content | Unavailable | Pin/replication policies, interest-driven seeding within quota, origin worker baseline; honest limit: no copies means no availability |
+
+Resilience depends on **independent peers** sharing content; worker pools only
+provide launch speed, bandwidth and baseline/long-tail availability. Replication
+diversity counts independent identities/failure domains, not process count.
+
+## Testing policy
+
+- Normal CI keeps fast unit/integration correctness tests for the new protocol
+  and store.
+- Takedown/origin-loss/peer-replication/large-scale churn simulations are
+  **redesign-validation only**: run during protocol/infrastructure redesign
+  milestones (M0/M4) or explicitly through a separate resilience suite, not as
+  routine CI on every change.
+
+## Future task: auto-scaling infrastructure research
+
+After local worker-pool supervision stabilizes, research external provisioning
+backends behind a generic provider interface:
+
+- VPS APIs across multiple providers/regions (provision/destroy, pricing,
+  quotas, storage/bandwidth, IPv6/firewall, auth/secrets, lock-in)
+- Kubernetes/operator, k3s, Nomad, Docker/Podman/Compose, systemd
+- failure-domain metadata, anti-affinity placement, self-hosted/privacy options
+- deliverable: provider abstraction + comparison/architecture spike.
+
+Initial implementation scope remains local processes/systemd/containers.
+
+## Milestones
+
+- **M0 — Spec + common catalog library:** canonical feed entries/segments,
+  collection manifests, signing/verification with device cert chains, SQLite
+  catalog store + pagination/sync cursors, weighted failure-domain placement
+  helper, tests. (in progress)
+- **M1 — Core transport/content rewrite:** dynamic peer/session scheduler,
+  multiplexed sessions, multi-file Merkle block engine with selective ranges,
+  lazy seeding, DHT/PEX discovery, worker-capable daemon role.
+- **M2 — Server/desktop/companion integration:** switch feed/publishing to
+  catalog/collections, paginated APIs/SSE, collection fetch/pin/cache, worker
+  pool controller and local auto-deployer, remove legacy descriptor/torrent
+  feed paths and profile torrents.
+- **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
+  join/leave/drain/failure, revocation, origin-loss/peer-replication
+  simulations, high-rate post ingestion, cache quotas, fuzzing/security review.
