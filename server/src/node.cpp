@@ -2853,7 +2853,7 @@ void Node::processPendingMessageMediaFetches()
         m_catalog->hasCollection(item.collection, exists, err);
         if (!exists) {
             requestCatalogCollectionMessage(item.sender_pk, item.collection, false);
-            if (++item.attempts < 40) {
+            if (++item.attempts < 120) {
                 std::lock_guard<std::mutex> lock(m_message_media_mutex);
                 m_pending_message_media.push_back(std::move(item));
             }
@@ -2863,19 +2863,24 @@ void Node::processPendingMessageMediaFetches()
         m_catalog->hasCollectionBlockHashes(item.collection, have_hashes, err);
         if (!have_hashes) {
             requestCatalogCollectionMessage(item.sender_pk, item.collection, true);
-            if (++item.attempts < 40) {
+            if (++item.attempts < 120) {
                 std::lock_guard<std::mutex> lock(m_message_media_mutex);
                 m_pending_message_media.push_back(std::move(item));
             }
             continue;
         }
         std::string response;
-        if (!fetchCatalogCollectionContent(item.collection, {item.path},
-                                           response, err)) {
-            if (++item.attempts < 40) {
-                std::lock_guard<std::mutex> lock(m_message_media_mutex);
-                m_pending_message_media.push_back(std::move(item));
-            }
+        fetchCatalogCollectionContent(item.collection, {item.path}, response, err);
+        std::string local_path, mime;
+        uint64_t file_size = 0;
+        if (catalogCollectionFileInfo(item.collection, item.path, local_path,
+                                      mime, file_size, err))
+            continue;
+        /* Keep the request queued until verified blocks are actually present
+           (transport sessions can be busy/lost and pending blocks can time out). */
+        if (++item.attempts < 120) {
+            std::lock_guard<std::mutex> lock(m_message_media_mutex);
+            m_pending_message_media.push_back(std::move(item));
         }
     }
 }

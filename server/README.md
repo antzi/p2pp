@@ -191,7 +191,6 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, torrents (with `pinned`), contacts, posts (feed), messages, activity, cache quota/usage, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
-| GET | `/api/torrents` | — | Active downloads and seeds (includes `is_post`, `pinned`, `availability` holder estimate for each torrent) |
 | GET | `/api/contacts` | — | Contacts with auto-download flags |
 | GET | `/api/feed` | — | Feed posts with author, text and embedded media (availability/progress) |
 | GET | `/api/files` | — | Files available in the auto-share folder (for the post composer) |
@@ -199,10 +198,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/messages` | `?peer=<hex>` | Local message log with parsed `text` and embedded `media` (optionally filtered) |
 | GET | `/api/activity` | — | Recent activity events |
 | GET | `/api/events` | optional `Last-Event-ID` / `?since=` | Server-Sent Events push stream (`hello`, `activity`, `peer`, `download`, `cache`); works with `EventSource` and `?token=…` auth |
-| GET | `/api/pins` | — | Pinned torrent infohashes (protected from automatic cache pruning) |
-| POST | `/api/torrents/pin` | `{"infohash":"<hex40>","pinned":true}` (or `false`) | Pin/unpin a transfer; persisted in `<data>/pins.json` |
 | POST | `/api/cache/prune` | `{}` | Prune oldest unpinned cached contact downloads until under `cache_quota_mb`; returns removed count/freed bytes |
-| POST | `/api/torrents/remove` | `{"infohash":"<hex40>","delete_file":false,"force":false}` | Stop seeding/downloading a torrent (pinned torrents require unpinning or `force:true`) |
 | POST | `/api/contacts` | `{"pk":"<hex64>","name":"…","auto_download":true}` | Add or update a contact |
 | POST | `/api/contacts/remove` | `{"pk":"<hex64>"}` | Remove a contact |
 | GET | `/api/endorsements` | optional `?subject=<hex64>` | Verified endorsements (with claims/tokens and graph-relative `summary` for the subject) |
@@ -211,11 +207,9 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact auto-download |
 | POST | `/api/posts` | `{"text":"…","media":[{"path":"/shared/photo.jpg","name":"…"}]}` | Create a feed post: each media file is seeded independently, then embedded in a post descriptor |
-| POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and gets seeded independently and embedded in the message |
+| POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
-| POST | `/api/download` | `{"magnet":"…"}`, or `{"infohash":"<hex40>","name":"…","sender_pk":"<hex64>"}` | Add a download (from a contact when `sender_pk` is given) |
-| POST | `/api/share` | `{"path":"/shared/file","name":"…"}` | Share a raw file torrent directly (legacy/file sharing; use `/api/posts` for feed posts) |
-| POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish the profile (delegated devices publish a device-signed profile envelope applied by the primary/contacts) |
+| POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
 | POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}` or `{"cache_quota_mb":1024}` | Update auto-share folder, backup mode or cache quota (applies prune when quota > 0) |
 | POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`), `{"pk":"…","device_pk":"<hex64>"}`, or `{"pk":"…","endpoints":["host:port",…]}` | Explicitly connect to a contact/device at known endpoint(s) (LAN, forwarded/tunnel address, or cached/BEP-46 device resolution) |
 | GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
@@ -317,15 +311,14 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   over `AF_UNIX` with mode `0600` alongside TCP. Same routes/auth; the socket
   file is removed on clean shutdown. Example:
   `curl --unix-socket /run/peeria-node/peeria.sock http://localhost/api/state`.
-- **Pins and cache quota:** `POST /api/torrents/pin` persists pinned
-  infohashes in `<data>/pins.json`; pinned torrents are protected from
-  automatic cache eviction (and `/api/torrents/remove` requires unpinning or
-  `force:true`). `cache_quota_mb` (`--cache-quota-mb` / `PEERIA_CACHE_QUOTA_MB`
-  / `/api/settings`) prunes the oldest unpinned completed downloads stored
-  under the data directory (own posts in `posts/`, profiles, `profile.dat` and
-  external shared files are never pruned) when the total exceeds the quota;
-  pruning also runs on download completion and on demand via
-  `POST /api/cache/prune`. The Web UI Transfers/Settings cards expose
+- **Catalog pins and cache quota:** `POST /api/catalog/collections/<id>/pin`
+  persists collection pins in `catalog.db`; `GET /api/catalog/pins` and
+  `GET /api/catalog/collections` expose them, and pinned collections are
+  protected from automatic cache pruning. `cache_quota_mb`
+  (`--cache-quota-mb` / `PEERIA_CACHE_QUOTA_MB` / `/api/settings`) prunes the
+  oldest unpinned cached collections (authored collections with sources are
+  never pruned) when usage exceeds the quota; pruning also runs on demand via
+  `POST /api/cache/prune`. The Web UI Collections/Settings cards expose
   Pin/Unpin, quota and Prune controls.
 - **systemd & tarballs:** the `.deb` and tarball from
   `scripts/package-peeria-node.sh` include `peeria-node.service` and
@@ -463,8 +456,8 @@ In companion mode the node stores and re-shares **only signed posts from its
 paired parent**, including parent-authored re-shares (with their embedded
 snapshot/media):
 
-- `backup-all`, auto-share, contact auto-download, `/api/posts`,
-  `/api/share` and `/api/settings` are disabled in companion mode.
+- `backup-all`, auto-share, contact auto-download, `/api/posts` and
+  `/api/settings` are disabled in companion mode.
 - Non-parent post descriptors are not auto-fetched/retained; other contacts’
   content is not durably pinned, seeded, announced or cached (transient
   feed/stats processing only).

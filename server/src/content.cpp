@@ -531,20 +531,37 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
             !tried.count(hp.second))
             ordered.push_back(hp.second);
     }
-    if (cat::isHex(manifest.author, 64) && !tried.count(manifest.author))
-        ordered.push_back(manifest.author);
+    std::vector<std::string> contacts_order;
     p2pp_contact_t contacts[128];
     int count = 0;
     if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-        for (int i = 0; i < count; ++i) {
-            const std::string pk_hex = cat::toHex(contacts[i].pk, 32);
-            if (tried.count(pk_hex) ||
-                std::find(ordered.begin(), ordered.end(), pk_hex) !=
-                    ordered.end())
-                continue;
-            ordered.push_back(pk_hex);
-        }
+        for (int i = 0; i < count; ++i)
+            contacts_order.push_back(cat::toHex(contacts[i].pk, 32));
     }
+    auto build_ordered = [&](bool ignore_tried) {
+        std::vector<std::string> out;
+        for (const auto &hp : hint_order) {
+            auto hit = hints.find(hp.second);
+            if (hit != hints.end() &&
+                cat::contentRangesContain(hit->second.ranges, block) &&
+                (ignore_tried || !tried.count(hp.second)))
+                out.push_back(hp.second);
+        }
+        if (cat::isHex(manifest.author, 64) &&
+            (ignore_tried || !tried.count(manifest.author)) &&
+            std::find(out.begin(), out.end(), manifest.author) == out.end())
+            out.push_back(manifest.author);
+        for (const std::string &pk_hex : contacts_order) {
+            if ((!ignore_tried && tried.count(pk_hex)) ||
+                std::find(out.begin(), out.end(), pk_hex) != out.end())
+                continue;
+            out.push_back(pk_hex);
+        }
+        return out;
+    };
+    ordered = build_ordered(false);
+    if (ordered.empty() && !was_queued)
+        ordered = build_ordered(true);
     cat::ContentMessage want;
     want.type = cat::ContentMessageType::WantBlock;
     want.collection = collection;

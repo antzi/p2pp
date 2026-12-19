@@ -976,9 +976,9 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
         check(exc.status == 400, "companion rejects backup-all settings")
     try:
         companion.post("/api/share", {"path": str(own_photo)})
-        raise PeerError("companion mode accepted /api/share")
+        raise PeerError("legacy /api/share endpoint still present")
     except ApiError as exc:
-        check(exc.status == 403, "companion rejects local raw file sharing")
+        check(exc.status == 404, "legacy /api/share endpoint removed")
 
     # Pair the companion with the parent identity (mirror + tunnel capabilities).
     parent_pk = parent.identity_pk()

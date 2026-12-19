@@ -162,52 +162,9 @@ assert len(msgs[0]["media"][0].get("collection", "")) == 64 and msgs[0]["media"]
 assert any(m["text"] == "hello from node test" and m["outgoing"] for m in d["messages"])
 ' < <(curl -fsS "$BASE/api/state")
 
-post /api/share '{"path":"'"$SHARE"'/sample.txt","name":"Shared Sample"}' \
-    | json 'assert d["ok"] and d["magnet"].startswith("magnet:?")'
-json '
-assert any(t["name"] == "Shared Sample" and t["is_seed"] for t in d["torrents"])
-' < <(curl -fsS "$BASE/api/state")
-echo "  ok: backup-all, posts, media streaming/range, embedded message media, share"
+echo "  ok: backup-all, posts, media streaming/range, embedded message media"
 
-echo "[4/7] pins, cache quota/prune and pins persistence"
-# Create two cacheable files inside the data dir and share them.
-head -c $((1536 * 1024)) /dev/urandom > "$DATA/cache-keep.bin"
-head -c $((1536 * 1024)) /dev/urandom > "$DATA/cache-drop.bin"
-KEEP_IH=$(post /api/share '{"path":"'"$DATA"'/cache-keep.bin","name":"Cache Keep"}' | python3 -c 'import json,sys,urllib.parse; m=json.load(sys.stdin)["magnet"]; print(m.split("btih:")[1].split("&")[0].lower())')
-DROP_IH=$(post /api/share '{"path":"'"$DATA"'/cache-drop.bin","name":"Cache Drop"}' | python3 -c 'import json,sys; m=json.load(sys.stdin)["magnet"]; print(m.split("btih:")[1].split("&")[0].lower())')
-post /api/torrents/pin '{"infohash":"'"$KEEP_IH"'","pinned":true}' | json 'assert d["ok"] and d["pinned"] is True'
-json '
-ts = {t["infohash"]: t for t in d["torrents"]}
-assert ts["'"$KEEP_IH"'"]["pinned"] is True
-assert ts["'"$DROP_IH"'"]["pinned"] is False
-' < <(curl -fsS "$BASE/api/state")
-curl -fsS "$BASE/api/pins" | json 'assert "'"$KEEP_IH"'" in d["pins"]'
-CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-    -d '{"infohash":"'"$KEEP_IH"'","delete_file":true}' "$BASE/api/torrents/remove")
-[ "$CODE" = "400" ] || { echo "expected 400 removing pinned torrent, got $CODE" >&2; exit 1; }
-post /api/settings '{"cache_quota_mb":1}' | json 'assert d["ok"] and d["cache_pruned"] >= 1'
-json '
-ts = {t["name"]: t for t in d["torrents"]}
-assert "Cache Keep" in ts and "Cache Drop" not in ts, ts.keys()
-assert ts["Cache Keep"]["pinned"] is True
-c = d["cache"]
-assert c["quota_bytes"] == 1024 * 1024 and c["pinned_count"] >= 1
-' < <(curl -fsS "$BASE/api/state")
-[ -f "$DATA/cache-keep.bin" ] && [ ! -f "$DATA/cache-drop.bin" ] || {
-    echo "cache prune did not preserve pinned/delete unpinned files" >&2; exit 1; }
-post /api/torrents/pin '{"infohash":"'"$KEEP_IH"'","pinned":false}' >/dev/null
-post /api/cache/prune '{}' | json 'assert d["ok"] and d["removed"] >= 1 and d["freed_bytes"] > 0'
-[ ! -f "$DATA/cache-keep.bin" ] || { echo "unpinned cache file survived prune" >&2; exit 1; }
-post /api/settings '{"cache_quota_mb":0}' >/dev/null
-SHARED_IH=$(curl -fsS "$BASE/api/state" | python3 -c '
-import json,sys
-d=json.load(sys.stdin)
-t=[t for t in d["torrents"] if t["name"] == "Shared Sample"][0]
-print(t["infohash"])
-')
-post /api/torrents/pin '{"infohash":"'"$SHARED_IH"'","pinned":true}' >/dev/null
-echo "  ok: pins protect from automatic cache pruning; quota and manual prune work"
-
+echo "[4/7] catalog folder share, pins and cache"
 # Catalog folder share: batch files into bounded collections
 CAT_FOLDER="$TMPDIR/catalog-folder"
 mkdir -p "$CAT_FOLDER/sub"
@@ -227,7 +184,18 @@ curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
 cols = {c["id"]: c for c in d["collections"]}
 assert "'"$CAT_ID"'" in cols and cols["'"$CAT_ID"'"]["blocks_known"] and cols["'"$CAT_ID"'"]["complete"]
 '
-echo "  ok: folder sharing batches files into bounded collections"
+post /api/catalog/collections/$CAT_ID/pin '{"pinned":true}' | json 'assert d["ok"] and d["pinned"] is True'
+curl -fsS "$BASE/api/catalog/pins" | json 'assert "'"$CAT_ID"'" in d["pins"]'
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+cols = {c["id"]: c for c in d["collections"]}
+assert cols["'"$CAT_ID"'"]["pinned"] is True and cols["'"$CAT_ID"'"]["complete"]
+'
+post /api/cache/prune '{}' | json 'assert d["ok"]'
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+cols = {c["id"]: c for c in d["collections"]}
+assert cols["'"$CAT_ID"'"]["pinned"] is True and cols["'"$CAT_ID"'"]["complete"]
+'
+echo "  ok: folder sharing batches files into bounded collections; catalog pins survive prune"
 
 # Auto-share folder publishes new files as catalog collections/posts and persists settings.
 printf 'auto-share after startup\n' > "$SHARE/later.txt"
@@ -252,12 +220,14 @@ assert any(p["self"] and p["text"] == "hello post" for p in d["posts"])
 assert any(p["text"] == "post with file" and p["media"][0]["available"] for p in d["posts"])
 assert any(m["text"] == "look at this" and m["media"][0]["available"] for m in d["messages"])
 assert any(m["text"] == "hello from node test" for m in d["messages"])
-assert any(t["name"] == "Shared Sample" and t["is_seed"] and t["pinned"] for t in d["torrents"])
-c = d["cache"]
-assert c["quota_bytes"] == 0 and c["pinned_count"] >= 1
+assert d["cache"]["quota_bytes"] == 0
 ' < <(curl -fsS "$BASE/api/state")
-curl -fsS "$BASE/api/pins" | json 'assert "'"$SHARED_IH"'" in d["pins"]'
-echo "  ok: identity, profile, auto-share, backup-all, contacts, posts, messages, pins and seeds persisted"
+curl -fsS "$BASE/api/catalog/pins" | json 'assert "'"$CAT_ID"'" in d["pins"]'
+curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
+cols = {c["id"]: c for c in d["collections"]}
+assert cols["'"$CAT_ID"'"]["pinned"] is True and cols["'"$CAT_ID"'"]["complete"]
+'
+echo "  ok: identity, profile, auto-share, backup-all, contacts, posts, messages and catalog pins persisted"
 
 echo "[6/7] reject invalid input"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \

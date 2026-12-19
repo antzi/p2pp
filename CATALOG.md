@@ -310,7 +310,10 @@ Initial implementation scope remains local processes/systemd/containers.
   messages) and receivers request missing collection manifests/block indices
   from the sender via catalog sync, then fetch verified blocks; structured
   message parsing/JSON/Web UI media URLs support catalog refs (legacy infohash
-  message refs remain readable). Remaining M2 work: retire server legacy backend
+  message refs remain readable). Server legacy direct-share/download/torrent
+  pin/remove HTTP endpoints (`/api/share`, `/api/download`, `/api/torrents*`,
+  `/api/pins`) are removed; catalog collection pin/fetch/prune APIs and
+  `/api/cache/prune` remain. Remaining M2 work: retire server legacy backend
   post/mirror torrent paths (still present for existing companion/legacy API
   compatibility).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker

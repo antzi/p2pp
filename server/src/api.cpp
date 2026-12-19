@@ -947,14 +947,6 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                  node.companionPresenceJson() +
                                  ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
-    if (path == "/api/torrents" && method == "GET") {
-        NodeSnapshot snap = node.snapshot();
-        if (!snap.ok) return jsonError(503, snap.error);
-        return jsonResponse(200, "{\"ok\":true,\"torrents\":" + torrentsJson(snap) + "}\n");
-    }
-    if (path == "/api/pins" && method == "GET") {
-        return jsonResponse(200, "{\"ok\":true,\"pins\":" + node.pinsJson() + "}\n");
-    }
     if (path == "/api/events" && method == "GET") {
         HttpResponse resp;
         resp.contentType = "text/event-stream; charset=utf-8";
@@ -2235,113 +2227,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                       ",\"magnet\":" + quote(descriptor_magnet));
     }
 
-    if (path == "/api/download") {
-        std::string magnet = body.getString("magnet", "");
-        std::string infohash = lower(body.getString("infohash", ""));
-        std::string name = body.getString("name", "");
-        std::string sender_hex = lower(body.getString("sender_pk", ""));
-        if (magnet.empty() && !infohash.empty()) {
-            uint8_t tmp[20];
-            if (!parseHex(infohash, tmp, 20))
-                return jsonError(400, "infohash must be 40 hexadecimal characters");
-            magnet = "magnet:?xt=urn:btih:" + infohash;
-            if (!name.empty())
-                magnet += "&dn=" + urlEncode(name);
-        }
-        if (magnet.empty())
-            return jsonError(400, "magnet or infohash is required");
-
-        uint8_t ih[20] = {0};
-        char parsed_name[256] = {0};
-        if (p2pp_parse_magnet(magnet.c_str(), ih, parsed_name, sizeof(parsed_name)) != 0)
-            return jsonError(400, "invalid magnet link");
-        const std::string ih_hex = hexEncode(ih, 20);
-        if (name.empty())
-            name = parsed_name[0] ? parsed_name : ih_hex.substr(0, 16);
-
-        uint8_t sender[32] = {0};
-        const bool has_sender = parseHex(sender_hex, sender, 32);
-        int rc = -1;
-        bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            if (has_sender)
-                rc = p2pp_download_from(d, sender, magnet.c_str(), nullptr, nullptr);
-            else
-                rc = p2pp_download(d, magnet.c_str(), nullptr, nullptr);
-        });
-        if (!ok)
-            return jsonError(503, "daemon unavailable");
-        if (rc != 0)
-            return jsonError(400, "failed to start download");
-        node.addActivity("download", "Added download: " + name);
-        return jsonOk("\"infohash\":" + quote(ih_hex) + ",\"name\":" + quote(name));
-    }
-
-    if (path == "/api/torrents/pin") {
-        const std::string ih_hex = lower(body.getString("infohash", ""));
-        const bool pinned = body.has("pinned")
-                                ? body.getBool("pinned", true)
-                                : !body.getBool("remove", false);
-        std::string response, err;
-        if (!node.setTorrentPinned(ih_hex, pinned, response, err))
-            return jsonError(err == "torrent not found" ? 404 : 400, err);
-        return jsonResponse(200, response);
-    }
     if (path == "/api/cache/prune") {
         std::string response, err;
         if (!node.pruneCache(response, err))
             return jsonError(503, err);
         return jsonResponse(200, response);
-    }
-
-    if (path == "/api/torrents/remove") {
-        const std::string ih_hex = lower(body.getString("infohash", ""));
-        uint8_t ih[20];
-        if (!parseHex(ih_hex, ih, 20))
-            return jsonError(400, "infohash must be 40 hexadecimal characters");
-        const bool delete_file = body.getBool("delete_file", false);
-        const bool force = body.getBool("force", false);
-        if (!force && node.isTorrentPinned(ih_hex))
-            return jsonError(400, "torrent is pinned; unpin it first or pass force=true");
-        bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            p2pp_daemon_remove_torrent(d, ih, delete_file ? 1 : 0);
-        });
-        if (!ok)
-            return jsonError(503, "daemon unavailable");
-        return jsonOk();
-    }
-
-    if (path == "/api/share") {
-        if (cfg.companion_enabled)
-            return jsonError(403, "file sharing is disabled in companion mode; mirror signed parent posts instead");
-        const std::string file_path = body.getString("path", "");
-        if (file_path.empty())
-            return jsonError(400, "path is required");
-        std::string name = sanitizeName(body.getString("name", ""));
-        if (name == "file" && !body.has("name")) {
-            size_t slash = file_path.find_last_of('/');
-            name = sanitizeName(slash == std::string::npos ? file_path
-                                                           : file_path.substr(slash + 1));
-        }
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(file_path, ec))
-            return jsonError(400, "file not found on the server: " + file_path);
-        std::string magnet;
-        bool created = false;
-        bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            char buf[512] = {0};
-            int rc = p2pp_torrent_create(d, file_path.c_str(), name.c_str(),
-                                         buf, sizeof(buf));
-            if (rc == 0 && buf[0]) {
-                created = true;
-                magnet = buf;
-            }
-        });
-        if (!ok)
-            return jsonError(503, "daemon unavailable");
-        if (!created)
-            return jsonError(400, "failed to share file (does the path exist on the server?)");
-        node.addActivity("share", "Sharing file: " + name);
-        return jsonOk("\"magnet\":" + quote(magnet) + ",\"name\":" + quote(name));
     }
 
     if (path == "/api/profile") {

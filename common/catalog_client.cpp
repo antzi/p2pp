@@ -721,25 +721,33 @@ void CatalogClient::retryContentBlock(const std::string &key,
                       return a.first > b.first;
                   return a.second < b.second;
               });
-    std::vector<std::string> ordered;
-    for (const auto &hp : hint_order) {
-        auto hit = hints.find(hp.second);
-        if (hit != hints.end() &&
-            contentRangesContain(hit->second.ranges, block) &&
-            !tried.count(hp.second))
-            ordered.push_back(hp.second);
-    }
-    if (isHex(manifest.author, 64) && !tried.count(manifest.author))
-        ordered.push_back(manifest.author);
-    if (m_cb.list_contacts) {
-        for (const std::string &pk_hex : m_cb.list_contacts()) {
-            if (tried.count(pk_hex) ||
-                std::find(ordered.begin(), ordered.end(), pk_hex) !=
-                    ordered.end())
-                continue;
-            ordered.push_back(pk_hex);
+    std::vector<std::string> contacts;
+    if (m_cb.list_contacts)
+        contacts = m_cb.list_contacts();
+    auto build_ordered = [&](bool ignore_tried) {
+        std::vector<std::string> out;
+        for (const auto &hp : hint_order) {
+            auto hit = hints.find(hp.second);
+            if (hit != hints.end() &&
+                contentRangesContain(hit->second.ranges, block) &&
+                (ignore_tried || !tried.count(hp.second)))
+                out.push_back(hp.second);
         }
-    }
+        if (isHex(manifest.author, 64) &&
+            (ignore_tried || !tried.count(manifest.author)) &&
+            std::find(out.begin(), out.end(), manifest.author) == out.end())
+            out.push_back(manifest.author);
+        for (const std::string &pk_hex : contacts) {
+            if ((!ignore_tried && tried.count(pk_hex)) ||
+                std::find(out.begin(), out.end(), pk_hex) != out.end())
+                continue;
+            out.push_back(pk_hex);
+        }
+        return out;
+    };
+    std::vector<std::string> ordered = build_ordered(false);
+    if (ordered.empty() && !was_queued)
+        ordered = build_ordered(true);
     ContentMessage want;
     want.type = ContentMessageType::WantBlock;
     want.collection = collection;

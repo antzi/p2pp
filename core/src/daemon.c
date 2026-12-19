@@ -3794,6 +3794,27 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
     return 0;
 }
 
+static int daemon_is_identity_session(const p2pp_bt_peer_t *peer,
+                                      const uint8_t recipient_pk[32])
+{
+    uint8_t ih[20];
+    identity_hash(recipient_pk, ih);
+    return memcmp(peer->infohash, ih, 20) == 0;
+}
+
+static int daemon_send_ext_frame(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
+                                  int ext_id, const uint8_t *data, size_t len)
+{
+    int rc = bt_peer_send_extended(peer, (uint8_t)ext_id, data, len);
+    if (rc == 0 && peer->send_len > 0 && d && d->loop) {
+        /* Ensure queued bytes are flushed even if the socket hit EAGAIN
+           while this frame was sent from an action/content callback. */
+        p2pp_event_loop_mod(d->loop, peer->fd,
+                            P2PP_EV_READ | P2PP_EV_WRITE);
+    }
+    return rc;
+}
+
 int p2pp_send_catalog_message(p2pp_daemon_t *d,
                               const uint8_t recipient_pk[32],
                               const char *data, size_t len)
@@ -3801,20 +3822,36 @@ int p2pp_send_catalog_message(p2pp_daemon_t *d,
     if (!d || !recipient_pk || !data || len == 0 ||
         len > P2PP_CATALOG_FRAME_MAX)
         return -1;
-    int sent = 0;
-    for (int i = 0; i < MAX_PEERS; i++) {
-        p2pp_bt_peer_t *peer = d->peers[i];
-        if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
-            continue;
-        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
-            continue;
-        if (peer->ut_catalog_id <= 0)
-            continue;
-        if (bt_peer_send_extended(peer, (uint8_t)peer->ut_catalog_id,
-                                  (const uint8_t *)data, len) == 0)
-            sent++;
+    int sent_identity = 0;
+    int sent_any = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *peer = d->peers[i];
+            if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
+                continue;
+            if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
+                continue;
+            if (peer->ut_catalog_id <= 0)
+                continue;
+            if (peer->state == BT_STATE_ERROR || peer->state == BT_STATE_DONE ||
+                peer->state == BT_STATE_CONNECTING)
+                continue;
+            const int is_identity = daemon_is_identity_session(peer, recipient_pk);
+            if (pass == 0 && !is_identity)
+                continue;
+            if (pass == 1 && (sent_identity || is_identity))
+                continue;
+            if (daemon_send_ext_frame(d, peer, peer->ut_catalog_id,
+                                      (const uint8_t *)data, len) == 0) {
+                sent_any++;
+                if (is_identity)
+                    sent_identity++;
+            }
+        }
+        if (sent_identity || sent_any)
+            break;
     }
-    return sent > 0 ? 0 : -1;
+    return (sent_identity || sent_any) ? 0 : -1;
 }
 
 int p2pp_send_content_message(p2pp_daemon_t *d,
@@ -3826,7 +3863,11 @@ int p2pp_send_content_message(p2pp_daemon_t *d,
         return -1;
     /* Content frames are session-oriented: use one authenticated peer session
        per identity to avoid duplicate block streams when both sides opened a
-       connection (or a contact has multiple devices). */
+       connection (or a contact has multiple devices). Prefer the dedicated
+       identity connection over torrent-specific connections, and among those
+       prefer a fully established session with an empty send queue. */
+    p2pp_bt_peer_t *best_identity = NULL;
+    p2pp_bt_peer_t *best_any = NULL;
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
@@ -3835,7 +3876,32 @@ int p2pp_send_content_message(p2pp_daemon_t *d,
             continue;
         if (peer->ut_content_id <= 0)
             continue;
-        if (bt_peer_send_extended(peer, (uint8_t)peer->ut_content_id,
+        if (peer->state == BT_STATE_ERROR || peer->state == BT_STATE_DONE ||
+            peer->state == BT_STATE_CONNECTING)
+            continue;
+        if (peer->state < BT_STATE_BITFIELD || peer->send_len != 0)
+            continue;
+        const int is_identity = daemon_is_identity_session(peer, recipient_pk);
+        p2pp_bt_peer_t **slot = is_identity ? &best_identity : &best_any;
+        if (!*slot || peer->last_activity > (*slot)->last_activity)
+            *slot = peer;
+    }
+    p2pp_bt_peer_t *best = best_identity ? best_identity : best_any;
+    if (best && daemon_send_ext_frame(d, best, best->ut_content_id,
+                                      (const uint8_t *)data, len) == 0)
+        return 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
+            continue;
+        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
+            continue;
+        if (peer->ut_content_id <= 0 || peer == best)
+            continue;
+        if (peer->state == BT_STATE_ERROR || peer->state == BT_STATE_DONE ||
+            peer->state == BT_STATE_CONNECTING)
+            continue;
+        if (daemon_send_ext_frame(d, peer, peer->ut_content_id,
                                   (const uint8_t *)data, len) == 0)
             return 0;
     }
