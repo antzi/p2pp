@@ -11,6 +11,9 @@ Optional auto-scaling: with --auto-scale --collections-per-worker N, the
 supervisor keeps ceil(collections / N) workers between --min-workers and
 --max-workers, spawning new workers and redistributing collections on scale-up,
 or removing least-loaded workers (after redirection/re-fetch) on scale-down.
+Provider credentials can be supplied via --provisioner-env-file, lifecycle
+events logged with --audit-log (JSONL), and new provisions capped per UTC day
+with --daily-provision-limit (state in --budget-file).
 
 Usage:
   peeria-worker-pool.py --primary-url http://127.0.0.1:8787 \
@@ -22,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+from datetime import datetime, timezone
 import os
 import shlex
 import signal
@@ -121,6 +125,84 @@ class Worker:
         self.proc = None
 
 
+class BudgetBlocked(RuntimeError):
+    pass
+
+
+class AuditLog:
+    def __init__(self, path: str):
+        self.path = Path(path) if path else None
+        if self.path is not None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+
+    def write(self, event: str, **fields):
+        if self.path is None:
+            return
+        record = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "event": event,
+        }
+        record.update(fields)
+        try:
+            with open(self.path, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, sort_keys=True) + "\n")
+        except OSError:
+            pass
+
+
+class DailyProvisionBudget:
+    """UTC-day provision counter persisted to a small JSON state file.
+
+    limit == 0 means unlimited. A new UTC day resets the counter (including
+    for a supervisor that stays running across midnight), and restarts read
+    the current day's count so the cap cannot be bypassed by restarting.
+    """
+
+    def __init__(self, path: str, limit: int):
+        self.path = Path(path) if path else None
+        self.limit = max(0, limit)
+        self.day = datetime.now(timezone.utc).date().isoformat()
+        self.count = 0
+        if self.path is not None and self.path.exists():
+            try:
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                if data.get("day") == self.day:
+                    self.count = max(0, int(data.get("provisions", 0)))
+            except Exception:
+                pass
+
+    def _roll_day(self):
+        today = datetime.now(timezone.utc).date().isoformat()
+        if today != self.day:
+            self.day = today
+            self.count = 0
+
+    def allow(self) -> bool:
+        self._roll_day()
+        return self.limit == 0 or self.count < self.limit
+
+    def record(self):
+        self._roll_day()
+        self.count += 1
+        if self.path is not None:
+            try:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = self.path.with_suffix(".tmp")
+                tmp.write_text(json.dumps({
+                    "day": self.day,
+                    "provisions": self.count,
+                }), encoding="utf-8")
+                tmp.replace(self.path)
+            except OSError:
+                pass
+
+    def remaining(self) -> int:
+        self._roll_day()
+        if self.limit == 0:
+            return -1
+        return max(0, self.limit - self.count)
+
+
 class CommandProvisioner:
     """External provisioner protocol: JSON on stdin, JSON on stdout.
 
@@ -128,15 +210,37 @@ class CommandProvisioner:
     destroy payload -> {"ok": true}
     """
 
-    def __init__(self, command: str):
+    def __init__(self, command: str, env_file: str = ""):
         self.argv = shlex.split(command)
         if not self.argv:
             raise RuntimeError("empty provisioner command")
+        self.env_file = env_file
+
+    def _environment(self) -> dict:
+        env = os.environ.copy()
+        if self.env_file:
+            path = Path(self.env_file)
+            if not path.exists():
+                raise RuntimeError(f"provisioner env file not found: {path}")
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                if line.startswith("export "):
+                    line = line[7:].strip()
+                key, value = line.split("=", 1)
+                key = key.strip()
+                value = value.strip()
+                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                    value = value[1:-1]
+                if key:
+                    env[key] = value
+        return env
 
     def _call(self, payload: dict) -> dict:
         proc = subprocess.run(self.argv, input=json.dumps(payload).encode("utf-8"),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=120)
+                              timeout=120, env=self._environment())
         if proc.returncode != 0:
             err = proc.stderr.decode("utf-8", errors="replace").strip()
             raise RuntimeError(f"provisioner command failed ({proc.returncode}): {err[:400]}")
@@ -223,9 +327,14 @@ def start_worker_process(args, wid: str, used_ports: set[int],
 
 class WorkerPool:
     def __init__(self, args, primary_url: str, primary_pk: str, primary_port: int,
-                 provisioner: CommandProvisioner | None = None):
+                 provisioner: CommandProvisioner | None = None,
+                 audit: AuditLog | None = None,
+                 budget: DailyProvisionBudget | None = None):
         self.args = args
         self.provisioner = provisioner
+        self.audit = audit or AuditLog("")
+        self.budget = budget or DailyProvisionBudget("", 0)
+        self.last_budget_blocked_target = 0
         self.primary_url = primary_url
         self.primary_pk = primary_pk
         self.primary_port = primary_port
@@ -277,9 +386,22 @@ class WorkerPool:
 
     def spawn_worker(self) -> Worker:
         wid = f"worker-{self.next_index}"
+        if not self.budget.allow():
+            raise BudgetBlocked("daily provision budget exhausted")
         self.next_index += 1
-        worker = start_worker_process(self.args, wid, self.used_ports,
-                                      self.provisioner)
+        try:
+            worker = start_worker_process(self.args, wid, self.used_ports,
+                                          self.provisioner)
+        except Exception as exc:
+            self.audit.write("provision_failed", worker_id=wid,
+                             provider=self.args.provisioner,
+                             error=str(exc)[:300])
+            raise
+        self.budget.record()
+        self.last_budget_blocked_target = 0
+        self.audit.write("provisioned", worker_id=wid,
+                         provider=self.args.provisioner,
+                         endpoint=worker.endpoint, http_url=worker.url)
         enroll = http_json(self.primary_url + "/api/workers", "POST", {
             "id": wid,
             "identity_pk": worker.identity_pk,
@@ -294,9 +416,14 @@ class WorkerPool:
             "weight": 1.0,
         })
         if not enroll.get("ok"):
-            worker.stop()
+            self.audit.write("enroll_failed", worker_id=wid,
+                             error=str(enroll)[:300])
+            self.destroy_worker(worker)
             raise RuntimeError(f"failed to enroll {wid}: {enroll}")
         self.enrolled.append(wid)
+        self.audit.write("enrolled", worker_id=wid,
+                         identity_pk=worker.identity_pk,
+                         epoch=enroll.get("epoch", 0))
         try:
             http_json(worker.url + "/api/contacts", "POST", {
                 "pk": self.primary_pk, "name": "Primary", "auto_download": False,
@@ -314,9 +441,11 @@ class WorkerPool:
                 return int(st.get("network", {}).get("peers", 0)) >= 1
 
             wait_until(connected, timeout=30, description=f"{wid} connects to primary")
-        except Exception:
-            worker.stop()
+        except Exception as exc:
+            self.audit.write("enroll_failed", worker_id=wid, error=str(exc)[:300])
+            self.destroy_worker(worker)
             raise
+        self.audit.write("connected", worker_id=wid)
         self.workers[wid] = worker
         return worker
 
@@ -328,6 +457,8 @@ class WorkerPool:
                 self.provisioner.destroy(worker.instance)
             except Exception:
                 pass
+        self.audit.write("worker_destroyed", worker_id=worker.id,
+                         provider=self.args.provisioner)
 
     def sync_catalog(self, worker: Worker, seq: int):
         if seq <= 0:
@@ -383,6 +514,7 @@ class WorkerPool:
             new_assign[cid] = selected
             if self.assignments.get(cid) != selected:
                 changed = True
+                self.audit.write("assigned", collection=cid, workers=selected)
             for wid in selected:
                 self.ensure_collection(wid, cid)
         if set(new_assign.keys()) != set(self.assignments.keys()):
@@ -413,6 +545,10 @@ class WorkerPool:
             tmp = ready_path.with_suffix(".tmp")
             tmp.write_text(json.dumps(summary, indent=2), encoding="utf-8")
             tmp.replace(ready_path)
+        self.audit.write("pool_ready" if self.revision == 1 else "pool_update",
+                         revision=self.revision,
+                         workers=[w["id"] for w in summary["workers"]],
+                         assignments=len(summary["assignments"]))
         if self.revision == 1:
             print("WORKER_POOL_READY " + json.dumps(summary), flush=True)
         else:
@@ -420,12 +556,27 @@ class WorkerPool:
 
     def scale_up(self, target: int):
         added = []
+        blocked = False
         while len(self.workers) < target:
-            worker = self.spawn_worker()
+            try:
+                worker = self.spawn_worker()
+            except BudgetBlocked:
+                blocked = True
+                break
             added.append(worker.id)
         seq = self.primary_head_seq()
         for wid in added:
             self.sync_catalog(self.workers[wid], seq)
+        if added:
+            self.audit.write("scale_up", target=target, added=added,
+                             workers=len(self.workers))
+        if blocked and self.last_budget_blocked_target != target:
+            self.audit.write("budget_blocked", target=target,
+                             workers=len(self.workers),
+                             daily_limit=self.budget.limit,
+                             provisions_today=self.budget.count,
+                             remaining=self.budget.remaining())
+            self.last_budget_blocked_target = target
         return added
 
     def scale_down(self, target: int):
@@ -448,6 +599,9 @@ class WorkerPool:
             self.refresh_assignments(True)
             self.destroy_worker(victim_worker)
             removed.append(victim)
+        if removed:
+            self.audit.write("scale_down", target=target, removed=removed,
+                             workers=len(self.workers))
         return removed
 
 
@@ -463,6 +617,13 @@ def main() -> int:
     parser.add_argument("--scale-interval", type=float, default=2.0)
     parser.add_argument("--provisioner", choices=["local", "command"], default="local")
     parser.add_argument("--provisioner-command", default="")
+    parser.add_argument("--provisioner-env-file", default="",
+                        help="KEY=VALUE env vars (e.g. cloud tokens) passed only to provider commands")
+    parser.add_argument("--audit-log", default="", help="JSON-lines audit log path")
+    parser.add_argument("--daily-provision-limit", type=int, default=0,
+                        help="max new worker provisions per UTC day (0 = unlimited)")
+    parser.add_argument("--budget-file", default="",
+                        help="daily budget state file (default: <workers-dir>/provision-budget.json)")
     parser.add_argument("--workers-dir", default="")
     parser.add_argument("--replicas", type=int, default=1)
     parser.add_argument("--collections", default="",
@@ -495,9 +656,18 @@ def main() -> int:
         if args.provisioner == "command":
             if not args.provisioner_command:
                 raise RuntimeError("--provisioner command requires --provisioner-command")
-            command_provisioner = CommandProvisioner(args.provisioner_command)
+            command_provisioner = CommandProvisioner(
+                args.provisioner_command, args.provisioner_env_file)
+        audit = AuditLog(args.audit_log)
+        budget_file = args.budget_file or str(
+            Path(args.workers_dir) / "provision-budget.json")
+        budget = DailyProvisionBudget(budget_file, args.daily_provision_limit)
         pool = WorkerPool(args, primary_url, primary_pk, primary_port,
-                          command_provisioner)
+                          command_provisioner, audit, budget)
+        audit.write("supervisor_start", primary_url=primary_url,
+                    initial_workers=args.count, min_workers=args.min_workers,
+                    max_workers=args.max_workers,
+                    daily_provision_limit=args.daily_provision_limit)
         pool.scale_up(args.count)
         seq = pool.primary_head_seq()
         for worker in pool.workers.values():
@@ -535,6 +705,7 @@ def main() -> int:
         if pool is not None:
             for worker in pool.workers.values():
                 pool.destroy_worker(worker)
+            pool.audit.write("supervisor_stop")
             for wid in pool.enrolled:
                 try:
                     http_json(primary_url + "/api/workers/remove", "POST",

@@ -76,6 +76,16 @@ def destroy(instance: dict) -> dict:
 
 
 def main() -> int:
+    expected = os.environ.get("PEERIA_MOCK_EXPECT_SECRET", "")
+    if expected and os.environ.get("PEERIA_PROVIDER_SECRET", "") != expected:
+        print(json.dumps({"ok": False,
+                          "error": "required provider secret missing from environment"}))
+        return 1
+    forbidden = os.environ.get("PEERIA_MOCK_FORBID_ARGV", "")
+    if forbidden and forbidden in " ".join(sys.argv):
+        print(json.dumps({"ok": False,
+                          "error": "secret leaked into provisioner argv"}))
+        return 1
     payload = json.loads(sys.stdin.read())
     action = payload.get("action")
     if action == "provision":

@@ -163,6 +163,16 @@ directory; no root/identity seed on rented hosts.
   destroy via `DELETE /servers/{id}`; validated end-to-end against an
   authenticated mock API that launches local workers
   (`tests/multi_peer/validation_provider_hetzner.py`).
+- Implemented provider operations hardening in `scripts/peeria-worker-pool.py`:
+  `--provisioner-env-file` injects KEY=VALUE credentials into the provider
+  command environment only (never argv or logs), `--audit-log` writes JSON-lines
+  lifecycle events (supervisor start/stop, provision/enroll/connect failures,
+  assignments, scale up/down, budget blocks, worker destruction), and
+  `--daily-provision-limit` + `--budget-file` enforce a persistent UTC-day hard
+  cap on new provisions (survives restarts and resets on a new UTC day).
+  `validation_provider_command.py` verifies secret injection/suppression, budget
+  capping/persistence/rollover, and audit events end-to-end.
 - Future: Nomad provider, additional VPS API providers (DigitalOcean/Vultr/…),
-  Kubernetes operator/CRD polish, credential rotation/budgets/audit logs and
-  multi-provider failure-domain tests; keep provider work outside routine CI.
+  Kubernetes operator/CRD polish, credential rotation, image signing/update
+  channels and multi-provider failure-domain tests; keep provider work outside
+  routine CI.
