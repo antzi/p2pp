@@ -3082,6 +3082,15 @@ def scenario_worker_pool(cluster: Cluster) -> None:
           "placement shrinks to remaining workers")
     expect_api_error(node, "POST", "/api/workers/remove", {"id": "nope"},
                      404, "removing unknown worker rejected")
+    plan = node.get(
+        "/api/workers/autoscale-plan?collections_per_worker=2&min_workers=1&max_workers=4")
+    check(plan["ok"] and plan["collections"] == 0 and
+          plan["desired_workers"] == 1 and
+          plan["current_workers"] == 1 and plan["action"] == "none",
+          "autoscale plan computes desired workers from catalog collection count")
+    expect_api_error(node, "GET",
+                     "/api/workers/autoscale-plan?collections_per_worker=0",
+                     None, 400, "invalid autoscale plan parameters rejected")
 
 
 def scenario_catalog_pex(cluster: Cluster) -> None:

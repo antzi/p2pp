@@ -1063,6 +1063,22 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/workers/autoscale-plan" && method == "GET") {
+        int cpw = 4, min_w = 1, max_w = 8;
+        auto get_int = [&](const char *key, int def) {
+            auto it = req.query.find(key);
+            if (it == req.query.end() || it->second.empty())
+                return def;
+            return static_cast<int>(std::strtol(it->second.c_str(), nullptr, 10));
+        };
+        cpw = get_int("collections_per_worker", 4);
+        min_w = get_int("min_workers", 1);
+        max_w = get_int("max_workers", 8);
+        std::string response, err;
+        if (!node.workerAutoscalePlanJson(cpw, min_w, max_w, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/workers/directory" && method == "GET") {
         std::string response, err;
         if (!node.workerDirectoryJson(response, err))

@@ -449,3 +449,56 @@ bool Node::collectionPlacementJson(const std::string &id, size_t replicas,
     response_json = out.str();
     return true;
 }
+bool Node::workerAutoscalePlanJson(int collections_per_worker, int min_workers,
+                                   int max_workers, std::string &response_json,
+                                   std::string &error)
+{
+    error.clear();
+    if (collections_per_worker < 1) {
+        error = "collections_per_worker must be >= 1";
+        return false;
+    }
+    if (min_workers < 0 || max_workers < 1 || max_workers < min_workers) {
+        error = "invalid worker bounds";
+        return false;
+    }
+    uint64_t collections = 0;
+    if (!m_catalog || !m_catalog->countCollections(collections, error))
+        return false;
+    size_t current = 0;
+    size_t online = 0;
+    uint64_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_workers_mutex);
+        if (!m_workers_loaded)
+            loadWorkers();
+        current = m_workers.size();
+        epoch = m_worker_epoch;
+        for (const cat::WorkerEntry &w : m_workers)
+            if (w.status == "online")
+                ++online;
+    }
+    uint64_t desired = collections == 0
+        ? static_cast<uint64_t>(min_workers)
+        : (collections + static_cast<uint64_t>(collections_per_worker) - 1) /
+              static_cast<uint64_t>(collections_per_worker);
+    desired = std::max<uint64_t>(static_cast<uint64_t>(min_workers), desired);
+    desired = std::min<uint64_t>(static_cast<uint64_t>(max_workers), desired);
+    const char *action = "none";
+    if (desired > current)
+        action = "scale_up";
+    else if (desired < current)
+        action = "scale_down";
+    std::ostringstream out;
+    out << "{\"ok\":true,\"collections\":" << collections
+        << ",\"collections_per_worker\":" << collections_per_worker
+        << ",\"min_workers\":" << min_workers
+        << ",\"max_workers\":" << max_workers
+        << ",\"current_workers\":" << current
+        << ",\"online_workers\":" << online
+        << ",\"desired_workers\":" << desired
+        << ",\"epoch\":" << epoch
+        << ",\"action\":" << quote(action) << "}\n";
+    response_json = out.str();
+    return true;
+}

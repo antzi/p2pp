@@ -195,6 +195,23 @@ class WorkerPool:
                 seq = max(seq, int(head.get("head_seq", 0)))
         return seq
 
+    def plan_desired_workers(self, collections: list[str],
+                             collections_per_worker: int) -> int:
+        if not self.args.collections:
+            try:
+                plan = http_json(
+                    self.primary_url +
+                    f"/api/workers/autoscale-plan?collections_per_worker={collections_per_worker}" +
+                    f"&min_workers={self.args.min_workers}" +
+                    f"&max_workers={self.args.max_workers}")
+                if plan.get("ok"):
+                    return int(plan["desired_workers"])
+            except Exception:
+                pass
+        cpw = collections_per_worker if collections_per_worker > 0 else 1
+        desired = int(math.ceil(len(collections) / cpw)) if collections else self.args.min_workers
+        return max(self.args.min_workers, min(self.args.max_workers, desired))
+
     def spawn_worker(self) -> Worker:
         wid = f"worker-{self.next_index}"
         self.next_index += 1
@@ -416,8 +433,7 @@ def main() -> int:
                 next_scale = time.time() + max(0.1, args.scale_interval)
                 collections = pool.current_collections()
                 cpw = args.collections_per_worker if args.collections_per_worker > 0 else 1
-                desired = int(math.ceil(len(collections) / cpw)) if collections else args.min_workers
-                desired = max(args.min_workers, min(args.max_workers, desired))
+                desired = pool.plan_desired_workers(collections, cpw)
                 changed = False
                 if desired > len(pool.workers):
                     pool.scale_up(desired)

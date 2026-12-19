@@ -1516,5 +1516,26 @@ bool CatalogStore::listDownloadedCollectionsWithBlocks(
     return true;
 }
 
+
+bool CatalogStore::countCollections(uint64_t &count, std::string &error) const
+{
+    error.clear();
+    count = 0;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, "SELECT COUNT(*) FROM collections;", sel, error))
+        return false;
+    if (sqlite3_step(sel.stmt) != SQLITE_ROW) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    count = colInt64(sel.stmt, 0);
+    return true;
+}
+
 } // namespace catalog
 } // namespace peeria

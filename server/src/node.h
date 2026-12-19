@@ -292,6 +292,9 @@ public:
                                  std::string &response_json,
                                  std::string &error);
     bool contentStatusJson(std::string &response_json, std::string &error);
+    bool workerAutoscalePlanJson(int collections_per_worker, int min_workers,
+                                 int max_workers, std::string &response_json,
+                                 std::string &error);
 
     bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
                      const std::string &reaction, bool remove, std::string &error);

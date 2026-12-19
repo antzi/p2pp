@@ -116,6 +116,12 @@ def main() -> int:
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 3,
               "primary directory contains three auto-scaled workers")
+        plan = primary.get(
+            "/api/workers/autoscale-plan?collections_per_worker=3&min_workers=1&max_workers=3")
+        check(plan["ok"] and plan["collections"] == 9 and
+              plan["desired_workers"] == 3 and plan["current_workers"] == 3 and
+              plan["action"] == "none",
+              "primary autoscale plan reflects collections and current workers")
         directory = primary.get("/api/workers/directory")["directory"]
         check(len(directory["workers"]) == 3,
               "signed directory advertises the scaled worker set")

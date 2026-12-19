@@ -149,6 +149,7 @@ public:
                             std::string &error) const;
     bool listPinnedCollections(std::vector<std::string> &ids,
                                std::string &error) const;
+    bool countCollections(uint64_t &count, std::string &error) const;
     bool listDownloadedCollectionsWithBlocks(
         std::vector<std::pair<std::string, uint64_t>> &out,
         std::string &error) const;

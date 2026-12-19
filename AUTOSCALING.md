@@ -1,0 +1,137 @@
+# Peeria Auto-Scaling & Provisioning Research
+
+This document is the research deliverable for integrating external VPS, Kubernetes
+and container services with Peeria's worker-pool auto-scaling. It records the
+design constraints, a provider survey, a generic provider interface and a phased
+integration recommendation. Prices/quotas/APIs are volatile and must be
+re-verified when an integration is implemented.
+
+## Requirements
+
+1. **Provider-agnostic control.** The worker-pool supervisor should request
+   capacity through a small interface, not hard-code one vendor.
+2. **Independent worker trust.** Each worker generates its own identity key,
+   enrolls its identity/device certificate/endpoints via the primary signed
+   worker directory, and serves Merkle-verified content. No root/feed-signing key
+   is ever placed on rented infrastructure.
+3. **Failure-domain awareness.** Providers/regions/zones map to
+   `host/provider/asn/region` tags used by placement anti-affinity for pinned or
+   important collections.
+4. **Resilience over centralization.** Rented workers provide bandwidth/baseline
+   availability; independent peer caching remains the censorship-resilience
+   layer. A single provider/machine is one failure domain.
+5. **Safe lifecycle.** Provision -> bootstrap -> health check -> enroll ->
+   assign/fetch -> heartbeat/load report -> drain -> destroy. Idempotent,
+   authenticated, rate-limited and auditable; leaked instances must be
+   discoverable/taggable.
+6. **BYOC/self-hosted parity.** Local systemd/containers and user-owned servers
+   must work through the same interface as cloud APIs.
+7. **Metrics-driven scaling.** The primary exposes
+   `GET /api/workers/autoscale-plan` (catalog collection count, current/online
+   workers, `desired_workers`, `action`) and content diagnostics; provider
+   autoscalers should consume these plus worker load/heartbeat metrics rather
+   than only process count.
+
+## Provider survey
+
+### VPS / cloud compute APIs
+
+| Provider | Integration style | Strengths | Considerations |
+|---|---|---|---|
+| Hetzner Cloud | REST API + cloud-init + volumes | simple API, IPv4/IPv6, regions, good price/performance | fewer regions; project token scope |
+| DigitalOcean | REST API, droplets, cloud-init | simple regional API, firewalls, volumes | token scopes; pricing |
+| Vultr | REST API, instances | many regions, IPv6, snapshots | API pagination/rate limits |
+| Akamai/Linode | REST API | regions, volumes, IPv6 | account/API setup |
+| OVHcloud / Scaleway | REST/OpenStack APIs | EU/global regions, BYOC options | more complex APIs; quotas |
+| Fly.io Machines | Machines API | fast app/machine launch, regions | networking/ports model needs validation for P2P listeners |
+| AWS EC2 / GCP Compute / Azure VM | full cloud APIs | global regions, mature IAM | heavy setup/cost; prefer generic cloud-init + tag-driven lifecycle |
+
+Research criteria for each: token/least-privilege auth, create/destroy/list
+tags, cloud-init/user-data, multiple regions/zones for failure domains, IPv4 +
+IPv6 ingress/egress, port/firewall configuration, block storage/bandwidth,
+billing/quota caps, API rate limits, spot/preemptible behavior, snapshot/image
+support for prebuilt Peeria worker images, and provider-level takedown/seizure
+jurisdiction.
+
+### Kubernetes / orchestration / containers
+
+- **Kubernetes API / operator:** a `PeeriaWorker` CRD would let a controller
+  reconcile desired workers, pods/services, secrets, persistent data volumes,
+  failure-domain labels and drains. `k3s`/managed K8s both work; require
+  hostNetwork or configured P2P NodePorts for inbound TCP/UDP, or outbound-only
+  workers using relays.
+- **Nomad:** lightweight job scheduler with host volumes, regions and ACLs;
+  good self-hosted alternative.
+- **Docker Engine API / Compose / Podman / systemd:** simplest local/self-hosted
+  backends; worker image contains `p2ppd`, supervisor creates per-worker
+  volumes, port ranges and labels. Good first remote-agent backend for
+  user-owned hosts.
+- **Serverless platforms** (Cloud Run/ECS Fargate/etc.): poor fit for direct P2P
+  listening (UDP/DHT, long-lived TCP, port ranges) unless workers are outbound
+  only/relay-assisted; keep out of the first provider wave.
+
+### Self-hosted / federated hosts
+
+Users can register existing servers via SSH/systemd or a signed worker agent.
+This maximizes control and resilience; the supervisor treats them like any
+other worker with explicit failure domains and quotas.
+
+## Recommended provider abstraction
+
+```text
+Provisioner interface (future controller/plugin)
+  describe() -> provider metadata/limits
+  list() -> managed instances {id, status, endpoints, failure_domain}
+  provision(spec) -> instance
+      spec: pool_id, count, regions/anti-affinity, worker_image,
+            worker_binary_url, disk_mb, bandwidth_cap, tags, ttl
+  bootstrap(instance, join_token) -> worker readiness
+  destroy(instance_id)
+  status(instance_id)
+```
+
+Lifecycle:
+
+1. Primary computes desired worker count (local collection threshold / load
+   metrics; e.g., `auto-scale-plan` plus bandwidth/session metrics).
+2. Provisioner creates instance with cloud-init/systemd unit or K8s pod running
+   `p2ppd` and the worker agent; worker generates its own identity key locally.
+3. Worker registers endpoints/identity with the primary over authenticated
+   control API; primary issues/records it in the signed worker directory.
+4. Primary syncs catalog metadata and assigns placement-selected collections;
+   worker fetches content and announces block ranges.
+5. Workers heartbeat load/disk/bandwidth/session stats; primary re-evaluates
+   scaling and rebalancing (drain on scale-down: remove from directory, redirect
+   assignments/re-fetch, then destroy).
+6. Tags, TTLs and audit logs ensure cleanup; tokens/certs are short-lived and
+   revoked on drain.
+
+Security rules: provider credentials stay in the primary controller; cloud-init
+receives only a one-time/bounded join token; worker process runs unprivileged
+with per-worker data dirs/cache quota; worker certificates are restricted
+(serve-content/catalog) or independent identities authorized by the signed
+directory; no root/identity seed on rented hosts.
+
+## Phased integration recommendation
+
+1. **Local/systemd/Docker worker backend** (already covered by
+   `scripts/peeria-worker-pool.py`) + generic `Provisioner` interface and
+   `GET /api/workers/autoscale-plan`; add worker heartbeat/load metrics.
+2. **Docker/Podman remote-agent backend** (user-owned servers) and dry-run
+   provisioning tests; strongest BYOC/privacy value.
+3. **Kubernetes/CRD operator** for self-hosted and managed clusters; map
+   regions/zones to failure domains; hostNetwork/NodePort or relay mode.
+4. **First VPS API integration** (e.g. Hetzner Cloud or DigitalOcean) behind the
+   same interface with multi-provider failure-domain placement and hard budget
+   caps; add 1-2 more providers using the same abstraction.
+5. **Hardening:** provider outage/seizure runbooks, quota/billing guards,
+   credential rotation, audit logs, image signing/update channel, and
+   redesign-only resilience validation across independent providers.
+
+## Current status
+
+- Implemented: local worker auto-deployment/auto-scaling, signed independent
+  worker identities, placement API, autoscale plan API, content diagnostics.
+- Future: implement the provider interface and external backends above; keep
+  all provider work outside routine CI and validate provider changes as
+  infrastructure redesign changes.
