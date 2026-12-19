@@ -26,6 +26,7 @@ import json
 import os
 import secrets
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -2963,11 +2964,36 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
           fetch_a["wanted_blocks"] == 3 and
           alice_pk in fetch_a["providers_used"] and
           bob_pk in fetch_a["providers_used"],
-          f"multi-source schedule assigns one block to stale provider Bob: {fetch_a}")
+          "multi-source schedule assigns one block to stale provider Bob")
     wait_until(
         lambda: fetch_file_bytes(carol, made["id"], "assets/catalog-asset-a.bin") == data_a,
         timeout=25, description="Carol retries stale provider and finishes file A")
     check(True, "block_unavailable triggers failover to another provider")
+
+    # Timeout-based retry: Bob's hints include Carol and Alice; suspend Carol so
+    # her assigned block never replies, then Bob should retry Alice after ~5s.
+    alice.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
+    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    bob.wait_peers(2, timeout=30)
+    time.sleep(1.0)
+    bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
+    check(bob_coll["blocks_present"] == 0, "Bob starts timeout test with no cached blocks")
+    os.kill(carol.proc.pid, signal.SIGSTOP)
+    try:
+        fetch_timeout = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
+            "files": ["assets/catalog-asset-a.bin"],
+        })
+        check(fetch_timeout["ok"] and fetch_timeout["requested_blocks"] == 3 and
+              alice_pk in fetch_timeout["providers_used"] and
+              carol_pk in fetch_timeout["providers_used"],
+              "timeout schedule assigns a block to suspended provider Carol")
+        wait_until(
+            lambda: fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") == data_a,
+            timeout=30,
+            description="Bob retries timed-out block from Alice")
+        check(True, "silent provider timeout triggers background retry and completion")
+    finally:
+        os.kill(carol.proc.pid, signal.SIGCONT)
 
 
 SCENARIOS = {

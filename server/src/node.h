@@ -514,6 +514,10 @@ private:
                               const std::string &raw);
     void sendContentAvailability(p2pp_daemon_t *d,
                                  const uint8_t recipient_pk[32]);
+    void retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
+                                   const std::string &failed_provider);
+    void contentMaintenanceLoop();
+    void runContentMaintenance();
     bool ingestContactDirectory(const std::string &expected_identity,
                                 const std::string &raw, std::string &error);
     bool handleDirectoryEnvelope(const std::string &author_hex,
@@ -635,6 +639,10 @@ private:
     std::unique_ptr<Mailbox> m_mailbox;
     mutable std::mutex m_catalog_mutex;
     std::mutex m_catalog_publish_mutex;
+    std::thread m_content_thread;
+    std::atomic<bool> m_content_stop{false};
+    std::mutex m_content_cv_mutex;
+    std::condition_variable m_content_cv;
     std::unique_ptr<peeria::catalog::CatalogStore> m_catalog;
     std::unique_ptr<peeria::catalog::CatalogSyncSession> m_catalog_sync;
     struct PendingContentBlock {

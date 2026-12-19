@@ -235,7 +235,10 @@ Initial implementation scope remains local processes/systemd/containers.
   retries alternative cached providers/author/contacts while excluding already
   tried providers and resetting the chunk assembly; the `catalog_sync` scenario
   verifies a stale provider hint falls back to the author without restarting
-  the fetch.
+  the fetch. A background content maintenance loop (1s tick, 5s response
+  timeout) retries silent providers using the same failover path; the scenario
+  verifies a suspended provider's block is retried from another peer and the
+  file completes.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI

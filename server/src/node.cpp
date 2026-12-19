@@ -423,6 +423,8 @@ bool Node::start(std::string &error)
             addActivity("companion", "Companion mode: backup-all disabled");
     }
 
+    m_content_stop.store(false);
+    m_content_thread = std::thread(&Node::contentMaintenanceLoop, this);
     addActivity("system", "Peeria Node started");
     return true;
 }
@@ -437,6 +439,8 @@ void Node::threadMain()
 
 void Node::stop()
 {
+    m_content_stop.store(true);
+    m_content_cv.notify_all();
     if (m_companion)
         m_companion->stop();
     if (m_daemon && !m_finished.load())
@@ -1238,6 +1242,8 @@ void Node::join()
 {
     if (m_thread.joinable())
         m_thread.join();
+    if (m_content_thread.joinable())
+        m_content_thread.join();
     if (m_daemon) {
         p2pp_daemon_destroy(m_daemon);
         m_daemon = nullptr;
