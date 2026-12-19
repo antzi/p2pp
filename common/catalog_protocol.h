@@ -26,6 +26,18 @@ void appendField(std::string &out, const std::string &value);
 void appendField(std::string &out, uint64_t value);
 void appendField(std::string &out, int value);
 
+/* Canonical bytes signed by the catalog envelope for the given auth fields.
+   Checks that the device certificate matches device_pk/root_pk. */
+bool envelopeSigningBytes(const std::string &kind,
+                          const std::string &payload,
+                          const std::string &author_hex,
+                          const std::string &root_pk_hex,
+                          const std::string &device_pk_hex,
+                          const std::string &device_cert_token,
+                          const std::vector<std::string> &root_chain,
+                          std::string &out,
+                          std::string &error);
+
 bool signEnvelopePayload(const std::string &kind,
                          const std::string &payload,
                          const std::string &author_hex,
@@ -36,6 +48,9 @@ bool signEnvelopePayload(const std::string &kind,
                          const uint8_t sk[64],
                          std::string &sig_hex,
                          std::string &error);
+
+bool signBytesDetached(const std::string &bytes, const uint8_t sk[64],
+                       std::string &sig_hex, std::string &error);
 
 bool verifyEnvelopePayload(const std::string &kind,
                            const std::string &payload,

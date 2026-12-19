@@ -260,6 +260,16 @@ bool Node::start(std::string &error)
     loadMessages();
     loadPostStats();
 
+    m_catalog = std::make_unique<peeria::catalog::CatalogStore>(
+        m_cfg.data_dir + "/catalog.db");
+    if (!m_catalog->ok()) {
+        error = "cannot open catalog database: " + m_catalog->error();
+        m_catalog.reset();
+        return false;
+    }
+    m_catalog_sync = std::make_unique<peeria::catalog::CatalogSyncSession>(
+        *m_catalog);
+
     p2pp_config_t *def = p2pp_config_default();
     if (!def) {
         error = "failed to allocate daemon config";
@@ -2185,6 +2195,14 @@ void Node::onEvent(const p2pp_event_t *event)
         onContactOnline(event->u.contact.pk, event->u.contact.device_pk,
                         event->u.contact.has_device_pk != 0);
         break;
+    case P2PP_EVENT_CATALOG_MESSAGE: {
+        const std::string sender = toHex(event->u.catalog.sender_pk, 32);
+        std::string raw;
+        if (event->u.catalog.data && event->u.catalog.len > 0)
+            raw.assign(event->u.catalog.data, event->u.catalog.len);
+        handleCatalogMessage(sender, raw);
+        break;
+    }
     default:
         break;
     }

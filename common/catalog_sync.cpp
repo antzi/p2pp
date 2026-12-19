@@ -1,0 +1,565 @@
+#include "catalog_sync.h"
+#include "catalog_protocol.h"
+
+#include <cstdlib>
+#include <set>
+
+extern "C" {
+#include "p2pp/bencode.h"
+}
+
+namespace peeria {
+namespace catalog {
+
+namespace {
+
+constexpr size_t kMaxFrameBytes = 768 * 1024;
+constexpr size_t kMaxResponseBytes = 512 * 1024;
+constexpr size_t kMaxHeads = 1024;
+constexpr size_t kMaxItems = 64;
+constexpr size_t kMaxIds = 64;
+constexpr uint32_t kMaxSegmentLimit = 64;
+constexpr uint32_t kDefaultSegmentBatch = 8;
+
+bencode_t *makeString(const std::string &s)
+{
+    return bencode_new_string(s.data(), s.size());
+}
+
+bool getStringField(const bencode_t *dict, const char *key, std::string &out)
+{
+    size_t len = 0;
+    const char *s = bencode_dict_get_string(dict, key, &len);
+    if (!s)
+        return false;
+    out.assign(s, len);
+    return true;
+}
+
+bool getIntField(const bencode_t *dict, const char *key, int64_t &out)
+{
+    const bencode_t *v = bencode_dict_get(dict, key);
+    if (!v || v->type != BENCODE_INT)
+        return false;
+    out = v->u.integer;
+    return true;
+}
+
+bool getListField(const bencode_t *dict, const char *key,
+                  const bencode_t *&out)
+{
+    const bencode_t *v = bencode_dict_get(dict, key);
+    if (!v || v->type != BENCODE_LIST)
+        return false;
+    out = v;
+    return true;
+}
+
+void freeTree(bencode_t *root)
+{
+    if (root)
+        bencode_free(root);
+}
+
+} // namespace
+
+const char *catalogSyncTypeName(CatalogSyncType type)
+{
+    switch (type) {
+    case CatalogSyncType::Hello: return "hello";
+    case CatalogSyncType::HeadUpdate: return "head_update";
+    case CatalogSyncType::WantSegments: return "want_segments";
+    case CatalogSyncType::Segments: return "segments";
+    case CatalogSyncType::WantCollections: return "want_collections";
+    case CatalogSyncType::Collections: return "collections";
+    }
+    return "unknown";
+}
+
+bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out)
+{
+    if (name == "hello") out = CatalogSyncType::Hello;
+    else if (name == "head_update") out = CatalogSyncType::HeadUpdate;
+    else if (name == "want_segments") out = CatalogSyncType::WantSegments;
+    else if (name == "segments") out = CatalogSyncType::Segments;
+    else if (name == "want_collections") out = CatalogSyncType::WantCollections;
+    else if (name == "collections") out = CatalogSyncType::Collections;
+    else return false;
+    return true;
+}
+
+bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
+                              std::string &out, std::string &error)
+{
+    error.clear();
+    out.clear();
+    if (message.version != 1) {
+        error = "unsupported catalog sync version";
+        return false;
+    }
+    bencode_t *root = bencode_new_dict();
+    if (!root) {
+        error = "out of memory encoding catalog sync message";
+        return false;
+    }
+    bencode_dict_insert(root, "v", bencode_new_int(1));
+    bencode_dict_insert(root, "type",
+                        makeString(catalogSyncTypeName(message.type)));
+
+    switch (message.type) {
+    case CatalogSyncType::Hello:
+    case CatalogSyncType::HeadUpdate: {
+        if (message.heads.size() > kMaxHeads) {
+            freeTree(root);
+            error = "too many feed heads in sync message";
+            return false;
+        }
+        bencode_t *heads = bencode_new_list();
+        for (const FeedHead &h : message.heads) {
+            if (!isHex(h.author, 64) || h.head_seq == 0 ||
+                !isHex(h.head_segment, 64)) {
+                freeTree(heads);
+                freeTree(root);
+                error = "invalid feed head in sync message";
+                return false;
+            }
+            bencode_t *hd = bencode_new_dict();
+            bencode_dict_insert(hd, "author", makeString(h.author));
+            bencode_dict_insert(hd, "head_seq",
+                                bencode_new_int(static_cast<int64_t>(h.head_seq)));
+            bencode_dict_insert(hd, "head_segment", makeString(h.head_segment));
+            bencode_list_append(heads, hd);
+        }
+        bencode_dict_insert(root, "heads", heads);
+        break;
+    }
+    case CatalogSyncType::WantSegments:
+        if (!isHex(message.author, 64) || message.limit == 0 ||
+            message.limit > kMaxSegmentLimit) {
+            freeTree(root);
+            error = "invalid want_segments request";
+            return false;
+        }
+        bencode_dict_insert(root, "author", makeString(message.author));
+        bencode_dict_insert(root, "after_seq",
+                            bencode_new_int(static_cast<int64_t>(message.after_seq)));
+        bencode_dict_insert(root, "limit",
+                            bencode_new_int(static_cast<int64_t>(message.limit)));
+        break;
+    case CatalogSyncType::Segments:
+        if (!isHex(message.author, 64) || message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid segments response";
+            return false;
+        }
+        bencode_dict_insert(root, "author", makeString(message.author));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    case CatalogSyncType::WantCollections:
+        if (message.ids.empty() || message.ids.size() > kMaxIds) {
+            freeTree(root);
+            error = "invalid want_collections request";
+            return false;
+        }
+        {
+            bencode_t *ids = bencode_new_list();
+            for (const std::string &id : message.ids) {
+                if (!isHex(id, 64)) {
+                    freeTree(ids);
+                    freeTree(root);
+                    error = "invalid collection id in sync request";
+                    return false;
+                }
+                bencode_list_append(ids, makeString(id));
+            }
+            bencode_dict_insert(root, "ids", ids);
+        }
+        break;
+    case CatalogSyncType::Collections:
+        if (message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "too many collections in sync response";
+            return false;
+        }
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    default:
+        freeTree(root);
+        error = "unknown catalog sync message type";
+        return false;
+    }
+
+    size_t len = 0;
+    char *encoded = bencode_encode(root, &len);
+    freeTree(root);
+    if (!encoded) {
+        error = "failed to encode catalog sync message";
+        return false;
+    }
+    if (len > kMaxFrameBytes) {
+        bencode_encode_free(encoded);
+        error = "catalog sync frame exceeds size limit";
+        return false;
+    }
+    out.assign(encoded, len);
+    bencode_encode_free(encoded);
+    return true;
+}
+
+bool decodeCatalogSyncMessage(const std::string &raw,
+                              CatalogSyncMessage &out, std::string &error)
+{
+    error.clear();
+    if (raw.empty() || raw.size() > kMaxFrameBytes) {
+        error = "catalog sync frame is empty or too large";
+        return false;
+    }
+    size_t consumed = 0;
+    bencode_t *root = bencode_decode(raw.data(), raw.size(), &consumed);
+    if (!root || root->type != BENCODE_DICT || consumed != raw.size()) {
+        freeTree(root);
+        error = "invalid catalog sync bencode frame";
+        return false;
+    }
+    CatalogSyncMessage msg;
+    int64_t version = 0;
+    if (!getIntField(root, "v", version) || version != 1) {
+        freeTree(root);
+        error = "unsupported catalog sync frame version";
+        return false;
+    }
+    std::string type_name;
+    if (!getStringField(root, "type", type_name) ||
+        !catalogSyncTypeFromName(type_name, msg.type)) {
+        freeTree(root);
+        error = "unknown catalog sync message type";
+        return false;
+    }
+
+    switch (msg.type) {
+    case CatalogSyncType::Hello:
+    case CatalogSyncType::HeadUpdate: {
+        const bencode_t *heads = nullptr;
+        if (!getListField(root, "heads", heads) ||
+            heads->u.list.count > kMaxHeads) {
+            freeTree(root);
+            error = "invalid heads list in sync message";
+            return false;
+        }
+        for (size_t i = 0; i < heads->u.list.count; ++i) {
+            const bencode_t *hd = heads->u.list.items[i];
+            if (!hd || hd->type != BENCODE_DICT) {
+                freeTree(root);
+                error = "invalid feed head object";
+                return false;
+            }
+            FeedHead h;
+            int64_t seq = 0;
+            if (!getStringField(hd, "author", h.author) ||
+                !getIntField(hd, "head_seq", seq) || seq <= 0 ||
+                !getStringField(hd, "head_segment", h.head_segment) ||
+                !isHex(h.author, 64) || !isHex(h.head_segment, 64)) {
+                freeTree(root);
+                error = "malformed feed head";
+                return false;
+            }
+            h.head_seq = static_cast<uint64_t>(seq);
+            msg.heads.push_back(std::move(h));
+        }
+        break;
+    }
+    case CatalogSyncType::WantSegments: {
+        int64_t after = 0, limit = 0;
+        if (!getStringField(root, "author", msg.author) ||
+            !isHex(msg.author, 64) ||
+            !getIntField(root, "after_seq", after) || after < 0 ||
+            !getIntField(root, "limit", limit) || limit <= 0 ||
+            limit > static_cast<int64_t>(kMaxSegmentLimit)) {
+            freeTree(root);
+            error = "malformed want_segments request";
+            return false;
+        }
+        msg.after_seq = static_cast<uint64_t>(after);
+        msg.limit = static_cast<uint32_t>(limit);
+        break;
+    }
+    case CatalogSyncType::Segments: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "author", msg.author) ||
+            !isHex(msg.author, 64) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed segments response";
+            return false;
+        }
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING ||
+                it->u.string.len == 0 || it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed segment item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+            if (msg.items.back().size() > kMaxResponseBytes) {
+                freeTree(root);
+                error = "segment item is too large";
+                return false;
+            }
+        }
+        break;
+    }
+    case CatalogSyncType::WantCollections: {
+        const bencode_t *ids = nullptr;
+        if (!getListField(root, "ids", ids) || ids->u.list.count == 0 ||
+            ids->u.list.count > kMaxIds) {
+            freeTree(root);
+            error = "malformed want_collections request";
+            return false;
+        }
+        for (size_t i = 0; i < ids->u.list.count; ++i) {
+            const bencode_t *iv = ids->u.list.items[i];
+            if (!iv || iv->type != BENCODE_STRING ||
+                !isHex(std::string(iv->u.string.data, iv->u.string.len), 64)) {
+                freeTree(root);
+                error = "malformed collection id in sync request";
+                return false;
+            }
+            msg.ids.emplace_back(iv->u.string.data, iv->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::Collections: {
+        const bencode_t *items = nullptr;
+        if (!getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed collections response";
+            return false;
+        }
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING ||
+                it->u.string.len == 0 || it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed collection item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    }
+    freeTree(root);
+    out = std::move(msg);
+    return true;
+}
+
+bool CatalogSyncSession::makeHello(CatalogSyncMessage &out,
+                                   std::string &error) const
+{
+    error.clear();
+    out = CatalogSyncMessage();
+    out.type = CatalogSyncType::Hello;
+    if (!m_store.listFeeds(kMaxHeads, out.heads, error))
+        return false;
+    return true;
+}
+
+CatalogSyncMessage CatalogSyncSession::makeHeadUpdate(const FeedHead &head)
+{
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::HeadUpdate;
+    msg.heads.push_back(head);
+    return msg;
+}
+
+bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
+                                       uint64_t now,
+                                       std::vector<CatalogSyncMessage> &replies,
+                                       std::string &error)
+{
+    error.clear();
+    replies.clear();
+    switch (in.type) {
+    case CatalogSyncType::Hello:
+    case CatalogSyncType::HeadUpdate: {
+        size_t requested = 0;
+        for (const FeedHead &remote : in.heads) {
+            if (requested >= 8)
+                break;
+            FeedHead local;
+            if (!m_store.head(remote.author, local, error))
+                return false;
+            if (remote.head_seq > local.head_seq) {
+                CatalogSyncMessage req;
+                req.type = CatalogSyncType::WantSegments;
+                req.author = remote.author;
+                req.after_seq = local.head_seq;
+                req.limit = kDefaultSegmentBatch;
+                replies.push_back(std::move(req));
+                ++requested;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantSegments: {
+        if (in.limit == 0 || in.limit > kMaxSegmentLimit ||
+            !isHex(in.author, 64)) {
+            error = "invalid want_segments request";
+            return false;
+        }
+        std::vector<SegmentMeta> metas;
+        if (!m_store.listSegments(in.author, metas, error))
+            return false;
+        std::vector<const SegmentMeta *> eligible;
+        for (const SegmentMeta &meta : metas) {
+            if (meta.last_seq > in.after_seq)
+                eligible.push_back(&meta);
+        }
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::Segments;
+        out.author = in.author;
+        size_t bytes = 0;
+        for (const SegmentMeta *meta : eligible) {
+            if (out.items.size() >= in.limit || out.items.size() >= kMaxItems)
+                break;
+            if (meta->size > kMaxResponseBytes) {
+                error = "stored segment exceeds sync frame limit";
+                return false;
+            }
+            if (!out.items.empty() &&
+                bytes + meta->size > kMaxResponseBytes)
+                break;
+            std::string raw;
+            if (!m_store.getSegmentRaw(meta->id, raw, error))
+                return false;
+            if (raw.size() > kMaxResponseBytes) {
+                error = "stored segment exceeds sync frame limit";
+                return false;
+            }
+            bytes += raw.size();
+            out.items.push_back(std::move(raw));
+        }
+        out.more = eligible.size() > out.items.size();
+        replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::Segments: {
+        if (!isHex(in.author, 64) || in.items.size() > kMaxItems) {
+            error = "invalid segments response";
+            return false;
+        }
+        uint64_t last_seq = 0;
+        std::set<std::string> missing_collections;
+        for (const std::string &raw : in.items) {
+            FeedSegment parsed;
+            if (!parseFeedSegmentJson(raw, parsed, error))
+                return false;
+            if (parsed.author != in.author) {
+                error = "segment author does not match response author";
+                return false;
+            }
+            if (!m_store.importSegmentRaw(raw, now, &parsed, error))
+                return false;
+            last_seq = parsed.last_seq;
+            for (const std::string &eraw : parsed.entries_raw) {
+                FeedEntry entry;
+                if (!parseFeedEntryJson(eraw, entry, error))
+                    return false;
+                for (const FeedMediaRef &m : entry.media) {
+                    bool exists = false;
+                    if (!m_store.hasCollection(m.collection, exists, error))
+                        return false;
+                    if (!exists)
+                        missing_collections.insert(m.collection);
+                }
+            }
+        }
+        if (!missing_collections.empty()) {
+            CatalogSyncMessage want;
+            want.type = CatalogSyncType::WantCollections;
+            for (const std::string &id : missing_collections) {
+                want.ids.push_back(id);
+                if (want.ids.size() >= kMaxIds)
+                    break;
+            }
+            replies.push_back(std::move(want));
+        }
+        if (in.more && last_seq > 0) {
+            CatalogSyncMessage req;
+            req.type = CatalogSyncType::WantSegments;
+            req.author = in.author;
+            req.after_seq = last_seq;
+            req.limit = kDefaultSegmentBatch;
+            replies.push_back(std::move(req));
+        }
+        return true;
+    }
+    case CatalogSyncType::WantCollections: {
+        if (in.ids.empty() || in.ids.size() > kMaxIds) {
+            error = "invalid want_collections request";
+            return false;
+        }
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::Collections;
+        size_t bytes = 0;
+        for (const std::string &id : in.ids) {
+            if (!isHex(id, 64)) {
+                error = "invalid collection id";
+                return false;
+            }
+            std::string raw;
+            std::string ignored;
+            if (!m_store.getCollectionRaw(id, raw, ignored))
+                continue;
+            if (raw.size() > kMaxResponseBytes) {
+                error = "collection manifest exceeds sync frame limit";
+                return false;
+            }
+            if (!out.items.empty() &&
+                bytes + raw.size() > kMaxResponseBytes)
+                break;
+            bytes += raw.size();
+            out.items.push_back(std::move(raw));
+            if (out.items.size() >= kMaxItems)
+                break;
+        }
+        if (!out.items.empty())
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::Collections: {
+        if (in.items.size() > kMaxItems) {
+            error = "invalid collections response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            CollectionManifest manifest;
+            if (!m_store.importCollectionRaw(raw, now, &manifest, error))
+                return false;
+        }
+        return true;
+    }
+    }
+    error = "unhandled catalog sync message type";
+    return false;
+}
+
+} // namespace catalog
+} // namespace peeria

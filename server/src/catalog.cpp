@@ -1,0 +1,317 @@
+#include "node.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <ctime>
+#include <sstream>
+
+#include "json.h"
+
+extern "C" {
+#include "p2pp/log.h"
+}
+
+namespace cat = peeria::catalog;
+using peeria::json::quote;
+
+namespace {
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+bool parsePkHex(const std::string &hex, uint8_t pk[32])
+{
+    return cat::fromHex(hex, pk, 32);
+}
+
+bool sendCatalogFrame(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
+                      const cat::CatalogSyncMessage &message,
+                      std::string &error)
+{
+    if (!d || !recipient_pk) {
+        error = "daemon unavailable";
+        return false;
+    }
+    std::string wire;
+    if (!cat::encodeCatalogSyncMessage(message, wire, error))
+        return false;
+    return p2pp_send_catalog_message(d, recipient_pk, wire.data(), wire.size()) == 0;
+}
+
+std::string trimTrailingNewline(std::string text)
+{
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.pop_back();
+    return text;
+}
+
+} // namespace
+
+void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
+{
+    if (!d || !pk || !m_catalog_sync)
+        return;
+    std::lock_guard<std::mutex> lock(m_catalog_mutex);
+    cat::CatalogSyncMessage hello;
+    std::string error;
+    if (!m_catalog_sync->makeHello(hello, error)) {
+        P2PP_WARN("catalog hello build failed: %s", error.c_str());
+        return;
+    }
+    if (!sendCatalogFrame(d, pk, hello, error))
+        P2PP_DEBUG("catalog hello not delivered: %s", error.c_str());
+}
+
+void Node::handleCatalogMessage(const std::string &sender_pk_hex,
+                                const std::string &raw)
+{
+    uint8_t sender_pk[32];
+    if (!parsePkHex(sender_pk_hex, sender_pk))
+        return;
+    cat::CatalogSyncMessage incoming;
+    std::string error;
+    if (!cat::decodeCatalogSyncMessage(raw, incoming, error)) {
+        P2PP_WARN("rejecting malformed catalog frame from %s: %s",
+                  sender_pk_hex.substr(0, 12).c_str(), error.c_str());
+        return;
+    }
+    std::lock_guard<std::mutex> lock(m_catalog_mutex);
+    if (!m_catalog_sync || !m_daemon)
+        return;
+    std::vector<cat::CatalogSyncMessage> replies;
+    if (!m_catalog_sync->handleMessage(incoming, static_cast<uint64_t>(std::time(nullptr)),
+                                       replies, error)) {
+        P2PP_WARN("catalog sync handling failed for %s: %s",
+                  sender_pk_hex.substr(0, 12).c_str(), error.c_str());
+        return;
+    }
+    for (const cat::CatalogSyncMessage &reply : replies) {
+        if (!sendCatalogFrame(m_daemon, sender_pk, reply, error))
+            P2PP_DEBUG("catalog reply not delivered: %s", error.c_str());
+    }
+}
+
+bool Node::publishCatalogPost(
+    const std::string &text,
+    const std::vector<cat::FeedMediaRef> &media,
+    const std::string &repost_of,
+    std::string &response_json, std::string &error)
+{
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    const std::string author = m_identity_pk_hex;
+    if (!cat::isHex(author, 64) || !cat::isHex(m_root_pk_hex, 64) ||
+        !cat::isHex(m_device_pk_hex, 64) || m_device_cert_token.empty()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t seq = 0;
+    if (!m_catalog->allocateSeq(author, seq, error))
+        return false;
+
+    cat::FeedEntry entry;
+    entry.kind = "post";
+    entry.author = author;
+    entry.seq = seq;
+    entry.ts = now;
+    entry.text = text;
+    entry.media = media;
+    entry.repost_of = repost_of;
+    entry.auth.root_pk = m_root_pk_hex;
+    entry.auth.device_pk = m_device_pk_hex;
+    entry.auth.device_cert = m_device_cert_token;
+    entry.auth.root_chain = m_root_chain_tokens;
+
+    std::string signing_bytes;
+    if (!cat::prepareFeedEntry(entry, signing_bytes, error))
+        return false;
+    bool signed_ok = false;
+    bool synced = callSync([&](p2pp_daemon_t *d) {
+        uint8_t sig[64] = {0};
+        if (p2pp_daemon_sign(
+                d, reinterpret_cast<const unsigned char *>(signing_bytes.data()),
+                signing_bytes.size(), sig) == 0) {
+            entry.auth.sig = cat::toHex(sig, sizeof(sig));
+            signed_ok = true;
+        }
+    }, 10000);
+    if (!synced || !signed_ok) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    const std::string entry_raw = cat::buildFeedEntryJson(entry);
+
+    cat::FeedHead head;
+    if (!m_catalog->head(author, head, error))
+        return false;
+    const std::string prev_hash =
+        head.head_seq == 0 ? cat::genesisFeedHash() : head.head_segment;
+    cat::FeedSegment segment;
+    std::string segment_bytes;
+    if (!cat::prepareFeedSegment(author, {entry_raw}, prev_hash, now,
+                                 entry.auth, now, segment, segment_bytes,
+                                 error))
+        return false;
+    bool segment_signed = false;
+    synced = callSync([&](p2pp_daemon_t *d) {
+        uint8_t sig[64] = {0};
+        if (p2pp_daemon_sign(
+                d, reinterpret_cast<const unsigned char *>(segment_bytes.data()),
+                segment_bytes.size(), sig) == 0) {
+            segment.auth.sig = cat::toHex(sig, sizeof(sig));
+            segment_signed = true;
+        }
+    }, 10000);
+    if (!synced || !segment_signed) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    if (!m_catalog->addSegment(segment, now, error))
+        return false;
+
+    cat::FeedHead new_head;
+    if (!m_catalog->head(author, new_head, error))
+        return false;
+
+    /* Push the new head to connected contacts and linked devices. */
+    const cat::CatalogSyncMessage update =
+        cat::CatalogSyncSession::makeHeadUpdate(new_head);
+    std::string update_wire;
+    std::string encode_error;
+    if (cat::encodeCatalogSyncMessage(update, update_wire, encode_error)) {
+        callSync([&](p2pp_daemon_t *d) {
+            p2pp_contact_t contacts[128];
+            int count = 0;
+            if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+                for (int i = 0; i < count; ++i) {
+                    p2pp_send_catalog_message(
+                        d, contacts[i].pk, update_wire.data(), update_wire.size());
+                }
+            }
+            uint8_t self_pk[32];
+            if (cat::fromHex(author, self_pk, 32))
+                p2pp_send_catalog_message(d, self_pk, update_wire.data(),
+                                          update_wire.size());
+        }, 10000);
+    }
+
+    std::ostringstream out;
+    out << "{\"ok\":true,\"id\":" << quote(entry.id)
+        << ",\"seq\":" << entry.seq
+        << ",\"segment\":" << quote(segment.id)
+        << ",\"head_seq\":" << new_head.head_seq
+        << ",\"entry\":" << trimTrailingNewline(entry_raw) << "}\n";
+    response_json = out.str();
+    addActivity("catalog", "Catalog post " + entry.id.substr(0, 12));
+    return true;
+}
+
+bool Node::importCatalogCollectionRaw(const std::string &raw,
+                                      std::string &response_json,
+                                      std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::CollectionManifest manifest;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    std::lock_guard<std::mutex> lock(m_catalog_mutex);
+    if (!m_catalog->importCollectionRaw(raw, now, &manifest, error))
+        return false;
+    response_json = "{\"ok\":true,\"id\":" + quote(manifest.id) +
+                    ",\"infohash\":" + quote(manifest.infohash) +
+                    ",\"files\":" + std::to_string(manifest.files.size()) + "}\n";
+    addActivity("catalog", "Stored collection " + manifest.id.substr(0, 12));
+    return true;
+}
+
+bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
+                           const std::string &before_id,
+                           const std::vector<std::string> &authors,
+                           std::string &response_json, std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (limit == 0)
+        limit = 50;
+    if (limit > 200)
+        limit = 200;
+    std::vector<cat::FeedHead> heads;
+    if (!m_catalog->listFeeds(1024, heads, error))
+        return false;
+    std::vector<std::string> query_authors;
+    if (authors.empty()) {
+        for (const cat::FeedHead &h : heads)
+            query_authors.push_back(h.author);
+    } else {
+        for (const std::string &a : authors) {
+            const std::string low = lower(a);
+            if (cat::isHex(low, 64))
+                query_authors.push_back(low);
+        }
+    }
+    cat::FeedCursor before;
+    if (!before_id.empty()) {
+        before.valid = true;
+        before.ts = before_ts;
+        before.id = before_id;
+    }
+    std::vector<cat::FeedEntry> entries;
+    cat::FeedCursor next;
+    if (!m_catalog->pageFeed(query_authors, limit, before, entries, next, error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"entries\":[";
+    bool first = true;
+    for (const cat::FeedEntry &e : entries) {
+        if (!first) out << ",";
+        first = false;
+        out << trimTrailingNewline(cat::buildFeedEntryJson(e));
+    }
+    out << "],\"next\":";
+    if (next.valid) {
+        out << "{\"ts\":" << next.ts << ",\"id\":" << quote(next.id) << "}";
+    } else {
+        out << "null";
+    }
+    out << ",\"heads\":[";
+    first = true;
+    for (const cat::FeedHead &h : heads) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"author\":" << quote(h.author)
+            << ",\"head_seq\":" << h.head_seq
+            << ",\"head_segment\":" << quote(h.head_segment) << "}";
+    }
+    out << "]}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::catalogCollectionJson(const std::string &id,
+                                 std::string &response_json,
+                                 std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    std::string raw;
+    if (!m_catalog->getCollectionRaw(id, raw, error))
+        return false;
+    response_json = "{\"ok\":true,\"collection\":" +
+                    trimTrailingNewline(raw) + "}\n";
+    return true;
+}

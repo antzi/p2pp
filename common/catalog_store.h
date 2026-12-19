@@ -69,6 +69,8 @@ public:
                      std::string &error);
 
     bool head(const std::string &author, FeedHead &out, std::string &error) const;
+    bool listFeeds(size_t limit, std::vector<FeedHead> &out,
+                   std::string &error) const;
 
     /* Verify and append a contiguous signed feed segment + its entries. */
     bool addSegment(const FeedSegment &segment, uint64_t now,
@@ -101,6 +103,8 @@ public:
                              CollectionManifest *parsed, std::string &error);
     bool getCollectionRaw(const std::string &id, std::string &raw,
                           std::string &error) const;
+    bool hasCollection(const std::string &id, bool &exists,
+                       std::string &error) const;
     bool getCollection(const std::string &id, CollectionManifest &out,
                        std::string &error) const;
     bool listCollections(const std::string &author, size_t limit,

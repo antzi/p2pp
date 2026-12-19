@@ -39,6 +39,10 @@ add_executable(test_catalog test_catalog.cpp)
 target_link_libraries(test_catalog PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog COMMAND test_catalog)
 
+add_executable(test_catalog_sync test_catalog_sync.cpp)
+target_link_libraries(test_catalog_sync PRIVATE peeria_catalog sodium)
+add_test(NAME test_catalog_sync COMMAND test_catalog_sync)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
@@ -75,6 +79,10 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
                     $<TARGET_FILE:p2ppd> --scenario endorse)
         set_tests_properties(test_multi_peer_endorsements PROPERTIES TIMEOUT 180)
+        add_test(NAME test_catalog_sync_network
+            COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                    $<TARGET_FILE:p2ppd> --scenario catalog_sync)
+        set_tests_properties(test_catalog_sync_network PROPERTIES TIMEOUT 180)
         find_program(PEERIA_TEST_SSHD sshd PATHS /usr/sbin /usr/local/sbin /sbin)
         find_program(PEERIA_TEST_SSH ssh PATHS /usr/bin /usr/local/bin /bin)
         if(PEERIA_TEST_SSHD AND PEERIA_TEST_SSH)

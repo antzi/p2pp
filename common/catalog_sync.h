@@ -1,0 +1,73 @@
+#ifndef PEERIA_COMMON_CATALOG_SYNC_H
+#define PEERIA_COMMON_CATALOG_SYNC_H
+
+#include "catalog_store.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace peeria {
+namespace catalog {
+
+enum class CatalogSyncType {
+    Hello,
+    HeadUpdate,
+    WantSegments,
+    Segments,
+    WantCollections,
+    Collections,
+};
+
+struct CatalogSyncMessage {
+    int version = 1;
+    CatalogSyncType type = CatalogSyncType::Hello;
+
+    /* Hello / HeadUpdate: current known feed heads. */
+    std::vector<FeedHead> heads;
+
+    /* WantSegments request and Segments response context. */
+    std::string author;
+    uint64_t after_seq = 0;
+    uint32_t limit = 0;
+    bool more = false;
+
+    /* Segments: raw signed segment JSON. Collections: raw collection JSON. */
+    std::vector<std::string> items;
+
+    /* WantCollections: requested collection ids. */
+    std::vector<std::string> ids;
+};
+
+const char *catalogSyncTypeName(CatalogSyncType type);
+bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out);
+
+/* Bencode wire framing. Frames are size/count bounded; cryptographic
+   verification happens when objects are imported into the store. */
+bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
+                              std::string &out, std::string &error);
+bool decodeCatalogSyncMessage(const std::string &raw,
+                              CatalogSyncMessage &out, std::string &error);
+
+/* Stateless pull-based catalog sync session. A controller feeds incoming
+   messages from a peer and forwards returned replies to that peer; messages
+   are serialized/deserialized by the transport layer. */
+class CatalogSyncSession {
+public:
+    explicit CatalogSyncSession(CatalogStore &store) : m_store(store) {}
+
+    bool makeHello(CatalogSyncMessage &out, std::string &error) const;
+    static CatalogSyncMessage makeHeadUpdate(const FeedHead &head);
+
+    bool handleMessage(const CatalogSyncMessage &in, uint64_t now,
+                       std::vector<CatalogSyncMessage> &replies,
+                       std::string &error);
+
+private:
+    CatalogStore &m_store;
+};
+
+} // namespace catalog
+} // namespace peeria
+
+#endif

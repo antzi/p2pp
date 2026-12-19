@@ -92,29 +92,29 @@ void appendField(std::string &out, int value)
     appendField(out, std::to_string(value));
 }
 
-bool signEnvelopePayload(const std::string &kind,
-                         const std::string &payload,
-                         const std::string &author_hex,
-                         const std::string &root_pk_hex,
-                         const std::string &device_pk_hex,
-                         const std::string &device_cert_token,
-                         const std::vector<std::string> &root_chain,
-                         const uint8_t sk[64],
-                         std::string &sig_hex,
-                         std::string &error)
+bool envelopeSigningBytes(const std::string &kind,
+                          const std::string &payload,
+                          const std::string &author_hex,
+                          const std::string &root_pk_hex,
+                          const std::string &device_pk_hex,
+                          const std::string &device_cert_token,
+                          const std::vector<std::string> &root_chain,
+                          std::string &out,
+                          std::string &error)
 {
     (void)root_chain;
-    sig_hex.clear();
-    if (!sk) {
-        error = "missing signing key";
-        return false;
-    }
+    out.clear();
     if (sodium_init() < 0) {
         error = "libsodium init failed";
         return false;
     }
-    if (device_cert_token.empty() || !isHex(device_pk_hex, 64)) {
-        error = "missing device certificate or device key";
+    if (!isHex(author_hex, 64) || !isHex(root_pk_hex, 64) ||
+        !isHex(device_pk_hex, 64)) {
+        error = "incomplete catalog auth fields";
+        return false;
+    }
+    if (device_cert_token.empty()) {
+        error = "missing device certificate";
         return false;
     }
     p2pp_device_cert_t cert;
@@ -122,13 +122,14 @@ bool signEnvelopePayload(const std::string &kind,
         error = "invalid device certificate token";
         return false;
     }
-    uint8_t declared[32];
+    uint8_t declared[32], root[32];
     if (!fromHex(device_pk_hex, declared, 32) ||
-        std::memcmp(cert.device_pk, declared, 32) != 0) {
+        !fromHex(root_pk_hex, root, 32) ||
+        std::memcmp(cert.device_pk, declared, 32) != 0 ||
+        std::memcmp(cert.root_pk, root, 32) != 0) {
         error = "device key does not match certificate";
         return false;
     }
-
     char *bytes = nullptr;
     size_t bytes_len = 0;
     if (p2pp_envelope_signing_bytes(kind.c_str(), author_hex.c_str(),
@@ -140,17 +141,52 @@ bool signEnvelopePayload(const std::string &kind,
         error = "failed to encode signing payload";
         return false;
     }
-    uint8_t sig[crypto_sign_BYTES];
-    int rc = crypto_sign_detached(sig, nullptr,
-                                  reinterpret_cast<const unsigned char *>(bytes),
-                                  bytes_len, sk);
+    out.assign(bytes, bytes_len);
     std::free(bytes);
-    if (rc != 0) {
+    return true;
+}
+
+bool signBytesDetached(const std::string &bytes, const uint8_t sk[64],
+                       std::string &sig_hex, std::string &error)
+{
+    sig_hex.clear();
+    if (!sk) {
+        error = "missing signing key";
+        return false;
+    }
+    if (sodium_init() < 0) {
+        error = "libsodium init failed";
+        return false;
+    }
+    uint8_t sig[crypto_sign_BYTES];
+    if (crypto_sign_detached(sig, nullptr,
+                             reinterpret_cast<const unsigned char *>(bytes.data()),
+                             bytes.size(), sk) != 0) {
         error = "signing failed";
         return false;
     }
     sig_hex = toHex(sig, sizeof(sig));
     return true;
+}
+
+bool signEnvelopePayload(const std::string &kind,
+                         const std::string &payload,
+                         const std::string &author_hex,
+                         const std::string &root_pk_hex,
+                         const std::string &device_pk_hex,
+                         const std::string &device_cert_token,
+                         const std::vector<std::string> &root_chain,
+                         const uint8_t sk[64],
+                         std::string &sig_hex,
+                         std::string &error)
+{
+    sig_hex.clear();
+    std::string bytes;
+    if (!envelopeSigningBytes(kind, payload, author_hex, root_pk_hex,
+                              device_pk_hex, device_cert_token, root_chain,
+                              bytes, error))
+        return false;
+    return signBytesDetached(bytes, sk, sig_hex, error);
 }
 
 bool verifyEnvelopePayload(const std::string &kind,

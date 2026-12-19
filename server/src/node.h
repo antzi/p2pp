@@ -15,6 +15,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "catalog_store.h"
+#include "catalog_sync.h"
 #include "config.h"
 #include "media.h"
 extern "C" {
@@ -245,6 +247,21 @@ public:
     void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
     void addActivity(const std::string &type, const std::string &text);
 
+    /* Phase 7.8 catalog sync (new signed feed segments/collections). */
+    bool publishCatalogPost(const std::string &text,
+                            const std::vector<peeria::catalog::FeedMediaRef> &media,
+                            const std::string &repost_of,
+                            std::string &response_json, std::string &error);
+    bool importCatalogCollectionRaw(const std::string &raw,
+                                    std::string &response_json, std::string &error);
+    bool catalogFeedJson(size_t limit, uint64_t before_ts,
+                         const std::string &before_id,
+                         const std::vector<std::string> &authors,
+                         std::string &response_json, std::string &error);
+    bool catalogCollectionJson(const std::string &id,
+                               std::string &response_json,
+                               std::string &error);
+
     bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
                      const std::string &reaction, bool remove, std::string &error);
     bool notePostReshare(const std::string &post_id, const std::string &post_author_pk,
@@ -470,6 +487,9 @@ private:
     std::vector<std::string> takeReceivedWitnesses();
     void onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
                          bool has_device_pk);
+    void sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32]);
+    void handleCatalogMessage(const std::string &sender_pk_hex,
+                              const std::string &raw);
     bool ingestContactDirectory(const std::string &expected_identity,
                                 const std::string &raw, std::string &error);
     bool handleDirectoryEnvelope(const std::string &author_hex,
@@ -589,6 +609,11 @@ private:
     std::string m_companion_witness_token;
 
     std::unique_ptr<Mailbox> m_mailbox;
+    mutable std::mutex m_catalog_mutex;
+    std::mutex m_catalog_publish_mutex;
+    std::unique_ptr<peeria::catalog::CatalogStore> m_catalog;
+    std::unique_ptr<peeria::catalog::CatalogSyncSession> m_catalog_sync;
+
     mutable std::mutex m_presence_mutex;
     uint64_t m_parent_last_seen = 0;
     uint64_t m_parent_last_heartbeat = 0;

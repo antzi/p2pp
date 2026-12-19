@@ -51,10 +51,11 @@ std::string computeFeedEntryId(const FeedEntry &e)
     return sha256Hex(feedEntryPayload(e));
 }
 
-bool buildFeedEntry(FeedEntry &entry, const uint8_t signing_sk[64],
-                    std::string &error)
+bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
+                      std::string &error)
 {
     error.clear();
+    signing_bytes.clear();
     entry.version = 1;
     if (entry.kind.empty() || entry.kind.size() > 32) {
         error = "invalid feed entry kind";
@@ -106,10 +107,20 @@ bool buildFeedEntry(FeedEntry &entry, const uint8_t signing_sk[64],
     }
     entry.id = computeFeedEntryId(entry);
     const std::string payload = feedEntryPayload(entry);
-    return signEnvelopePayload("peeria-feed-entry-v1", payload, entry.author,
-                               entry.auth.root_pk, entry.auth.device_pk,
-                               entry.auth.device_cert, entry.auth.root_chain,
-                               signing_sk, entry.auth.sig, error);
+    entry.auth.sig.clear();
+    return envelopeSigningBytes("peeria-feed-entry-v1", payload, entry.author,
+                                entry.auth.root_pk, entry.auth.device_pk,
+                                entry.auth.device_cert, entry.auth.root_chain,
+                                signing_bytes, error);
+}
+
+bool buildFeedEntry(FeedEntry &entry, const uint8_t signing_sk[64],
+                    std::string &error)
+{
+    std::string signing_bytes;
+    if (!prepareFeedEntry(entry, signing_bytes, error))
+        return false;
+    return signBytesDetached(signing_bytes, signing_sk, entry.auth.sig, error);
 }
 
 std::string buildFeedEntryJson(const FeedEntry &entry)
@@ -275,13 +286,14 @@ std::string feedSegmentPayload(const std::string &author, uint64_t first_seq,
     return out;
 }
 
-bool buildFeedSegment(const std::string &author,
-                      const std::vector<std::string> &entries_raw,
-                      const std::string &prev_hash, uint64_t created_at,
-                      const AuthFields &auth, const uint8_t signing_sk[64],
-                      uint64_t now, FeedSegment &out, std::string &error)
+bool prepareFeedSegment(const std::string &author,
+                        const std::vector<std::string> &entries_raw,
+                        const std::string &prev_hash, uint64_t created_at,
+                        const AuthFields &auth, uint64_t now, FeedSegment &out,
+                        std::string &signing_bytes, std::string &error)
 {
     error.clear();
+    signing_bytes.clear();
     out = FeedSegment();
     if (!isHex(author, 64)) {
         error = "segment author must be 32-byte hex identity";
@@ -325,14 +337,11 @@ bool buildFeedSegment(const std::string &author,
     }
     out.version = 1;
     out.author = author;
-    out.first_seq = 0;
+    FeedEntry first;
+    if (!parseFeedEntryJson(entries_raw.front(), first, error))
+        return false;
+    out.first_seq = first.seq;
     out.last_seq = expected_seq;
-    {
-        FeedEntry first;
-        if (!parseFeedEntryJson(entries_raw.front(), first, error))
-            return false;
-        out.first_seq = first.seq;
-    }
     out.prev_hash = prev_hash;
     out.created_at = created_at;
     out.entries_raw = entries_raw;
@@ -345,12 +354,23 @@ bool buildFeedSegment(const std::string &author,
                                                    out.last_seq, out.prev_hash,
                                                    out.created_at,
                                                    out.entries_raw);
-    if (!signEnvelopePayload("peeria-feed-segment-v1", payload, out.author,
-                             out.auth.root_pk, out.auth.device_pk,
-                             out.auth.device_cert, out.auth.root_chain,
-                             signing_sk, out.auth.sig, error))
+    return envelopeSigningBytes("peeria-feed-segment-v1", payload, out.author,
+                                out.auth.root_pk, out.auth.device_pk,
+                                out.auth.device_cert, out.auth.root_chain,
+                                signing_bytes, error);
+}
+
+bool buildFeedSegment(const std::string &author,
+                      const std::vector<std::string> &entries_raw,
+                      const std::string &prev_hash, uint64_t created_at,
+                      const AuthFields &auth, const uint8_t signing_sk[64],
+                      uint64_t now, FeedSegment &out, std::string &error)
+{
+    std::string signing_bytes;
+    if (!prepareFeedSegment(author, entries_raw, prev_hash, created_at, auth,
+                            now, out, signing_bytes, error))
         return false;
-    return true;
+    return signBytesDetached(signing_bytes, signing_sk, out.auth.sig, error);
 }
 
 std::string buildFeedSegmentJson(const FeedSegment &segment)

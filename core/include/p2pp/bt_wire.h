@@ -60,6 +60,7 @@ typedef struct {
     int ut_pex_id;
     int ut_torrents_id;
     int ut_outbox_id;
+    int ut_catalog_id;
     int remote_conn_status;     /* 0 strict, 1 NAT with ports, 2 direct */
     int remote_listen_port;     /* advertised TCP listen port (p2pp_port) */
     p2pp_ext_msg_cb ext_cb;

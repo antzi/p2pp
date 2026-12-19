@@ -198,11 +198,21 @@ Initial implementation scope remains local processes/systemd/containers.
   role. Started: core Merkle tree/proofs (`p2pp/merkle.h`, `test_merkle`),
   collection content layout/block verification (`common/collection_content.*`),
   signed worker directory with restricted capability checks and failure-domain
-  placement (`common/worker_directory.*`).
-- **M2 — Server/desktop/companion integration:** switch feed/publishing to
-  catalog/collections, paginated APIs/SSE, collection fetch/pin/cache, worker
-  pool controller and local auto-deployer, remove legacy descriptor/torrent
-  feed paths and profile torrents.
+  placement (`common/worker_directory.*`). Also implemented: bencode catalog
+  sync framing/session (`common/catalog_sync.*`, `test_catalog_sync`), core
+  `catalog` peer extension (ext id 6) with `p2pp_send_catalog_message` and
+  `P2PP_EVENT_CATALOG_MESSAGE`, and server `p2ppd` integration (`catalog.db`,
+  contact-online hello, segment/collection pull sync, `/api/catalog/posts`,
+  `/api/catalog/collections`, `/api/catalog/feed`, `/api/catalog/collections/<id>`)
+  validated end-to-end by the `catalog_sync` multi-peer scenario (no torrent
+  descriptor is created for catalog posts).
+- **M2 — Server/desktop/companion integration (started):** catalog sync is
+  already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
+  `catalog_sync` scenario; remaining work is switching server/desktop feed/UI
+  and publishing fully to catalog/collections, collection content serving and
+  fetch/pin/cache, SSE catalog events, worker-pool controller and local
+  auto-deployer, and removing legacy descriptor/torrent feed paths and profile
+  torrents.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

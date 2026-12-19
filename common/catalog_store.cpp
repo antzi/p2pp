@@ -285,6 +285,45 @@ bool CatalogStore::head(const std::string &author, FeedHead &out,
     return true;
 }
 
+bool CatalogStore::listFeeds(size_t limit, std::vector<FeedHead> &out,
+                             std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0)
+        return true;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT author, head_seq, head_segment, next_seq, updated_at "
+                 "FROM feeds WHERE head_seq > 0 ORDER BY updated_at DESC, author ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            FeedHead h;
+            h.author = colText(sel.stmt, 0);
+            h.head_seq = colInt64(sel.stmt, 1);
+            h.head_segment = colText(sel.stmt, 2);
+            h.next_seq = colInt64(sel.stmt, 3);
+            h.updated_at = colInt64(sel.stmt, 4);
+            out.push_back(std::move(h));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CatalogStore::addSegment(const FeedSegment &segment, uint64_t now,
                               std::string &error)
 {
@@ -789,6 +828,31 @@ bool CatalogStore::getCollectionRaw(const std::string &id, std::string &raw,
         return true;
     }
     error = rc == SQLITE_DONE ? "collection not found" : sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::hasCollection(const std::string &id, bool &exists,
+                                 std::string &error) const
+{
+    error.clear();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, "SELECT 1 FROM collections WHERE id = ?;", sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        exists = true;
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
     return false;
 }
 

@@ -46,6 +46,8 @@
 #define P2PP_CHAT_EXT_ID 3
 #define P2PP_TORRENT_EXT_ID 4
 #define P2PP_OUTBOX_EXT_ID 5
+#define P2PP_CATALOG_EXT_ID 6
+#define P2PP_CATALOG_FRAME_MAX (1024 * 1024)
 #define MAX_ANNOUNCED 256
 #define MAX_OUTBOX_SEEN 128
 
@@ -1504,6 +1506,19 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
     /* Handle outbox (store-and-forward) messages */
     if (ext_id == P2PP_OUTBOX_EXT_ID) {
         handle_outbox(d, fd, ext_buf, ext_len);
+        return;
+    }
+
+    /* Handle catalog sync frames (opaque to core; app layer verifies and
+       persists signed feed segments/collection manifests). */
+    if (ext_id == P2PP_CATALOG_EXT_ID) {
+        if (!peer->remote_pk_valid) return;
+        p2pp_event_t ev = {0};
+        ev.type = P2PP_EVENT_CATALOG_MESSAGE;
+        memcpy(ev.u.catalog.sender_pk, peer->remote_pk, 32);
+        ev.u.catalog.data = (const char *)ext_buf;
+        ev.u.catalog.len = ext_len;
+        emit_event(d, &ev);
         return;
     }
 
@@ -3763,6 +3778,29 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
     }
 
     return 0;
+}
+
+int p2pp_send_catalog_message(p2pp_daemon_t *d,
+                              const uint8_t recipient_pk[32],
+                              const char *data, size_t len)
+{
+    if (!d || !recipient_pk || !data || len == 0 ||
+        len > P2PP_CATALOG_FRAME_MAX)
+        return -1;
+    int sent = 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
+            continue;
+        if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
+            continue;
+        if (peer->ut_catalog_id <= 0)
+            continue;
+        if (bt_peer_send_extended(peer, (uint8_t)peer->ut_catalog_id,
+                                  (const uint8_t *)data, len) == 0)
+            sent++;
+    }
+    return sent > 0 ? 0 : -1;
 }
 
 int p2pp_get_messages(p2pp_daemon_t *d, const uint8_t sender_pk[32],

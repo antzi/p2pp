@@ -1299,7 +1299,9 @@ bool Node::handleDirectoryEnvelope(const std::string &author_hex,
 void Node::onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
                            bool has_device_pk)
 {
-    if (!m_daemon || !pk || m_cfg.companion_enabled) return;
+    if (!m_daemon || !pk) return;
+    sendCatalogHello(m_daemon, pk);
+    if (m_cfg.companion_enabled) return;
     const uint8_t *identity = p2pp_daemon_get_identity_pk(m_daemon);
     const uint8_t *own_device = p2pp_daemon_get_device_pk(m_daemon);
     if (!identity || !own_device) return;

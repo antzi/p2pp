@@ -2693,6 +2693,82 @@ def scenario_endorse(cluster: Cluster) -> None:
           "Web UI exposes endorsement signing, withdrawal and trust warnings")
 
 
+def scenario_catalog_sync(cluster: Cluster) -> None:
+    print("[scenario: catalog_sync] signed catalog feed sync without post torrents", flush=True)
+    alice = cluster.add_node("Catalog-Alice", role="author",
+                             extra_args=["--no-lan-discovery"])
+    bob = cluster.add_node("Catalog-Bob", role="follower",
+                           extra_args=["--no-lan-discovery"])
+    cluster.start_all()
+    alice_pk = alice.identity_pk()
+    bob_pk = bob.identity_pk()
+    alice.connect_mutual(bob)
+    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    alice.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
+    alice.wait_peers(1, timeout=30)
+    bob.wait_peers(1, timeout=30)
+
+    first = alice.post("/api/catalog/posts", {"text": "catalog hello"})
+    check(first["ok"] and first["seq"] == 1 and len(first["id"]) == 64 and
+          len(first["segment"]) == 64, "Alice publishes signed catalog entry/segment")
+    check(first["entry"]["v"] == 1 and first["entry"]["type"] == "feed_entry" and
+          first["entry"]["author"] == alice_pk and first["entry"]["sig"],
+          "catalog entry carries canonical signature fields")
+
+    def bob_catalog_texts():
+        feed = bob.get("/api/catalog/feed")
+        return [e.get("text") for e in feed.get("entries", [])]
+
+    wait_until(lambda: "catalog hello" in bob_catalog_texts(), timeout=25,
+               description="Bob syncs Alice's catalog segment")
+    check(True, "catalog entry delivered over P2P without torrent descriptor")
+
+    alice.post("/api/catalog/posts", {"text": "catalog second"})
+    wait_until(lambda: "catalog second" in bob_catalog_texts(), timeout=25,
+               description="Bob syncs second catalog entry")
+    feed = bob.get("/api/catalog/feed")
+    check(any(h.get("author") == alice_pk and h.get("head_seq") == 2
+              for h in feed.get("heads", [])),
+          "Bob catalog head advances to sequence 2")
+
+    # Pagination across two entries.
+    page1 = bob.get("/api/catalog/feed?limit=1")
+    check(len(page1["entries"]) == 1 and page1["next"] is not None,
+          "catalog feed first page has a cursor")
+    cursor = page1["next"]
+    page2 = bob.get(
+        f"/api/catalog/feed?limit=1&before_ts={cursor['ts']}&before_id={cursor['id']}")
+    check(len(page2["entries"]) == 1 and
+          page2["entries"][0]["id"] != page1["entries"][0]["id"] and
+          page2["next"] is None,
+          "catalog feed cursor pagination returns the remaining entry")
+
+    # Catalog survives restart.
+    bob.restart()
+    bob.wait_healthy()
+    wait_until(lambda: len(bob_catalog_texts()) == 2, timeout=10,
+               description="catalog entries persisted across restart")
+    check(True, "catalog entries persisted in SQLite across restart")
+
+    # Offline catch-up: stop Bob, publish on Alice, reconnect and sync.
+    bob.stop()
+    third = alice.post("/api/catalog/posts", {"text": "offline catalog post"})
+    check(third["seq"] == 3, "Alice publishes while Bob is offline")
+    bob.start()
+    bob.wait_healthy()
+    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    alice.connect_contact_addr(bob_pk, "127.0.0.1", alice.listen_port)
+    wait_until(lambda: "offline catalog post" in bob_catalog_texts(), timeout=30,
+               description="Bob catches up after reconnect")
+    check(True, "catalog sync catches up offline entries on reconnect")
+    check(alice.get("/api/catalog/feed")["heads"][0]["head_seq"] == 3,
+          "Alice catalog head is sequence 3")
+
+    # Malformed collection manifest is rejected.
+    expect_api_error(bob, "POST", "/api/catalog/collections", {"bogus": True},
+                     400, "invalid catalog collection manifest rejected")
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
@@ -2700,6 +2776,7 @@ SCENARIOS = {
     "device": scenario_device,
     "sync": scenario_sync,
     "endorse": scenario_endorse,
+    "catalog_sync": scenario_catalog_sync,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,

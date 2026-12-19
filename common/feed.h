@@ -50,6 +50,10 @@ std::string genesisFeedHash();
 
 std::string feedEntryPayload(const FeedEntry &entry);
 std::string computeFeedEntryId(const FeedEntry &entry);
+/* Validate, assign id and produce canonical envelope signing bytes without
+   signing (for callers that sign with the daemon/device key API). */
+bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
+                      std::string &error);
 bool buildFeedEntry(FeedEntry &entry, const uint8_t signing_sk[64],
                     std::string &error);
 std::string buildFeedEntryJson(const FeedEntry &entry);
@@ -62,6 +66,11 @@ std::string feedSegmentPayload(const std::string &author, uint64_t first_seq,
                                uint64_t last_seq, const std::string &prev_hash,
                                uint64_t created_at,
                                const std::vector<std::string> &entries_raw);
+bool prepareFeedSegment(const std::string &author,
+                        const std::vector<std::string> &entries_raw,
+                        const std::string &prev_hash, uint64_t created_at,
+                        const AuthFields &auth, uint64_t now, FeedSegment &out,
+                        std::string &signing_bytes, std::string &error);
 bool buildFeedSegment(const std::string &author,
                       const std::vector<std::string> &entries_raw,
                       const std::string &prev_hash, uint64_t created_at,

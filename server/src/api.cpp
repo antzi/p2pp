@@ -1022,6 +1022,45 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!snap.ok) return jsonError(503, snap.error);
         return jsonResponse(200, "{\"ok\":true,\"posts\":" + postsJson(snap) + "}\n");
     }
+    if (path == "/api/catalog/feed" && method == "GET") {
+        size_t limit = 50;
+        uint64_t before_ts = 0;
+        std::string before_id;
+        std::vector<std::string> authors;
+        auto bit = req.query.find("limit");
+        if (bit != req.query.end() && !bit->second.empty())
+            limit = static_cast<size_t>(std::strtoull(bit->second.c_str(), nullptr, 10));
+        auto tit = req.query.find("before_ts");
+        if (tit != req.query.end() && !tit->second.empty())
+            before_ts = std::strtoull(tit->second.c_str(), nullptr, 10);
+        auto iit = req.query.find("before_id");
+        if (iit != req.query.end())
+            before_id = lower(iit->second);
+        auto ait = req.query.find("authors");
+        if (ait != req.query.end() && !ait->second.empty()) {
+            std::stringstream ss(ait->second);
+            std::string item;
+            while (std::getline(ss, item, ',')) {
+                if (!item.empty())
+                    authors.push_back(item);
+            }
+        }
+        std::string response, err;
+        if (!node.catalogFeedJson(limit, before_ts, before_id, authors,
+                                  response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/catalog/collections/", 0) == 0 && method == "GET") {
+        const std::string id = lower(path.substr(
+            std::string("/api/catalog/collections/").size()));
+        if (!peeria::catalog::isHex(id, 64))
+            return jsonError(400, "collection id must be 64 hexadecimal characters");
+        std::string response, err;
+        if (!node.catalogCollectionJson(id, response, err))
+            return jsonError(err == "collection not found" ? 404 : 503, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/activity" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
@@ -1628,6 +1667,49 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                               target->author_pk_hex, reaction, remove, err))
             return jsonError(503, err);
         return jsonOk();
+    }
+
+    if (path == "/api/catalog/posts" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot publish catalog posts");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        const std::string text = cbody.getString("text", "");
+        const std::string repost_of = cbody.getString("repost_of", "");
+        std::vector<peeria::catalog::FeedMediaRef> media;
+        if (const Value *mv = cbody.get("media")) {
+            if (!mv->isArray())
+                return jsonError(400, "media must be an array");
+            for (const Value &item : mv->array) {
+                if (!item.isObject())
+                    return jsonError(400, "media entries must be objects");
+                peeria::catalog::FeedMediaRef ref;
+                ref.collection = lower(item.getString("collection", ""));
+                ref.path = item.getString("path", "");
+                ref.name = item.getString("name", "");
+                ref.size = static_cast<uint64_t>(item.getInt("size", 0));
+                ref.mime = item.getString("mime", "application/octet-stream");
+                ref.kind = item.getString("kind", "file");
+                if (!peeria::catalog::isHex(ref.collection, 64) ||
+                    ref.path.empty() || ref.name.empty())
+                    return jsonError(400, "invalid catalog media reference");
+                media.push_back(std::move(ref));
+            }
+        }
+        if (text.empty() && media.empty() && repost_of.empty())
+            return jsonError(400, "text, media or repost_of is required");
+        std::string response, err;
+        if (!node.publishCatalogPost(text, media, repost_of, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/collections" && method == "POST") {
+        std::string response, err;
+        if (!node.importCatalogCollectionRaw(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
     }
 
     if (path == "/api/posts") {

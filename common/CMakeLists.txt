@@ -10,6 +10,7 @@ add_library(peeria_catalog STATIC
     placement.cpp
     worker_directory.cpp
     catalog_store.cpp
+    catalog_sync.cpp
 )
 
 target_include_directories(peeria_catalog
