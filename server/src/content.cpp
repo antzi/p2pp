@@ -227,16 +227,110 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
     }
 
     if (msg.type == cat::ContentMessageType::BlockUnavailable) {
-        std::lock_guard<std::mutex> lock(m_content_mutex);
         const std::string key = blockKey(msg.collection, msg.block);
-        auto it = m_pending_blocks.find(key);
-        if (it != m_pending_blocks.end() &&
-            (it->second.provider_pk.empty() ||
-             it->second.provider_pk == sender_pk_hex))
-            m_pending_blocks.erase(it);
-        P2PP_DEBUG("content: provider unavailable for %s:%llu",
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        std::set<std::string> tried;
+        std::map<std::string, ContentProviderHint> hints;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            auto it = m_pending_blocks.find(key);
+            if (it == m_pending_blocks.end())
+                return;
+            if (!it->second.provider_pk.empty() &&
+                it->second.provider_pk != sender_pk_hex) {
+                P2PP_DEBUG("content: ignoring unavailable from non-assigned provider");
+                return;
+            }
+            tried = it->second.tried_providers;
+            tried.insert(sender_pk_hex);
+            it->second.tried_providers = tried;
+            it->second.provider_pk.clear();
+            it->second.requested_at = now;
+            it->second.assembly = cat::BlockAssembly();
+            it->second.assembly.collection = msg.collection;
+            it->second.assembly.block = msg.block;
+            auto hit = m_content_providers.find(msg.collection);
+            if (hit != m_content_providers.end())
+                hints = hit->second;
+        }
+        P2PP_DEBUG("content: provider unavailable for %s:%llu, retrying",
                    msg.collection.substr(0, 12).c_str(),
                    static_cast<unsigned long long>(msg.block));
+        cat::CollectionManifest manifest;
+        std::string error;
+        if (!m_catalog || !m_catalog->getCollection(msg.collection, manifest, error)) {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            m_pending_blocks.erase(key);
+            return;
+        }
+        /* Ordered candidates: cached peers that advertised this block, then the
+           author, then connected contacts; skip providers already tried. */
+        std::vector<std::pair<uint64_t, std::string>> hint_order;
+        for (const auto &kv : hints)
+            hint_order.emplace_back(kv.second.last_seen, kv.first);
+        std::sort(hint_order.begin(), hint_order.end(),
+                  [](const auto &a, const auto &b) {
+                      if (a.first != b.first)
+                          return a.first > b.first;
+                      return a.second < b.second;
+                  });
+        std::vector<std::string> ordered;
+        for (const auto &hp : hint_order) {
+            auto hit = hints.find(hp.second);
+            if (hit != hints.end() &&
+                cat::contentRangesContain(hit->second.ranges, msg.block) &&
+                !tried.count(hp.second))
+                ordered.push_back(hp.second);
+        }
+        if (cat::isHex(manifest.author, 64) && !tried.count(manifest.author))
+            ordered.push_back(manifest.author);
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(m_daemon, contacts, 128, &count) == 0) {
+            for (int i = 0; i < count; ++i) {
+                const std::string pk_hex = cat::toHex(contacts[i].pk, 32);
+                if (tried.count(pk_hex) ||
+                    std::find(ordered.begin(), ordered.end(), pk_hex) !=
+                        ordered.end())
+                    continue;
+                ordered.push_back(pk_hex);
+            }
+        }
+        cat::ContentMessage want;
+        want.type = cat::ContentMessageType::WantBlock;
+        want.collection = msg.collection;
+        want.block = msg.block;
+        std::string wire;
+        if (!cat::encodeContentMessage(want, wire, error)) {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            m_pending_blocks.erase(key);
+            return;
+        }
+        for (const std::string &provider : ordered) {
+            uint8_t pk[32];
+            if (!cat::fromHex(provider, pk, 32))
+                continue;
+            if (p2pp_send_content_message(m_daemon, pk, wire.data(),
+                                          wire.size()) != 0)
+                continue;
+            {
+                std::lock_guard<std::mutex> lock(m_content_mutex);
+                auto it = m_pending_blocks.find(key);
+                if (it == m_pending_blocks.end())
+                    return;
+                it->second.provider_pk = provider;
+                it->second.tried_providers.insert(provider);
+                it->second.requested_at = now;
+            }
+            std::ostringstream ev;
+            ev << "{\"type\":\"block_retry\",\"collection\":"
+               << quote(msg.collection) << ",\"block\":" << msg.block
+               << ",\"provider\":" << quote(provider) << "}";
+            publishStreamEvent("catalog", ev.str());
+            return;
+        }
+        std::lock_guard<std::mutex> lock(m_content_mutex);
+        m_pending_blocks.erase(key);
         return;
     }
 
@@ -492,8 +586,10 @@ bool Node::fetchCatalogCollectionContent(
                         {
                             std::lock_guard<std::mutex> lock(m_content_mutex);
                             auto pit = m_pending_blocks.find(keys[i]);
-                            if (pit != m_pending_blocks.end())
+                            if (pit != m_pending_blocks.end()) {
                                 pit->second.provider_pk = provider_hex;
+                                pit->second.tried_providers.insert(provider_hex);
+                            }
                         }
                         used_providers.insert(provider_hex);
                         break;

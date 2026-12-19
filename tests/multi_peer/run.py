@@ -2946,6 +2946,29 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
           "pruned collection content removed from cache")
     bob.post("/api/settings", {"cache_quota_mb": 0})
 
+    # Stale provider failover: Bob still advertised in Carol's hints after its
+    # content was pruned. Bring the author back; one requested block is assigned
+    # to stale Bob, fails with block_unavailable, and Carol retries the author.
+    alice.start()
+    alice.wait_healthy()
+    carol.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    alice.connect_contact_addr(carol_pk, "127.0.0.1", carol.listen_port)
+    alice.wait_peers(1, timeout=30)
+    carol.wait_peers(1, timeout=30)
+    time.sleep(1.0)
+    fetch_a = carol.post(f"/api/catalog/collections/{made['id']}/fetch", {
+        "files": ["assets/catalog-asset-a.bin"],
+    })
+    check(fetch_a["ok"] and fetch_a["requested_blocks"] == 2 and
+          fetch_a["wanted_blocks"] == 3 and
+          alice_pk in fetch_a["providers_used"] and
+          bob_pk in fetch_a["providers_used"],
+          f"multi-source schedule assigns one block to stale provider Bob: {fetch_a}")
+    wait_until(
+        lambda: fetch_file_bytes(carol, made["id"], "assets/catalog-asset-a.bin") == data_a,
+        timeout=25, description="Carol retries stale provider and finishes file A")
+    check(True, "block_unavailable triggers failover to another provider")
+
 
 SCENARIOS = {
     "smoke": scenario_smoke,

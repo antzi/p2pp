@@ -641,6 +641,7 @@ private:
         std::string collection;
         uint64_t block = 0;
         std::string provider_pk;
+        std::set<std::string> tried_providers;
         uint64_t requested_at = 0;
         peeria::catalog::BlockAssembly assembly;
     };

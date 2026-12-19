@@ -230,7 +230,12 @@ Initial implementation scope remains local processes/systemd/containers.
   `GET /api/catalog/pins`, DB-persisted pins, catalog cache usage/pinned counts
   in `/api/state` `cache`, and `/api/cache/prune` evicts oldest unpinned
   downloaded collections (files + block state) while preserving pinned
-  collections and never pruning authored source collections.
+  collections and never pruning authored source collections. Failed providers
+  (`block_unavailable`) trigger immediate per-block failover: the scheduler
+  retries alternative cached providers/author/contacts while excluding already
+  tried providers and resetting the chunk assembly; the `catalog_sync` scenario
+  verifies a stale provider hint falls back to the author without restarting
+  the fetch.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI
