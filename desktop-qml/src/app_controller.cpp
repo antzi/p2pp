@@ -7,6 +7,7 @@
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
@@ -732,33 +733,6 @@ AppController::AppController(QObject *parent)
 
     connect(m_core, &CoreThread::daemonReady, this, &AppController::onDaemonReady);
     connect(m_core, &CoreThread::contactsLoaded, this, &AppController::onContactsLoaded);
-    connect(m_core, &CoreThread::downloadStarted, this,
-            [this](const QString &ih, const QString &name, quint64 total) {
-                m_torrents->addTorrent(ih, name, total);
-                m_torrents->setPinned(ih, m_pins.contains(ih.trimmed().toLower()));
-                refreshFeed();
-            });
-    connect(m_core, &CoreThread::downloadProgress, this,
-            [this](const QString &ih, size_t downloaded, size_t total) {
-                m_torrents->updateProgress(ih, downloaded, total);
-            });
-    connect(m_core, &CoreThread::downloadComplete, this,
-            [this](const QString &ih) {
-                m_torrents->markComplete(ih);
-                refreshFeed();
-            });
-    connect(m_core, &CoreThread::seedingStatsUpdated, this,
-            [this](const QString &ih, const QString &name, uint64_t totalSize,
-                   uint32_t, uint64_t bytesServed, int connectedPeers, int) {
-                m_torrents->updateSeeding(ih, name, totalSize, bytesServed, connectedPeers);
-                m_torrents->setPinned(ih, m_pins.contains(ih.trimmed().toLower()));
-            });
-    connect(m_core, &CoreThread::torrentRemoved, this,
-            [this](const QString &ih) {
-                m_torrents->removeTorrent(ih);
-                refreshFeed();
-            });
-    connect(m_core, &CoreThread::torrentAnnounced, this, &AppController::onTorrentAnnounced);
     connect(m_core, &CoreThread::messageReceived, this, &AppController::onMessageReceived);
     connect(m_core, &CoreThread::peerConnected, this, &AppController::onPeerConnected);
     connect(m_core, &CoreThread::peerDisconnected, this, &AppController::onPeerDisconnected);
@@ -776,8 +750,8 @@ AppController::AppController(QObject *parent)
     connect(m_catalogTimer, &QTimer::timeout, this, &AppController::catalogTick);
 
     loadPostStats();
+    loadAutoShare();
     loadEndorsements();
-    loadPins();
     m_core->start();
 }
 
@@ -816,12 +790,19 @@ void AppController::onDaemonReady()
     m_core->postAction([this](p2pp_daemon_t *d) {
         int en = 0, rec = 0;
         char folder[1024] = {0};
-        if (p2pp_daemon_get_auto_share(d, &en, folder, sizeof(folder), &rec) == 0) {
-            const QString f = QString::fromUtf8(folder);
+        const bool hadCoreConfig =
+            p2pp_daemon_get_auto_share(d, &en, folder, sizeof(folder), &rec) == 0 && en != 0;
+        const QString f = QString::fromUtf8(folder);
+        /* Retire the core's legacy torrent auto-share; desktop publishes
+           catalog collections/feed posts instead. */
+        p2pp_daemon_set_auto_share(d, 0, "", 0);
+        if (hadCoreConfig && !m_autoShareConfigLoaded) {
             QMetaObject::invokeMethod(this, [this, en, f, rec]() {
                 m_autoShareEnabled = en != 0;
                 m_autoShareFolder = f;
                 m_autoShareRecursive = rec != 0;
+                m_autoShareConfigLoaded = true;
+                saveAutoShare();
                 emit autoShareChanged();
             }, Qt::QueuedConnection);
         }
@@ -858,6 +839,7 @@ void AppController::catalogTick()
                                       Qt::QueuedConnection);
         }
     });
+    scanAutoShareFolder();
 }
 
 void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
@@ -879,47 +861,6 @@ void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
         }
     }
     refreshFeed();
-}
-
-void AppController::onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
-                                       const QString &name, quint64 size)
-{
-    Q_UNUSED(infohash);
-    Q_UNUSED(name);
-    Q_UNUSED(size);
-    Q_UNUSED(senderPk);
-    refreshFeed();
-}
-
-void AppController::requestMediaFetch(const QString &senderPkHex, const QString &infohash,
-                                      const QString &name)
-{
-    const QString ih = lowerStr(infohash.trimmed());
-    if (ih.size() != 40 || senderPkHex.size() != 64 || senderPkHex == m_identityPkHex)
-        return;
-    if (!m_daemonReady || !m_core)
-        return;
-    const QString sender = lowerStr(senderPkHex);
-    m_core->postAction([this, sender, ih, name](p2pp_daemon_t *d) {
-        if (m_requestedMedia.contains(ih))
-            return;
-        p2pp_torrent_info_t tors[128];
-        int n = 0;
-        if (p2pp_daemon_list_torrents(d, tors, 128, &n) == 0) {
-            for (int i = 0; i < n; ++i) {
-                const QByteArray raw(reinterpret_cast<const char *>(tors[i].infohash), 20);
-                if (QString::fromLatin1(raw.toHex()) == ih)
-                    return;
-            }
-        }
-        const QByteArray pk = QByteArray::fromHex(sender.toLatin1());
-        if (pk.size() != 32)
-            return;
-        m_requestedMedia.insert(ih);
-        const QString magnet = magnetFor(ih, name);
-        p2pp_download_from(d, reinterpret_cast<const uint8_t *>(pk.constData()),
-                           magnet.toUtf8().constData(), nullptr, nullptr);
-    });
 }
 
 void AppController::onMessageReceived(const QByteArray &senderPk, const QString &msg)
@@ -994,14 +935,6 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     m_contacts->setLastMessage(peer, preview);
     const QString notifyName = cleanDisplayName(peer, m_contactNames.value(peer));
     emit notificationRequested(notifyName, preview.left(180));
-    for (const QVariant &v : parsed.media) {
-        const QVariantMap m = v.toMap();
-        if (!m.value(QStringLiteral("collection")).toString().isEmpty())
-            continue;
-        requestMediaFetch(peer, m.value(QStringLiteral("infohash")).toString(),
-                          m.value(QStringLiteral("name")).toString());
-    }
-
     if (m_currentPeerPk == peer) {
         rebuildConversation();
     } else if (m_contactNames.contains(peer)) {
@@ -1057,10 +990,6 @@ void AppController::updateUnreadTotal()
 
 void AppController::rebuildConversation()
 {
-    QHash<QString, QVariantMap> mediaInfo = m_torrentMedia;
-    for (auto it = m_messageMediaInfo.constBegin();
-         it != m_messageMediaInfo.constEnd(); ++it)
-        mediaInfo.insert(it.key(), it.value());
     QVector<ChatMessage> list;
     for (const StoredMessage &sm : m_messages) {
         if (sm.peerPkHex != m_currentPeerPk)
@@ -1071,7 +1000,7 @@ void AppController::rebuildConversation()
         m.timestamp = sm.timestamp;
         m.status = sm.status;
         m.outgoing = sm.outgoing;
-        m.media = enrichMediaList(parsed.media, mediaInfo);
+        m.media = enrichMediaList(parsed.media, m_messageMediaInfo);
         list.append(m);
     }
     if (m_conversation->setMessages(list))
@@ -1485,14 +1414,6 @@ void AppController::refreshFeed()
                     m_profileEntryId = selfProfileEntryId;
                     m_profilePublished = published;
                     emit profilePublishedChanged();
-                }
-                for (const QVariant &v : catalogCollections) {
-                    const QVariantMap cm = v.toMap();
-                    const QString id = cm.value(QStringLiteral("id")).toString();
-                    if (cm.value(QStringLiteral("pinned")).toBool())
-                        m_pins.insert(id);
-                    else
-                        m_pins.remove(id);
                 }
                 m_torrents->replaceCatalogCollections(catalogCollections);
                 m_feed->setPosts(posts);
@@ -2050,36 +1971,6 @@ void AppController::reactToPost(const QString &postId, const QString &infohash,
         });
 }
 
-void AppController::addDownloadMagnet(const QString &magnet)
-{
-    QString text = magnet.trimmed();
-    if (text.isEmpty())
-        return;
-    if (text.size() == 40) {
-        const QByteArray raw = QByteArray::fromHex(text.toLatin1());
-        if (raw.size() != 20) {
-            toast(QStringLiteral("Invalid magnet link"));
-            return;
-        }
-        text = QStringLiteral("magnet:?xt=urn:btih:") + raw.toHex();
-    }
-
-    const QByteArray utf8 = text.toUtf8();
-    uint8_t ih[20] = {0};
-    char nm[256] = {0};
-    if (p2pp_parse_magnet(utf8.constData(), ih, nm, sizeof(nm)) != 0) {
-        toast(QStringLiteral("Invalid magnet link"));
-        return;
-    }
-    const QString ihHex = QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(ih), 20).toHex());
-    const QString display = nm[0] ? QString::fromUtf8(nm) : ihHex.left(16);
-    m_torrents->addTorrent(ihHex, display, 0);
-    m_core->postAction([text](p2pp_daemon_t *d) {
-        p2pp_download(d, text.toUtf8().constData(), nullptr, nullptr);
-    });
-    toast(QStringLiteral("Downloading %1").arg(display));
-}
-
 void AppController::fetchCatalogMedia(const QString &collection, const QString &path)
 {
     if (collection.trimmed().isEmpty() || !m_daemonReady || !m_core ||
@@ -2117,30 +2008,6 @@ void AppController::fetchCatalogMedia(const QString &collection, const QString &
     });
 }
 
-void AppController::downloadMedia(const QString &infohash, const QString &name,
-                                  const QString &senderPkHex)
-{
-    const QString ih = lowerStr(infohash.trimmed());
-    const QByteArray raw = QByteArray::fromHex(ih.toLatin1());
-    if (raw.size() != 20)
-        return;
-    const QString display = name.isEmpty() ? ih.left(16) : name;
-    const QString magnet = magnetFor(ih, name);
-    const QByteArray sender = QByteArray::fromHex(lowerStr(senderPkHex.trimmed()).toLatin1());
-    if (sender.size() == 32 && senderPkHex.toLower() != m_identityPkHex) {
-        m_core->postAction([magnet, sender](p2pp_daemon_t *d) {
-            p2pp_download_from(d, reinterpret_cast<const uint8_t *>(sender.constData()),
-                               magnet.toUtf8().constData(), nullptr, nullptr);
-        });
-    } else {
-        m_core->postAction([magnet](p2pp_daemon_t *d) {
-            p2pp_download(d, magnet.toUtf8().constData(), nullptr, nullptr);
-        });
-    }
-    m_torrents->addTorrent(ih, display, 0);
-    toast(QStringLiteral("Downloading %1").arg(display));
-}
-
 void AppController::openLocalPath(const QString &path)
 {
     if (path.isEmpty())
@@ -2149,23 +2016,6 @@ void AppController::openLocalPath(const QString &path)
     if (p.startsWith(QStringLiteral("file://")))
         p = QUrl(p).toLocalFile();
     QDesktopServices::openUrl(QUrl::fromLocalFile(p));
-}
-
-void AppController::removeTorrent(const QString &infohash)
-{
-    const QString ih = infohash.trimmed().toLower();
-    if (ih.size() == 64 && cat::isHex(ih.toStdString(), 64)) {
-        toast(QStringLiteral("Catalog collections stay cached; unpin to allow pruning"));
-        return;
-    }
-    const QByteArray raw = QByteArray::fromHex(ih.toLatin1());
-    if (raw.size() != 20)
-        return;
-    m_torrents->removeTorrent(ih);
-    m_core->postAction([raw](p2pp_daemon_t *d) {
-        p2pp_daemon_remove_torrent(d, reinterpret_cast<const uint8_t *>(raw.constData()), 0);
-    });
-    toast(QStringLiteral("Transfer removed"));
 }
 
 void AppController::addContact(const QString &pkHex, const QString &name, bool autoDownload)
@@ -2216,6 +2066,153 @@ void AppController::removeContact(const QString &pkHex)
     if (m_currentPeerPk == key)
         selectConversation(QString());
     toast(QStringLiteral("Contact removed"));
+}
+
+void AppController::loadAutoShare()
+{
+    QFile f(m_dataDir + QStringLiteral("/autoshare.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return;
+    const QJsonObject o = doc.object();
+    m_autoShareEnabled = o.value(QStringLiteral("enabled")).toBool(false);
+    m_autoShareFolder = o.value(QStringLiteral("folder")).toString();
+    m_autoShareRecursive = o.value(QStringLiteral("recursive")).toBool(false);
+    for (const QJsonValue &v : o.value(QStringLiteral("published")).toArray()) {
+        if (v.isString())
+            m_autoSharedKeys.insert(v.toString());
+    }
+    m_autoShareConfigLoaded = true;
+}
+
+void AppController::saveAutoShare() const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("enabled"), m_autoShareEnabled);
+    o.insert(QStringLiteral("folder"), m_autoShareFolder);
+    o.insert(QStringLiteral("recursive"), m_autoShareRecursive);
+    QJsonArray arr;
+    for (const QString &key : m_autoSharedKeys)
+        arr.append(key);
+    o.insert(QStringLiteral("published"), arr);
+    QFile f(m_dataDir + QStringLiteral("/autoshare.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+}
+
+void AppController::scanAutoShareFolder()
+{
+    if (!m_autoShareEnabled || m_autoShareFolder.trimmed().isEmpty() ||
+        m_autoShareScanPending || !m_daemonReady || !m_core ||
+        !m_core->isCatalogReady())
+        return;
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (m_lastAutoShareScanMs > 0 && nowMs - m_lastAutoShareScanMs < 15000)
+        return;
+    m_lastAutoShareScanMs = nowMs;
+    const QString root = m_autoShareFolder.trimmed();
+    if (!QDir(root).exists())
+        return;
+    struct Candidate {
+        QString path;
+        QString rel;
+        QString key;
+        QString mime;
+        QString kind;
+    };
+    QVector<Candidate> candidates;
+    QDirIterator it(root, QDir::Files | QDir::NoDotAndDotDot | QDir::Readable,
+                    m_autoShareRecursive ? QDirIterator::Subdirectories
+                                         : QDirIterator::NoIteratorFlags);
+    while (it.hasNext() && candidates.size() < 64) {
+        const QString path = it.next();
+        const QFileInfo fi(path);
+        if (!fi.isFile() || fi.size() <= 0)
+            continue;
+        const QString rel = QDir(root).relativeFilePath(path);
+        if (rel.isEmpty() || rel.startsWith(QStringLiteral("../")) ||
+            rel.contains(QLatin1Char('\\')))
+            continue;
+        QStringList parts = rel.split(QLatin1Char('/'));
+        bool skip = false;
+        for (const QString &part : parts) {
+            if (part.isEmpty() || part.startsWith(QLatin1Char('.'))) {
+                skip = true;
+                break;
+            }
+        }
+        if (skip)
+            continue;
+        const QString key = rel + QStringLiteral("|") +
+                            QString::number(fi.size()) + QStringLiteral("|") +
+                            QString::number(fi.lastModified().toMSecsSinceEpoch());
+        if (m_autoSharedKeys.contains(key))
+            continue;
+        Candidate c;
+        c.path = path;
+        c.rel = rel;
+        c.key = key;
+        c.mime = mimeForName(fi.fileName());
+        c.kind = kindForName(fi.fileName());
+        candidates.append(c);
+    }
+    if (candidates.isEmpty())
+        return;
+    m_autoShareScanPending = true;
+    m_core->postCatalogAction(
+        [this, candidates](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            QStringList published;
+            std::string err;
+            for (const Candidate &c : candidates) {
+                cat::ContentFileSource src;
+                src.path = c.rel.toStdString();
+                src.source_path = c.path.toStdString();
+                src.mime = c.mime.toStdString();
+                src.kind = c.kind.toStdString();
+                cat::CollectionManifest manifest;
+                if (!catalog.publishLocalCollection(
+                        c.rel.toStdString(), {src}, now, manifest, err))
+                    continue;
+                cat::FeedMediaRef ref;
+                ref.collection = manifest.id;
+                ref.path = c.rel.toStdString();
+                ref.name = QFileInfo(c.rel).fileName().toStdString();
+                if (!manifest.files.empty()) {
+                    ref.size = manifest.files.front().size;
+                    ref.mime = manifest.files.front().mime;
+                    ref.kind = manifest.files.front().kind;
+                }
+                if (ref.size == 0)
+                    ref.size = static_cast<uint64_t>(QFileInfo(c.path).size());
+                if (ref.mime.empty())
+                    ref.mime = c.mime.toStdString();
+                if (ref.kind.empty())
+                    ref.kind = c.kind.toStdString();
+                cat::FeedEntry entry;
+                if (!catalog.publishEntry("post", "", {ref}, "", "", entry, err))
+                    continue;
+                published.append(c.key);
+            }
+            bool flushed = true;
+            if (!published.isEmpty())
+                flushed = catalog.flushPending(now, err);
+            QMetaObject::invokeMethod(this, [this, published, flushed]() {
+                m_autoShareScanPending = false;
+                if (!published.isEmpty()) {
+                    for (const QString &key : published)
+                        m_autoSharedKeys.insert(key);
+                    saveAutoShare();
+                    toast(QStringLiteral("Auto-shared %1 file%2")
+                              .arg(published.size())
+                              .arg(published.size() == 1 ? QString() : QStringLiteral("s")));
+                    refreshFeed();
+                }
+                Q_UNUSED(flushed);
+            }, Qt::QueuedConnection);
+        });
 }
 
 void AppController::loadEndorsements()
@@ -2719,76 +2716,31 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
         });
 }
 
-void AppController::loadPins()
+void AppController::setCollectionPinned(const QString &collection, bool pinned)
 {
-    QFile f(m_dataDir + QStringLiteral("/pins.json"));
-    if (!f.open(QIODevice::ReadOnly))
+    const QString id = collection.trimmed().toLower();
+    if (id.size() != 64 || !cat::isHex(id.toStdString(), 64))
         return;
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isArray())
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
         return;
-    for (const QJsonValue &v : doc.array()) {
-        if (!v.isString())
-            continue;
-        const QString ih = v.toString().trimmed().toLower();
-        if (ih.size() == 40)
-            m_pins.insert(ih);
-    }
-}
-
-void AppController::savePins() const
-{
-    QJsonArray arr;
-    for (const QString &ih : m_pins)
-        arr.append(ih);
-    QFile f(m_dataDir + QStringLiteral("/pins.json"));
-    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        return;
-    f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
-}
-
-void AppController::setTorrentPinned(const QString &infohash, bool pinned)
-{
-    const QString ih = infohash.trimmed().toLower();
-    if (ih.size() == 64 && cat::isHex(ih.toStdString(), 64)) {
-        if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
-            return;
-        m_core->postCatalogAction([this, ih, pinned](
-                                      p2pp_daemon_t *, cat::CatalogClient &catalog) {
-            std::string err;
-            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            const bool ok = catalog.store().setCollectionPinned(
-                ih.toStdString(), pinned, now, err);
-            const QString message = ok ? QString() : QString::fromStdString(err);
-            QMetaObject::invokeMethod(this, [this, ih, pinned, ok, message]() {
-                if (!ok) {
-                    toast(QStringLiteral("Pin failed: %1").arg(message));
-                    return;
-                }
-                if (pinned)
-                    m_pins.insert(ih);
-                else
-                    m_pins.remove(ih);
-                m_torrents->setPinned(ih, pinned);
-                toast(pinned ? QStringLiteral("Collection pinned")
-                             : QStringLiteral("Collection unpinned"));
-                refreshFeed();
-            }, Qt::QueuedConnection);
-        });
-        return;
-    }
-    if (ih.size() != 40)
-        return;
-    if (pinned) m_pins.insert(ih);
-    else m_pins.remove(ih);
-    savePins();
-    m_torrents->setPinned(ih, pinned);
-    toast(pinned ? QStringLiteral("Transfer pinned") : QStringLiteral("Transfer unpinned"));
-}
-
-bool AppController::isTorrentPinned(const QString &infohash) const
-{
-    return m_pins.contains(infohash.trimmed().toLower());
+    m_core->postCatalogAction([this, id, pinned](
+                                  p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        std::string err;
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        const bool ok = catalog.store().setCollectionPinned(
+            id.toStdString(), pinned, now, err);
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, id, pinned, ok, message]() {
+            if (!ok) {
+                toast(QStringLiteral("Pin failed: %1").arg(message));
+                return;
+            }
+            m_torrents->setPinned(id, pinned);
+            toast(pinned ? QStringLiteral("Collection pinned")
+                         : QStringLiteral("Collection unpinned"));
+            refreshFeed();
+        }, Qt::QueuedConnection);
+    });
 }
 
 QVariantList AppController::search(const QString &query, int limit) const
@@ -2927,13 +2879,12 @@ void AppController::setAutoShare(bool enabled, const QString &folder, bool recur
     m_autoShareEnabled = enabled;
     m_autoShareFolder = folder.trimmed();
     m_autoShareRecursive = recursive;
+    m_autoShareConfigLoaded = true;
+    m_lastAutoShareScanMs = 0;
+    saveAutoShare();
     emit autoShareChanged();
-
-    const QByteArray f = m_autoShareFolder.toUtf8();
-    m_core->postAction([enabled, f, recursive](p2pp_daemon_t *d) {
-        p2pp_daemon_set_auto_share(d, enabled ? 1 : 0, f.constData(), recursive ? 1 : 0);
-    });
-    toast(QStringLiteral("Settings saved"));
+    scanAutoShareFolder();
+    toast(QStringLiteral("Folder settings saved"));
 }
 
 void AppController::copyText(const QString &text)

@@ -70,8 +70,8 @@ int main(int argc, char **argv)
         const QVariantList found = t.search(QStringLiteral("seed"), 10);
         CHECK(found.size() == 1 &&
               found.at(0).toMap().value(QStringLiteral("kind")).toString()
-                  == QStringLiteral("transfer"),
-              "torrent search finds transfers");
+                  == QStringLiteral("collection"),
+              "collection search finds items");
         t.setPinned(ih2, false);
         CHECK(!t.data(seedIdx, TorrentModel::PinnedRole).toBool(), "transfer unpinned");
 

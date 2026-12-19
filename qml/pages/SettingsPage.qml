@@ -84,7 +84,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "Every file in this folder is shared with your contacts and seeded automatically. New files are picked up without restarting."
+                        text: "Files in this folder are published as signed catalog collections and feed posts, then served to contacts and cached peers. New files are picked up without restarting."
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap

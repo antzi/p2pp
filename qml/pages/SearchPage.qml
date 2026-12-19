@@ -19,7 +19,7 @@ Item {
         if (kind === "contact") return "Person";
         if (kind === "post") return "Post";
         if (kind === "message") return "Message";
-        if (kind === "transfer") return "Transfer";
+        if (kind === "collection") return "Collection";
         return kind;
     }
 

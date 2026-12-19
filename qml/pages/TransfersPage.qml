@@ -15,15 +15,8 @@ Item {
         anchors.rightMargin: 28
         anchors.topMargin: 22
         title: "Transfers"
-        subtitle: torrents.count === 0 ? "Downloads and files you share"
-                  : torrents.count + (torrents.count === 1 ? " item" : " items")
-
-        AppButton {
-            text: "Add magnet"
-            iconName: "plus"
-            variant: "primary"
-            onClicked: addDialog.open()
-        }
+        subtitle: torrents.count === 0 ? "Cached and shared collections"
+                  : torrents.count + (torrents.count === 1 ? " collection" : " collections")
     }
 
     Item {
@@ -139,21 +132,7 @@ Item {
                             variant: model.pinned ? "primary" : "secondary"
                             small: true
                             text: model.pinned ? "Unpin" : "Pin"
-                            onClicked: app.setTorrentPinned(model.infohash, !model.pinned)
-                        }
-                        AppButton {
-                            visible: model.infohash.length !== 64
-                            iconName: "trash"
-                            variant: "ghost"
-                            small: true
-                            text: ""
-                            onClicked: {
-                                if (model.pinned) {
-                                    app.showToast("Unpin this transfer before removing it");
-                                } else {
-                                    app.removeTorrent(model.infohash);
-                                }
-                            }
+                            onClicked: app.setCollectionPinned(model.infohash, !model.pinned)
                         }
                     }
 
@@ -211,13 +190,8 @@ Item {
             anchors.centerIn: parent
             width: parent.width
             iconName: "transfers"
-            title: "No transfers yet"
-            subtitle: "Share a file from the Feed or add a magnet link to start downloading."
+            title: "No collections yet"
+            subtitle: "Share a post, message attachment or file to create signed collections."
         }
-    }
-
-    AddDownloadDialog {
-        id: addDialog
-        objectName: "addDownloadDialog"
     }
 }

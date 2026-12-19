@@ -288,9 +288,13 @@ Initial implementation scope remains local processes/systemd/containers.
   (Profile UI shows the profile entry id and no longer publishes/loads legacy
   profile torrents); Transfers lists catalog collections with progress,
   completion/seeding state and DB-persisted pin/unpin; shared-file dialog shares
-  signed collections. Remaining M2 work: retire the manual magnet/legacy transfer
-  fallback in desktop and legacy profile/feed/auto-share/mirror torrent paths on
-  the server/Web UI.
+  signed collections. Desktop legacy torrent paths are retired: the manual
+  magnet/add-download dialog, legacy message-media download/fetch fallback,
+  profile-magnet UI, legacy torrent transfer signals and delete-by-infohash UI
+  are removed; desktop auto-share now scans the configured folder and publishes
+  signed catalog collections + feed posts (persisted dedupe state, core legacy
+  torrent auto-share disabled). Remaining M2 work: retire server/Web UI legacy
+  feed, profile, auto-share and mirror torrent paths.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

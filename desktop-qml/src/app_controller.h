@@ -29,7 +29,6 @@ class AppController : public QObject {
     Q_PROPERTY(bool deviceCertExpiringSoon READ deviceCertExpiringSoon NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString deviceCertSerial READ deviceCertSerial NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
-    Q_PROPERTY(QString profileMagnet READ profileMagnet NOTIFY profileMagnetChanged)
     Q_PROPERTY(bool profilePublished READ profilePublished NOTIFY profilePublishedChanged)
     Q_PROPERTY(QString profileEntryId READ profileEntryId NOTIFY profilePublishedChanged)
     Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
@@ -62,7 +61,6 @@ public:
     }
     QString deviceCertSerial() const { return m_deviceCertSerial; }
     QString profileName() const { return m_profileName; }
-    QString profileMagnet() const { return m_profileMagnet; }
     bool profilePublished() const { return m_profilePublished; }
     QString profileEntryId() const { return m_profileEntryId; }
     bool autoShareEnabled() const { return m_autoShareEnabled; }
@@ -87,19 +85,14 @@ public:
     Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
                                  const QString &authorPk, const QString &reaction,
                                  bool remove);
-    Q_INVOKABLE void addDownloadMagnet(const QString &magnet);
-    Q_INVOKABLE void downloadMedia(const QString &infohash, const QString &name,
-                                   const QString &senderPkHex);
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
-    Q_INVOKABLE void removeTorrent(const QString &infohash);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void removeContact(const QString &pkHex);
-    Q_INVOKABLE void setTorrentPinned(const QString &infohash, bool pinned);
-    Q_INVOKABLE bool isTorrentPinned(const QString &infohash) const;
+    Q_INVOKABLE void setCollectionPinned(const QString &collection, bool pinned);
     Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
     Q_INVOKABLE void createEndorsement(const QString &pkHex,
                                        const QString &nameClaim,
@@ -122,7 +115,6 @@ public:
 signals:
     void identityPkHexChanged();
     void profileNameChanged();
-    void profileMagnetChanged();
     void profilePublishedChanged();
     void autoShareChanged();
     void networkStatsChanged();
@@ -140,8 +132,6 @@ signals:
 private slots:
     void onDaemonReady();
     void onContactsLoaded(const QVector<ContactEntry> &contacts);
-    void onTorrentAnnounced(const QByteArray &senderPk, const QString &infohash,
-                            const QString &name, quint64 size);
     void onMessageReceived(const QByteArray &senderPk, const QString &msg);
     void onPeerConnected(const QString &peerId);
     void onPeerDisconnected(const QString &peerId);
@@ -177,13 +167,12 @@ private:
 
     void rebuildConversation();
     void updateUnreadTotal();
-    void requestMediaFetch(const QString &senderPkHex, const QString &infohash,
-                           const QString &name);
     void loadPostStats();
     void savePostStats() const;
+    void loadAutoShare();
+    void saveAutoShare() const;
+    void scanAutoShareFolder();
     void loadEndorsements();
-    void loadPins();
-    void savePins() const;
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
     void refreshEndorsementSummary();
@@ -208,12 +197,9 @@ private:
     QHash<QString, QVariantMap> m_catalogMediaRefs;
 
     QHash<QString, QString> m_contactNames;
-    QSet<QString> m_pins;
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
-    QHash<QString, QVariantMap> m_torrentMedia;
     QHash<QString, QVariantMap> m_messageMediaInfo;
-    QSet<QString> m_requestedMedia;
     QHash<QString, PostStatsRecord> m_postStats;
 
     struct EndorsementRecord {
@@ -230,12 +216,15 @@ private:
     int m_deviceCertDaysLeft = 0;
     QString m_deviceCertSerial;
     QString m_profileName;
-    QString m_profileMagnet;
     bool m_profilePublished = false;
     QString m_profileEntryId;
     bool m_autoShareEnabled = false;
     QString m_autoShareFolder;
     bool m_autoShareRecursive = false;
+    bool m_autoShareConfigLoaded = false;
+    bool m_autoShareScanPending = false;
+    qint64 m_lastAutoShareScanMs = 0;
+    QSet<QString> m_autoSharedKeys;
     int m_dhtGood = 0;
     int m_peerCount = 0;
     QString m_currentPeerPk;
@@ -243,7 +232,6 @@ private:
     int m_unreadTotal = 0;
     bool m_daemonReady = false;
     bool m_feedPending = false;
-    uint64_t m_profileSeq = 0;
 };
 
 #endif

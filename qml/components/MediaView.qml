@@ -177,18 +177,14 @@ Item {
                 onClicked: app.openLocalPath(root.media.filePath)
             }
             AppButton {
-                visible: !root.available
+                visible: !root.available && !!(root.media && root.media.collection)
                 text: "Download"
                 small: true
                 variant: "primary"
                 onClicked: {
-                    if (root.media && root.media.collection) {
+                    if (root.media && root.media.collection)
                         app.fetchCatalogMedia(root.media.collection,
                                               root.media.path || "")
-                    } else {
-                        app.downloadMedia(root.media.infohash, root.media.name,
-                                          root.senderPk)
-                    }
                 }
             }
         }

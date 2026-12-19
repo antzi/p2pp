@@ -40,11 +40,11 @@ QVariantList TorrentModel::search(const QString &query, int limit) const
         if (!name.toLower().contains(needle) && !e.infohash.contains(needle))
             continue;
         QVariantMap m;
-        m.insert(QStringLiteral("kind"), QStringLiteral("transfer"));
+        m.insert(QStringLiteral("kind"), QStringLiteral("collection"));
         m.insert(QStringLiteral("title"), name);
         m.insert(QStringLiteral("subtitle"),
                  e.infohash.left(12) + QStringLiteral("… · ") +
-                     (e.seeding ? QStringLiteral("seeding") : QStringLiteral("transfer")));
+                     (e.seeding ? QStringLiteral("seeding") : QStringLiteral("collection")));
         m.insert(QStringLiteral("id"), e.infohash);
         m.insert(QStringLiteral("page"), 3);
         out.append(m);
