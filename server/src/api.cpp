@@ -320,8 +320,26 @@ std::string contactsJson(const NodeSnapshot &snap)
         out << "{\"pk\":" << quote(c.pk_hex)
             << ",\"name\":" << quote(c.name)
             << ",\"display_name\":" << quote(c.name.empty() ? c.pk_hex.substr(0, 8) : c.name)
+            << ",\"profile_name\":" << quote(c.profile_name)
+            << ",\"root_pk\":" << quote(c.root_pk_hex)
+            << ",\"directory_revision\":" << c.directory_revision
+            << ",\"fork_warning\":" << (c.fork_warning ? "true" : "false")
             << ",\"auto_download\":" << (c.auto_download ? "true" : "false")
-            << "}";
+            << ",\"devices\":[";
+        bool dfirst = true;
+        for (const ContactDeviceItem &d : c.devices) {
+            if (!dfirst) out << ",";
+            dfirst = false;
+            out << "{\"name\":" << quote(d.name)
+                << ",\"kind\":" << quote(d.kind)
+                << ",\"device_pk\":" << quote(d.device_pk)
+                << ",\"serial\":" << quote(d.serial)
+                << ",\"expires_at\":" << d.expires_at
+                << ",\"revoked\":" << (d.revoked ? "true" : "false")
+                << ",\"is_primary\":" << (d.is_primary ? "true" : "false")
+                << "}";
+        }
+        out << "]}";
     }
     out << "]";
     return out.str();
@@ -436,6 +454,38 @@ std::string autoShareJson(const NodeSnapshot &snap)
     return out.str();
 }
 
+std::string readStateJson(const NodeSnapshot &snap)
+{
+    std::ostringstream out;
+    out << "{";
+    bool first = true;
+    for (const auto &kv : snap.read_state) {
+        if (!first) out << ",";
+        first = false;
+        out << quote(kv.first) << ":" << kv.second;
+    }
+    out << "}";
+    return out.str();
+}
+
+std::string forkWarningsJson(const NodeSnapshot &snap)
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const ForkWarningItem &fw : snap.fork_warnings) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"identity_pk\":" << quote(fw.identity_pk)
+            << ",\"message\":" << quote(fw.message)
+            << ",\"detected_at\":" << fw.detected_at
+            << ",\"existing_root\":" << quote(fw.existing_root)
+            << ",\"conflicting_root\":" << quote(fw.conflicting_root) << "}";
+    }
+    out << "]";
+    return out.str();
+}
+
 std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool full,
                       const std::string &companion_json,
                       const std::string &mirror_json,
@@ -483,6 +533,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"devices\":" << (devices_json.empty() ? "{}" : devices_json)
         << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
+        << ",\"read_state\":" << readStateJson(snap)
+        << ",\"fork_warnings\":" << forkWarningsJson(snap)
         << ",\"posts\":" << postsJson(snap);
     if (full) {
         out << ",\"messages\":" << messagesJson(snap, 300)
@@ -759,7 +811,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
-        return jsonResponse(200, "{\"ok\":true,\"contacts\":" + contactsJson(snap) + "}\n");
+        return jsonResponse(200, "{\"ok\":true,\"contacts\":" + contactsJson(snap) +
+                                 ",\"fork_warnings\":" + forkWarningsJson(snap) + "}\n");
     }
     if (path == "/api/feed" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -969,6 +1022,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(503, "daemon unavailable");
         node.addActivity("contact", "Contact added: " +
                          (name.empty() ? pk_hex.substr(0, 8) : name));
+        node.syncOwnDevices();
         return jsonOk();
     }
 
@@ -977,29 +1031,77 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         uint8_t pk[32];
         if (!parseHex(pk_hex, pk, 32))
             return jsonError(400, "pk must be 64 hexadecimal characters");
+        std::vector<std::pair<std::string, int>> endpoints;
+        auto addEndpoint = [&](const std::string &raw) -> bool {
+            size_t slash = raw.rfind(':');
+            if (slash == std::string::npos || slash == 0 ||
+                slash + 1 >= raw.size())
+                return false;
+            int p = std::atoi(raw.substr(slash + 1).c_str());
+            if (p < 1 || p > 65535) return false;
+            endpoints.emplace_back(raw.substr(0, slash), p);
+            return true;
+        };
+        for (const char *field : {"endpoints", "addrs"}) {
+            const Value *arr = body.get(field);
+            if (!arr) continue;
+            if (arr->isString()) {
+                addEndpoint(arr->string);
+            } else if (arr->isArray()) {
+                for (const Value &item : arr->array) {
+                    if (item.isString()) {
+                        addEndpoint(item.string);
+                    } else if (item.isObject()) {
+                        const std::string host = item.getString(
+                            "host", item.getString("ip", item.getString("addr", "")));
+                        int port = static_cast<int>(item.getInt("port", 0));
+                        if (!host.empty() && port < 1) addEndpoint(host);
+                        else if (!host.empty() && port >= 1 && port <= 65535)
+                            endpoints.emplace_back(host, port);
+                    }
+                }
+            }
+        }
         std::string host = body.getString("host", body.getString("ip", ""));
         int port = static_cast<int>(body.getInt("port", 0));
         const std::string addr = body.getString("addr", "");
-        if (!addr.empty()) {
-            size_t slash = addr.rfind(':');
-            if (slash == std::string::npos || slash == 0 || slash + 1 >= addr.size())
-                return jsonError(400, "addr must be host:port");
-            host = addr.substr(0, slash);
-            port = std::atoi(addr.substr(slash + 1).c_str());
+        if (!addr.empty() && addEndpoint(addr)) {
+            host.clear();
+            port = 0;
+        } else if (!host.empty() && port >= 1 && port <= 65535) {
+            endpoints.emplace_back(host, port);
         }
-        if (host.empty() || port < 1 || port > 65535)
-            return jsonError(400, "host/ip and port (or addr host:port) are required");
+        const std::string device_hex = lower(body.getString("device_pk", ""));
+        if (endpoints.empty() && !looksLikeHex(device_hex, 64)) {
+            if (!addr.empty() && host.empty())
+                return jsonError(400, "addr must be host:port");
+            return jsonError(400, "host/ip and port, device_pk, or endpoints are required");
+        }
         int rc = -1;
+        std::string last_error;
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            rc = p2pp_daemon_connect_contact_addr(d, pk, host.c_str(),
-                                                  static_cast<uint16_t>(port));
+            if (endpoints.empty()) {
+                uint8_t dev_pk[32];
+                if (!parseHex(device_hex, dev_pk, 32))
+                    return;
+                rc = p2pp_daemon_connect_device(d, pk, dev_pk);
+                if (rc != 0) last_error = "failed to resolve device endpoint";
+                return;
+            }
+            for (const auto &ep : endpoints) {
+                int r = p2pp_daemon_connect_contact_addr(
+                    d, pk, ep.first.c_str(), static_cast<uint16_t>(ep.second));
+                if (r == 0) rc = 0;
+                else if (rc != 0) last_error = "failed to connect to " + ep.first;
+            }
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
         if (rc != 0)
-            return jsonError(502, "failed to initiate connection to contact");
-        node.addActivity("contact", "Connecting to contact " +
-                         pk_hex.substr(0, 8) + " at " + host + ":" + std::to_string(port));
+            return jsonError(502, last_error.empty()
+                                      ? "failed to initiate connection to contact"
+                                      : last_error);
+        node.addActivity("contact", "Connecting to contact " + pk_hex.substr(0, 8));
         return jsonOk();
     }
 
@@ -1178,6 +1280,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!ok)
             return jsonError(503, "daemon unavailable");
         node.addActivity("contact", "Contact removed: " + pk_hex.substr(0, 8));
+        node.syncOwnDevices();
         return jsonOk();
     }
 
@@ -1195,6 +1298,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!ok)
             return jsonError(503, "daemon unavailable");
         return jsonOk();
+    }
+
+    if (path == "/api/messages/read") {
+        const std::string peer_hex = lower(body.getString("peer", body.getString("pk")));
+        const uint64_t ts = static_cast<uint64_t>(body.getInt("timestamp", 0));
+        if (!node.markMessagesRead(peer_hex, ts))
+            return jsonError(400, "peer must be 64 hexadecimal characters");
+        NodeSnapshot snap = node.snapshot();
+        return jsonOk("\"read_state\":" + readStateJson(snap));
     }
 
     if (path == "/api/messages") {
@@ -1483,6 +1595,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                                : (text.empty()
                                                       ? "New post shared"
                                                       : "New post: " + text.substr(0, 60)));
+        node.syncOwnDevices();
         return jsonOk("\"post_id\":" + quote(post_id) +
                       ",\"infohash\":" + quote(descriptor_infohash) +
                       ",\"magnet\":" + quote(descriptor_magnet));

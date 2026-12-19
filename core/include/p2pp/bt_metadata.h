@@ -68,6 +68,7 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
                                  const char *root_chain_csv,
                                  const char *our_extensions,
                                  int conn_status,
+                                 int listen_port,
                                  size_t *out_len);
 
 int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,

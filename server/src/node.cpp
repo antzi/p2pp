@@ -370,6 +370,11 @@ bool Node::start(std::string &error)
             P2PP_WARN("device directory initialization failed: %s",
                       device_error.c_str());
     }
+    {
+        std::ifstream pf(m_cfg.data_dir + "/profile_signed");
+        if (pf && pf.peek() != std::ifstream::traits_type::eof())
+            m_profile_signed = true;
+    }
 
     if (m_cfg.publish_profile) {
         std::string magnet, err;
@@ -1281,6 +1286,21 @@ void Node::storeMessage(const MessageItem &msg)
     appendMessageFile(msg);
 }
 
+bool Node::hasRecentIncomingMessage(const std::string &peer_pk_hex,
+                                    const std::string &text,
+                                    uint64_t timestamp) const
+{
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    for (const MessageItem &m : m_messages) {
+        if (m.outgoing || m.peer_pk_hex != peer_pk_hex || m.text != text)
+            continue;
+        const uint64_t diff = m.timestamp > timestamp ? m.timestamp - timestamp
+                                                      : timestamp - m.timestamp;
+        if (diff <= 10) return true;
+    }
+    return false;
+}
+
 void Node::recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text)
 {
     MessageItem msg;
@@ -1290,6 +1310,7 @@ void Node::recordOutgoingMessage(const std::string &peer_pk_hex, const std::stri
     msg.outgoing = true;
     storeMessage(msg);
     addActivity("message", "Message to " + peer_pk_hex.substr(0, 8));
+    syncOwnDevices();
 }
 
 void Node::loadPostStats()
@@ -1680,6 +1701,7 @@ bool Node::reactToPost(const std::string &post_id, const std::string &post_autho
         return false;
     }
     addActivity("post", remove ? "Reaction removed" : "Reacted to a post");
+    syncOwnDevices();
     return true;
 }
 
@@ -1715,8 +1737,10 @@ bool Node::notePostReshare(const std::string &post_id, const std::string &post_a
             sendEventTo(d, rec.author_pk, ev.str());
         }
     });
-    if (ok)
+    if (ok) {
         addActivity("post", "Post shared as a new post");
+        syncOwnDevices();
+    }
     return ok;
 }
 
@@ -1760,8 +1784,15 @@ void Node::onEvent(const p2pp_event_t *event)
                           sender.c_str());
                 break;
             }
-            const char *cap = parsed_env.kind == "event" ? "react" :
-                              (parsed_env.kind == "profile" ? "profile" : "message");
+            const char *cap = "message";
+            if (parsed_env.kind == "event")
+                cap = "react";
+            else if (parsed_env.kind == "profile")
+                cap = "profile";
+            else if (parsed_env.kind == "directory" || parsed_env.kind == "sync")
+                cap = "sync";
+            else if (parsed_env.kind == "witness")
+                cap = "control";
             SignedEnvelope env;
             std::string verify_error;
             if (!verifySignedEnvelopeJson(raw, parsed_env.kind, cap, env,
@@ -1781,6 +1812,22 @@ void Node::onEvent(const p2pp_event_t *event)
                 handlePostEvent(sender, body);
                 break;
             }
+            if (env.kind == "directory") {
+                handleDirectoryEnvelope(sender, body);
+                break;
+            }
+            if (env.kind == "witness") {
+                handleWitnessEnvelope(sender, body);
+                break;
+            }
+            if (env.kind == "sync") {
+                handleSyncEnvelope(sender, body);
+                break;
+            }
+            if (env.kind == "profile") {
+                handleProfileEnvelope(sender, body);
+                break;
+            }
             if (env.kind != "message")
                 break;
         }
@@ -1791,8 +1838,12 @@ void Node::onEvent(const p2pp_event_t *event)
         msg.peer_pk_hex = sender;
         msg.text = body;
         msg.outgoing = false;
+        if (hasRecentIncomingMessage(msg.peer_pk_hex, msg.text, msg.timestamp))
+            break;
         storeMessage(msg);
         addActivity("message", "Message from " + msg.peer_pk_hex.substr(0, 8));
+        if (!m_cfg.companion_enabled)
+            sendOwnStateSync();
         if (m_cfg.companion_enabled && m_companion) {
             const std::string parent_pk = m_companion->parentPkHex();
             if (!parent_pk.empty() && sender != parent_pk &&
@@ -1824,6 +1875,10 @@ void Node::onEvent(const p2pp_event_t *event)
     case P2PP_EVENT_ERROR:
         addActivity("error", std::string("Error: ") +
                     (event->u.error.error ? event->u.error.error : "unknown"));
+        break;
+    case P2PP_EVENT_CONTACT_ONLINE:
+        onContactOnline(event->u.contact.pk, event->u.contact.device_pk,
+                        event->u.contact.has_device_pk != 0);
         break;
     default:
         break;
@@ -1871,10 +1926,18 @@ NodeSnapshot Node::snapshot()
                 c.pk_hex = toHex(contacts[i].pk, 32);
                 c.name = contacts[i].name;
                 c.auto_download = contacts[i].auto_download != 0;
+                c.devices = contactDevicesFor(c.pk_hex);
+                contactDirectoryMetaFor(c.pk_hex, c.root_pk_hex,
+                                        c.directory_revision, c.fork_warning);
+                {
+                    std::lock_guard<std::mutex> slock(m_sync_mutex);
+                    auto pit = m_contact_profile_names.find(c.pk_hex);
+                    if (pit != m_contact_profile_names.end())
+                        c.profile_name = pit->second;
+                }
                 s.contacts.push_back(std::move(c));
             }
         }
-
         p2pp_announced_t announced[256];
         int announced_count = 0;
         if (p2pp_daemon_list_announced(d, announced, 256, &announced_count) == 0) {
@@ -2141,6 +2204,14 @@ NodeSnapshot Node::snapshot()
         s.ok = true;
     }
 
+    if (m_profile_signed)
+        s.profile_published = true;
+    {
+        std::lock_guard<std::mutex> slock(m_sync_mutex);
+        s.read_state = m_read_state;
+        for (const auto &kv : m_fork_warnings)
+            s.fork_warnings.push_back(kv.second);
+    }
     std::lock_guard<std::mutex> lock(m_state_mutex);
     s.dht_good = m_dht_good;
     s.dht_dubious = m_dht_dubious;
@@ -2155,8 +2226,17 @@ NodeSnapshot Node::snapshot()
 bool Node::publishProfile(std::string &magnet, std::string &error)
 {
     bool ok = false;
+    bool delegated = false;
     std::string failure;
+    std::string profile_name;
     bool posted = callSync([&](p2pp_daemon_t *d) {
+        const char *pn = p2pp_daemon_get_profile_name(d);
+        profile_name = pn ? pn : "";
+        delegated = p2pp_daemon_is_delegated_device(d) != 0;
+        if (delegated) {
+            ok = true;
+            return;
+        }
         const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
         const uint64_t last = m_lastProfileSeq.load();
         const uint64_t seq = now > last ? now : last + 1;
@@ -2178,7 +2258,14 @@ bool Node::publishProfile(std::string &magnet, std::string &error)
         error = failure.empty() ? "failed to publish profile" : failure;
         return false;
     }
-    addActivity("profile", "Profile published");
+    if (profile_name.empty())
+        profile_name = m_cfg.name.empty() ? "Peeria Node" : m_cfg.name;
+    broadcastProfileEnvelope(profile_name);
+    if (delegated) {
+        addActivity("profile", "Signed profile update published");
+    } else {
+        addActivity("profile", "Profile published");
+    }
     return true;
 }
 

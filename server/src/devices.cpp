@@ -305,6 +305,9 @@ bool Node::rebuildDeviceDirectoryLocked(std::string &error)
         return false;
     m_device_directory = std::move(dir);
     m_device_directory_loaded = true;
+    setOwnDirectoryRaw(raw);
+    broadcastOwnDirectory();
+    pushCompanionDirectoryLocked();
     return true;
 }
 
@@ -312,6 +315,7 @@ bool Node::initDeviceState(std::string &error)
 {
     if (!refreshIdentityCache(error))
         return false;
+    loadContactDirectories();
     std::lock_guard<std::mutex> lock(m_devices_mutex);
     loadRootWitnesses();
     const std::string raw = readTextFile(deviceDirectoryPath());
@@ -322,6 +326,7 @@ bool Node::initDeviceState(std::string &error)
                                       verify_error)) {
             m_device_directory = std::move(parsed);
             m_device_directory_loaded = true;
+            setOwnDirectoryRaw(raw);
             if (m_has_root_key) {
                 DeviceDirectoryEntry primary;
                 if (parseCertEntry(m_device_cert_token, primary)) {
@@ -378,6 +383,19 @@ bool Node::initDeviceState(std::string &error)
 std::string Node::devicesStatusJson()
 {
     std::lock_guard<std::mutex> lock(m_devices_mutex);
+    {
+        std::vector<std::string> received = takeReceivedWitnesses();
+        bool changed = false;
+        for (const std::string &tok : received) {
+            if (std::find(m_root_witnesses.begin(), m_root_witnesses.end(),
+                          tok) == m_root_witnesses.end()) {
+                m_root_witnesses.push_back(tok);
+                changed = true;
+            }
+        }
+        if (changed)
+            saveRootWitnesses();
+    }
     std::string identity_hex, root_hex, device_hex, cert_token;
     std::vector<std::string> chain;
     bool has_root = false;
@@ -907,6 +925,46 @@ void Node::loadRootWitnesses()
             m_root_witnesses.push_back(v.string);
 }
 
+bool Node::storeWitnessTokenLocked(const std::string &witness_token,
+                                   std::string &error)
+{
+    if (!m_has_root_key) {
+        error = "witnesses are accepted on the primary/root device";
+        return false;
+    }
+    std::string last_rotation;
+    {
+        std::lock_guard<std::mutex> state_lock(m_state_mutex);
+        if (m_root_chain_tokens.empty()) {
+            error = "no root rotation available to witness";
+            return false;
+        }
+        last_rotation = m_root_chain_tokens.back();
+    }
+    p2pp_root_rotation_t rotation;
+    p2pp_rotation_witness_t witness;
+    if (p2pp_root_rotation_from_token(last_rotation.c_str(), &rotation) != 0) {
+        error = "invalid latest root rotation token";
+        return false;
+    }
+    if (p2pp_rotation_witness_from_token(witness_token.c_str(), &witness) != 0) {
+        error = "invalid rotation witness token";
+        return false;
+    }
+    const char *reason = nullptr;
+    if (!p2pp_rotation_witness_verify(&witness, &rotation, nowUnix(),
+                                      P2PP_CLOCK_SKEW_SECONDS, &reason)) {
+        error = reason ? reason : "invalid rotation witness";
+        return false;
+    }
+    if (std::find(m_root_witnesses.begin(), m_root_witnesses.end(),
+                  witness_token) == m_root_witnesses.end()) {
+        m_root_witnesses.push_back(witness_token);
+        saveRootWitnesses();
+    }
+    return true;
+}
+
 bool Node::identityRootStatus(std::string &response_json, std::string &error)
 {
     std::lock_guard<std::mutex> lock(m_devices_mutex);
@@ -921,6 +979,19 @@ bool Node::identityRootStatus(std::string &response_json, std::string &error)
         has_root = m_has_root_key;
     }
     (void)error;
+    {
+        std::vector<std::string> received = takeReceivedWitnesses();
+        bool witness_changed = false;
+        for (const std::string &tok : received) {
+            if (std::find(m_root_witnesses.begin(), m_root_witnesses.end(),
+                          tok) == m_root_witnesses.end()) {
+                m_root_witnesses.push_back(tok);
+                witness_changed = true;
+            }
+        }
+        if (witness_changed)
+            saveRootWitnesses();
+    }
     std::ostringstream fields;
     fields << "\"identity_pk\":" << quote(identity_hex)
            << ",\"root_pk\":" << quote(root_hex)
@@ -1150,8 +1221,10 @@ void Node::clearCompanionDirectoryLocked()
 {
     m_companion_directory = DeviceDirectory();
     m_companion_directory_loaded = false;
+    m_companion_witness_token.clear();
     std::error_code ec;
     std::filesystem::remove(companionDirectoryPath(), ec);
+    std::filesystem::remove(m_cfg.data_dir + "/companion/parent_witness.json", ec);
 }
 
 bool Node::loadCompanionDirectoryLocked(std::string &error)
@@ -1202,7 +1275,9 @@ bool Node::companionAcceptDirectory(const std::string &raw,
             return false;
         }
         if (dir.revision == m_companion_directory.revision) {
-            if (raw != existing_raw) {
+            if (raw != existing_raw &&
+                deviceDirectorySigningBytes(dir) !=
+                    deviceDirectorySigningBytes(m_companion_directory)) {
                 error = "conflicting device directory at the same revision";
                 return false;
             }
@@ -1215,6 +1290,32 @@ bool Node::companionAcceptDirectory(const std::string &raw,
     }
     m_companion_directory = std::move(dir);
     m_companion_directory_loaded = true;
+    m_companion_witness_token.clear();
+    const std::string witness_path =
+        m_cfg.data_dir + "/companion/parent_witness.json";
+    if (!m_companion_directory.root_chain_tokens.empty()) {
+        char witness_buf[1024] = {0};
+        bool created = false;
+        const std::string last_rotation =
+            m_companion_directory.root_chain_tokens.back();
+        bool daemon_ok = callSync([&](p2pp_daemon_t *d) {
+            if (p2pp_daemon_create_rotation_witness(
+                    d, last_rotation.c_str(), nowUnix(), witness_buf,
+                    sizeof(witness_buf)) == 0)
+                created = true;
+        });
+        if (daemon_ok && created && witness_buf[0]) {
+            m_companion_witness_token = witness_buf;
+            std::string err;
+            writeTextFile(witness_path,
+                          "{\"token\":" + quote(m_companion_witness_token) +
+                              "}\n",
+                          err);
+        }
+    } else {
+        std::error_code wec;
+        std::filesystem::remove(witness_path, wec);
+    }
     addActivity("companion", "Parent device directory updated (rev " +
                                  std::to_string(m_companion_directory.revision) + ")");
     std::ostringstream fields;
@@ -1222,7 +1323,8 @@ bool Node::companionAcceptDirectory(const std::string &raw,
            << ",\"devices\":" << m_companion_directory.devices.size()
            << ",\"revoked\":" << m_companion_directory.revoked_serials.size()
            << ",\"identity_pk\":" << quote(m_companion_directory.identity_pk_hex)
-           << ",\"root_pk\":" << quote(m_companion_directory.root_pk_hex);
+           << ",\"root_pk\":" << quote(m_companion_directory.root_pk_hex)
+           << ",\"witness\":" << quote(m_companion_witness_token);
     response_json = makeOkFields(fields.str());
     return true;
 }
@@ -1233,6 +1335,14 @@ std::string Node::companionDirectoryStatusJson()
     std::string ignored;
     if (!m_companion_directory_loaded)
         loadCompanionDirectoryLocked(ignored);
+    if (m_companion_witness_token.empty() && m_companion_directory_loaded) {
+        std::string raw = readTextFile(m_cfg.data_dir + "/companion/parent_witness.json");
+        Value obj;
+        if (!raw.empty() && peeria::json::parse(raw, obj) && obj.isObject()) {
+            const std::string tok = obj.getString("token", "");
+            if (!tok.empty()) m_companion_witness_token = tok;
+        }
+    }
     std::ostringstream out;
     out << "{\"loaded\":" << (m_companion_directory_loaded ? "true" : "false")
         << ",\"revision\":"
@@ -1247,6 +1357,7 @@ std::string Node::companionDirectoryStatusJson()
         << quote(m_companion_directory_loaded
                      ? m_companion_directory.root_pk_hex
                      : std::string())
+        << ",\"witness\":" << quote(m_companion_witness_token)
         << "}";
     return out.str();
 }

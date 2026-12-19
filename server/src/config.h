@@ -30,6 +30,8 @@ struct ServerConfig {
     int mailbox_max_items = 500;    /* encrypted offline mailbox item quota */
     int ssh_max_sessions = 4;       /* managed sshd MaxSessions */
     int ssh_idle_timeout = 90;      /* managed sshd idle timeout in seconds */
+    std::string companion_url;      /* optional paired companion HTTP base URL */
+    std::string companion_api_token; /* optional API token for companion updates */
     std::string config_path;
     bool show_help = false;
     bool show_version = false;

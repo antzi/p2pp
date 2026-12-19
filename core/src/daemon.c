@@ -80,7 +80,7 @@ typedef struct {
 typedef struct {
     uint8_t recipient_pk[32];
     uint8_t mid[16];
-    char msg[4096]; /* room for signed envelopes + device certificates */
+    char msg[16384]; /* room for signed envelopes, sync payloads and directories */
     int pending;
 } p2pp_pending_msg_t;
 
@@ -207,6 +207,16 @@ struct p2pp_daemon {
         time_t seen;
     } outbox_seen[MAX_OUTBOX_SEEN];
     int outbox_seen_count;
+
+    /* Known reachable endpoints per remote device key (from peer handshakes). */
+    struct {
+        uint8_t identity_pk[32];
+        uint8_t device_pk[32];
+        uint8_t ip[4];
+        uint16_t port;
+        time_t seen;
+        int valid;
+    } peer_endpoints[P2PP_DISC_MAX];
 };
 
 /* Global pointer for dht_sendto callback */
@@ -743,10 +753,37 @@ static int start_infohash_download(p2pp_daemon_t *d,
                                    const char *display_name,
                                    const uint8_t contact_pk[32]);
 
-/* BEP-46 lookup result: the contact's published record holds their
-   current profile infohash and (when known) their address.  Connect
-   directly if an address is present, and also start a get_peers search
-   for the profile infohash as a fallback. */
+static void peer_endpoint_record(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    if (!d || !peer || !peer->remote_pk_valid || !peer->remote_device_pk_valid)
+        return;
+    if (peer->remote_ip_len != 4) return;
+    int port = peer->remote_listen_port;
+    if (port <= 0 && !peer->is_incoming)
+        port = peer->remote_port;
+    if (port <= 0 || port > 65535) return;
+
+    time_t now = time(NULL);
+    int slot = -1;
+    for (int i = 0; i < P2PP_DISC_MAX; i++) {
+        if (d->peer_endpoints[i].valid &&
+            memcmp(d->peer_endpoints[i].device_pk, peer->remote_device_pk, 32) == 0) {
+            slot = i;
+            break;
+        }
+        if (slot < 0 && !d->peer_endpoints[i].valid)
+            slot = i;
+    }
+    if (slot < 0) slot = P2PP_DISC_MAX - 1;
+    memcpy(d->peer_endpoints[slot].identity_pk, peer->remote_pk, 32);
+    memcpy(d->peer_endpoints[slot].device_pk, peer->remote_device_pk, 32);
+    memcpy(d->peer_endpoints[slot].ip, peer->remote_ip, 4);
+    d->peer_endpoints[slot].port = (uint16_t)port;
+    d->peer_endpoints[slot].seen = now;
+    d->peer_endpoints[slot].valid = 1;
+}
+
+/* BEP-46 lookup result for a contact's published record. */
 static void on_contact_lookup(void *ud, const uint8_t pk[32],
                               const uint8_t *value, int value_len, int found)
 {
@@ -811,6 +848,99 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
     /* Fetch the contact's profile if we resolved its infohash. */
     if (ih_valid)
         maybe_download_contact_profile(d, pk, ih);
+}
+
+typedef struct {
+    p2pp_daemon_t *d;
+    uint8_t identity_pk[32];
+    uint8_t device_pk[32];
+} p2pp_device_lookup_ctx_t;
+
+static void on_device_lookup(void *ud, const uint8_t pk[32],
+                             const uint8_t *value, int value_len, int found)
+{
+    p2pp_device_lookup_ctx_t *ctx = ud;
+    if (!ctx) return;
+    p2pp_daemon_t *d = ctx->d;
+    if (!found || !value || value_len <= 0) {
+        free(ctx);
+        return;
+    }
+    uint8_t ih[20];
+    identity_hash(ctx->identity_pk, ih);
+    char addrs[512] = {0};
+    size_t consumed = 0;
+    bencode_t *dict = bencode_decode((const char *)value, (size_t)value_len,
+                                     &consumed);
+    if (dict && dict->type == BENCODE_DICT) {
+        const bencode_t *ab = bencode_dict_get(dict, "addrs");
+        if (ab && ab->type == BENCODE_STRING &&
+            ab->u.string.len < sizeof(addrs)) {
+            memcpy(addrs, ab->u.string.data, ab->u.string.len);
+            addrs[ab->u.string.len] = '\0';
+        }
+    }
+    bencode_free(dict);
+    char *saveptr = NULL;
+    int tried = 0;
+    for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
+         tok = strtok_r(NULL, ",", &saveptr)) {
+        char ip[64];
+        int port = 0;
+        if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
+            port > 0 && port < 65536) {
+            P2PP_INFO("device record %02x%02x address %s:%d, connecting",
+                      ctx->device_pk[0], ctx->device_pk[1], ip, port);
+            p2pp_connect_peer(d, ip, (uint16_t)port, ih);
+            tried++;
+        }
+    }
+    (void)pk;
+    free(ctx);
+}
+
+/* Connect to a specific device of a contact identity.  Uses a recently
+   observed endpoint first, then falls back to the device's BEP-46 record. */
+int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
+                               const uint8_t device_pk[32])
+{
+    if (!d || !identity_pk || !device_pk) return -1;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || !peer->remote_pk_valid) continue;
+        if (memcmp(peer->remote_pk, identity_pk, 32) != 0) continue;
+        if (peer->remote_device_pk_valid &&
+            memcmp(peer->remote_device_pk, device_pk, 32) == 0)
+            return 0;
+        if (!peer->remote_device_pk_valid &&
+            memcmp(identity_pk, device_pk, 32) == 0)
+            return 0;
+    }
+    time_t now = time(NULL);
+    for (int i = 0; i < P2PP_DISC_MAX; i++) {
+        if (!d->peer_endpoints[i].valid) continue;
+        if (memcmp(d->peer_endpoints[i].device_pk, device_pk, 32) != 0) continue;
+        if (now - d->peer_endpoints[i].seen > 900) continue;
+        char ipstr[INET_ADDRSTRLEN];
+        if (!inet_ntop(AF_INET, d->peer_endpoints[i].ip, ipstr, sizeof(ipstr)))
+            continue;
+        uint8_t ih[20];
+        identity_hash(identity_pk, ih);
+        P2PP_INFO("device endpoint %s:%u for %02x%02x, connecting",
+                  ipstr, d->peer_endpoints[i].port,
+                  device_pk[0], device_pk[1]);
+        return p2pp_connect_peer(d, ipstr, d->peer_endpoints[i].port, ih);
+    }
+    p2pp_device_lookup_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    if (!ctx) return -1;
+    ctx->d = d;
+    memcpy(ctx->identity_pk, identity_pk, 32);
+    memcpy(ctx->device_pk, device_pk, 32);
+    if (p2pp_bep46_lookup(device_pk, on_device_lookup, ctx) != 0) {
+        free(ctx);
+        return -1;
+    }
+    return 0;
 }
 
 /* UDP data ready: feed to DHT */
@@ -1644,7 +1774,20 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
         if (!(events & P2PP_EV_READ)) break;
 
         int prev_state = peer->state;
+        int had_remote_pk = peer->remote_pk_valid;
         int ret = bt_peer_handle_data(peer);
+        if (ret >= 0 && peer->remote_pk_valid)
+            peer_endpoint_record(d, peer);
+        if (ret >= 0 && !had_remote_pk && peer->remote_pk_valid) {
+            p2pp_event_t cev = {0};
+            cev.type = P2PP_EVENT_CONTACT_ONLINE;
+            memcpy(cev.u.contact.pk, peer->remote_pk, 32);
+            if (peer->remote_device_pk_valid) {
+                memcpy(cev.u.contact.device_pk, peer->remote_device_pk, 32);
+                cev.u.contact.has_device_pk = 1;
+            }
+            emit_event(d, &cev);
+        }
         if (ret < 0) {
             P2PP_INFO("peer disconnected fd=%d (state=%d prev=%d)", fd, peer->state, prev_state);
 
@@ -1690,7 +1833,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                                                   d->identity_pk,
                                                   d->device_cert_token,
                                                   d->root_chain_csv,
-                                                  d->conn_status);
+                                                  d->conn_status,
+                                                  d->config.listen_port);
                     peer->needs_ext_hs = 0;
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
@@ -1781,7 +1925,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                                                    d->identity_pk,
                                                    d->device_cert_token,
                                                    d->root_chain_csv,
-                                                   d->conn_status);
+                                                   d->conn_status,
+                                                   d->config.listen_port);
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
             } else {
@@ -1849,7 +1994,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
             bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
                                           d->identity_pk, d->device_cert_token,
-                                          d->root_chain_csv, d->conn_status);
+                                          d->root_chain_csv, d->conn_status,
+                                          d->config.listen_port);
         }
 
         /* Handle incoming piece requests */
@@ -3142,6 +3288,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                                pkh[0], pkh[1], pkh[2], pkh[3]);
                     dht_search(pkh, d->config.listen_port, AF_INET,
                                dht_event_callback, d);
+                    if (memcmp(d->device_pk, d->identity_pk, 32) != 0) {
+                        uint8_t dkh[20];
+                        identity_hash(d->device_pk, dkh);
+                        dht_search(dkh, d->config.listen_port, AF_INET,
+                                   dht_event_callback, d);
+                    }
                 }
             }
         }
@@ -3552,7 +3704,8 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
     uint8_t mid[16];
     randombytes_buf(mid, sizeof(mid));
 
-    /* Send immediately to a connected peer whose identity matches. */
+    /* Fan out to all connected devices of the recipient identity. Receivers
+       deduplicate by the 16-byte message id. */
     int sent = 0;
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
@@ -3562,13 +3715,18 @@ int p2pp_send_message(p2pp_daemon_t *d, const uint8_t recipient_pk[32],
         if (memcmp(peer->remote_pk, recipient_pk, 32) != 0)
             continue;
 
-        if (send_chat_message(d, peer, recipient_pk, msg, msg_len, mid) == 0) {
+        if (send_chat_message(d, peer, recipient_pk, msg, msg_len, mid) == 0)
             sent = 1;
-            break;
-        }
     }
 
     if (!sent) {
+        /* Own-device messages (e.g. directory/profile announcements or sealed
+           state sync) are delivered to linked devices when connected; do not
+           queue or look up ourselves, which would loop back to this node. */
+        if (memcmp(recipient_pk, d->identity_pk, 32) == 0) {
+            P2PP_DEBUG("no linked device connected; skipping own-identity queue");
+            return 0;
+        }
         /* Queue for later delivery when a peer connects */
         if (d->pending_msg_count < MAX_MESSAGES) {
             p2pp_pending_msg_t *pm = &d->pending_msgs[d->pending_msg_count++];
@@ -3978,6 +4136,62 @@ int p2pp_daemon_export_identity_backup(const p2pp_daemon_t *d,
     return 0;
 }
 
+int p2pp_daemon_open_device_sealed(const p2pp_daemon_t *d,
+                                   const uint8_t *cipher, size_t cipher_len,
+                                   uint8_t **plain_out, size_t *plain_len)
+{
+    if (!d || !cipher || !plain_out || !plain_len) return -1;
+    if (sodium_init() < 0) return -2;
+    if (cipher_len < crypto_box_SEALBYTES) return -3;
+    uint8_t curve_sk[crypto_box_SECRETKEYBYTES];
+    uint8_t curve_pk[crypto_box_PUBLICKEYBYTES];
+    if (crypto_sign_ed25519_sk_to_curve25519(curve_sk, d->device_sk) != 0)
+        return -4;
+    crypto_scalarmult_curve25519_base(curve_pk, curve_sk);
+    size_t out_len = cipher_len - crypto_box_SEALBYTES;
+    uint8_t *plain = malloc(out_len ? out_len : 1);
+    if (!plain) {
+        sodium_memzero(curve_sk, sizeof(curve_sk));
+        return -5;
+    }
+    if (crypto_box_seal_open(plain, cipher, cipher_len,
+                             curve_pk, curve_sk) != 0) {
+        sodium_memzero(curve_sk, sizeof(curve_sk));
+        free(plain);
+        return -6;
+    }
+    sodium_memzero(curve_sk, sizeof(curve_sk));
+    *plain_out = plain;
+    *plain_len = out_len;
+    return 0;
+}
+
+int p2pp_daemon_create_rotation_witness(p2pp_daemon_t *d,
+                                        const char *rotation_token,
+                                        uint64_t issued_at,
+                                        char *out_token, size_t out_cap)
+{
+    if (!d || !rotation_token || !out_token || out_cap == 0) return -1;
+    if (!d->has_root_key) return -2;
+    p2pp_root_rotation_t rotation;
+    if (p2pp_root_rotation_from_token(rotation_token, &rotation) != 0)
+        return -3;
+    p2pp_rotation_witness_t witness;
+    if (p2pp_rotation_witness_create(&witness, &rotation, d->identity_pk,
+                                     d->root_sk, issued_at) != 0)
+        return -4;
+    char *token = p2pp_rotation_witness_to_token(&witness);
+    if (!token) return -5;
+    size_t len = strlen(token);
+    if (len >= out_cap) {
+        free(token);
+        return -6;
+    }
+    memcpy(out_token, token, len + 1);
+    free(token);
+    return 0;
+}
+
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20])
 {
@@ -4251,7 +4465,6 @@ static void auto_share_load(p2pp_daemon_t *d)
    see the latest address even though the TCP port changes each start. */
 static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
 {
-    if (!d->has_root_key) return;
     bencode_t *dict = bencode_new_dict();
     if (!dict) return;
 
@@ -4277,6 +4490,8 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
         bencode_new_int((int64_t)d->config.listen_port));
     bencode_dict_insert(dict, "conn",
         bencode_new_int((int64_t)d->conn_status));
+    bencode_dict_insert(dict, "identity",
+        bencode_new_string((const char *)d->identity_pk, 32));
 
     size_t len = 0;
     char *enc = bencode_encode(dict, &len);
@@ -4319,10 +4534,14 @@ static void maybe_republish_on_network_change(p2pp_daemon_t *d)
     d->profile_seq = seq;
     publish_identity_item(d, seq);
 
-    /* Re-announce our identity hash so contacts can find the new address. */
+    /* Re-announce our identity/device hashes so contacts can find the new address. */
     uint8_t pkh[20];
     identity_hash(d->identity_pk, pkh);
     dht_search(pkh, d->config.listen_port, AF_INET, dht_event_callback, d);
+    if (memcmp(d->device_pk, d->identity_pk, 32) != 0) {
+        identity_hash(d->device_pk, pkh);
+        dht_search(pkh, d->config.listen_port, AF_INET, dht_event_callback, d);
+    }
 }
 
 int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,

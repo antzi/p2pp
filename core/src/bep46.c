@@ -88,10 +88,19 @@ int p2pp_bep46_lookup(const uint8_t author_pk[32],
     if (dht_mutable_target(target, author_pk, NULL, 0) != 0)
         return -1;
 
+    time_t now = time(NULL);
     int slot = -1;
     for (int i = 0; i < MAX_PENDING_LOOKUPS; i++) {
+        if (pending[i].used && pending[i].deadline < now) {
+            if (pending[i].cb)
+                pending[i].cb(pending[i].ud, pending[i].pk, NULL, 0, 0);
+            pending[i].used = 0;
+        }
         if (pending[i].used &&
             memcmp(pending[i].target, target, 20) == 0) {
+            if (pending[i].cb)
+                pending[i].cb(pending[i].ud, pending[i].pk, NULL, 0, 0);
+            pending[i].used = 0;
             slot = i;
             break;
         }

@@ -1,17 +1,19 @@
 # Peeria Multi-Device Identity, Key Rotation & Endorsements
 
-> Status: **Phase 7.6 in progress — Milestones 1–2 implemented; Milestones 3–4
+> Status: **Phase 7.6 in progress — Milestones 1–3 implemented; Milestone 4
 > planned.**
 > M1 delivered algorithm-agile certificate/rotation/witness/backup primitives,
-> delegated device mode, v4 posts/envelopes and legacy compatibility. M2 adds
+> delegated device mode, v4 posts/envelopes and legacy compatibility. M2 added
 > one-time-code device linking and management (`p2ppd` API + Web UI +
 > `scripts/peeria-device-pair.py`), root-signed device directories and
 > revocation, certificate renewal/rotation, root rotation with persisted
 > rotation chains/witness acceptance, encrypted recovery backup export,
 > chain-carrying v4 content/peer handshakes, and companion directory/revocation
-> plus per-device control signatures and sealed mailbox payloads. Automatic
-> peer directory/witness gossip, multi-device routing/fan-out, own-device sync
-> and endorsements remain Milestones 3–4.
+> plus per-device control signatures and sealed mailbox payloads. M3 adds
+> automatic directory/witness exchange, multi-endpoint device resolution and
+> fan-out/dedupe, encrypted own-device state sync, device-signed profile
+> updates, automatic companion directory updates + rotation witnesses and
+> fork warnings in the Web UI. Cross-person endorsements remain Milestone 4.
 
 This document defines how one person can use Peeria on multiple devices (desktop,
 mobile, tablet) under a single identity, how keys expire and rotate like a
@@ -292,10 +294,12 @@ Canonical names (all length-prefixed and domain-separated, with algorithm tags):
   body (text/media) and signature. Incoming valid envelopes are unwrapped to the
   inner payload for storage/UI; certificates are compact tokens and the core
   pending-message buffer was enlarged (4 KB) to fit signed envelopes offline.
-- **Profile** (`peeria-profile-sign-v2` / envelope kind `profile`): the signed
-  envelope verifier and `profile` capability check are implemented; root-signed
-  legacy profile publishing remains in place for primary devices. Live
-  device-signed profile publication/distribution is part of M3 routing/sync.
+- **Profile** (`peeria-profile-sign-v1` / envelope kind `profile`): delegated
+  devices publish `{"peeria_profile":1,"name":…,"updated_at":…}` signed with
+  their `profile` capability; the primary device applies the update, refreshes
+  its root-signed BEP-46 profile record and the primary/contacts also receive
+  the signed profile envelope. Primary legacy profile publishing remains intact;
+  desktop `AppController` signs and applies delegated profile envelopes too.
 - **Peer handshake:** `p2pp_chain` carries the root chain CSV alongside
   `p2pp_pk`/`p2pp_root`/`p2pp_cert`; receivers verify the chain to the
   certificate root before mapping the device to the root contact.
@@ -491,16 +495,76 @@ Implemented in `core/src/identity.c`, `core/src/daemon.c`,
   revocation propagation, stale-directory rollback rejection and rejection of
   revoked-device posts; `mailbox` covers directory-mediated per-device sealed
   payload decryption and device-signed control v2 acceptance/replay/revocation.
-- **Remaining for M3+:** automatic peer directory/witness gossip, device
-  endpoint resolution/fan-out, encrypted own-device state sync, automatic
-  companion directory upload, and device-signed profile updates.
+- **M3 routing/sync additions** (see M3 below): automatic directory/witness
+  exchange, multi-endpoint device resolution, fan-out/dedupe, encrypted
+  own-device sync, device-signed profile updates and companion auto updates.
 
-### M3 — Multi-device routing + sync
+### M3 — Multi-device routing + sync ✅ COMPLETE
 
-- Contact `devices[]`/directory resolution, multi-endpoint connections.
-- Message fan-out/dedupe, offline queueing via companion mailbox/outbox.
-- Encrypted own-device state sync (direct/companion relay) incl. contacts,
-  conversations/read state, own posts, reactions/stats, pins/availability.
+Implemented in `core/src/daemon.c`, `core/src/bt_wire.c`,
+`core/src/bt_metadata.c`, `core/src/bep46.c`, `server/src/sync.cpp`,
+`server/src/devices.cpp`, `server/src/node.cpp`, `server/src/api.cpp`,
+`server/src/config.cpp`, `server/web/index.html`, `desktop-qml/src/app_controller.cpp`
+and `tests/multi_peer/run.py`:
+
+- **Automatic directory + witness exchange:** on peer contact-online each side
+  sends its signed `peeria-device-directory-v1` as a `directory` signed
+  envelope; directory changes (pair/renew/revoke/rotate/root rotation) are
+  broadcast to contacts and linked devices. Contacts verify and cache latest
+  revisions in `contact_directories.json` (rejecting rollback/conflicting
+  same-revision content), expose cached `devices[]`/root/directory revision per
+  contact, and automatically generate `peeria-rotation-witness-v1` countersignatures
+  for observed root rotations, delivered as `witness` envelopes and persisted in
+  `root_witnesses.json`. Forked root chains (diverging tokens/history) are
+  rejected while the previously verified directory is retained.
+- **Multi-endpoint connections:** device reachability records are published via
+  BEP-46 keyed by `device_pk` as well as `identity_pk`; peer extension handshakes
+  report `p2pp_port`; daemons cache observed `(device_pk → ip/port)` endpoints
+  from peer connections. Directory ingestion/contact-online resolves each active
+  contact device via cached endpoint or BEP-46 lookup
+  (`p2pp_daemon_connect_device`). `POST /api/peers/connect` accepts `endpoints`
+  arrays or a `device_pk` lookup in addition to single `host`/`port`.
+- **Fan-out, dedupe, offline queue:** `p2pp_send_message` fans a stable 16-byte
+  message ID out to all connected devices of the recipient `identity_id`;
+  receivers deduplicate direct/outbox copies and own-device sync copies; own
+  identity announcements skip self-queue/self-lookup; pending/outbox delivery
+  and companion mailbox/outbox paths remain available for offline peers.
+  Pending-message buffers were enlarged for directory/sync envelopes.
+- **Encrypted own-device state sync:** linked devices exchange libsodium
+  `crypto_box_seal` payloads (sealed to each device certificate's X25519
+  `enc_pk`, inside `sync` signed envelopes, with automatic chunk reassembly for
+  large states) covering profile name, contacts, conversations/messages, read
+  state (`POST /api/messages/read`), own post descriptors (seeded on the linked
+  device), reactions/stats and profile updates. Applying is idempotent with
+  cross-device message deduplication; device-local paths/ports/settings are
+  excluded. State changes trigger refreshes to connected linked devices.
+- **Device-signed profile updates:** delegated and rotated devices publish
+  profile changes as signed `profile` envelopes to contacts and linked devices;
+  the primary applies delegated updates, republishes its profile record, and
+  contacts expose the updated `profile_name` alongside cached device info.
+  Desktop `AppController` signs delegated/rotated profile envelopes and applies
+  signed updates from linked devices.
+- **Companion auto updates + witness:** primary nodes can be configured with
+  `--companion-url URL` (plus optional `--companion-api-token`) or config/env
+  equivalents; every directory rebuild automatically POSTs the root-signed
+  directory to `/api/companion/directory`. Companion nodes automatically create
+  and persist a rotation witness for the latest parent rotation
+  (`companion/parent_witness.json`), return it in the upload response and expose
+  it in directory status; the parent verifies and stores the witness
+  automatically.
+- **Fork warnings in UI:** `/api/state`/`/api/status` expose `fork_warnings` and
+  per-contact `fork_warning`/directory metadata; the embedded Web UI renders a
+  persistent identity fork warning banner and contact warning badge. Warnings
+  are persisted in `fork_warnings.json` while evidence of conflicting root keys
+  is retained.
+- **Tests:** new `sync` scenario / CTest `test_multi_device_sync` covers
+  two-way encrypted device sync (messages, contacts, profile, read state, own
+  post descriptor + reactions/stats), delegated profile envelope propagation to
+  primary/contact, directory exchange + automatic witness collection, fan-out to
+  both devices with dedupe, automatic multi-endpoint reconnect after restart via
+  cached endpoint + directory update, and fork detection/rejection with Web UI
+  warning output. `mirror` additionally verifies automatic companion directory
+  upload and companion rotation witness collection.
 
 ### M4 — Cross-person endorsements
 

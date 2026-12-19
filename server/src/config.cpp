@@ -141,6 +141,10 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseInt(value, cfg.ssh_max_sessions)) { error = "invalid ssh_max_sessions"; return false; }
     } else if (key == "ssh_idle_timeout") {
         if (!parseInt(value, cfg.ssh_idle_timeout)) { error = "invalid ssh_idle_timeout"; return false; }
+    } else if (key == "companion_url") {
+        cfg.companion_url = value;
+    } else if (key == "companion_api_token") {
+        cfg.companion_api_token = value;
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -270,6 +274,12 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (!envInt("PEERIA_MAILBOX_MAX_ITEMS", cfg.mailbox_max_items, error)) return false;
     if (!envInt("PEERIA_SSH_MAX_SESSIONS", cfg.ssh_max_sessions, error)) return false;
     if (!envInt("PEERIA_SSH_IDLE_TIMEOUT", cfg.ssh_idle_timeout, error)) return false;
+    if (const char *v = std::getenv("PEERIA_COMPANION_URL")) {
+        cfg.companion_url = v;
+    }
+    if (const char *v = std::getenv("PEERIA_COMPANION_API_TOKEN")) {
+        cfg.companion_api_token = v;
+    }
     return true;
 }
 
@@ -454,6 +464,16 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             if (missing || !parseInt(value, cfg.ssh_idle_timeout)) { error = "invalid --ssh-idle-timeout"; return false; }
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "companion-url", value, missing)) {
+            if (missing) { error = "--companion-url requires a value"; return false; }
+            cfg.companion_url = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "companion-api-token", value, missing)) {
+            if (missing) { error = "--companion-api-token requires a value"; return false; }
+            cfg.companion_api_token = value;
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -573,6 +593,8 @@ void printServerUsage(const char *prog)
         "  --mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)\n"
         "  --ssh-max-sessions N    Managed sshd MaxSessions limit (default: 4)\n"
         "  --ssh-idle-timeout N    Managed sshd idle timeout in seconds (default: 90)\n"
+        "  --companion-url URL     Paired companion node base URL for automatic directory updates\n"
+        "  --companion-api-token T API token for the paired companion node (if required)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -583,6 +605,6 @@ void printServerUsage(const char *prog)
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
         "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
-        "PEERIA_SSHD_BIN).\n",
+        "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN).\n",
         prog);
 }

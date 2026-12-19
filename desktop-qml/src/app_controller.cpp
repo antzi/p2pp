@@ -468,8 +468,15 @@ int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
     std::vector<const char *> chainPtrs;
     for (const QByteArray &tb : chainBytes)
         chainPtrs.push_back(tb.constData());
-    const char *cap = kind == QLatin1String("event") ? "react" :
-                      (kind == QLatin1String("profile") ? "profile" : "message");
+    const char *cap = "message";
+    if (kind == QLatin1String("event"))
+        cap = "react";
+    else if (kind == QLatin1String("profile"))
+        cap = "profile";
+    else if (kind == QLatin1String("directory") || kind == QLatin1String("sync"))
+        cap = "sync";
+    else if (kind == QLatin1String("witness"))
+        cap = "control";
     const char *reason = nullptr;
     const bool ok = p2pp_envelope_verify_chain(
         kind.toUtf8().constData(), author.toLatin1().constData(),
@@ -758,6 +765,24 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         peer = author;
         if (kind == QLatin1String("event")) {
             handlePostProtocolEvent(peer, payload);
+            return;
+        }
+        if (kind == QLatin1String("profile")) {
+            QJsonParseError perr;
+            const QJsonDocument pdoc = QJsonDocument::fromJson(payload.toUtf8(), &perr);
+            if (perr.error == QJsonParseError::NoError && pdoc.isObject() &&
+                pdoc.object().value(QStringLiteral("peeria_profile")).toInt(0) == 1) {
+                const QString name = pdoc.object().value(QStringLiteral("name")).toString().trimmed();
+                const QString self = lowerStr(m_identityPkHex);
+                if (!name.isEmpty() && author == self) {
+                    m_profileName = name;
+                    emit profileNameChanged();
+                    m_core->postAction([name](p2pp_daemon_t *d) {
+                        p2pp_daemon_set_profile_name(d, name.toUtf8().constData());
+                    });
+                    toast(QStringLiteral("Profile updated by linked device"));
+                }
+            }
             return;
         }
         if (kind != QLatin1String("message"))
@@ -2218,16 +2243,60 @@ void AppController::updateProfileName(const QString &name)
 void AppController::publishProfile()
 {
     const uint64_t seq = m_profileSeq++;
-    m_core->postAction([this, seq](p2pp_daemon_t *d) {
+    const QString selfPk = m_identityPkHex;
+    m_core->postAction([this, seq, selfPk](p2pp_daemon_t *d) {
+        const bool delegated = p2pp_daemon_is_delegated_device(d) != 0;
         char magnet[512] = {0};
-        const int rc = p2pp_daemon_publish_profile(d, seq, magnet, sizeof(magnet));
-        const QString m = (rc == 0 && magnet[0]) ? QString::fromUtf8(magnet) : QString();
-        const bool ok = rc == 0 && !m.isEmpty();
-        QMetaObject::invokeMethod(this, [this, ok, m]() {
+        bool ok = false;
+        QString m;
+        if (!delegated) {
+            const int rc = p2pp_daemon_publish_profile(d, seq, magnet, sizeof(magnet));
+            m = (rc == 0 && magnet[0]) ? QString::fromUtf8(magnet) : QString();
+            ok = rc == 0 && !m.isEmpty();
+        } else {
+            const char *pn = p2pp_daemon_get_profile_name(d);
+            ok = pn && pn[0];
+        }
+        QString name = p2pp_daemon_get_profile_name(d)
+                           ? QString::fromUtf8(p2pp_daemon_get_profile_name(d))
+                           : QString();
+        if (ok) {
+            QJsonObject pobj;
+            pobj.insert(QStringLiteral("peeria_profile"), 1);
+            pobj.insert(QStringLiteral("name"), name);
+            pobj.insert(QStringLiteral("updated_at"),
+                        static_cast<qint64>(std::time(nullptr)));
+            const QByteArray payload = payloadFromJson(pobj);
+            const QByteArray env = makeSignedEnvelopeJson(d, QStringLiteral("profile"), payload);
+            if (!env.isEmpty()) {
+                p2pp_contact_t contacts[128];
+                int count = 0;
+                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+                    for (int i = 0; i < count; ++i) {
+                        const QString pkHex = QString::fromLatin1(QByteArray(
+                            reinterpret_cast<const char *>(contacts[i].pk), 32).toHex());
+                        if (pkHex == selfPk)
+                            continue;
+                        p2pp_send_message(d, contacts[i].pk, env.constData(),
+                                          static_cast<size_t>(env.size()));
+                    }
+                }
+                const uint8_t *idpk = p2pp_daemon_get_identity_pk(d);
+                if (idpk)
+                    p2pp_send_message(d, idpk, env.constData(),
+                                      static_cast<size_t>(env.size()));
+            } else if (delegated) {
+                ok = false;
+            }
+        }
+        QMetaObject::invokeMethod(this, [this, ok, m, delegated]() {
             if (ok) {
-                m_profileMagnet = m;
-                emit profileMagnetChanged();
-                toast(QStringLiteral("Profile published"));
+                if (!m.isEmpty()) {
+                    m_profileMagnet = m;
+                    emit profileMagnetChanged();
+                }
+                toast(delegated ? QStringLiteral("Signed profile update published")
+                                : QStringLiteral("Profile published"));
             } else {
                 toast(QStringLiteral("Failed to publish profile"));
             }

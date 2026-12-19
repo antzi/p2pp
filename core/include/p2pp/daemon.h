@@ -20,6 +20,7 @@ typedef enum {
     P2PP_EVENT_TORRENT_ANNOUNCED,
     P2PP_EVENT_DOWNLOAD_STARTED,
     P2PP_EVENT_ERROR,
+    P2PP_EVENT_CONTACT_ONLINE,
 } p2pp_event_type_t;
 
 typedef struct {
@@ -57,6 +58,11 @@ typedef struct {
             uint64_t size;
         } announced;
         struct { const char *error; } error;
+        struct {
+            uint8_t pk[32];        /* contact/root identity */
+            uint8_t device_pk[32]; /* transport device identity */
+            int has_device_pk;
+        } contact;
     } u;
 } p2pp_event_t;
 
@@ -198,6 +204,16 @@ int p2pp_daemon_rotate_root(p2pp_daemon_t *d, uint64_t now,
 int p2pp_daemon_export_identity_backup(const p2pp_daemon_t *d,
                                        const char *passphrase,
                                        char *out_token, size_t out_cap);
+/* Decrypt a crypto_box_seal ciphertext addressed to this device's enc_pk
+   using the device secret key. Caller frees *plain_out with free(). */
+int p2pp_daemon_open_device_sealed(const p2pp_daemon_t *d,
+                                   const uint8_t *cipher, size_t cipher_len,
+                                   uint8_t **plain_out, size_t *plain_len);
+/* Create a root-signed witness record for a rotation token (primary only). */
+int p2pp_daemon_create_rotation_witness(p2pp_daemon_t *d,
+                                        const char *rotation_token,
+                                        uint64_t issued_at,
+                                        char *out_token, size_t out_cap);
 
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20]);
@@ -207,6 +223,10 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
    BitTorrent handshake; useful for LAN tests and tunnel/forwarded endpoints. */
 int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
                                      const char *host, uint16_t port);
+/* Resolve/connect one device of a contact identity (cached endpoint or
+   BEP-46 device record keyed by device_pk). */
+int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
+                               const uint8_t device_pk[32]);
 
 int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata);
 

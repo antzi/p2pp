@@ -32,6 +32,7 @@ import subprocess
 import sys
 import time
 import urllib.parse
+import urllib.request
 import zlib
 from pathlib import Path
 from typing import Any
@@ -953,8 +954,10 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
             "--no-lan-discovery",
         ],
     )
-    parent = cluster.add_node("Mirror-Parent", role="parent",
-                              extra_args=["--no-lan-discovery"])
+    parent = cluster.add_node(
+        "Mirror-Parent", role="parent",
+        extra_args=["--no-lan-discovery",
+                    "--companion-url", f"http://127.0.0.1:{companion.http_port}"])
     other = cluster.add_node("Mirror-Other", role="other",
                              extra_args=["--no-lan-discovery"])
     cluster.start_all()
@@ -1324,6 +1327,32 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
     except ApiError as exc:
         check(exc.status == 400 and "revoked" in exc.body,
               "mirror rejects v4 post signed by revoked parent device certificate")
+
+
+    # Phase 7.6 M3: parent automatically uploads directory updates to the
+    # paired companion; companion auto-witnesses the parent root rotation and
+    # the parent automatically collects that witness.
+    comp_dir_before = companion.get("/api/companion/status")["directory"]
+    check(comp_dir_before["loaded"] is True and
+          comp_dir_before["revision"] == dir2["revision"],
+          "companion directory was automatically updated by parent")
+    rotation = parent.post("/api/identity/root/rotate", {"reason": "planned"})
+    rotated_root = rotation["root_pk"]
+    wait_until(lambda: companion.get("/api/companion/status")["directory"].get("revision", 0) >
+               dir2["revision"], timeout=30,
+               description="companion receives automatic rotated directory")
+    comp_dir_after = companion.get("/api/companion/status")["directory"]
+    check(comp_dir_after.get("root_pk") == rotated_root and
+          str(comp_dir_after.get("witness", "")).startswith(
+              "peeria-rotation-witness-v1."),
+          "companion automatically witnesses parent root rotation")
+    parent_root_state = wait_until(
+        lambda: (lambda r: r if r.get("witnesses") else None)(
+            parent.get("/api/identity/root")),
+        timeout=30, description="parent collects companion rotation witness")
+    check(any(w.startswith("peeria-rotation-witness-v1.")
+              for w in parent_root_state["witnesses"]),
+          "parent automatically stores companion witness for rotated root")
 
 
 def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
@@ -2165,11 +2194,241 @@ def scenario_device(cluster: Cluster) -> None:
         "OpenSSL verifies rotated-root v4 post canonical bytes")
 
 
+def scenario_sync(cluster: Cluster) -> None:
+    print("[scenario: sync] directory/witness exchange, fan-out/dedupe, encrypted device sync",
+          flush=True)
+    primary = cluster.add_node("Sync-Primary", role="primary",
+                               extra_args=["--no-lan-discovery"])
+    contact = cluster.add_node("Sync-Contact", role="contact",
+                               extra_args=["--no-lan-discovery"])
+    primary.start()
+    contact.start()
+    primary_pk = primary.identity_pk()
+    contact_pk = contact.identity_pk()
+
+    # Pair and start a delegated phone under the primary identity.
+    phone_seed = secrets.token_bytes(32)
+    phone_pk, _ = device_key_info(phone_seed)
+    pair_start = primary.post("/api/devices/pair/start", {})
+    pair_req = primary.post("/api/devices/pair/request", {
+        "code": pair_start["code"],
+        "device_pk": phone_pk,
+        "name": "Sync Phone",
+        "kind": "mobile",
+    })
+    dev = primary.post("/api/devices/pair/approve", {
+        "request_id": pair_req["request_id"],
+    })["device"]
+    phone_meta = {
+        "v": 1, "token": dev["cert"], "root_pk": primary_pk,
+        "device_pk": phone_pk, "kind": dev["kind"], "name": dev["name"],
+        "issued_at": dev["issued_at"], "expires_at": dev["expires_at"],
+        "serial": dev["serial"],
+    }
+    phone = cluster.add_node("Sync-Phone", role="device",
+                             extra_args=["--no-lan-discovery"])
+    write_device_identity(phone, phone_seed, phone_meta)
+    (phone.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
+    phone.start()
+    phone_pk_state = phone.state()
+    check(phone_pk_state["identity_pk"] == primary_pk and
+          phone_pk_state["device_pk"] == phone_pk and
+          phone_pk_state["delegated_device"] is True,
+          "phone starts as delegated device under primary identity")
+
+    primary.add_contact(contact_pk, "Sync Contact")
+    primary.send_message(contact_pk, "hello from primary")
+    primary.post("/api/messages/read", {"peer": contact_pk})
+    phone.send_message(contact_pk, "queued from phone")
+
+    # Rotate root before devices/contacts connect so directory exchange also
+    # exercises automatic witness collection and root-chain verification.
+    rotation = primary.post("/api/identity/root/rotate", {"reason": "planned"})
+    new_root_pk = rotation["root_pk"]
+    check(rotation["identity_pk"] == primary_pk and
+          new_root_pk != primary_pk and len(rotation["root_chain"]) == 1,
+          "primary rotated root before sync/directory exchange")
+
+    # Own post + own reaction before sync, to exercise encrypted own-device
+    # state sync of own post descriptors and reactions/stats.
+    synced_post = primary.create_post("primary own synced post")
+    synced_post_id = synced_post["post_id"]
+    primary.react(synced_post_id, "🔥")
+
+    # Connect phone to primary: encrypted own-device state sync flows both ways.
+    phone.connect_contact_addr(primary_pk, "127.0.0.1", primary.listen_port)
+    phone.wait_peers(1, timeout=30)
+    wait_until(lambda: any(
+        m.get("text") == "hello from primary"
+        for m in phone.state().get("messages", [])),
+        timeout=30, description="phone receives synced primary message")
+    check(True, "phone receives encrypted state sync from primary")
+    phone_state = phone.state()
+    check(phone_state.get("profile_name") == "Sync-Primary",
+          "delegated phone applies primary profile name via sync")
+    synced_contacts = phone.get("/api/contacts")["contacts"]
+    check(any(c["pk"] == contact_pk and c["name"] == "Sync Contact"
+              for c in synced_contacts),
+          "phone receives contacts through encrypted state sync")
+    check(int(phone_state.get("read_state", {}).get(contact_pk, 0)) > 0,
+          "conversation read state syncs to linked device")
+
+    def phone_own_post():
+        p = phone.find_post(synced_post_id)
+        if not p:
+            return None
+        if p.get("stats", {}).get("reactions", {}).get("🔥", 0) < 1:
+            return None
+        return p
+    synced_on_phone = wait_until(phone_own_post, timeout=30,
+                                 description="phone receives synced own post + reaction stats")
+    check(synced_on_phone.get("self") is True and
+          synced_on_phone.get("stats", {}).get("my_reaction") == "🔥",
+          "own post descriptor and own reaction/stats sync across devices")
+
+    wait_until(lambda: any(
+        m.get("text") == "queued from phone"
+        for m in primary.state().get("messages", [])),
+        timeout=30, description="primary receives synced phone message")
+    check(True, "primary receives encrypted state sync back from phone")
+
+    # Device-signed profile update from the delegated phone propagates via a
+    # signed profile envelope to the primary device and contacts.
+    profile_resp = phone.post("/api/profile", {
+        "name": "Phone Set Name", "publish": True,
+    })
+    check(profile_resp.get("ok") is True and
+          profile_resp.get("profile_name") == "Phone Set Name" and
+          profile_resp.get("profile_published") is True,
+          "delegated device publishes a device-signed profile update")
+    wait_until(lambda: primary.state().get("profile_name") == "Phone Set Name",
+               timeout=30, description="primary applies device-signed profile update")
+    check(primary.state().get("profile_published") is True,
+          "primary accepts delegated profile update and republishes profile record")
+
+    # Directory exchange and automatic witness over P2P.
+    contact.add_contact(primary_pk, "Sync Primary")
+    contact.connect_contact_addr(primary_pk, "127.0.0.1", primary.listen_port)
+    wait_until(lambda: any(
+        c["pk"] == contact_pk and len(c.get("devices", [])) >= 1 and
+        any(d["device_pk"] == contact_pk for d in c.get("devices", []))
+        for c in primary.get("/api/contacts")["contacts"]),
+        timeout=30, description="primary caches contact device directory")
+    check(True, "primary automatically receives and caches contact devices")
+    wait_until(lambda: any(
+        c["pk"] == primary_pk and
+        {d["device_pk"] for d in c.get("devices", [])} >= {primary_pk, phone_pk}
+        for c in contact.get("/api/contacts")["contacts"]),
+        timeout=30, description="contact caches primary + phone devices")
+    check(True, "contact caches both devices from primary directory exchange")
+
+    def witness_present():
+        root_info = primary.get("/api/identity/root")
+        return root_info if root_info.get("witnesses") else None
+    witness_state = wait_until(
+        witness_present, timeout=30,
+        description="contact automatically witnesses primary root rotation")
+    check(any(w.startswith("peeria-rotation-witness-v1.")
+              for w in witness_state["witnesses"]),
+          "root rotation witness collected automatically over P2P")
+
+    # Fan-out to all connected devices of the same contact identity with
+    # receiver-side message deduplication.
+    phone.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+    wait_until(lambda: int(contact.state()["network"]["peers"]) >= 2,
+               timeout=30, description="contact connected to both primary and phone")
+    wait_until(lambda: int(primary.state()["network"]["peers"]) >= 2 and
+               int(phone.state()["network"]["peers"]) >= 2,
+               timeout=30, description="both device nodes connected")
+    wait_until(lambda: any(
+        c["pk"] == primary_pk and c.get("profile_name") == "Phone Set Name"
+        for c in contact.get("/api/contacts")["contacts"]),
+        timeout=30, description="contact receives device-signed profile envelope")
+    check(True, "contact applies profile update signed by delegated device")
+
+    contact.send_message(primary_pk, "fanout to both devices")
+
+    def message_count(node: PeerNode, text: str) -> int:
+        return sum(1 for m in node.state().get("messages", [])
+                   if m.get("text") == text)
+    wait_until(lambda: message_count(primary, "fanout to both devices") >= 1 and
+               message_count(phone, "fanout to both devices") >= 1,
+               timeout=30, description="fan-out message reaches both devices")
+    check(message_count(primary, "fanout to both devices") == 1 and
+          message_count(phone, "fanout to both devices") == 1,
+          "contact message fans out to both devices and is deduplicated per device")
+
+    # Multi-endpoint connectivity: contact learns the phone endpoint from the
+    # peer handshake; after the phone restarts, a directory update makes the
+    # contact automatically reconnect to the second device of the identity.
+    phone.stop()
+    time.sleep(0.8)
+    phone.restart()
+    phone.wait_healthy()
+    check(int(phone.state()["network"]["peers"]) == 0,
+          "restarted second device starts without an active contact connection")
+    devices_now = primary.get("/api/devices")["devices"]["devices"]
+    current_phone = next((d for d in devices_now
+                          if d.get("device_pk") == phone_pk and not d.get("revoked")), None)
+    check(current_phone is not None, "primary directory has current phone certificate")
+    primary.post("/api/devices/renew", {
+        "serial": current_phone["serial"], "expires_days": 120,
+    })
+    wait_until(lambda: int(phone.state()["network"]["peers"]) >= 1,
+               timeout=30, description="restarted phone receives contact connection")
+    check(True, "multi-endpoint contact connection resolved from cached endpoint + directory update")
+
+    # Fork detection: two valid but diverging root rotation chains for the
+    # same identity must be flagged and rejected after the first is cached.
+    contact.stop()
+    fork = cluster.add_node("Sync-Contact-Fork", role="fork",
+                            extra_args=["--no-lan-discovery"])
+    if fork.data_dir.exists():
+        shutil.rmtree(fork.data_dir)
+    shutil.copytree(contact.data_dir, fork.data_dir)
+    fork.start()
+    fork_rotation = fork.post("/api/identity/root/rotate", {"reason": "fork"})
+    fork_root = fork_rotation["root_pk"]
+    fork.connect_contact_addr(primary_pk, "127.0.0.1", primary.listen_port)
+    wait_until(lambda: any(
+        c["pk"] == contact_pk and c.get("root_pk") == fork_root
+        for c in primary.get("/api/contacts")["contacts"]),
+        timeout=30, description="primary caches forked chain as first rotation")
+    check(True, "primary cached first valid root rotation for contact")
+
+    fork.stop(quiet=True)
+    contact.start()
+    contact_rotation = contact.post("/api/identity/root/rotate", {"reason": "conflict"})
+    contact_root = contact_rotation["root_pk"]
+    check(contact_root != fork_root,
+          "contact produces a conflicting rotation at the same root sequence")
+    contact.connect_contact_addr(primary_pk, "127.0.0.1", primary.listen_port)
+    def fork_warning_state():
+        st = primary.state()
+        if any(w.get("identity_pk") == contact_pk for w in st.get("fork_warnings", [])):
+            return st
+        return None
+    warned = wait_until(fork_warning_state, timeout=30,
+                        description="primary flags conflicting root chain fork")
+    warning = next(w for w in warned["fork_warnings"] if w.get("identity_pk") == contact_pk)
+    check("fork" in warning.get("message", "").lower() and
+          warning.get("existing_root") == fork_root and
+          warning.get("conflicting_root") == contact_root,
+          "fork warning records existing and conflicting root keys")
+    cached_contact = next(c for c in warned["contacts"] if c["pk"] == contact_pk)
+    check(cached_contact.get("fork_warning") is True and
+          cached_contact.get("root_pk") == fork_root,
+          "conflicting directory rejected while previous verified directory is kept")
+    ui_html = urllib.request.urlopen(primary.base_url + "/", timeout=5).read().decode("utf-8")
+    check("fork-banner" in ui_html and "Fork warning" in ui_html,
+          "Web UI exposes identity fork warning surface")
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
     "device": scenario_device,
+    "sync": scenario_sync,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,

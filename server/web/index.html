@@ -289,6 +289,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   border-radius: 14px; padding: 22px;
 }
 .error-text { color: var(--red); font-size: 12px; margin-top: 8px; }
+.warning-banner {
+  margin-bottom: 16px; padding: 12px 14px; border-radius: 10px;
+  border: 1px solid var(--amber); background: #2b2212; color: #ffd48a;
+  font-size: 13px; display: flex; flex-direction: column; gap: 6px;
+}
+.warning-banner b { color: #ffe3ae; }
+.pill.fork { background: #3a1d1d; color: #ffb4ad; border-color: #662a2a; }
 </style>
 </head>
 <body>
@@ -324,6 +331,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 </nav>
 
 <main>
+  <div id="fork-banner" class="warning-banner hidden" role="alert"></div>
   <section class="page active" id="page-overview">
     <div class="grid two">
       <div class="card">
@@ -814,13 +822,21 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     el.innerHTML = list.map(function (c) {
       const name = c.name || c.pk.substring(0, 8);
       const initial = name.trim().charAt(0).toUpperCase() || "?";
+      const devices = c.devices || [];
       return '<div class="item">' +
         '<div class="avatar small">' + esc(initial) + '</div>' +
         '<div class="item-col">' +
-          '<div class="row-between"><div class="item-title">' + esc(name) + '</div>' +
+          '<div class="row-between"><div class="item-title">' + esc(name) +
+            (c.profile_name && c.profile_name !== name
+              ? ' <span class="muted small">· ' + esc(c.profile_name) + '</span>' : '') +
+            (c.fork_warning ? ' <span class="pill fork">Fork warning</span>' : '') + '</div>' +
           '<span class="pill ' + (c.auto_download ? "seeding" : "") + '">' +
             (c.auto_download ? "Auto-download" : "Manual") + '</span></div>' +
           '<div class="item-sub mono">' + esc(c.pk) + '</div>' +
+          '<div class="item-sub">' +
+            esc(String(devices.length || 1)) + ' device(s)' +
+            (c.directory_revision ? ' · directory rev ' + esc(String(c.directory_revision)) : '') +
+          '</div>' +
         '</div>' +
         '<div class="item-actions">' +
           '<button class="btn small" data-action="contact-message" data-pk="' + esc(c.pk) + '">Message</button>' +
@@ -1502,9 +1518,29 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     body.innerHTML = html;
   }
 
+  function renderForkWarnings() {
+    if (!state) return;
+    const el = $("fork-banner");
+    const warnings = state.fork_warnings || [];
+    if (!warnings.length) {
+      el.classList.add("hidden");
+      el.innerHTML = "";
+      return;
+    }
+    el.classList.remove("hidden");
+    el.innerHTML = '<b>Identity fork warning</b>' +
+      warnings.map(function (w) {
+        const who = String(w.identity_pk || "");
+        const name = peerLabel(who) || who.substring(0, 12) + "…";
+        return '<div>' + esc(name) + ' (' + esc(who.substring(0, 16)) + '…): ' +
+          esc(w.message || "conflicting identity directory") + '</div>';
+      }).join("");
+  }
+
   function renderAll() {
     if (!state) return;
     renderHeader();
+    renderForkWarnings();
     renderOverview();
     renderTransfers();
     renderPeople();

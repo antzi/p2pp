@@ -45,6 +45,15 @@ Scenarios:
   chain-carrying peer handshake reconnect, rotated-root v4 post verification and
   OpenSSL canonical check. CMake registers this as `test_multi_device_identity`
   (no `sshd` required).
+- `sync` — Phase 7.6 M3: linked device encrypted own-device state sync
+  (profile, contacts, messages, read state, own post descriptor, reactions/
+  stats), delegated device-signed profile update propagated to primary and
+  contact, automatic directory + root-rotation witness exchange, message
+  fan-out to both linked devices with dedupe, automatic multi-endpoint contact
+  reconnect after a phone restart via cached handshake endpoint + directory
+  renewal, and conflicting root-chain fork detection/rejection with persisted
+  warning and Web UI fork-banner check. CMake registers this as
+  `test_multi_device_sync` (no `sshd` required).
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
   connecting through the tunnel to fetch post/media and send a reaction,
@@ -64,7 +73,9 @@ Scenarios:
   parent root, tampered v4 signatures/certificates are rejected, then the
   root-signed parent directory is uploaded/status-checked, revocation propagated,
   stale-directory rollback rejected, and posts signed by the revoked device
-  certificate rejected.
+  certificate rejected. M3 adds automatic companion directory upload from the
+  parent (`--companion-url`), automatic companion rotation witness creation/
+  status after root rotation, and automatic parent witness collection.
 - `mailbox` — Phase 7.5 M3: signed control API through an SSH local forward,
   heartbeat/presence, replay/stale-timestamp/wrong-identity rejection, E2E
   sealed mailbox envelopes decrypted by the parent seed (ctypes libsodium),
@@ -147,6 +158,8 @@ The harness roles map directly to the Phase 7.5 companion-node tests:
 - **observer** — unconnected peer used for isolation and security checks
 
 The parent-side helper is `scripts/peeria-companion.py` (`pair`, `tunnel
---control-port`, `heartbeat`, `mailbox`, `devices`, `revoke-device`). Future
+--control-port`, `heartbeat`, `mailbox`, `devices`, `revoke-device`). Parent
+nodes can pass `--companion-url`/`--companion-api-token` for automatic directory
+uploads and rotation-witness collection. Future
 harness extensions will add a Docker/network-isolation profile for
 containerized NAT/SSH tests without changing the `PeerNode` HTTP helpers.

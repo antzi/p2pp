@@ -144,6 +144,8 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --mailbox-max-items N   Encrypted offline mailbox item quota (default: 500)
 --ssh-max-sessions N    Managed sshd MaxSessions limit (default: 4)
 --ssh-idle-timeout N    Managed sshd idle timeout in seconds (default: 90)
+--companion-url URL     Paired companion node base URL for automatic directory updates
+--companion-api-token T API token for the paired companion node (if required)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -157,7 +159,8 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
-`PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`.
+`PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
+`PEERIA_COMPANION_API_TOKEN`.
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -198,12 +201,13 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact auto-download |
 | POST | `/api/posts` | `{"text":"…","media":[{"path":"/shared/photo.jpg","name":"…"}]}` | Create a feed post: each media file is seeded independently, then embedded in a post descriptor |
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and gets seeded independently and embedded in the message |
+| POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/download` | `{"magnet":"…"}`, or `{"infohash":"<hex40>","name":"…","sender_pk":"<hex64>"}` | Add a download (from a contact when `sender_pk` is given) |
 | POST | `/api/torrents/remove` | `{"infohash":"<hex40>","delete_file":false}` | Stop seeding/downloading a torrent |
 | POST | `/api/share` | `{"path":"/shared/file","name":"…"}` | Share a raw file torrent directly (legacy/file sharing; use `/api/posts` for feed posts) |
-| POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish the profile |
+| POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish the profile (delegated devices publish a device-signed profile envelope applied by the primary/contacts) |
 | POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}` or `{"backup_all":true}` | Update auto-share folder or backup mode |
-| POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`) | Explicitly connect to a contact at a known endpoint (LAN or forwarded/tunnel address) |
+| POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`), `{"pk":"…","device_pk":"<hex64>"}`, or `{"pk":"…","endpoints":["host:port",…]}` | Explicitly connect to a contact/device at known endpoint(s) (LAN, forwarded/tunnel address, or cached/BEP-46 device resolution) |
 | GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
 | POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant; repeated calls add another parent device key (up to 16) |
@@ -214,8 +218,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/companion/mirror/posts` | raw signed post descriptor JSON body (v3 with `sig`) | Mirror a parent-authored signed post/re-share after verifying signature, author, media availability and quota |
 | POST | `/api/companion/mirror/unpin` | `{"post_id":"…"}` or `{"infohash":"…"}` or `{"all":true}` | Unpin mirrored post(s) and remove media no longer referenced by any mirrored parent post |
 | GET | `/api/companion/mailbox` | — | Presence + encrypted mailbox status/count |
-| GET | `/api/companion/directory` | — | Companion parent-directory status (revision/devices/revoked) |
-| POST | `/api/companion/directory` | raw root-signed `peeria-device-directory-v1` JSON | Upload/update the paired parent's device directory; rejects rollback/conflicting revisions and enforces revocations |
+| GET | `/api/companion/directory` | — | Companion parent-directory status (revision/devices/revoked/root_pk/witness) |
+| POST | `/api/companion/directory` | raw root-signed `peeria-device-directory-v1` JSON | Upload/update the paired parent's device directory; rejects rollback/conflicting revisions, enforces revocations, and automatically returns a `peeria-rotation-witness-v1` for the latest parent rotation when present |
 | POST | `/api/companion/control/heartbeat` | `{}` (signed headers) | Signed parent heartbeat/presence; accepts root v1 or linked-device v2 signed requests; updates `presence.online`/`last_seen` |
 | POST | `/api/companion/control/poll` | `{"limit":N}` (signed headers) | Fetch sealed mailbox envelopes for the parent (parent-seed `payload` + per-device `device_payloads`) |
 | POST | `/api/companion/control/ack` | `{"ids":["…"]}` (signed headers) | Acknowledge/remove delivered mailbox items |
@@ -534,7 +538,7 @@ Encrypted mailbox:
 - Note: optional UDP/DHT reachability through the node and mobile parent-app
   tunnel reuse remain future extensions (later phases).
 
-### Multi-device identity, linking & key lifecycle (Phase 7.6 M1 + M2)
+### Multi-device identity, linking, routing & sync (Phase 7.6 M1–M3)
 
 `p2ppd` can run as a **primary/root device** or as a **delegated device** sharing
 the same stable `identity_id`:
@@ -584,17 +588,52 @@ the same stable `identity_id`:
   `device_payloads[device_pk]` sealed to each active certificate's X25519
   `enc_pk` in addition to the root-seed `payload`; delegated devices decrypt
   with their device seed (`scripts/peeria-companion.py --device-dir`).
+- **Routing/sync (M3):** peers exchange signed `directory` envelopes
+  automatically on contact-online and whenever the primary directory changes
+  (pair/renew/revoke/rotate/root rotation); contacts verify/cache directories
+  in `<data>/contact_directories.json`, expose cached `devices[]` /
+  `root_pk` / `directory_revision` on `/api/contacts`, and automatically submit
+  rotation witnesses (`witness` envelopes, persisted in `root_witnesses.json`).
+  Each device advertises `p2pp_port` in the extension handshake and publishes a
+  BEP-46 reachability record keyed by `device_pk`; daemons cache endpoints and
+  resolve/reconnect a contact's devices (`p2pp_daemon_connect_device`), and
+  `/api/peers/connect` accepts `endpoints`/`device_pk`. Messages fan out by
+  recipient `identity_id` to all connected devices with stable message-ID
+  deduplication (including direct/outbox/own-sync duplicates). Linked devices
+  exchange encrypted chunked state sync sealed to each device certificate's
+  X25519 `enc_pk` inside signed `sync` envelopes: profile name, contacts,
+  messages, read state, own post descriptors, reactions/stats and profile
+  updates (device-local paths/ports/settings excluded). Delegated/rotated
+  devices publish device-signed `profile` envelopes; primary applies delegated
+  updates and republishes its profile record, contacts expose the updated
+  `profile_name`, and desktop `AppController` signs/applies profile envelopes.
+- **Automatic companion updates:** start a primary with
+  `--companion-url http://companion:8787` (and optional
+  `--companion-api-token`, env `PEERIA_COMPANION_URL`/
+  `PEERIA_COMPANION_API_TOKEN`) to upload every rebuilt directory to the paired
+  companion automatically. The companion auto-creates/persists
+  `companion/parent_witness.json` for the latest parent rotation, returns it in
+  the upload response and directory status, and the parent verifies/stores it.
+- **Fork warnings:** conflicting/diverging root chains from the same identity
+  are rejected while the previously verified directory is kept; evidence is
+  persisted in `<data>/fork_warnings.json`, exposed as `fork_warnings` and
+  per-contact `fork_warning` in `/api/state`/`/api/status`/`/api/contacts`, and
+  shown as a Web UI warning banner/contact badge.
 - Core identity module (`core/include/p2pp/identity.h`, `core/src/identity.c`)
   provides device certs, root rotation/witness chains, recovery backup
   export/import, generic envelope canonicalization and chain verification.
-- Tests: `test_device_identity` (C unit) and multi-peer scenario `device`
+- Tests: `test_device_identity` (C unit) and multi-peer scenarios `device`
   (`test_multi_device_identity`: delegated v4 post/media, envelopes, legacy v3,
   pairing/startup/renew/revoke/directory/backup/root rotation/witness/restart/
-  chain handshake/rotated-root post + OpenSSL check); the `mirror` scenario
-  covers directory upload/revocation/rollback/revoked-post rejection, and
-  `mailbox` covers per-device payload decryption and device-signed control v2
-  accept/replay/revoke. Automatic peer directory/witness gossip, multi-endpoint
-  fan-out and own-device state sync are M3.
+  chain handshake/rotated-root post + OpenSSL check), `sync`
+  (`test_multi_device_sync`: encrypted own-device sync of messages/contacts/
+  profile/read state/own posts/stats, delegated profile envelopes, automatic
+  directory+witness exchange, fan-out/dedupe, multi-endpoint reconnect after
+  phone restart via cached endpoint + directory renewal, and conflicting
+  root-chain fork warning + Web UI banner), `mirror` (directory
+  upload/revocation/rollback/revoked-post rejection plus automatic companion
+  directory update + rotation witness collection), and `mailbox` (per-device
+  payload decryption and device-signed control v2 accept/replay/revoke).
 
 ## Multi-peer test harness
 

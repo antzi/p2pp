@@ -43,10 +43,33 @@ struct TorrentItem {
     bool is_profile = false;
 };
 
+struct ContactDeviceItem {
+    std::string name;
+    std::string kind;
+    std::string device_pk;
+    std::string serial;
+    uint64_t expires_at = 0;
+    bool revoked = false;
+    bool is_primary = false;
+};
+
 struct ContactItem {
     std::string pk_hex;
     std::string name;
     bool auto_download = false;
+    std::string profile_name;
+    std::string root_pk_hex;
+    uint64_t directory_revision = 0;
+    bool fork_warning = false;
+    std::vector<ContactDeviceItem> devices;
+};
+
+struct ForkWarningItem {
+    std::string identity_pk;
+    std::string message;
+    uint64_t detected_at = 0;
+    std::string existing_root;
+    std::string conflicting_root;
 };
 
 struct AnnouncedItem {
@@ -127,6 +150,7 @@ struct NodeSnapshot {
     std::string device_cert_token;
     std::vector<std::string> root_chain_tokens;
     bool delegated_device = false;
+    bool profile_signed = false;
     std::string profile_name;
     std::string profile_magnet;
     bool profile_published = false;
@@ -147,6 +171,8 @@ struct NodeSnapshot {
     std::vector<PostItem> posts;
     std::vector<MessageItem> messages;
     std::vector<ActivityItem> activity;
+    std::map<std::string, uint64_t> read_state;
+    std::vector<ForkWarningItem> fork_warnings;
 };
 
 /* Headless Peeria Node: owns the C core daemon on a worker thread and
@@ -251,6 +277,11 @@ public:
     bool mirrorUnpin(const std::string &post_id, const std::string &infohash,
                      bool all, std::string &error);
 
+    /* Phase 7.6 M3: own-device sync, read state and profile envelopes. */
+    void syncOwnDevices();
+    bool markMessagesRead(const std::string &peer_hex, uint64_t timestamp);
+    void broadcastProfileEnvelope(const std::string &name);
+
     const ServerConfig &config() const { return m_cfg; }
     std::string identityPkHex() const;
 
@@ -286,6 +317,9 @@ private:
     void loadMessages();
     void appendMessageFile(const MessageItem &msg);
     void storeMessage(const MessageItem &msg);
+    bool hasRecentIncomingMessage(const std::string &peer_pk_hex,
+                                  const std::string &text,
+                                  uint64_t timestamp) const;
     void loadPostStats();
     void savePostStats() const;
     bool handlePostEvent(const std::string &sender_pk_hex, const std::string &raw);
@@ -356,6 +390,44 @@ private:
     void saveRootWitnesses();
     void loadRootWitnesses();
 
+    /* Phase 7.6 M3: directory exchange, witness gossip and own-device sync. */
+    std::string contactDirectoryPath() const;
+    void loadContactDirectories();
+    void saveContactDirectoriesLocked();
+    void setOwnDirectoryRaw(const std::string &raw);
+    std::vector<ContactDeviceItem> contactDevicesFor(const std::string &identity_hex) const;
+    std::vector<std::string> takeReceivedWitnesses();
+    void onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
+                         bool has_device_pk);
+    bool ingestContactDirectory(const std::string &expected_identity,
+                                const std::string &raw, std::string &error);
+    bool handleDirectoryEnvelope(const std::string &author_hex,
+                                 const std::string &directory_raw);
+    bool handleWitnessEnvelope(const std::string &author_hex,
+                               const std::string &witness_token);
+    bool handleSyncEnvelope(const std::string &author_hex,
+                            const std::string &sealed_payload);
+    std::string buildSyncStateJson();
+    void applySyncStateJson(const std::string &json);
+    void sendSyncToOwnDevices(const std::string &directory_raw,
+                              bool exclude_self);
+    void sendOwnStateSync();
+    void broadcastOwnDirectory();
+    void resolveContactDevices(const std::string &identity_hex,
+                               const DeviceDirectory &dir);
+    void loadForkWarnings();
+    void saveForkWarningsLocked();
+    void loadReadState();
+    void saveReadState();
+    bool handleProfileEnvelope(const std::string &author_hex,
+                               const std::string &payload);
+    bool contactDirectoryMetaFor(const std::string &identity_hex,
+                                 std::string &root_pk_hex,
+                                 uint64_t &revision, bool &fork) const;
+    bool storeWitnessTokenLocked(const std::string &witness_token,
+                                 std::string &error);
+    void pushCompanionDirectoryLocked();
+
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
     std::thread m_thread;
@@ -390,6 +462,17 @@ private:
     std::vector<PairingRequest> m_pair_requests;
     std::vector<std::string> m_root_witnesses;
 
+    mutable std::mutex m_sync_mutex;
+    std::map<std::string, std::string> m_contact_directory_raw;
+    std::map<std::string, DeviceDirectory> m_contact_directories;
+    std::string m_own_directory_raw;
+    std::vector<std::string> m_received_witnesses;
+    std::map<std::string, uint64_t> m_read_state;
+    std::map<std::string, ForkWarningItem> m_fork_warnings;
+    std::map<std::string, std::vector<std::string>> m_sync_chunks;
+    std::map<std::string, std::string> m_contact_profile_names;
+    bool m_profile_signed = false;
+
     mutable std::mutex m_mirror_mutex;
     std::map<std::string, MirrorPostRecord> m_mirror_posts;
     std::map<std::string, MirrorMediaRecord> m_mirror_media;
@@ -398,6 +481,7 @@ private:
     mutable std::mutex m_companion_directory_mutex;
     DeviceDirectory m_companion_directory;
     bool m_companion_directory_loaded = false;
+    std::string m_companion_witness_token;
 
     std::unique_ptr<Mailbox> m_mailbox;
     mutable std::mutex m_presence_mutex;

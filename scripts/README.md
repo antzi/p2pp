@@ -39,7 +39,10 @@ media post, reactions/stats, re-share, message media and observer isolation),
 `offline` (queued message delivery after reconnect + restart persistence),
 `device` (delegated device under root identity, v4 posts/events/messages,
 legacy v3 compatibility, tampered cert rejection and OpenSSL v4 cross-check;
-needs `openssl` + libsodium runtime via ctypes but no `sshd`),
+needs `openssl` + libsodium runtime via ctypes but no `sshd`), `sync` (linked
+devices: encrypted own-device state sync, delegated signed profile updates,
+automatic directory/witness exchange, fan-out/dedupe, multi-endpoint reconnect
+and fork warnings),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
 unpair revocation), `mirror` (signed parent-only post/re-share mirroring,
@@ -64,6 +67,10 @@ scripts/peeria-companion.py pair \
 
 # After starting the parent Peeria app/node on local port 6881:
 scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787
+
+# Primary node can push its device directory to the paired companion
+# automatically (and collect companion rotation witnesses):
+#   p2ppd --companion-url http://node.example.com:8787 --companion-api-token "$TOKEN"
 
 # Presence heartbeat and encrypted offline mailbox (through the SSH local forward)
 scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787

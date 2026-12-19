@@ -515,6 +515,10 @@ static int handle_message(p2pp_bt_peer_t *peer)
                         const bencode_t *conn = bencode_dict_get(b, "p2pp_conn");
                         if (conn && conn->type == BENCODE_INT)
                             peer->remote_conn_status = (int)conn->u.integer;
+                        const bencode_t *port_b = bencode_dict_get(b, "p2pp_port");
+                        if (port_b && port_b->type == BENCODE_INT &&
+                            port_b->u.integer > 0 && port_b->u.integer < 65536)
+                            peer->remote_listen_port = (int)port_b->u.integer;
                         if (identity_ok) {
                             P2PP_INFO("peer %d reported identity %02x%02x%02x%02x "
                                       "device %02x%02x%02x%02x conn=%d cert=%d",
@@ -753,7 +757,7 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
                                int conn_status)
 {
     return bt_peer_send_ext_handshake_ex(peer, metadata_size, identity_pk,
-                                         NULL, NULL, NULL, conn_status);
+                                         NULL, NULL, NULL, conn_status, 0);
 }
 
 int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
@@ -761,7 +765,8 @@ int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
                                   const uint8_t root_pk[32],
                                   const char *cert_token,
                                   const char *root_chain_csv,
-                                  int conn_status)
+                                  int conn_status,
+                                  int listen_port)
 {
     uint8_t buf[8192];
     size_t out_len = 0;
@@ -770,7 +775,7 @@ int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
                                      identity_pk, root_pk, cert_token,
                                      root_chain_csv,
                                      "ut_metadata,ut_pex,chat,torrents,outbox",
-                                     conn_status,
+                                     conn_status, listen_port,
                                      &out_len) < 0) {
         return -1;
     }
