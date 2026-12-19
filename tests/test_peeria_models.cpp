@@ -80,6 +80,38 @@ int main(int argc, char **argv)
         CHECK(!t.contains(ih1), "removed torrent no longer contained");
     }
 
+    /* Catalog collections are surfaced through the Transfers model. */
+    {
+        TorrentModel t;
+        const QString cid = QStringLiteral(
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+        QVariantMap col;
+        col.insert(QStringLiteral("id"), cid);
+        col.insert(QStringLiteral("name"), QStringLiteral("Album"));
+        col.insert(QStringLiteral("total"), QVariant::fromValue<qulonglong>(4096));
+        col.insert(QStringLiteral("downloaded"), QVariant::fromValue<qulonglong>(4096));
+        col.insert(QStringLiteral("complete"), true);
+        col.insert(QStringLiteral("seeding"), true);
+        col.insert(QStringLiteral("kind"), QStringLiteral("image"));
+        col.insert(QStringLiteral("fileUrl"), QStringLiteral("file:///tmp/a.jpg"));
+        col.insert(QStringLiteral("filePath"), QStringLiteral("/tmp/a.jpg"));
+        col.insert(QStringLiteral("textPreview"), QString());
+        col.insert(QStringLiteral("pinned"), false);
+        col.insert(QStringLiteral("availability"), 1);
+        t.replaceCatalogCollections({QVariant(col)});
+        CHECK(t.count() == 1 && t.contains(cid), "catalog collection added to transfers");
+        const QModelIndex ci = t.index(0, 0);
+        CHECK(t.data(ci, TorrentModel::SeedingRole).toBool() &&
+              t.data(ci, TorrentModel::ProgressPercentRole).toInt() == 100,
+              "complete catalog collection shown as seeding");
+        col.insert(QStringLiteral("pinned"), true);
+        t.replaceCatalogCollections({QVariant(col)});
+        CHECK(t.data(ci, TorrentModel::PinnedRole).toBool(),
+              "catalog collection pin state synced");
+        t.replaceCatalogCollections({});
+        CHECK(t.count() == 0, "stale catalog collection removed from transfers");
+    }
+
     /* ContactModel: contacts, display names, unread and preservation on refresh. */
     {
         ContactModel c;

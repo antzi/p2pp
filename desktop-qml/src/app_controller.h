@@ -30,6 +30,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString deviceCertSerial READ deviceCertSerial NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
     Q_PROPERTY(QString profileMagnet READ profileMagnet NOTIFY profileMagnetChanged)
+    Q_PROPERTY(bool profilePublished READ profilePublished NOTIFY profilePublishedChanged)
+    Q_PROPERTY(QString profileEntryId READ profileEntryId NOTIFY profilePublishedChanged)
     Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
     Q_PROPERTY(QString autoShareFolder READ autoShareFolder NOTIFY autoShareChanged)
     Q_PROPERTY(bool autoShareRecursive READ autoShareRecursive NOTIFY autoShareChanged)
@@ -61,6 +63,8 @@ public:
     QString deviceCertSerial() const { return m_deviceCertSerial; }
     QString profileName() const { return m_profileName; }
     QString profileMagnet() const { return m_profileMagnet; }
+    bool profilePublished() const { return m_profilePublished; }
+    QString profileEntryId() const { return m_profileEntryId; }
     bool autoShareEnabled() const { return m_autoShareEnabled; }
     QString autoShareFolder() const { return m_autoShareFolder; }
     bool autoShareRecursive() const { return m_autoShareRecursive; }
@@ -119,6 +123,7 @@ signals:
     void identityPkHexChanged();
     void profileNameChanged();
     void profileMagnetChanged();
+    void profilePublishedChanged();
     void autoShareChanged();
     void networkStatsChanged();
     void currentPeerChanged();
@@ -207,6 +212,7 @@ private:
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_torrentMedia;
+    QHash<QString, QVariantMap> m_messageMediaInfo;
     QSet<QString> m_requestedMedia;
     QHash<QString, PostStatsRecord> m_postStats;
 
@@ -225,6 +231,8 @@ private:
     QString m_deviceCertSerial;
     QString m_profileName;
     QString m_profileMagnet;
+    bool m_profilePublished = false;
+    QString m_profileEntryId;
     bool m_autoShareEnabled = false;
     QString m_autoShareFolder;
     bool m_autoShareRecursive = false;

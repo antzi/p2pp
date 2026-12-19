@@ -126,6 +126,8 @@ public:
     bool listCollections(const std::string &author, size_t limit,
                          std::vector<CollectionMeta> &out,
                          std::string &error) const;
+    bool listAllCollections(size_t limit, std::vector<CollectionMeta> &out,
+                            std::string &error) const;
     bool collectionFiles(const std::string &id,
                          std::vector<CollectionFile> &out,
                          std::string &error) const;

@@ -155,16 +155,31 @@ ParsedMessage parseMessageRaw(const QString &raw)
             continue;
         const QJsonObject mo = mv.toObject();
         const QString ih = lowerStr(mo.value(QStringLiteral("infohash")).toString());
-        if (ih.size() != 40)
+        const QString collection =
+            lowerStr(mo.value(QStringLiteral("collection")).toString());
+        const QString cpath = mo.value(QStringLiteral("path")).toString();
+        const bool catalog = cat::isHex(collection.toStdString(), 64) &&
+                             !cpath.isEmpty();
+        if (!catalog && ih.size() != 40)
             continue;
         QVariantMap m;
-        m.insert(QStringLiteral("infohash"), ih);
+        if (catalog) {
+            m.insert(QStringLiteral("collection"), collection);
+            m.insert(QStringLiteral("path"), cpath);
+            m.insert(QStringLiteral("infohash"), collection + QStringLiteral(":") + cpath);
+        } else {
+            m.insert(QStringLiteral("infohash"), ih);
+        }
         QString name = mo.value(QStringLiteral("name")).toString();
-        if (name.isEmpty())
-            name = ih.left(12);
+        if (name.isEmpty()) {
+            name = catalog ? cpath.section(QLatin1Char('/'), -1)
+                           : ih.left(12);
+        }
         m.insert(QStringLiteral("name"), name);
-        m.insert(QStringLiteral("mime"), mo.value(QStringLiteral("mime")).toString(mimeForName(name)));
-        m.insert(QStringLiteral("kind"), mo.value(QStringLiteral("kind")).toString(kindForName(name)));
+        m.insert(QStringLiteral("mime"),
+                 mo.value(QStringLiteral("mime")).toString(mimeForName(name)));
+        m.insert(QStringLiteral("kind"),
+                 mo.value(QStringLiteral("kind")).toString(kindForName(name)));
         m.insert(QStringLiteral("size"), QVariant::fromValue<qulonglong>(
             static_cast<qulonglong>(mo.value(QStringLiteral("size")).toDouble(0))));
         pm.media.append(m);
@@ -614,9 +629,18 @@ QByteArray buildStructuredMessage(const QString &text, const QVariantList &media
     for (const QVariant &v : media) {
         const QVariantMap m = v.toMap();
         QJsonObject mo;
-        mo.insert(QStringLiteral("infohash"), m.value(QStringLiteral("infohash")).toString());
+        const QString collection = m.value(QStringLiteral("collection")).toString();
+        const QString path = m.value(QStringLiteral("path")).toString();
+        if (!collection.isEmpty() && !path.isEmpty()) {
+            mo.insert(QStringLiteral("collection"), collection);
+            mo.insert(QStringLiteral("path"), path);
+        } else {
+            mo.insert(QStringLiteral("infohash"),
+                      m.value(QStringLiteral("infohash")).toString());
+        }
         mo.insert(QStringLiteral("name"), m.value(QStringLiteral("name")).toString());
-        mo.insert(QStringLiteral("size"), static_cast<double>(m.value(QStringLiteral("size")).toULongLong()));
+        mo.insert(QStringLiteral("size"), static_cast<double>(
+            m.value(QStringLiteral("size")).toULongLong()));
         mo.insert(QStringLiteral("mime"), m.value(QStringLiteral("mime")).toString());
         mo.insert(QStringLiteral("kind"), m.value(QStringLiteral("kind")).toString());
         arr.append(mo);
@@ -631,13 +655,23 @@ QVariantList enrichMediaList(const QVariantList &refs,
     QVariantList out;
     for (const QVariant &v : refs) {
         QVariantMap m = v.toMap();
+        const QString collection =
+            lowerStr(m.value(QStringLiteral("collection")).toString());
+        const QString cpath = m.value(QStringLiteral("path")).toString();
+        const bool catalog = cat::isHex(collection.toStdString(), 64) &&
+                             !cpath.isEmpty();
         const QString ih = lowerStr(m.value(QStringLiteral("infohash")).toString());
-        if (ih.size() != 40)
+        if (!catalog && ih.size() != 40)
             continue;
+        const QString key = catalog ? collection + QStringLiteral(":") + cpath : ih;
         QString name = m.value(QStringLiteral("name")).toString();
         if (name.isEmpty())
-            name = ih.left(12);
-        m.insert(QStringLiteral("infohash"), ih);
+            name = catalog ? cpath.section(QLatin1Char('/'), -1) : ih.left(12);
+        if (catalog) {
+            m.insert(QStringLiteral("collection"), collection);
+            m.insert(QStringLiteral("path"), cpath);
+        }
+        m.insert(QStringLiteral("infohash"), key);
         m.insert(QStringLiteral("name"), name);
         if (m.value(QStringLiteral("mime")).toString().isEmpty())
             m.insert(QStringLiteral("mime"), mimeForName(name));
@@ -648,7 +682,9 @@ QVariantList enrichMediaList(const QVariantList &refs,
         double progress = 0.0;
         QString fileUrl, filePath, textPreview;
         quint64 size = m.value(QStringLiteral("size")).toULongLong();
-        const auto it = info.constFind(ih);
+        auto it = info.constFind(key);
+        if (it == info.constEnd() && key != ih)
+            it = info.constFind(ih);
         if (it != info.constEnd()) {
             const QVariantMap &ti = it.value();
             available = ti.value(QStringLiteral("available")).toBool();
@@ -778,19 +814,6 @@ void AppController::onDaemonReady()
     refreshEndorsementSummary();
 
     m_core->postAction([this](p2pp_daemon_t *d) {
-        char magnet[512] = {0};
-        if (p2pp_daemon_get_profile_magnet(d, magnet, sizeof(magnet)) == 0) {
-            const QString m = QString::fromUtf8(magnet);
-            if (!m.isEmpty()) {
-                QMetaObject::invokeMethod(this, [this, m]() {
-                    if (m_profileMagnet != m) {
-                        m_profileMagnet = m;
-                        emit profileMagnetChanged();
-                    }
-                }, Qt::QueuedConnection);
-            }
-        }
-
         int en = 0, rec = 0;
         char folder[1024] = {0};
         if (p2pp_daemon_get_auto_share(d, &en, folder, sizeof(folder), &rec) == 0) {
@@ -973,6 +996,8 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     emit notificationRequested(notifyName, preview.left(180));
     for (const QVariant &v : parsed.media) {
         const QVariantMap m = v.toMap();
+        if (!m.value(QStringLiteral("collection")).toString().isEmpty())
+            continue;
         requestMediaFetch(peer, m.value(QStringLiteral("infohash")).toString(),
                           m.value(QStringLiteral("name")).toString());
     }
@@ -985,6 +1010,7 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         m_contacts->setUnread(peer, unread);
         updateUnreadTotal();
     }
+    refreshFeed();
 }
 
 void AppController::onPeerConnected(const QString &peerId)
@@ -1031,6 +1057,10 @@ void AppController::updateUnreadTotal()
 
 void AppController::rebuildConversation()
 {
+    QHash<QString, QVariantMap> mediaInfo = m_torrentMedia;
+    for (auto it = m_messageMediaInfo.constBegin();
+         it != m_messageMediaInfo.constEnd(); ++it)
+        mediaInfo.insert(it.key(), it.value());
     QVector<ChatMessage> list;
     for (const StoredMessage &sm : m_messages) {
         if (sm.peerPkHex != m_currentPeerPk)
@@ -1041,7 +1071,7 @@ void AppController::rebuildConversation()
         m.timestamp = sm.timestamp;
         m.status = sm.status;
         m.outgoing = sm.outgoing;
-        m.media = enrichMediaList(parsed.media, m_torrentMedia);
+        m.media = enrichMediaList(parsed.media, mediaInfo);
         list.append(m);
     }
     if (m_conversation->setMessages(list))
@@ -1058,8 +1088,26 @@ void AppController::refreshFeed()
     const QString selfPk = m_identityPkHex;
     const QHash<QString, QString> contactNames = m_contactNames;
     const QString ownProfile = m_profileName;
+    QVector<QVariantMap> chatRefs;
+    QSet<QString> chatKeys;
+    for (const StoredMessage &sm : m_messages) {
+        const ParsedMessage pm = parseMessageRaw(sm.text);
+        for (const QVariant &v : pm.media) {
+            const QVariantMap m = v.toMap();
+            const QString collection =
+                lowerStr(m.value(QStringLiteral("collection")).toString());
+            const QString path = m.value(QStringLiteral("path")).toString();
+            if (!cat::isHex(collection.toStdString(), 64) || path.isEmpty())
+                continue;
+            const QString key = collection + QStringLiteral(":") + path;
+            if (chatKeys.contains(key))
+                continue;
+            chatKeys.insert(key);
+            chatRefs.append(m);
+        }
+    }
 
-    m_core->postCatalogAction([this, selfPk, contactNames, ownProfile](
+    m_core->postCatalogAction([this, selfPk, contactNames, ownProfile, chatRefs](
                                   p2pp_daemon_t *, cat::CatalogClient &catalog) {
         std::vector<cat::FeedEntry> entries;
         cat::FeedCursor next;
@@ -1079,6 +1127,7 @@ void AppController::refreshFeed()
         QHash<QString, QString> myReaction;
         QHash<QString, int> reshareCounts;
         QSet<QString> myReshares;
+        QString selfProfileEntryId;
         QHash<QString, const cat::FeedEntry *> byId;
         for (const cat::FeedEntry &e : entries)
             byId.insert(QString::fromStdString(e.id), &e);
@@ -1097,6 +1146,8 @@ void AppController::refreshFeed()
                     if (!name.isEmpty())
                         profileNames.insert(author, name);
                 }
+                if (author == selfPk)
+                    selfProfileEntryId = QString::fromStdString(e.id);
             } else if (e.kind == "reaction") {
                 QJsonParseError perr;
                 const QJsonDocument doc = QJsonDocument::fromJson(
@@ -1147,79 +1198,182 @@ void AppController::refreshFeed()
         QHash<QString, QVariantMap> refs;
         QHash<QString, QVariantMap> mediaCache;
         QVariantList sharedMedia;
+        QSet<QString> galleryKeys;
 
-        auto mapMedia = [&](const cat::FeedMediaRef &m) -> QVariantMap {
-            const QString collection = QString::fromStdString(m.collection);
-            const QString path = QString::fromStdString(m.path);
+        auto resolveMedia = [&](const QString &collection, const QString &path,
+                                const QString &name, uint64_t size,
+                                const QString &mime, const QString &kind,
+                                bool addRef, bool addGallery) -> QVariantMap {
             const QString key = collection + QStringLiteral(":") + path;
-            auto cached = mediaCache.constFind(key);
-            if (cached != mediaCache.constEnd())
-                return cached.value();
             QVariantMap out;
-            out.insert(QStringLiteral("infohash"), key);
-            out.insert(QStringLiteral("collection"), collection);
-            out.insert(QStringLiteral("path"), path);
-            out.insert(QStringLiteral("name"), QString::fromStdString(m.name));
-            out.insert(QStringLiteral("size"), QVariant::fromValue<qulonglong>(m.size));
-            out.insert(QStringLiteral("mime"), QString::fromStdString(m.mime));
-            out.insert(QStringLiteral("kind"), QString::fromStdString(m.kind));
-            out.insert(QStringLiteral("available"), false);
-            out.insert(QStringLiteral("progress"), 0.0);
-            out.insert(QStringLiteral("fileUrl"), QString());
-            out.insert(QStringLiteral("filePath"), QString());
-            out.insert(QStringLiteral("textPreview"), QString());
-            uint64_t file_size = m.size;
-            std::string mime_out;
-            std::string local_path;
-            std::string ferr;
-            cat::CatalogCollectionStatus st;
-            if (catalog.collectionStatus(collection.toStdString(), st, ferr)) {
-                const double progress = st.block_count > 0
-                    ? double(st.blocks_present) / double(st.block_count)
-                    : 0.0;
-                out.insert(QStringLiteral("progress"), progress);
-                if (st.blocks_present < st.block_count) {
-                    cat::CatalogFetchResult fetch;
-                    std::string fetch_err;
-                    catalog.fetchCollection(collection.toStdString(),
-                                            {path.toStdString()}, now, fetch,
-                                            fetch_err);
+            auto cached = mediaCache.constFind(key);
+            if (cached != mediaCache.constEnd()) {
+                out = cached.value();
+            } else {
+                out.insert(QStringLiteral("infohash"), key);
+                out.insert(QStringLiteral("collection"), collection);
+                out.insert(QStringLiteral("path"), path);
+                out.insert(QStringLiteral("name"), name);
+                out.insert(QStringLiteral("size"), QVariant::fromValue<qulonglong>(size));
+                out.insert(QStringLiteral("mime"), mime);
+                out.insert(QStringLiteral("kind"), kind);
+                out.insert(QStringLiteral("available"), false);
+                out.insert(QStringLiteral("progress"), 0.0);
+                out.insert(QStringLiteral("fileUrl"), QString());
+                out.insert(QStringLiteral("filePath"), QString());
+                out.insert(QStringLiteral("textPreview"), QString());
+                uint64_t file_size = size;
+                std::string mime_out;
+                std::string local_path;
+                std::string ferr;
+                cat::CatalogCollectionStatus st;
+                if (catalog.collectionStatus(collection.toStdString(), st, ferr)) {
+                    const double progress = st.block_count > 0
+                        ? double(st.blocks_present) / double(st.block_count)
+                        : 0.0;
+                    out.insert(QStringLiteral("progress"), progress);
+                    if (st.blocks_present < st.block_count) {
+                        cat::CatalogFetchResult fetch;
+                        std::string fetch_err;
+                        catalog.fetchCollection(collection.toStdString(),
+                                                {path.toStdString()}, now, fetch,
+                                                fetch_err);
+                    }
                 }
-            }
-            if (catalog.collectionFileInfo(collection.toStdString(),
-                                           path.toStdString(), local_path,
-                                           mime_out, file_size, ferr)) {
-                const QString local = QString::fromStdString(local_path);
-                out.insert(QStringLiteral("available"), true);
-                out.insert(QStringLiteral("progress"), 1.0);
-                out.insert(QStringLiteral("filePath"), local);
-                out.insert(QStringLiteral("fileUrl"),
-                           QUrl::fromLocalFile(local).toString());
-                out.insert(QStringLiteral("size"),
-                           QVariant::fromValue<qulonglong>(file_size));
-                if (!mime_out.empty())
-                    out.insert(QStringLiteral("mime"),
-                               QString::fromStdString(mime_out));
-                if (out.value(QStringLiteral("kind")).toString() ==
-                    QLatin1String("text")) {
-                    out.insert(QStringLiteral("textPreview"),
-                               readTextLimited(local, 8192));
+                if (catalog.collectionFileInfo(collection.toStdString(),
+                                               path.toStdString(), local_path,
+                                               mime_out, file_size, ferr)) {
+                    const QString local = QString::fromStdString(local_path);
+                    out.insert(QStringLiteral("available"), true);
+                    out.insert(QStringLiteral("progress"), 1.0);
+                    out.insert(QStringLiteral("filePath"), local);
+                    out.insert(QStringLiteral("fileUrl"),
+                               QUrl::fromLocalFile(local).toString());
+                    out.insert(QStringLiteral("size"),
+                               QVariant::fromValue<qulonglong>(file_size));
+                    if (!mime_out.empty())
+                        out.insert(QStringLiteral("mime"),
+                                   QString::fromStdString(mime_out));
+                    if (out.value(QStringLiteral("kind")).toString() ==
+                        QLatin1String("text")) {
+                        out.insert(QStringLiteral("textPreview"),
+                                   readTextLimited(local, 8192));
+                    }
                 }
+                mediaCache.insert(key, out);
             }
-            QVariantMap ref;
-            ref.insert(QStringLiteral("collection"), collection);
-            ref.insert(QStringLiteral("path"), path);
-            ref.insert(QStringLiteral("name"), out.value(QStringLiteral("name")));
-            ref.insert(QStringLiteral("size"), out.value(QStringLiteral("size")));
-            ref.insert(QStringLiteral("mime"), out.value(QStringLiteral("mime")));
-            ref.insert(QStringLiteral("kind"), out.value(QStringLiteral("kind")));
-            refs.insert(key, ref);
-            mediaCache.insert(key, out);
-            QVariantMap gallery = out;
-            gallery.insert(QStringLiteral("sizeText"), peeriaFormatSize(file_size));
-            sharedMedia.append(gallery);
+            if (addRef && !refs.contains(key)) {
+                QVariantMap ref;
+                ref.insert(QStringLiteral("collection"), collection);
+                ref.insert(QStringLiteral("path"), path);
+                ref.insert(QStringLiteral("name"), out.value(QStringLiteral("name")));
+                ref.insert(QStringLiteral("size"), out.value(QStringLiteral("size")));
+                ref.insert(QStringLiteral("mime"), out.value(QStringLiteral("mime")));
+                ref.insert(QStringLiteral("kind"), out.value(QStringLiteral("kind")));
+                refs.insert(key, ref);
+            }
+            if (addGallery && !galleryKeys.contains(key)) {
+                galleryKeys.insert(key);
+                QVariantMap gallery = out;
+                gallery.insert(QStringLiteral("sizeText"),
+                               peeriaFormatSize(out.value(QStringLiteral("size")).toULongLong()));
+                sharedMedia.append(gallery);
+            }
             return out;
         };
+
+        QHash<QString, QVariantMap> chatMediaInfo;
+        for (const QVariantMap &m : chatRefs) {
+            const QString collection =
+                lowerStr(m.value(QStringLiteral("collection")).toString());
+            const QString path = m.value(QStringLiteral("path")).toString();
+            if (!cat::isHex(collection.toStdString(), 64) || path.isEmpty())
+                continue;
+            const QVariantMap info = resolveMedia(
+                collection, path, m.value(QStringLiteral("name")).toString(),
+                m.value(QStringLiteral("size")).toULongLong(),
+                m.value(QStringLiteral("mime")).toString(),
+                m.value(QStringLiteral("kind")).toString(), false, false);
+            chatMediaInfo.insert(collection + QStringLiteral(":") + path, info);
+        }
+
+        QVariantList catalogCollections;
+        {
+            std::vector<cat::CollectionMeta> metas;
+            std::string cerr;
+            if (catalog.store().listAllCollections(128, metas, cerr)) {
+                for (const cat::CollectionMeta &meta : metas) {
+                    if (meta.total_size == 0)
+                        continue;
+                    cat::CatalogCollectionStatus st;
+                    if (!catalog.collectionStatus(meta.id, st, cerr))
+                        continue;
+                    std::vector<uint64_t> present;
+                    catalog.store().listPresentBlocks(meta.id, present, cerr);
+                    uint64_t downloaded = 0;
+                    if (st.manifest.block_size > 0) {
+                        for (uint64_t block : present) {
+                            const uint64_t start = block * st.manifest.block_size;
+                            if (start >= meta.total_size)
+                                continue;
+                            downloaded += std::min<uint64_t>(
+                                st.manifest.block_size, meta.total_size - start);
+                        }
+                    }
+                    const bool complete =
+                        st.block_count > 0 && st.blocks_present >= st.block_count;
+                    bool pinned = false;
+                    catalog.store().isCollectionPinned(meta.id, pinned, cerr);
+                    const QString id = QString::fromStdString(meta.id);
+                    QString name = QString::fromStdString(meta.title).trimmed();
+                    if (name.isEmpty())
+                        name = id.left(12);
+                    QString kind;
+                    QString fileUrl;
+                    QString filePath;
+                    QString textPreview;
+                    std::string local_path;
+                    std::string mime_out;
+                    uint64_t fsize = 0;
+                    for (const cat::CollectionFile &f : st.manifest.files) {
+                        const QString fname = QString::fromStdString(f.name);
+                        if (kind.isEmpty()) {
+                            kind = QString::fromStdString(f.kind);
+                            if (kind.isEmpty())
+                                kind = kindForName(fname);
+                        }
+                        if (filePath.isEmpty() &&
+                            catalog.collectionFileInfo(meta.id, f.path, local_path,
+                                                       mime_out, fsize, cerr)) {
+                            filePath = QString::fromStdString(local_path);
+                            fileUrl = QUrl::fromLocalFile(filePath).toString();
+                            if (kind.isEmpty())
+                                kind = kindForName(fname);
+                            if (kind == QLatin1String("text"))
+                                textPreview = readTextLimited(filePath, 4096);
+                        }
+                    }
+                    if (kind.isEmpty())
+                        kind = QStringLiteral("file");
+                    QVariantMap cm;
+                    cm.insert(QStringLiteral("id"), id);
+                    cm.insert(QStringLiteral("name"), name);
+                    cm.insert(QStringLiteral("total"),
+                              QVariant::fromValue<qulonglong>(meta.total_size));
+                    cm.insert(QStringLiteral("downloaded"),
+                              QVariant::fromValue<qulonglong>(downloaded));
+                    cm.insert(QStringLiteral("complete"), complete);
+                    cm.insert(QStringLiteral("seeding"), complete);
+                    cm.insert(QStringLiteral("kind"), kind);
+                    cm.insert(QStringLiteral("fileUrl"), fileUrl);
+                    cm.insert(QStringLiteral("filePath"), filePath);
+                    cm.insert(QStringLiteral("textPreview"), textPreview);
+                    cm.insert(QStringLiteral("pinned"), pinned);
+                    cm.insert(QStringLiteral("availability"), complete ? 1 : 0);
+                    catalogCollections.append(cm);
+                }
+            }
+        }
 
         QVector<FeedPost> posts;
         QHash<QString, QVariantMap> postMapsById;
@@ -1237,8 +1391,14 @@ void AppController::refreshFeed()
             post.text = QString::fromStdString(e.text);
             post.title = QString();
             post.repostOf = QString::fromStdString(e.repost_of);
-            for (const cat::FeedMediaRef &m : e.media)
-                post.media.append(mapMedia(m));
+            for (const cat::FeedMediaRef &m : e.media) {
+                post.media.append(resolveMedia(
+                    QString::fromStdString(m.collection),
+                    QString::fromStdString(m.path),
+                    QString::fromStdString(m.name), m.size,
+                    QString::fromStdString(m.mime),
+                    QString::fromStdString(m.kind), true, true));
+            }
             QVariantMap st;
             st.insert(QStringLiteral("seen"), 0);
             const auto rc = reactionCounts.constFind(post.id);
@@ -1312,11 +1472,29 @@ void AppController::refreshFeed()
                   });
 
         QMetaObject::invokeMethod(this,
-            [this, posts, refs, sharedMedia]() mutable {
+            [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
+             catalogCollections]() mutable {
                 m_feedPending = false;
                 m_catalogMediaRefs = refs;
                 m_sharedMedia = sharedMedia;
                 emit sharedMediaChanged();
+                m_messageMediaInfo = chatMediaInfo;
+                const bool published = !selfProfileEntryId.isEmpty();
+                if (m_profileEntryId != selfProfileEntryId ||
+                    m_profilePublished != published) {
+                    m_profileEntryId = selfProfileEntryId;
+                    m_profilePublished = published;
+                    emit profilePublishedChanged();
+                }
+                for (const QVariant &v : catalogCollections) {
+                    const QVariantMap cm = v.toMap();
+                    const QString id = cm.value(QStringLiteral("id")).toString();
+                    if (cm.value(QStringLiteral("pinned")).toBool())
+                        m_pins.insert(id);
+                    else
+                        m_pins.remove(id);
+                }
+                m_torrents->replaceCatalogCollections(catalogCollections);
                 m_feed->setPosts(posts);
                 rebuildConversation();
             }, Qt::QueuedConnection);
@@ -1976,6 +2154,10 @@ void AppController::openLocalPath(const QString &path)
 void AppController::removeTorrent(const QString &infohash)
 {
     const QString ih = infohash.trimmed().toLower();
+    if (ih.size() == 64 && cat::isHex(ih.toStdString(), 64)) {
+        toast(QStringLiteral("Catalog collections stay cached; unpin to allow pruning"));
+        return;
+    }
     const QByteArray raw = QByteArray::fromHex(ih.toLatin1());
     if (raw.size() != 20)
         return;
@@ -2429,7 +2611,7 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
         cleanPath = QUrl(cleanPath).toLocalFile();
     if (body.isEmpty() && cleanPath.isEmpty())
         return;
-    if (!m_daemonReady) {
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
         toast(QStringLiteral("The core is still starting up"));
         return;
     }
@@ -2439,79 +2621,102 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
         return;
     }
     QString mediaName = sanitizeMediaName(name.trimmed());
-    if (!cleanPath.isEmpty() && (name.trimmed().isEmpty() || mediaName == QLatin1String("file")))
+    if (!cleanPath.isEmpty() &&
+        (name.trimmed().isEmpty() || mediaName == QLatin1String("file")))
         mediaName = sanitizeMediaName(fi.fileName());
     const QByteArray pk = QByteArray::fromHex(m_currentPeerPk.toLatin1());
     if (pk.size() != 32)
         return;
     const QString peer = m_currentPeerPk;
 
-    m_core->postAction([this, peer, pk, body, cleanPath, mediaName, size = fi.size()](p2pp_daemon_t *d) {
-        QVariantList refs;
-        if (!cleanPath.isEmpty()) {
-            char magnet[512] = {0};
-            if (p2pp_torrent_create(d, cleanPath.toUtf8().constData(),
-                                    mediaName.toUtf8().constData(),
-                                    magnet, sizeof(magnet)) != 0 || !magnet[0]) {
-                QMetaObject::invokeMethod(this, [this]() {
-                    toast(QStringLiteral("Failed to share media for the message"));
-                }, Qt::QueuedConnection);
-                return;
+    m_core->postCatalogAction(
+        [this, peer, pk, body, cleanPath, mediaName](
+            p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+            QVariantList refs;
+            std::string err;
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            if (!cleanPath.isEmpty()) {
+                const QFileInfo fi(cleanPath);
+                if (!fi.isFile()) {
+                    QMetaObject::invokeMethod(this, [this]() {
+                        toast(QStringLiteral("The selected media file does not exist"));
+                    }, Qt::QueuedConnection);
+                    return;
+                }
+                const QString safe = sanitizeMediaName(mediaName);
+                cat::ContentFileSource src;
+                src.path = std::string("media/") + safe.toStdString();
+                src.source_path = cleanPath.toStdString();
+                src.mime = mimeForName(safe).toStdString();
+                src.kind = kindForName(safe).toStdString();
+                cat::CollectionManifest manifest;
+                if (!catalog.publishLocalCollection(
+                        mediaName.toStdString(), {src}, now, manifest, err)) {
+                    const QString message = QString::fromStdString(err);
+                    QMetaObject::invokeMethod(this, [this, message]() {
+                        toast(QStringLiteral("Failed to share media for the message: %1")
+                                  .arg(message));
+                    }, Qt::QueuedConnection);
+                    return;
+                }
+                if (!manifest.files.empty()) {
+                    const cat::CollectionFile &f = manifest.files.front();
+                    QVariantMap m;
+                    const QString collection = QString::fromStdString(manifest.id);
+                    const QString mpath = QString::fromStdString(f.path);
+                    const QString mname = QString::fromStdString(
+                        f.name.empty() ? safe.toStdString() : f.name);
+                    m.insert(QStringLiteral("collection"), collection);
+                    m.insert(QStringLiteral("path"), mpath);
+                    m.insert(QStringLiteral("infohash"),
+                             collection + QStringLiteral(":") + mpath);
+                    m.insert(QStringLiteral("name"), mname);
+                    m.insert(QStringLiteral("size"),
+                             QVariant::fromValue<qulonglong>(f.size));
+                    m.insert(QStringLiteral("mime"), QString::fromStdString(
+                        f.mime.empty() ? src.mime : f.mime));
+                    m.insert(QStringLiteral("kind"), QString::fromStdString(
+                        f.kind.empty() ? src.kind : f.kind));
+                    refs.append(m);
+                }
             }
-            uint8_t ih[20] = {0};
-            char parsedName[256] = {0};
-            if (p2pp_parse_magnet(magnet, ih, parsedName, sizeof(parsedName)) != 0) {
-                QMetaObject::invokeMethod(this, [this]() {
-                    toast(QStringLiteral("Failed to create media torrent"));
-                }, Qt::QueuedConnection);
-                return;
+            const QByteArray payload = refs.isEmpty()
+                                           ? body.toUtf8()
+                                           : buildStructuredMessage(body, refs);
+            QByteArray wire = payload;
+            if (p2pp_daemon_should_sign_v4(d)) {
+                wire = makeSignedEnvelopeJson(d, QStringLiteral("message"), payload);
+                if (wire.isEmpty()) {
+                    QMetaObject::invokeMethod(this, [this]() {
+                        toast(QStringLiteral("Failed to sign message"));
+                    }, Qt::QueuedConnection);
+                    return;
+                }
             }
-            QVariantMap m;
-            m.insert(QStringLiteral("infohash"),
-                     QString::fromLatin1(QByteArray(reinterpret_cast<const char *>(ih), 20).toHex()));
-            m.insert(QStringLiteral("name"), mediaName);
-            m.insert(QStringLiteral("size"), QVariant::fromValue<qulonglong>(static_cast<qulonglong>(size)));
-            m.insert(QStringLiteral("mime"), mimeForName(mediaName));
-            m.insert(QStringLiteral("kind"), kindForName(mediaName));
-            refs.append(m);
-        }
-        const QByteArray payload = refs.isEmpty()
-                                       ? body.toUtf8()
-                                       : buildStructuredMessage(body, refs);
-        QByteArray wire = payload;
-        if (p2pp_daemon_should_sign_v4(d)) {
-            wire = makeSignedEnvelopeJson(d, QStringLiteral("message"), payload);
-            if (wire.isEmpty()) {
-                QMetaObject::invokeMethod(this, [this]() {
-                    toast(QStringLiteral("Failed to sign message"));
-                }, Qt::QueuedConnection);
-                return;
-            }
-        }
-        const int rc = p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
-                                         wire.constData(),
-                                         static_cast<size_t>(wire.size()));
-        const QString rawPayload = QString::fromUtf8(payload);
-        QMetaObject::invokeMethod(this, [this, peer, rawPayload, rc]() {
-            if (rc != 0) {
-                toast(QStringLiteral("Failed to queue message"));
-                return;
-            }
-            StoredMessage sm;
-            sm.peerPkHex = peer;
-            sm.text = rawPayload;
-            sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
-            sm.status = rc == 0 ? QStringLiteral("sent") : QStringLiteral("failed");
-            sm.outgoing = true;
-            m_messages.append(sm);
-            const ParsedMessage parsed = parseMessageRaw(rawPayload);
-            m_contacts->setLastMessage(peer, parsed.text.isEmpty()
-                                                 ? QStringLiteral("[media]")
-                                                 : parsed.text);
-            rebuildConversation();
-            refreshFeed();
-        }, Qt::QueuedConnection);
-    });
+            const int rc = p2pp_send_message(
+                d, reinterpret_cast<const uint8_t *>(pk.constData()),
+                wire.constData(), static_cast<size_t>(wire.size()));
+            const QString rawPayload = QString::fromUtf8(payload);
+            QMetaObject::invokeMethod(this, [this, peer, rawPayload, rc]() {
+                if (rc != 0) {
+                    toast(QStringLiteral("Failed to queue message"));
+                    return;
+                }
+                StoredMessage sm;
+                sm.peerPkHex = peer;
+                sm.text = rawPayload;
+                sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
+                sm.status = rc == 0 ? QStringLiteral("sent") : QStringLiteral("failed");
+                sm.outgoing = true;
+                m_messages.append(sm);
+                const ParsedMessage parsed = parseMessageRaw(rawPayload);
+                m_contacts->setLastMessage(peer, parsed.text.isEmpty()
+                                                     ? QStringLiteral("[media]")
+                                                     : parsed.text);
+                rebuildConversation();
+                refreshFeed();
+            }, Qt::QueuedConnection);
+        });
 }
 
 void AppController::loadPins()
@@ -2545,6 +2750,33 @@ void AppController::savePins() const
 void AppController::setTorrentPinned(const QString &infohash, bool pinned)
 {
     const QString ih = infohash.trimmed().toLower();
+    if (ih.size() == 64 && cat::isHex(ih.toStdString(), 64)) {
+        if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+            return;
+        m_core->postCatalogAction([this, ih, pinned](
+                                      p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            std::string err;
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            const bool ok = catalog.store().setCollectionPinned(
+                ih.toStdString(), pinned, now, err);
+            const QString message = ok ? QString() : QString::fromStdString(err);
+            QMetaObject::invokeMethod(this, [this, ih, pinned, ok, message]() {
+                if (!ok) {
+                    toast(QStringLiteral("Pin failed: %1").arg(message));
+                    return;
+                }
+                if (pinned)
+                    m_pins.insert(ih);
+                else
+                    m_pins.remove(ih);
+                m_torrents->setPinned(ih, pinned);
+                toast(pinned ? QStringLiteral("Collection pinned")
+                             : QStringLiteral("Collection unpinned"));
+                refreshFeed();
+            }, Qt::QueuedConnection);
+        });
+        return;
+    }
     if (ih.size() != 40)
         return;
     if (pinned) m_pins.insert(ih);
@@ -2625,83 +2857,47 @@ void AppController::updateProfileName(const QString &name)
 
 void AppController::publishProfile()
 {
-    if (m_core && m_daemonReady && m_core->isCatalogReady()) {
-        m_core->postCatalogAction([this](p2pp_daemon_t *d, cat::CatalogClient &catalog) {
-            const char *pn = p2pp_daemon_get_profile_name(d);
-            const QString name = pn ? QString::fromUtf8(pn).trimmed() : QString();
-            if (name.isEmpty() || !catalog.identityReady())
-                return;
-            QJsonObject extra;
-            extra.insert(QStringLiteral("name"), name);
-            cat::FeedEntry entry;
-            std::string err;
-            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            if (catalog.publishEntry(
-                    "profile", "", {}, "",
-                    QJsonDocument(extra).toJson(QJsonDocument::Compact).toStdString(),
-                    entry, err))
-                catalog.flushPending(now, err);
-            QMetaObject::invokeMethod(this, [this]() { refreshFeed(); },
-                                      Qt::QueuedConnection);
-        });
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
     }
-    const uint64_t seq = m_profileSeq++;
-    const QString selfPk = m_identityPkHex;
-    m_core->postAction([this, seq, selfPk](p2pp_daemon_t *d) {
-        const bool delegated = p2pp_daemon_is_delegated_device(d) != 0;
-        char magnet[512] = {0};
-        bool ok = false;
-        QString m;
-        if (!delegated) {
-            const int rc = p2pp_daemon_publish_profile(d, seq, magnet, sizeof(magnet));
-            m = (rc == 0 && magnet[0]) ? QString::fromUtf8(magnet) : QString();
-            ok = rc == 0 && !m.isEmpty();
-        } else {
-            const char *pn = p2pp_daemon_get_profile_name(d);
-            ok = pn && pn[0];
+    m_core->postCatalogAction([this](p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const char *pn = p2pp_daemon_get_profile_name(d);
+        const QString name = pn ? QString::fromUtf8(pn).trimmed() : QString();
+        if (name.isEmpty()) {
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Set a display name first"));
+            }, Qt::QueuedConnection);
+            return;
         }
-        QString name = p2pp_daemon_get_profile_name(d)
-                           ? QString::fromUtf8(p2pp_daemon_get_profile_name(d))
-                           : QString();
-        if (ok) {
-            QJsonObject pobj;
-            pobj.insert(QStringLiteral("peeria_profile"), 1);
-            pobj.insert(QStringLiteral("name"), name);
-            pobj.insert(QStringLiteral("updated_at"),
-                        static_cast<qint64>(std::time(nullptr)));
-            const QByteArray payload = payloadFromJson(pobj);
-            const QByteArray env = makeSignedEnvelopeJson(d, QStringLiteral("profile"), payload);
-            if (!env.isEmpty()) {
-                p2pp_contact_t contacts[128];
-                int count = 0;
-                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-                    for (int i = 0; i < count; ++i) {
-                        const QString pkHex = QString::fromLatin1(QByteArray(
-                            reinterpret_cast<const char *>(contacts[i].pk), 32).toHex());
-                        if (pkHex == selfPk)
-                            continue;
-                        p2pp_send_message(d, contacts[i].pk, env.constData(),
-                                          static_cast<size_t>(env.size()));
-                    }
-                }
-                const uint8_t *idpk = p2pp_daemon_get_identity_pk(d);
-                if (idpk)
-                    p2pp_send_message(d, idpk, env.constData(),
-                                      static_cast<size_t>(env.size()));
-            } else if (delegated) {
-                ok = false;
-            }
+        if (!catalog.identityReady()) {
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Identity is not ready"));
+            }, Qt::QueuedConnection);
+            return;
         }
-        QMetaObject::invokeMethod(this, [this, ok, m, delegated]() {
+        QJsonObject extra;
+        extra.insert(QStringLiteral("name"), name);
+        cat::FeedEntry entry;
+        std::string err;
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        bool ok = catalog.publishEntry(
+            "profile", "", {}, "",
+            QJsonDocument(extra).toJson(QJsonDocument::Compact).toStdString(),
+            entry, err);
+        if (ok)
+            ok = catalog.flushPending(now, err);
+        const QString entryId = ok ? QString::fromStdString(entry.id) : QString();
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, entryId, message]() {
             if (ok) {
-                if (!m.isEmpty()) {
-                    m_profileMagnet = m;
-                    emit profileMagnetChanged();
-                }
-                toast(delegated ? QStringLiteral("Signed profile update published")
-                                : QStringLiteral("Profile published"));
+                m_profileEntryId = entryId;
+                m_profilePublished = true;
+                emit profilePublishedChanged();
+                toast(QStringLiteral("Profile published"));
+                refreshFeed();
             } else {
-                toast(QStringLiteral("Failed to publish profile"));
+                toast(QStringLiteral("Failed to publish profile: %1").arg(message));
             }
         }, Qt::QueuedConnection);
     });

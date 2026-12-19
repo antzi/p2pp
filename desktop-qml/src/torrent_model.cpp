@@ -1,5 +1,6 @@
 #include "torrent_model.h"
 #include "peeria_util.h"
+#include <QSet>
 #include <QVariantMap>
 
 TorrentModel::TorrentModel(QObject *parent) : QAbstractListModel(parent) {}
@@ -351,6 +352,101 @@ void TorrentModel::setPinned(const QString &infohash, bool pinned)
         return;
     e.pinned = pinned;
     notifyRow(row);
+}
+
+void TorrentModel::replaceCatalogCollections(const QVariantList &collections)
+{
+    QSet<QString> wanted;
+    QHash<QString, QVariantMap> incoming;
+    for (const QVariant &v : collections) {
+        const QVariantMap m = v.toMap();
+        const QString id = normalize(m.value(QStringLiteral("id")).toString());
+        if (id.isEmpty())
+            continue;
+        wanted.insert(id);
+        incoming.insert(id, m);
+    }
+    bool listChanged = false;
+    bool sharingChanged = false;
+    for (int i = m_entries.size() - 1; i >= 0; --i) {
+        if (m_entries[i].catalog && !wanted.contains(m_entries[i].infohash)) {
+            if (m_entries[i].seeding)
+                sharingChanged = true;
+            beginRemoveRows(QModelIndex(), i, i);
+            m_entries.remove(i);
+            endRemoveRows();
+            listChanged = true;
+        }
+    }
+    for (auto it = incoming.constBegin(); it != incoming.constEnd(); ++it) {
+        const QString id = it.key();
+        const QVariantMap m = it.value();
+        int row = rowFor(id);
+        if (row < 0) {
+            Entry e;
+            e.catalog = true;
+            e.infohash = id;
+            e.name = m.value(QStringLiteral("name")).toString();
+            e.total = m.value(QStringLiteral("total")).toULongLong();
+            e.downloaded = m.value(QStringLiteral("downloaded")).toULongLong();
+            e.complete = m.value(QStringLiteral("complete")).toBool();
+            e.seeding = m.value(QStringLiteral("seeding")).toBool();
+            e.kind = m.value(QStringLiteral("kind")).toString();
+            e.fileUrl = m.value(QStringLiteral("fileUrl")).toString();
+            e.filePath = m.value(QStringLiteral("filePath")).toString();
+            e.textPreview = m.value(QStringLiteral("textPreview")).toString();
+            e.pinned = m.value(QStringLiteral("pinned")).toBool();
+            e.availability = m.value(QStringLiteral("availability")).toInt();
+            beginInsertRows(QModelIndex(), m_entries.size(), m_entries.size());
+            m_entries.append(e);
+            endInsertRows();
+            listChanged = true;
+            if (e.seeding)
+                sharingChanged = true;
+            continue;
+        }
+        Entry &e = m_entries[row];
+        const bool wasSeeding = e.seeding;
+        bool changed = false;
+        auto updStrs = [&](QString &field, const QString &key) {
+            const QString val = m.value(key).toString();
+            if (field != val) {
+                field = val;
+                changed = true;
+            }
+        };
+        auto updU64 = [&](quint64 &field, const QString &key) {
+            const quint64 val = m.value(key).toULongLong();
+            if (field != val) {
+                field = val;
+                changed = true;
+            }
+        };
+        updStrs(e.name, QStringLiteral("name"));
+        updU64(e.total, QStringLiteral("total"));
+        updU64(e.downloaded, QStringLiteral("downloaded"));
+        updStrs(e.kind, QStringLiteral("kind"));
+        updStrs(e.fileUrl, QStringLiteral("fileUrl"));
+        updStrs(e.filePath, QStringLiteral("filePath"));
+        updStrs(e.textPreview, QStringLiteral("textPreview"));
+        const bool complete = m.value(QStringLiteral("complete")).toBool();
+        const bool seeding = m.value(QStringLiteral("seeding")).toBool();
+        const bool pinned = m.value(QStringLiteral("pinned")).toBool();
+        const int availability = m.value(QStringLiteral("availability")).toInt();
+        if (e.complete != complete) { e.complete = complete; changed = true; }
+        if (e.seeding != seeding) { e.seeding = seeding; changed = true; }
+        if (e.pinned != pinned) { e.pinned = pinned; changed = true; }
+        if (e.availability != availability) { e.availability = availability; changed = true; }
+        if (changed) {
+            notifyRow(row);
+            if (wasSeeding != e.seeding)
+                sharingChanged = true;
+        }
+    }
+    if (listChanged)
+        emit countChanged();
+    if (sharingChanged)
+        emit sharedMediaChanged();
 }
 
 void TorrentModel::removeTorrent(const QString &infohash)

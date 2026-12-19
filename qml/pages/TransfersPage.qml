@@ -88,7 +88,9 @@ Item {
                                 elide: Text.ElideRight
                             }
                             Text {
-                                text: model.infohash.substring(0, 12) + "…"
+                                text: model.infohash.length === 64
+                                      ? "Catalog collection · " + model.infohash.substring(0, 12) + "…"
+                                      : model.infohash.substring(0, 12) + "…"
                                 color: theme.textMuted
                                 font.pixelSize: 10
                                 font.family: "monospace"
@@ -140,6 +142,7 @@ Item {
                             onClicked: app.setTorrentPinned(model.infohash, !model.pinned)
                         }
                         AppButton {
+                            visible: model.infohash.length !== 64
                             iconName: "trash"
                             variant: "ghost"
                             small: true

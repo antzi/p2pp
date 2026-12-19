@@ -225,14 +225,14 @@ Item {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: "Share your profile magnet with contacts so they can add you. Your profile also advertises your current address on the network."
+                                text: "Publish your profile as a signed catalog entry. Contacts receive it through catalog sync, and your profile also advertises your current address on the network."
                                 color: theme.textMuted
                                 font.pixelSize: 12
                                 wrapMode: Text.Wrap
                             }
                         }
                         AppButton {
-                            text: app.profileMagnet.length > 0 ? "Republish" : "Publish profile"
+                            text: app.profilePublished ? "Republish" : "Publish profile"
                             iconName: "share"
                             variant: "primary"
                             onClicked: app.publishProfile()
@@ -240,7 +240,7 @@ Item {
                     }
 
                     Rectangle {
-                        visible: app.profileMagnet.length > 0
+                        visible: app.profilePublished
                         Layout.fillWidth: true
                         implicitHeight: magnetCol.implicitHeight + 24
                         radius: 10
@@ -270,7 +270,7 @@ Item {
                                 Layout.fillWidth: true
                                 readOnly: true
                                 selectByMouse: true
-                                text: app.profileMagnet
+                                text: app.profileEntryId
                                 color: theme.text
                                 font.family: "monospace"
                                 font.pixelSize: 11
@@ -278,16 +278,16 @@ Item {
                                 Layout.preferredHeight: 40
                             }
                             AppButton {
-                                text: "Copy profile magnet"
+                                text: "Copy profile entry id"
                                 iconName: "copy"
                                 small: true
-                                onClicked: app.copyText(app.profileMagnet)
+                                onClicked: app.copyText(app.profileEntryId)
                             }
                         }
                     }
 
                     Text {
-                        visible: app.profileMagnet.length === 0
+                        visible: !app.profilePublished
                         text: "Not published yet."
                         color: theme.textMuted
                         font.pixelSize: 12

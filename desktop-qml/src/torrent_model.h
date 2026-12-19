@@ -48,6 +48,9 @@ public:
     Q_INVOKABLE bool contains(const QString &infohash) const;
     Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
 
+    /* Sync catalog collections into the Transfers list (64-hex ids). */
+    void replaceCatalogCollections(const QVariantList &collections);
+
 public slots:
     void addTorrent(const QString &infohash, const QString &name, quint64 total = 0);
     void updateProgress(const QString &infohash, size_t downloaded, size_t total);
@@ -77,6 +80,7 @@ private:
         bool pinned = false;
         bool complete = false;
         bool seeding = false;
+        bool catalog = false;
         QString kind;
         QString fileUrl;
         QString filePath;

@@ -1041,6 +1041,52 @@ bool CatalogStore::listCollections(const std::string &author, size_t limit,
     return true;
 }
 
+bool CatalogStore::listAllCollections(size_t limit,
+                                      std::vector<CollectionMeta> &out,
+                                      std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT c.id, c.author, c.infohash, c.title, c.ts, c.block_size, "
+                 "c.total_size, "
+                 "(SELECT COUNT(*) FROM collection_files f WHERE f.collection_id = c.id), "
+                 "c.received_at "
+                 "FROM collections c "
+                 "ORDER BY c.ts DESC, c.id DESC LIMIT ?;",
+                 sel, error))
+        return false;
+    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            CollectionMeta m;
+            m.id = colText(sel.stmt, 0);
+            m.author = colText(sel.stmt, 1);
+            m.infohash = colText(sel.stmt, 2);
+            m.title = colText(sel.stmt, 3);
+            m.ts = colInt64(sel.stmt, 4);
+            m.block_size = colInt64(sel.stmt, 5);
+            m.total_size = colInt64(sel.stmt, 6);
+            m.file_count = static_cast<size_t>(colInt64(sel.stmt, 7));
+            m.received_at = colInt64(sel.stmt, 8);
+            out.push_back(std::move(m));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CatalogStore::collectionFiles(const std::string &id,
                                    std::vector<CollectionFile> &out,
                                    std::string &error) const

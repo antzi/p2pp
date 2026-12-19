@@ -281,9 +281,16 @@ Initial implementation scope remains local processes/systemd/containers.
   `collectionFileInfo`/`fetchCollection`, and exposes catalog shared media to
   the QML attach gallery. `MediaView` fetches by collection/path and the
   composer attaches existing catalog media/posts. `test_core_thread_catalog`
-  verifies the real daemon thread signing/publish/seal/feed path. Remaining M2
-  work: move Transfers/legacy message media and profile publication fully to
-  collections, then remove descriptor/torrent feed/profile paths.
+  verifies the real daemon thread signing/publish/seal/feed path. Desktop
+  message attachments now publish signed collections and travel as catalog
+  `collection`/`path` media references (received peers resolve/fetch them via
+  `CatalogClient`); profile publishing uses signed catalog `profile` entries
+  (Profile UI shows the profile entry id and no longer publishes/loads legacy
+  profile torrents); Transfers lists catalog collections with progress,
+  completion/seeding state and DB-persisted pin/unpin; shared-file dialog shares
+  signed collections. Remaining M2 work: retire the manual magnet/legacy transfer
+  fallback in desktop and legacy profile/feed/auto-share/mirror torrent paths on
+  the server/Web UI.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

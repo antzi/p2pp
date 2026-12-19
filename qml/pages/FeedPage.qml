@@ -1265,7 +1265,7 @@ Item {
                 }
                 Repeater {
                     model: [
-                        { title: "Set your profile name and publish it", done: app.profileMagnet.length > 0, page: 4, action: "Open Profile" },
+                        { title: "Set your profile name and publish it", done: app.profilePublished, page: 4, action: "Open Profile" },
                         { title: "Add a contact by their public key", done: contacts.count > 0, page: 2, action: "Open People" },
                         { title: "Share a first post above", done: feed.count > 0, page: 0, action: "Compose" }
                     ]
