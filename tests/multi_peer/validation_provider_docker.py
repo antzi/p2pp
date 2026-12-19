@@ -90,6 +90,12 @@ def main() -> int:
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "docker workers enrolled in primary directory")
+        directory = primary.get("/api/workers/directory")["directory"]
+        check(all(w.get("provider") == "docker" and w.get("host")
+                  for w in directory["workers"]) and
+              all("provider=docker" in w.get("failure_domain", "")
+                  for w in status["workers"]),
+              "signed worker directory records Docker provider and host failure domain")
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
             body = urllib.request.urlopen(

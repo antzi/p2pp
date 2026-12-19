@@ -337,6 +337,13 @@ def main() -> int:
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "Nomad workers enrolled in primary directory")
+        directory = primary.get("/api/workers/directory")["directory"]
+        check(all(w.get("provider") == "nomad" and w.get("host") == "mock-node-1" and
+                  w.get("region") == "eu" for w in directory["workers"]) and
+              all("provider=nomad" in w.get("failure_domain", "") and
+                  "region=eu" in w.get("failure_domain", "")
+                  for w in status["workers"]),
+              "signed worker directory records Nomad provider, node host and region")
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
             coll = json.loads(urllib.request.urlopen(

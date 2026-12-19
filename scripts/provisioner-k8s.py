@@ -109,6 +109,12 @@ def provision(args, spec: dict) -> dict:
         "ok": True,
         "http_url": f"http://{args.controller_http_host}:{http_port}",
         "endpoint": f"tcp://{args.advertise_host}:{listen_port}",
+        "placement": {
+            "host": args.node_name or args.cluster_name,
+            "provider": "kubernetes",
+            "asn": "",
+            "region": args.region,
+        },
         "instance": {
             "provider": "kubernetes",
             "namespace": args.namespace,
@@ -149,6 +155,9 @@ def main() -> int:
                         help="create hostPath dirs locally (single-node/local test only)")
     parser.add_argument("--name-prefix", default="peeria-worker-")
     parser.add_argument("--node-name", default="")
+    parser.add_argument("--cluster-name", default="kubernetes",
+                        help="failure-domain host label when --node-name is unset")
+    parser.add_argument("--region", default="", help="optional failure-domain region label")
     parser.add_argument("--service-account", default="")
     parser.add_argument("--controller-http-host", default="127.0.0.1")
     parser.add_argument("--advertise-host", default="127.0.0.1")

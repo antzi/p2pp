@@ -105,6 +105,10 @@ class Worker:
         self.identity_pk = ""
         self.device_pk = ""
         self.device_cert = ""
+        self.host = ""
+        self.provider = ""
+        self.asn = ""
+        self.region = ""
 
     def log_tail(self) -> str:
         try:
@@ -206,8 +210,12 @@ class DailyProvisionBudget:
 class CommandProvisioner:
     """External provisioner protocol: JSON on stdin, JSON on stdout.
 
-    provision spec -> {"http_url", "endpoint", "instance": {...}}
+    provision spec -> {"http_url", "endpoint", "instance": {...},
+                       "placement": {"host", "provider", "asn", "region"}}
     destroy payload -> {"ok": true}
+
+    `placement` is optional failure-domain metadata; when absent the
+    supervisor falls back to fields from `instance` or generic labels.
     """
 
     def __init__(self, command: str, env_file: str = ""):
@@ -270,6 +278,8 @@ def start_worker_process(args, wid: str, used_ports: set[int],
     log_path = base / "p2ppd.log"
     worker = Worker(wid, data_dir, log_path, listen_port, dht_port, http_port)
     if provisioner is None:
+        worker.provider = "local"
+        worker.host = socket.gethostname() or "local"
         cmd = [
             str(Path(args.p2ppd).resolve()),
             "--data-dir", str(data_dir),
@@ -310,6 +320,18 @@ def start_worker_process(args, wid: str, used_ports: set[int],
             worker.listen_port = int(result["listen_port"])
             worker.endpoint = f"tcp://127.0.0.1:{worker.listen_port}"
         worker.instance = result.get("instance") or {}
+        placement = result.get("placement") or {}
+        instance = worker.instance
+        worker.provider = str(
+            placement.get("provider") or instance.get("provider") or "command")
+        worker.host = str(
+            placement.get("host") or instance.get("host") or
+            instance.get("name") or f"{worker.provider}-{wid}")
+        worker.asn = str(
+            placement.get("asn") or instance.get("asn") or "")
+        worker.region = str(
+            placement.get("region") or instance.get("region") or
+            instance.get("location") or "")
 
     def healthy():
         if worker.proc is not None and worker.proc.poll() is not None:
@@ -409,10 +431,10 @@ class WorkerPool:
             "device_cert": worker.device_cert,
             "endpoints": [worker.endpoint],
             "roles": "content",
-            "host": f"local-{wid}",
-            "provider": "local",
-            "asn": "local",
-            "region": f"local-{wid}",
+            "host": worker.host,
+            "provider": worker.provider,
+            "asn": worker.asn,
+            "region": worker.region,
             "weight": 1.0,
         })
         if not enroll.get("ok"):

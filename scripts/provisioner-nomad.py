@@ -213,6 +213,12 @@ def provision(args, spec: dict, token: str) -> dict:
         "ok": True,
         "http_url": f"http://{controller_host}:{http_port}",
         "endpoint": f"tcp://{advertise_host}:{listen_port}",
+        "placement": {
+            "host": node_id or args.datacenter,
+            "provider": "nomad",
+            "asn": "",
+            "region": args.region or args.datacenter,
+        },
         "instance": {
             "provider": "nomad",
             "job_id": job_id,

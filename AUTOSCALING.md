@@ -172,6 +172,22 @@ directory; no root/identity seed on rented hosts.
   cap on new provisions (survives restarts and resets on a new UTC day).
   `validation_provider_command.py` verifies secret injection/suppression, budget
   capping/persistence/rollover, and audit events end-to-end.
+- Implemented DigitalOcean Cloud VPS provider command
+  (`scripts/provisioner-digitalocean.py`): token only from
+  `DIGITALOCEAN_TOKEN` (env-file compatible), `POST /droplets` with region/size/
+  image, tags (worker id and ports), cloud-init install from `--node-deb-url` +
+  `systemd-run` worker or custom `--user-data-file`, poll until active IPv4,
+  return endpoints and destroy via `DELETE /droplets/{id}`; validated
+  end-to-end against an authenticated mock API that launches local workers and
+  verifies failure-domain metadata/placement
+  (`tests/multi_peer/validation_provider_digitalocean.py`).
+- Provisioner results may include optional `placement` metadata (`host`,
+  `provider`, `asn`, `region`); `scripts/peeria-worker-pool.py` now enrolls
+  that metadata in the signed worker directory instead of hard-coded local
+  labels, so placement anti-affinity operates on the actual backend failure
+  domains (Docker hostname, Kubernetes cluster/node, Nomad node id, Hetzner
+  server id, DigitalOcean droplet id). Provider validations assert directory
+  and failure-domain fields.
 - Implemented Nomad HTTP API provider command (`scripts/provisioner-nomad.py`):
   one service job/Docker task per worker with host networking, `/data` bind
   mount, task CPU/memory resources, datacenter/namespace/region and optional
@@ -181,6 +197,6 @@ directory; no root/identity seed on rented hosts.
   Validated against an authenticated mock Nomad API that launches local
   workers and verifies job specs, enrollment, collection fetch and cleanup
   (`tests/multi_peer/validation_provider_nomad.py`).
-- Future: additional VPS API providers (DigitalOcean/Vultr/…), Kubernetes
+- Future: additional VPS API providers (Vultr/Linode/AWS/GCP/…), Kubernetes
   operator/CRD polish, credential rotation, image signing/update channels and
   multi-provider failure-domain tests; keep provider work outside routine CI.

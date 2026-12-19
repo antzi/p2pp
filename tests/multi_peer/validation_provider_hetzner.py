@@ -247,6 +247,15 @@ def main() -> int:
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "Hetzner workers enrolled in primary directory")
+        directory = primary.get("/api/workers/directory")["directory"]
+        dir_workers = directory["workers"]
+        check(all(w.get("provider") == "hetzner" and w.get("region") == "fsn1" and
+                  w.get("host") for w in dir_workers) and
+              len({w.get("host") for w in dir_workers}) == 2 and
+              all("provider=hetzner" in w.get("failure_domain", "") and
+                  "region=fsn1" in w.get("failure_domain", "")
+                  for w in status["workers"]),
+              "signed worker directory records Hetzner provider, region, hosts and failure domains")
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
             coll = json.loads(urllib.request.urlopen(

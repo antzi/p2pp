@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import shlex
+import socket
 import subprocess
 import sys
 import uuid
@@ -80,6 +81,12 @@ def provision(args, spec: dict) -> dict:
         "ok": True,
         "http_url": f"http://{args.controller_http_host}:{http_port}",
         "endpoint": f"tcp://{args.advertise_host}:{listen_port}",
+        "placement": {
+            "host": args.placement_host or socket.gethostname() or "docker",
+            "provider": args.placement_provider,
+            "asn": args.placement_asn,
+            "region": args.placement_region,
+        },
         "instance": {
             "provider": "docker",
             "container_id": container_id,
@@ -123,6 +130,11 @@ def main() -> int:
                         help="host used in the returned http_url")
     parser.add_argument("--advertise-host", default="127.0.0.1",
                         help="host advertised in returned P2P endpoint")
+    parser.add_argument("--placement-host", default="",
+                        help="failure-domain host label (default: local hostname)")
+    parser.add_argument("--placement-provider", default="docker")
+    parser.add_argument("--placement-region", default="")
+    parser.add_argument("--placement-asn", default="")
     parser.add_argument("--name-prefix", default="peeria-worker-")
     parser.add_argument("--log-level", default="info")
     parser.add_argument("--memory", default="", help="optional docker --memory limit")

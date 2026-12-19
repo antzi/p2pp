@@ -133,15 +133,23 @@ def provision(args, spec: dict, token: str) -> dict:
         raise RuntimeError("Hetzner server did not become running with IPv4 in time")
     advertise_host = args.advertise_host or ip
     controller_host = args.controller_http_host or ip
+    location = args.location or str(
+        server.get("datacenter", {}).get("location", {}).get("name", ""))
     return {
         "ok": True,
         "http_url": f"http://{controller_host}:{http_port}",
         "endpoint": f"tcp://{advertise_host}:{listen_port}",
+        "placement": {
+            "host": str(server_id),
+            "provider": "hetzner",
+            "asn": "",
+            "region": location,
+        },
         "instance": {
             "provider": "hetzner",
             "server_id": server_id,
             "name": server_name,
-            "location": args.location or str(server.get("datacenter", {}).get("location", {}).get("name", "")),
+            "location": location,
             "worker_id": worker_id,
             "ports": {"http": http_port, "listen": listen_port, "dht": dht_port},
         },
