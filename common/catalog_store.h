@@ -1,0 +1,126 @@
+#ifndef PEERIA_COMMON_CATALOG_STORE_H
+#define PEERIA_COMMON_CATALOG_STORE_H
+
+#include "collection.h"
+#include "feed.h"
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct sqlite3;
+
+namespace peeria {
+namespace catalog {
+
+struct FeedHead {
+    std::string author;
+    uint64_t head_seq = 0;
+    std::string head_segment;
+    uint64_t next_seq = 0;
+    uint64_t updated_at = 0;
+};
+
+struct SegmentMeta {
+    std::string id;
+    std::string author;
+    uint64_t first_seq = 0;
+    uint64_t last_seq = 0;
+    std::string prev_hash;
+    uint64_t created_at = 0;
+    uint64_t size = 0;
+    uint64_t received_at = 0;
+};
+
+struct CollectionMeta {
+    std::string id;
+    std::string author;
+    std::string infohash;
+    std::string title;
+    uint64_t ts = 0;
+    uint64_t block_size = 0;
+    uint64_t total_size = 0;
+    size_t file_count = 0;
+    uint64_t received_at = 0;
+};
+
+struct FeedCursor {
+    bool valid = false;
+    uint64_t ts = 0;
+    std::string id;
+};
+
+/* Persistent SQLite catalog: append-only feed segments/entries and immutable
+   signed collection manifests. Independent of the active transfer table. */
+class CatalogStore {
+public:
+    explicit CatalogStore(const std::string &path);
+    ~CatalogStore();
+
+    CatalogStore(const CatalogStore &) = delete;
+    CatalogStore &operator=(const CatalogStore &) = delete;
+
+    bool ok() const { return m_db != nullptr && m_init_ok; }
+    const std::string &error() const { return m_error; }
+
+    /* Reserve the next author-local feed sequence number. */
+    bool allocateSeq(const std::string &author, uint64_t &out_seq,
+                     std::string &error);
+
+    bool head(const std::string &author, FeedHead &out, std::string &error) const;
+
+    /* Verify and append a contiguous signed feed segment + its entries. */
+    bool addSegment(const FeedSegment &segment, uint64_t now,
+                    std::string &error);
+    bool importSegmentRaw(const std::string &raw, uint64_t now,
+                          FeedSegment *parsed, std::string &error);
+
+    bool getSegmentRaw(const std::string &id, std::string &raw,
+                       std::string &error) const;
+    bool getSegmentMeta(const std::string &id, SegmentMeta &out,
+                        std::string &error) const;
+    bool listSegments(const std::string &author,
+                      std::vector<SegmentMeta> &out, std::string &error) const;
+
+    bool getEntry(const std::string &author, uint64_t seq, FeedEntry &out,
+                  std::string &error) const;
+    bool entriesAfter(const std::string &author, uint64_t after_seq,
+                      size_t limit, std::vector<FeedEntry> &out,
+                      std::string &error) const;
+
+    /* Newest-first paginated feed across selected authors. */
+    bool pageFeed(const std::vector<std::string> &authors, size_t limit,
+                  const FeedCursor &before, std::vector<FeedEntry> &out,
+                  FeedCursor &next, std::string &error) const;
+
+    /* Verify and store an immutable collection manifest. */
+    bool addCollection(const CollectionManifest &manifest, uint64_t now,
+                       std::string &error);
+    bool importCollectionRaw(const std::string &raw, uint64_t now,
+                             CollectionManifest *parsed, std::string &error);
+    bool getCollectionRaw(const std::string &id, std::string &raw,
+                          std::string &error) const;
+    bool getCollection(const std::string &id, CollectionManifest &out,
+                       std::string &error) const;
+    bool listCollections(const std::string &author, size_t limit,
+                         std::vector<CollectionMeta> &out,
+                         std::string &error) const;
+    bool collectionFiles(const std::string &id,
+                         std::vector<CollectionFile> &out,
+                         std::string &error) const;
+
+private:
+    bool exec(const char *sql, std::string &error);
+    bool initSchema();
+
+    sqlite3 *m_db = nullptr;
+    bool m_init_ok = false;
+    std::string m_error;
+    mutable std::mutex m_mutex;
+};
+
+} // namespace catalog
+} // namespace peeria
+
+#endif

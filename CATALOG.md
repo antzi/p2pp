@@ -191,7 +191,7 @@ Initial implementation scope remains local processes/systemd/containers.
 - **M0 — Spec + common catalog library:** canonical feed entries/segments,
   collection manifests, signing/verification with device cert chains, SQLite
   catalog store + pagination/sync cursors, weighted failure-domain placement
-  helper, tests. (in progress)
+  helper, tests. (complete; `common/`, `test_catalog`)
 - **M1 — Core transport/content rewrite:** dynamic peer/session scheduler,
   multiplexed sessions, multi-file Merkle block engine with selective ranges,
   lazy seeding, DHT/PEX discovery, worker-capable daemon role.

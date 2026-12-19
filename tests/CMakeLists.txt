@@ -31,6 +31,10 @@ add_executable(test_endorsement test_endorsement.c)
 target_link_libraries(test_endorsement PRIVATE p2pp_core sodium)
 add_test(NAME test_endorsement COMMAND test_endorsement)
 
+add_executable(test_catalog test_catalog.cpp)
+target_link_libraries(test_catalog PRIVATE peeria_catalog sodium)
+add_test(NAME test_catalog COMMAND test_catalog)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 

@@ -11,7 +11,6 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/web_ui_embedded.h"
 add_executable(p2ppd
     src/main.cpp
     src/config.cpp
-    src/json.cpp
     src/media.cpp
     src/mailbox.cpp
     src/devices.cpp
@@ -34,6 +33,7 @@ target_compile_definitions(p2ppd PRIVATE
 
 target_link_libraries(p2ppd
     PRIVATE
+        peeria_catalog
         p2pp_core
         pthread
 )

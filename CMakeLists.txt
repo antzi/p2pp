@@ -13,6 +13,7 @@ option(P2PP_QML_UI "Build the Peeria Qt Quick/QML desktop application" ON)
 option(P2PP_SERVER "Build the Peeria Node headless server (p2ppd)" ON)
 
 add_subdirectory(core)
+add_subdirectory(common)
 
 if(P2PP_SERVER AND NOT ANDROID AND NOT WIN32)
     add_subdirectory(server)

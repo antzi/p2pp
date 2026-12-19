@@ -1,0 +1,79 @@
+#ifndef PEERIA_COMMON_FEED_H
+#define PEERIA_COMMON_FEED_H
+
+#include "catalog_protocol.h"
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace peeria {
+namespace catalog {
+
+struct FeedMediaRef {
+    std::string collection; /* collection id, 64 hex */
+    std::string path;       /* path inside collection */
+    std::string name;
+    uint64_t size = 0;
+    std::string mime;
+    std::string kind;
+};
+
+struct FeedEntry {
+    int version = 1;
+    std::string kind;   /* post | reaction | reshare | profile | ... */
+    std::string id;     /* sha256 of canonical payload */
+    std::string author; /* identity_id, 64 hex */
+    uint64_t seq = 0;
+    uint64_t ts = 0;
+    std::string text;
+    std::vector<FeedMediaRef> media;
+    std::string repost_of;
+    std::string extra;  /* JSON/text payload for future event kinds */
+    AuthFields auth;
+};
+
+struct FeedSegment {
+    int version = 1;
+    std::string id;
+    std::string author;
+    uint64_t first_seq = 0;
+    uint64_t last_seq = 0;
+    std::string prev_hash; /* 64 hex, zeros for genesis */
+    uint64_t created_at = 0;
+    std::vector<std::string> entries_raw; /* canonical signed entry JSON */
+    AuthFields auth;
+};
+
+const char *feedEntryCapability(const std::string &kind);
+std::string genesisFeedHash();
+
+std::string feedEntryPayload(const FeedEntry &entry);
+std::string computeFeedEntryId(const FeedEntry &entry);
+bool buildFeedEntry(FeedEntry &entry, const uint8_t signing_sk[64],
+                    std::string &error);
+std::string buildFeedEntryJson(const FeedEntry &entry);
+bool parseFeedEntryJson(const std::string &raw, FeedEntry &out,
+                        std::string &error);
+bool verifyFeedEntry(const FeedEntry &entry, uint64_t now,
+                     uint64_t skew_seconds, std::string &error);
+
+std::string feedSegmentPayload(const std::string &author, uint64_t first_seq,
+                               uint64_t last_seq, const std::string &prev_hash,
+                               uint64_t created_at,
+                               const std::vector<std::string> &entries_raw);
+bool buildFeedSegment(const std::string &author,
+                      const std::vector<std::string> &entries_raw,
+                      const std::string &prev_hash, uint64_t created_at,
+                      const AuthFields &auth, const uint8_t signing_sk[64],
+                      uint64_t now, FeedSegment &out, std::string &error);
+std::string buildFeedSegmentJson(const FeedSegment &segment);
+bool parseFeedSegmentJson(const std::string &raw, FeedSegment &out,
+                          std::string &error);
+bool verifyFeedSegment(const FeedSegment &segment, uint64_t now,
+                       uint64_t skew_seconds, std::string &error);
+
+} // namespace catalog
+} // namespace peeria
+
+#endif
