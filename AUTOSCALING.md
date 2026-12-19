@@ -181,6 +181,11 @@ directory; no root/identity seed on rented hosts.
   end-to-end against an authenticated mock API that launches local workers and
   verifies failure-domain metadata/placement
   (`tests/multi_peer/validation_provider_digitalocean.py`).
+- Multi-provider pools are supported in `scripts/peeria-worker-pool.py`:
+  repeating `--provisioner-command` round-robins new workers across provider
+  commands and routes destroy back to the originating provider; validated with
+  two providers/regions and `--replicas 2` anti-affinity in
+  `tests/multi_peer/validation_provider_multiprovider.py`.
 - Provisioner results may include optional `placement` metadata (`host`,
   `provider`, `asn`, `region`); `scripts/peeria-worker-pool.py` now enrolls
   that metadata in the signed worker directory instead of hard-coded local
@@ -199,4 +204,5 @@ directory; no root/identity seed on rented hosts.
   (`tests/multi_peer/validation_provider_nomad.py`).
 - Future: additional VPS API providers (Vultr/Linode/AWS/GCP/…), Kubernetes
   operator/CRD polish, credential rotation, image signing/update channels and
-  multi-provider failure-domain tests; keep provider work outside routine CI.
+  larger multi-provider failure/eviction simulations; keep provider work outside
+  routine CI.

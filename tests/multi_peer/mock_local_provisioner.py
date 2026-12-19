@@ -8,6 +8,7 @@ provider commands implement the same stdin/stdout JSON protocol.
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import signal
@@ -86,10 +87,26 @@ def main() -> int:
         print(json.dumps({"ok": False,
                           "error": "secret leaked into provisioner argv"}))
         return 1
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--placement-provider", default="")
+    parser.add_argument("--placement-host", default="")
+    parser.add_argument("--placement-region", default="")
+    parser.add_argument("--placement-asn", default="")
+    args = parser.parse_args()
     payload = json.loads(sys.stdin.read())
     action = payload.get("action")
     if action == "provision":
-        result = provision(payload.get("spec") or {})
+        spec = payload.get("spec") or {}
+        result = provision(spec)
+        if args.placement_provider:
+            wid = str(spec.get("worker_id", "worker"))
+            result["placement"] = {
+                "host": args.placement_host or
+                        f"{args.placement_provider}-{wid}",
+                "provider": args.placement_provider,
+                "asn": args.placement_asn,
+                "region": args.placement_region,
+            }
     elif action == "destroy":
         result = destroy(payload.get("instance") or {})
     else:

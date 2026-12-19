@@ -36,6 +36,12 @@ python3 "$REPO_ROOT/tests/multi_peer/validation_provider_hetzner.py" \
     --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
     --hetzner-provisioner "$REPO_ROOT/scripts/provisioner-hetzner.py"
 
+echo "== redesign validation: multi-provider worker pool =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_provider_multiprovider.py" \
+    --p2ppd "$P2PPD" \
+    --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
+    --mock-provisioner "$REPO_ROOT/tests/multi_peer/mock_local_provisioner.py"
+
 echo "== redesign validation: digitalocean VPS provisioner (mock API) =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_provider_digitalocean.py" \
     --p2ppd "$P2PPD" \

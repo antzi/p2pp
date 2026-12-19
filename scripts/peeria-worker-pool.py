@@ -13,7 +13,9 @@ supervisor keeps ceil(collections / N) workers between --min-workers and
 or removing least-loaded workers (after redirection/re-fetch) on scale-down.
 Provider credentials can be supplied via --provisioner-env-file, lifecycle
 events logged with --audit-log (JSONL), and new provisions capped per UTC day
-with --daily-provision-limit (state in --budget-file).
+with --daily-provision-limit (state in --budget-file). Passing
+--provisioner-command multiple times round-robins new workers across provider
+commands (with destroy routed back to the originating provider).
 
 Usage:
   peeria-worker-pool.py --primary-url http://127.0.0.1:8787 \
@@ -265,6 +267,41 @@ class CommandProvisioner:
 
     def destroy(self, instance: dict) -> dict:
         return self._call({"action": "destroy", "instance": instance})
+
+
+class MultiCommandProvisioner:
+    """Round-robin over multiple provider commands for failure-domain diversity.
+
+    Each provision records the chosen provider slot in the opaque instance
+    metadata so destroy is routed back to the provider that created it.
+    """
+
+    def __init__(self, commands: list[str], env_file: str = ""):
+        self.provisioners = [CommandProvisioner(command, env_file)
+                             for command in commands]
+        if not self.provisioners:
+            raise RuntimeError("empty provisioner command list")
+        self.next_index = 0
+
+    def provision(self, spec: dict) -> dict:
+        idx = self.next_index % len(self.provisioners)
+        self.next_index += 1
+        result = self.provisioners[idx].provision(spec)
+        instance = result.get("instance")
+        if not isinstance(instance, dict):
+            instance = {}
+        instance["_provisioner_index"] = idx
+        result["instance"] = instance
+        return result
+
+    def destroy(self, instance: dict) -> dict:
+        try:
+            idx = int(instance.get("_provisioner_index", 0))
+        except (TypeError, ValueError):
+            idx = 0
+        if idx < 0 or idx >= len(self.provisioners):
+            idx = 0
+        return self.provisioners[idx].destroy(instance)
 
 
 def start_worker_process(args, wid: str, used_ports: set[int],
@@ -638,7 +675,8 @@ def main() -> int:
     parser.add_argument("--collections-per-worker", type=int, default=0)
     parser.add_argument("--scale-interval", type=float, default=2.0)
     parser.add_argument("--provisioner", choices=["local", "command"], default="local")
-    parser.add_argument("--provisioner-command", default="")
+    parser.add_argument("--provisioner-command", action="append", default=[],
+                        help="provider command; repeat to round-robin across multiple providers")
     parser.add_argument("--provisioner-env-file", default="",
                         help="KEY=VALUE env vars (e.g. cloud tokens) passed only to provider commands")
     parser.add_argument("--audit-log", default="", help="JSON-lines audit log path")
@@ -676,10 +714,15 @@ def main() -> int:
         primary_port = int(primary_state["listen_port"])
         command_provisioner = None
         if args.provisioner == "command":
-            if not args.provisioner_command:
+            commands = [c for c in args.provisioner_command if c.strip()]
+            if not commands:
                 raise RuntimeError("--provisioner command requires --provisioner-command")
-            command_provisioner = CommandProvisioner(
-                args.provisioner_command, args.provisioner_env_file)
+            if len(commands) == 1:
+                command_provisioner = CommandProvisioner(
+                    commands[0], args.provisioner_env_file)
+            else:
+                command_provisioner = MultiCommandProvisioner(
+                    commands, args.provisioner_env_file)
         audit = AuditLog(args.audit_log)
         budget_file = args.budget_file or str(
             Path(args.workers_dir) / "provision-budget.json")
