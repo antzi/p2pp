@@ -301,9 +301,13 @@ Initial implementation scope remains local processes/systemd/containers.
   `--auto-share`/settings now persist folder config + dedupe state in
   `autoshare.json`, disable core torrent auto-share, and periodically publish
   new files as signed catalog collections + feed posts (with legacy core
-  auto-share config migrated once). Remaining M2 work: retire server legacy
-  backend post/profile/mirror torrent paths (still present for existing
-  companion/legacy API compatibility).
+  auto-share config migrated once). Server profile publication is retired from
+  profile torrents: `POST /api/profile` with `publish=true` (and
+  `--publish-profile`) queues/seals a signed catalog profile entry, returns
+  `profile_entry_id`, persists the entry id/state, and keeps signed profile
+  envelopes for linked-device/contact profile-name propagation. Remaining M2
+  work: retire server legacy backend post/mirror torrent paths (still present
+  for existing companion/legacy API compatibility).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

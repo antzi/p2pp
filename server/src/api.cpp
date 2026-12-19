@@ -617,7 +617,7 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
     out << "]"
         << ",\"delegated_device\":" << (snap.delegated_device ? "true" : "false")
         << ",\"profile_name\":" << quote(snap.profile_name)
-        << ",\"profile_magnet\":" << quote(snap.profile_magnet)
+        << ",\"profile_entry_id\":" << quote(snap.profile_entry_id)
         << ",\"profile_published\":" << (snap.profile_published ? "true" : "false")
         << ",\"listen_port\":" << snap.listen_port
         << ",\"dht_port\":" << snap.dht_port
@@ -2305,15 +2305,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             if (!ok)
                 return jsonError(503, "daemon unavailable");
         }
-        std::string magnet;
+        std::string entry_id;
         if (body.getBool("publish", false)) {
             std::string err;
-            if (!node.publishProfile(magnet, err))
+            if (!node.publishProfile(entry_id, err))
                 return jsonError(500, err);
         }
         NodeSnapshot snap = node.snapshot();
         return jsonOk("\"profile_name\":" + quote(snap.profile_name) +
-                      ",\"profile_magnet\":" + quote(snap.profile_magnet) +
+                      ",\"profile_entry_id\":" + quote(snap.profile_entry_id) +
                       ",\"profile_published\":" + (snap.profile_published ? "true" : "false"));
     }
 

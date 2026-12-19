@@ -192,7 +192,7 @@ struct NodeSnapshot {
     bool delegated_device = false;
     bool profile_signed = false;
     std::string profile_name;
-    std::string profile_magnet;
+    std::string profile_entry_id;
     bool profile_published = false;
     bool auto_share_enabled = false;
     std::string auto_share_folder;
@@ -246,7 +246,7 @@ public:
 
     NodeSnapshot snapshot();
 
-    bool publishProfile(std::string &magnet, std::string &error);
+    bool publishProfile(std::string &entry_id, std::string &error);
     void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
     void addActivity(const std::string &type, const std::string &text);
 
@@ -648,6 +648,8 @@ private:
     std::map<std::string, std::vector<std::string>> m_sync_chunks;
     std::map<std::string, std::string> m_contact_profile_names;
     bool m_profile_signed = false;
+    std::string m_profile_entry_id;
+    std::atomic<bool> m_profile_republish_pending{false};
 
     struct StoredEndorsementRecord {
         std::string token;

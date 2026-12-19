@@ -602,6 +602,12 @@ void Node::contentMaintenanceLoop()
         lock.unlock();
         runContentMaintenance();
         scanAutoShareFolder();
+        if (m_profile_republish_pending.exchange(false)) {
+            std::string entry_id;
+            std::string profile_error;
+            if (!publishProfile(entry_id, profile_error))
+                addActivity("error", "Profile republish failed: " + profile_error);
+        }
         flushPendingCatalog();
     }
 }

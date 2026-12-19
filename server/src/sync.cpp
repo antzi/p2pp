@@ -1098,14 +1098,8 @@ bool Node::handleProfileEnvelope(const std::string &author_hex,
             m_profile_signed = true;
         }
         writeTextFile(m_cfg.data_dir + "/profile_signed", "1\n");
-        if (p2pp_daemon_has_root_key(m_daemon) && !m_cfg.companion_enabled) {
-            const uint64_t now = nowUnix();
-            const uint64_t last = m_lastProfileSeq.load();
-            const uint64_t seq = now > last ? now : last + 1;
-            m_lastProfileSeq.store(seq);
-            char magnet[512] = {0};
-            p2pp_daemon_publish_profile(m_daemon, seq, magnet, sizeof(magnet));
-        }
+        if (p2pp_daemon_has_root_key(m_daemon) && !m_cfg.companion_enabled)
+            m_profile_republish_pending.store(true);
         addActivity("profile", "Profile updated by linked device");
         sendOwnStateSync();
         return true;

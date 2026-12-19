@@ -434,10 +434,17 @@ bool Node::start(std::string &error)
         if (pf && pf.peek() != std::ifstream::traits_type::eof())
             m_profile_signed = true;
     }
+    {
+        std::ifstream ef(m_cfg.data_dir + "/profile_entry_id");
+        if (ef)
+            std::getline(ef, m_profile_entry_id);
+        if (!m_profile_entry_id.empty())
+            m_profile_signed = true;
+    }
 
     if (m_cfg.publish_profile) {
-        std::string magnet, err;
-        if (!publishProfile(magnet, err))
+        std::string entry_id, err;
+        if (!publishProfile(entry_id, err))
             addActivity("error", "Startup profile publish failed: " + err);
     }
 
@@ -2356,6 +2363,7 @@ NodeSnapshot Node::snapshot()
     }
     const bool companion_mode = m_cfg.companion_enabled;
     const std::string mirror_parent_pk = companionParentPk();
+    s.profile_entry_id = m_profile_entry_id;
     {
         std::lock_guard<std::mutex> alock(m_auto_share_mutex);
         s.auto_share_enabled = m_auto_share_enabled;
@@ -2366,12 +2374,6 @@ NodeSnapshot Node::snapshot()
     bool ok = callSync([&](p2pp_daemon_t *d) {
         const char *pn = p2pp_daemon_get_profile_name(d);
         s.profile_name = pn ? pn : "";
-
-        char magnet[512] = {0};
-        if (p2pp_daemon_get_profile_magnet(d, magnet, sizeof(magnet)) == 0) {
-            s.profile_magnet = magnet;
-            s.profile_published = !s.profile_magnet.empty();
-        }
 
         p2pp_contact_t contacts[128];
         int contact_count = 0;
@@ -2692,49 +2694,53 @@ NodeSnapshot Node::snapshot()
     return s;
 }
 
-bool Node::publishProfile(std::string &magnet, std::string &error)
+bool Node::publishProfile(std::string &entry_id, std::string &error)
 {
-    bool ok = false;
-    bool delegated = false;
-    std::string failure;
+    entry_id.clear();
+    error.clear();
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
     std::string profile_name;
-    bool posted = callSync([&](p2pp_daemon_t *d) {
+    bool synced = callSync([&](p2pp_daemon_t *d) {
         const char *pn = p2pp_daemon_get_profile_name(d);
         profile_name = pn ? pn : "";
-        delegated = p2pp_daemon_is_delegated_device(d) != 0;
-        if (delegated) {
-            ok = true;
-            return;
-        }
-        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-        const uint64_t last = m_lastProfileSeq.load();
-        const uint64_t seq = now > last ? now : last + 1;
-        m_lastProfileSeq.store(seq);
-        char buf[512] = {0};
-        const int rc = p2pp_daemon_publish_profile(d, seq, buf, sizeof(buf));
-        if (rc == 0 && buf[0]) {
-            ok = true;
-            magnet = buf;
-        } else {
-            failure = "failed to publish profile";
-        }
-    }, 30000);
-    if (!posted) {
+    }, 10000);
+    if (!synced) {
         error = "daemon is not available";
         return false;
     }
-    if (!ok) {
-        error = failure.empty() ? "failed to publish profile" : failure;
+    std::string clean;
+    for (unsigned char c : profile_name) {
+        if (c < 0x20 || c == 0x7f)
+            continue;
+        clean.push_back(static_cast<char>(c));
+        if (clean.size() >= 128)
+            break;
+    }
+    if (clean.empty())
+        clean = m_cfg.name.empty() ? "Peeria Node" : m_cfg.name;
+    if (clean.empty())
+        clean = "Peeria Node";
+    std::string response;
+    if (!publishCatalogProfile(clean, response, error))
         return false;
+    flushPendingCatalog();
+    peeria::json::Value parsed;
+    if (peeria::json::parse(response, parsed) && parsed.isObject()) {
+        entry_id = parsed.getString("id", "");
+        if (!entry_id.empty()) {
+            m_profile_entry_id = entry_id;
+            m_profile_signed = true;
+            std::ofstream ef(m_cfg.data_dir + "/profile_entry_id",
+                             std::ios::trunc);
+            if (ef)
+                ef << entry_id << '\n';
+        }
     }
-    if (profile_name.empty())
-        profile_name = m_cfg.name.empty() ? "Peeria Node" : m_cfg.name;
-    broadcastProfileEnvelope(profile_name);
-    if (delegated) {
-        addActivity("profile", "Signed profile update published");
-    } else {
-        addActivity("profile", "Profile published");
-    }
+    broadcastProfileEnvelope(clean);
+    addActivity("profile", "Profile published");
     return true;
 }
 

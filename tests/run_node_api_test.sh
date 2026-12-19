@@ -111,13 +111,13 @@ SSE_FILE="$TMPDIR/sse.txt"
 curl -sN --max-time 5 "$BASE/api/events" > "$SSE_FILE" 2>/dev/null &
 SSE_PID=$!
 sleep 0.5
-json 'assert d["ok"] and d["profile_published"] and d["profile_magnet"].startswith("magnet:?")' \
+json 'assert d["ok"] and d["profile_published"] and len(d["profile_entry_id"]) == 64' \
     < <(post /api/profile '{"name":"Test Node","publish":true}')
 post /api/contacts '{"pk":"'"$PK"'","name":"Alice","auto_download":false}' >/dev/null
 json '
 assert len(d["contacts"]) == 1 and d["contacts"][0]["name"] == "Alice"
 assert d["contacts"][0]["auto_download"] is False
-assert d["profile_published"] and d["profile_magnet"].startswith("magnet:?")
+assert d["profile_published"] and len(d["profile_entry_id"]) == 64
 ' < <(curl -fsS "$BASE/api/state")
 wait $SSE_PID 2>/dev/null || true
 grep -q "event: hello" "$SSE_FILE" || { echo "SSE missing hello event" >&2; cat "$SSE_FILE" >&2; exit 1; }
@@ -243,7 +243,7 @@ start_node
 json '
 assert d["identity_pk"] == "'"$IDENTITY"'"
 assert d["profile_name"] == "Test Node"
-assert d["profile_published"] and d["profile_magnet"].startswith("magnet:?")
+assert d["profile_published"] and len(d["profile_entry_id"]) == 64
 assert d["backup_all"] is True
 assert d["auto_share"]["enabled"] and d["auto_share"]["folder"] == "'"$SHARE"'"
 assert len(d["contacts"]) == 1 and d["contacts"][0]["name"] == "Alice"
