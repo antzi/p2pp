@@ -3824,7 +3824,9 @@ int p2pp_send_content_message(p2pp_daemon_t *d,
     if (!d || !recipient_pk || !data || len == 0 ||
         len > P2PP_CONTENT_FRAME_MAX)
         return -1;
-    int sent = 0;
+    /* Content frames are session-oriented: use one authenticated peer session
+       per identity to avoid duplicate block streams when both sides opened a
+       connection (or a contact has multiple devices). */
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || !peer->extensions_enabled || !peer->remote_pk_valid)
@@ -3835,9 +3837,9 @@ int p2pp_send_content_message(p2pp_daemon_t *d,
             continue;
         if (bt_peer_send_extended(peer, (uint8_t)peer->ut_content_id,
                                   (const uint8_t *)data, len) == 0)
-            sent++;
+            return 0;
     }
-    return sent > 0 ? 0 : -1;
+    return -1;
 }
 
 int p2pp_get_messages(p2pp_daemon_t *d, const uint8_t sender_pk[32],

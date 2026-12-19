@@ -632,11 +632,17 @@ private:
     struct PendingContentBlock {
         std::string collection;
         uint64_t block = 0;
+        std::string provider_pk;
         uint64_t requested_at = 0;
         peeria::catalog::BlockAssembly assembly;
     };
+    struct ContentProviderHint {
+        uint64_t last_seen = 0;
+        std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    };
     mutable std::mutex m_content_mutex;
     std::map<std::string, PendingContentBlock> m_pending_blocks;
+    std::map<std::string, std::map<std::string, ContentProviderHint>> m_content_providers;
 
     mutable std::mutex m_presence_mutex;
     uint64_t m_parent_last_seen = 0;

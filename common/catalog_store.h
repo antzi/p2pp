@@ -136,6 +136,9 @@ public:
                       bool &present, std::string &error) const;
     bool countPresentBlocks(const std::string &id, uint64_t &count,
                             std::string &error) const;
+    bool listPresentBlocks(const std::string &id,
+                           std::vector<uint64_t> &blocks,
+                           std::string &error) const;
 
 private:
     bool exec(const char *sql, std::string &error);

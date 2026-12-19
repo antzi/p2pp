@@ -87,6 +87,25 @@ int main()
     CHECK(!decodeContentMessage(wire.substr(0, wire.size() / 2), decoded, err),
           "truncated frame rejected");
 
+    ContentMessage have;
+    have.type = ContentMessageType::HaveBlocks;
+    have.collection = cid;
+    have.ranges = compressBlockRanges({1, 2, 3, 7});
+    CHECK(have.ranges.size() == 2 && have.ranges[0].first == 1 &&
+              have.ranges[0].second == 3 && have.ranges[1].first == 7 &&
+              contentRangesContain(have.ranges, 2) &&
+              !contentRangesContain(have.ranges, 4),
+          "block ranges compress and query");
+    CHECK(encodeContentMessage(have, wire, err) &&
+              decodeContentMessage(wire, decoded, err) &&
+              decoded.type == ContentMessageType::HaveBlocks &&
+              decoded.ranges == have.ranges,
+          "have_blocks round-trip");
+    ContentMessage bad_ranges = have;
+    bad_ranges.ranges = {{3, 2}};
+    CHECK(!encodeContentMessage(bad_ranges, wire, err),
+          "reversed have_blocks range rejected");
+
     /* Sequential block assembly. */
     BlockAssembly assembly;
     bool complete = false;

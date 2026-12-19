@@ -1285,5 +1285,38 @@ bool CatalogStore::countPresentBlocks(const std::string &id, uint64_t &count,
     return true;
 }
 
+
+bool CatalogStore::listPresentBlocks(const std::string &id,
+                                     std::vector<uint64_t> &blocks,
+                                     std::string &error) const
+{
+    error.clear();
+    blocks.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT block_index FROM collection_have_blocks "
+                 "WHERE collection_id = ? ORDER BY block_index ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            blocks.push_back(colInt64(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace catalog
 } // namespace peeria

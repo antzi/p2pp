@@ -165,7 +165,9 @@ int p2pp_send_catalog_message(p2pp_daemon_t *d,
                               const uint8_t recipient_pk[32],
                               const char *data, size_t len);
 
-/* Send a content block-exchange frame to connected devices of the recipient. */
+/* Send a content block-exchange frame over one connected peer session of the
+   recipient identity (content sessions avoid duplicate streams when both sides
+   opened connections or multiple devices are present). */
 int p2pp_send_content_message(p2pp_daemon_t *d,
                               const uint8_t recipient_pk[32],
                               const char *data, size_t len);

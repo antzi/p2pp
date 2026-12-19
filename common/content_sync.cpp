@@ -42,6 +42,7 @@ const char *contentMessageTypeName(ContentMessageType type)
     case ContentMessageType::WantBlock: return "want_block";
     case ContentMessageType::BlockChunk: return "block_chunk";
     case ContentMessageType::BlockUnavailable: return "block_unavailable";
+    case ContentMessageType::HaveBlocks: return "have_blocks";
     }
     return "unknown";
 }
@@ -52,6 +53,8 @@ bool contentMessageTypeFromName(const std::string &name, ContentMessageType &out
     else if (name == "block_chunk") out = ContentMessageType::BlockChunk;
     else if (name == "block_unavailable")
         out = ContentMessageType::BlockUnavailable;
+    else if (name == "have_blocks")
+        out = ContentMessageType::HaveBlocks;
     else return false;
     return true;
 }
@@ -83,6 +86,38 @@ bool encodeContentMessage(const ContentMessage &message, std::string &out,
     switch (message.type) {
     case ContentMessageType::WantBlock:
     case ContentMessageType::BlockUnavailable:
+        break;
+    case ContentMessageType::HaveBlocks:
+        if (message.ranges.empty() ||
+            message.ranges.size() > kMaxHaveRanges) {
+            bencode_free(root);
+            error = "invalid have_blocks ranges";
+            return false;
+        }
+        {
+            bencode_t *ranges = bencode_new_list();
+            uint64_t previous_end = 0;
+            bool first = true;
+            for (const auto &range : message.ranges) {
+                if (range.first > range.second ||
+                    range.second >= kMaxContentBlockIndex ||
+                    (!first && range.first <= previous_end)) {
+                    bencode_free(ranges);
+                    bencode_free(root);
+                    error = "invalid have_blocks range values";
+                    return false;
+                }
+                first = false;
+                previous_end = range.second;
+                bencode_t *pair = bencode_new_list();
+                bencode_list_append(pair, bencode_new_int(
+                    static_cast<int64_t>(range.first)));
+                bencode_list_append(pair, bencode_new_int(
+                    static_cast<int64_t>(range.second)));
+                bencode_list_append(ranges, pair);
+            }
+            bencode_dict_insert(root, "ranges", ranges);
+        }
         break;
     case ContentMessageType::BlockChunk:
         if (message.total_len == 0 ||
@@ -168,10 +203,69 @@ bool decodeContentMessage(const std::string &raw, ContentMessage &out,
         }
         msg.offset = static_cast<uint64_t>(offset);
         msg.total_len = static_cast<uint64_t>(total_len);
+    } else if (msg.type == ContentMessageType::HaveBlocks) {
+        const bencode_t *ranges = bencode_dict_get(root, "ranges");
+        if (!ranges || ranges->type != BENCODE_LIST || ranges->u.list.count == 0 ||
+            ranges->u.list.count > kMaxHaveRanges) {
+            bencode_free(root);
+            error = "malformed have_blocks ranges";
+            return false;
+        }
+        uint64_t previous_end = 0;
+        bool first = true;
+        for (size_t i = 0; i < ranges->u.list.count; ++i) {
+            const bencode_t *pair = ranges->u.list.items[i];
+            if (!pair || pair->type != BENCODE_LIST ||
+                pair->u.list.count != 2) {
+                bencode_free(root);
+                error = "malformed have_blocks range entry";
+                return false;
+            }
+            const bencode_t *a = pair->u.list.items[0];
+            const bencode_t *b = pair->u.list.items[1];
+            if (!a || !b || a->type != BENCODE_INT || b->type != BENCODE_INT ||
+                a->u.integer < 0 || b->u.integer < a->u.integer ||
+                static_cast<uint64_t>(b->u.integer) >= kMaxContentBlockIndex ||
+                (!first &&
+                 static_cast<uint64_t>(a->u.integer) <= previous_end)) {
+                bencode_free(root);
+                error = "invalid have_blocks range values";
+                return false;
+            }
+            first = false;
+            previous_end = static_cast<uint64_t>(b->u.integer);
+            msg.ranges.emplace_back(static_cast<uint64_t>(a->u.integer),
+                                    static_cast<uint64_t>(b->u.integer));
+        }
     }
     bencode_free(root);
     out = std::move(msg);
     return true;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> compressBlockRanges(
+    const std::vector<uint64_t> &sorted_blocks)
+{
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    for (uint64_t block : sorted_blocks) {
+        if (ranges.empty() || block > ranges.back().second + 1)
+            ranges.emplace_back(block, block);
+        else if (block > ranges.back().second)
+            ranges.back().second = block;
+    }
+    return ranges;
+}
+
+bool contentRangesContain(
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges, uint64_t block)
+{
+    for (const auto &r : ranges) {
+        if (block < r.first)
+            return false;
+        if (block <= r.second)
+            return true;
+    }
+    return false;
 }
 
 bool BlockAssembly::addChunk(uint64_t offset, uint64_t total,

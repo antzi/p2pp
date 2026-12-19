@@ -2699,14 +2699,24 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
                              extra_args=["--no-lan-discovery"])
     bob = cluster.add_node("Catalog-Bob", role="follower",
                            extra_args=["--no-lan-discovery"])
+    carol = cluster.add_node("Catalog-Carol", role="follower",
+                             extra_args=["--no-lan-discovery"])
     cluster.start_all()
     alice_pk = alice.identity_pk()
     bob_pk = bob.identity_pk()
+    carol_pk = carol.identity_pk()
     alice.connect_mutual(bob)
-    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
-    alice.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
-    alice.wait_peers(1, timeout=30)
-    bob.wait_peers(1, timeout=30)
+    alice.connect_mutual(carol)
+    bob.connect_mutual(carol)
+    for node, other, other_pk in [
+        (bob, alice, alice_pk), (alice, bob, bob_pk),
+        (carol, alice, alice_pk), (alice, carol, carol_pk),
+        (carol, bob, bob_pk), (bob, carol, carol_pk),
+    ]:
+        node.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
+    alice.wait_peers(2, timeout=30)
+    bob.wait_peers(2, timeout=30)
+    carol.wait_peers(2, timeout=30)
 
     first = alice.post("/api/catalog/posts", {"text": "catalog hello"})
     check(first["ok"] and first["seq"] == 1 and len(first["id"]) == 64 and
@@ -2821,6 +2831,13 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     check(bob_coll["blocks_present"] == 0,
           "block index synced separately from content blocks")
 
+    def carol_collection_ready():
+        data = carol.get(f"/api/catalog/collections/{made['id']}")
+        return data if data.get("blocks_known") and data.get("block_count") == 4 else None
+
+    wait_until(carol_collection_ready, timeout=25,
+               description="Carol syncs collection manifest and block index")
+
     # Fetch only file B (blocks 1..3; block 1 crosses the file boundary).
     fetch_b = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
         "files": ["assets/catalog-asset-b.bin"],
@@ -2863,6 +2880,10 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     bob.wait_healthy()
     check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") == data_b,
           "downloaded collection file persists across restart")
+    carol.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
+    bob.connect_contact_addr(carol_pk, "127.0.0.1", carol.listen_port)
+    bob.wait_peers(1, timeout=30)
+    carol.wait_peers(1, timeout=30)
 
     # Malformed inputs are rejected.
     expect_api_error(bob, "POST", "/api/catalog/collections", {"bogus": True},
@@ -2871,6 +2892,21 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
         "title": "bad",
         "files": [{"path": str(asset_a), "collection_path": "../escape.bin"}],
     }, 400, "unsafe collection path rejected")
+
+    # Independent peer seeding: stop the author; Carol fetches from Bob, who
+    # previously downloaded and announced the blocks.
+    alice.stop()
+    fetch_carol = carol.post(f"/api/catalog/collections/{made['id']}/fetch", {
+        "files": ["assets/catalog-asset-b.bin"],
+    })
+    check(fetch_carol["ok"] and fetch_carol["requested_blocks"] == 3 and
+          bob_pk in fetch_carol["providers_used"] and
+          alice_pk not in fetch_carol["providers_used"],
+          "Carol fetches blocks from independent seed Bob while author is offline")
+    wait_until(
+        lambda: fetch_file_bytes(carol, made["id"], "assets/catalog-asset-b.bin") == data_b,
+        timeout=25, description="Carol downloads file B from Bob")
+    check(True, "independent peer reshared verified collection blocks")
 
 
 SCENARIOS = {

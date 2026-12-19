@@ -215,6 +215,14 @@ Initial implementation scope remains local processes/systemd/containers.
   completed files are served from `GET /api/catalog/collections/<id>/files/<path>`
   (survives restart). `test_content_sync` + the extended `catalog_sync`
   scenario cover selective cross-file block download and restart persistence.
+  Peer-to-peer seeding now works too: completed blocks are announced to
+  contacts as `have_blocks` ranges, provider hints are used to schedule block
+  requests across multiple sources (preferring independent cached peers and
+  falling back to the author/contacts), and the `catalog_sync` scenario verifies
+  that a third node fetches from Bob after the author goes offline. Pending
+  block requests are bounded (2048/request, 30s stale cleanup, assigned-provider
+  checks) and block hashes are exposed through `/api/catalog/collections/<id>`
+  (`blocks_known`, `block_count`, `blocks_present`).
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI
