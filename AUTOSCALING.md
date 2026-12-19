@@ -147,6 +147,15 @@ directory; no root/identity seed on rented hosts.
   can bind unique P2P/HTTP ports directly and reach the local primary; use
   `--network bridge` with explicit publish/advertise host options when network
   isolation is required (workers then need a reachable controller address).
-- Future: Kubernetes operator/Nomad manifests and VPS API provider commands
-  producing the same protocol, credential management, budgets/audit and
-  multi-provider failure-domain tests; keep provider work outside routine CI.
+- Implemented Kubernetes Pod-per-worker provisioner command
+  (`scripts/provisioner-k8s.py`): creates a `Pod` via `kubectl apply` with
+  hostNetwork, unique HTTP/TCP/UDP ports, hostPath data directory, labels,
+  optional nodeName/serviceAccount/resources and cleanup via
+  `kubectl delete pod`; validated through the kubectl protocol with
+  `tests/multi_peer/mock_kubectl.py` + `validation_provider_k8s.py`. For
+  production clusters use a PVC/CSI volume, RBAC-scoped kubeconfig and
+  explicit node placement or Service/NodePort/LoadBalancer exposure.
+- Future: Nomad and VPS API provider commands producing the same protocol,
+  Kubernetes operator/CRD polish, credential management (env-only secrets),
+  budgets/audit logs and multi-provider failure-domain tests; keep provider work
+  outside routine CI.

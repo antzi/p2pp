@@ -30,6 +30,13 @@ python3 "$REPO_ROOT/tests/multi_peer/validation_provider_command.py" \
     --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
     --mock-provisioner "$REPO_ROOT/tests/multi_peer/mock_local_provisioner.py"
 
+echo "== redesign validation: kubernetes provisioner (mock kubectl) =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_provider_k8s.py" \
+    --p2ppd "$P2PPD" \
+    --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
+    --k8s-provisioner "$REPO_ROOT/scripts/provisioner-k8s.py" \
+    --mock-kubectl "$REPO_ROOT/tests/multi_peer/mock_kubectl.py"
+
 echo "== redesign validation: auto-scaled worker pool =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_workers_autoscale.py" \
     --p2ppd "$P2PPD" \
