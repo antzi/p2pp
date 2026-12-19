@@ -149,70 +149,130 @@ bool Node::publishCatalogPost(
         return false;
     }
     const std::string entry_raw = cat::buildFeedEntryJson(entry);
-
-    cat::FeedHead head;
-    if (!m_catalog->head(author, head, error))
+    if (!m_catalog->addPendingEntry(entry, entry_raw, now, error))
         return false;
-    const std::string prev_hash =
-        head.head_seq == 0 ? cat::genesisFeedHash() : head.head_segment;
-    cat::FeedSegment segment;
-    std::string segment_bytes;
-    if (!cat::prepareFeedSegment(author, {entry_raw}, prev_hash, now,
-                                 entry.auth, now, segment, segment_bytes,
-                                 error))
-        return false;
-    bool segment_signed = false;
-    synced = callSync([&](p2pp_daemon_t *d) {
-        uint8_t sig[64] = {0};
-        if (p2pp_daemon_sign(
-                d, reinterpret_cast<const unsigned char *>(segment_bytes.data()),
-                segment_bytes.size(), sig) == 0) {
-            segment.auth.sig = cat::toHex(sig, sizeof(sig));
-            segment_signed = true;
-        }
-    }, 10000);
-    if (!synced || !segment_signed) {
-        error = "daemon signing unavailable";
-        return false;
-    }
-    if (!m_catalog->addSegment(segment, now, error))
-        return false;
-
-    cat::FeedHead new_head;
-    if (!m_catalog->head(author, new_head, error))
-        return false;
-
-    /* Push the new head to connected contacts and linked devices. */
-    const cat::CatalogSyncMessage update =
-        cat::CatalogSyncSession::makeHeadUpdate(new_head);
-    std::string update_wire;
-    std::string encode_error;
-    if (cat::encodeCatalogSyncMessage(update, update_wire, encode_error)) {
-        callSync([&](p2pp_daemon_t *d) {
-            p2pp_contact_t contacts[128];
-            int count = 0;
-            if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-                for (int i = 0; i < count; ++i) {
-                    p2pp_send_catalog_message(
-                        d, contacts[i].pk, update_wire.data(), update_wire.size());
-                }
-            }
-            uint8_t self_pk[32];
-            if (cat::fromHex(author, self_pk, 32))
-                p2pp_send_catalog_message(d, self_pk, update_wire.data(),
-                                          update_wire.size());
-        }, 10000);
-    }
 
     std::ostringstream out;
     out << "{\"ok\":true,\"id\":" << quote(entry.id)
         << ",\"seq\":" << entry.seq
-        << ",\"segment\":" << quote(segment.id)
-        << ",\"head_seq\":" << new_head.head_seq
+        << ",\"pending\":true"
         << ",\"entry\":" << trimTrailingNewline(entry_raw) << "}\n";
     response_json = out.str();
-    addActivity("catalog", "Catalog post " + entry.id.substr(0, 12));
+    addActivity("catalog", "Queued catalog post " + entry.id.substr(0, 12));
     return true;
+}
+
+void Node::flushPendingCatalog()
+{
+    if (!m_catalog || !m_catalog_sync || !m_running.load() || m_finished.load())
+        return;
+    const std::string author = m_identity_pk_hex;
+    if (!cat::isHex(author, 64) || !cat::isHex(m_root_pk_hex, 64) ||
+        !cat::isHex(m_device_pk_hex, 64) || m_device_cert_token.empty())
+        return;
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    std::vector<cat::PendingEntry> pending;
+    std::string error;
+    if (!m_catalog->listPendingEntries(author, pending, error) ||
+        pending.empty())
+        return;
+    {
+        cat::FeedHead initial_head;
+        if (!m_catalog->head(author, initial_head, error))
+            return;
+        if (pending.front().entry.seq <= initial_head.head_seq) {
+            if (!m_catalog->removePendingEntriesThrough(
+                    author, initial_head.head_seq, error))
+                return;
+            if (!m_catalog->listPendingEntries(author, pending, error) ||
+                pending.empty())
+                return;
+        }
+    }
+
+    size_t index = 0;
+    while (index < pending.size()) {
+        std::vector<std::string> raws;
+        size_t bytes = 0;
+        while (index < pending.size() && raws.size() < 256) {
+            const std::string &raw = pending[index].raw;
+            if (!raws.empty() && bytes + raw.size() > 400 * 1024)
+                break;
+            raws.push_back(raw);
+            bytes += raw.size();
+            ++index;
+        }
+        cat::FeedHead head;
+        if (!m_catalog->head(author, head, error))
+            return;
+        const std::string prev_hash =
+            head.head_seq == 0 ? cat::genesisFeedHash() : head.head_segment;
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        cat::FeedEntry first_entry;
+        if (!parseFeedEntryJson(raws.front(), first_entry, error))
+            return;
+        cat::FeedSegment segment;
+        std::string signing_bytes;
+        cat::AuthFields auth;
+        auth.root_pk = m_root_pk_hex;
+        auth.device_pk = m_device_pk_hex;
+        auth.device_cert = m_device_cert_token;
+        auth.root_chain = m_root_chain_tokens;
+        if (!cat::prepareFeedSegment(author, raws, prev_hash, now, auth, now,
+                                     segment, signing_bytes, error)) {
+            P2PP_WARN("catalog flush: prepare segment failed: %s", error.c_str());
+            return;
+        }
+        bool signed_ok = false;
+        bool synced = callSync([&](p2pp_daemon_t *d) {
+            uint8_t sig[64] = {0};
+            if (p2pp_daemon_sign(
+                    d, reinterpret_cast<const unsigned char *>(signing_bytes.data()),
+                    signing_bytes.size(), sig) == 0) {
+                segment.auth.sig = cat::toHex(sig, sizeof(sig));
+                signed_ok = true;
+            }
+        }, 10000);
+        if (!synced || !signed_ok) {
+            P2PP_WARN("catalog flush: daemon signing unavailable");
+            return;
+        }
+        if (!m_catalog->addSegment(segment, now, error)) {
+            P2PP_WARN("catalog flush: add segment failed: %s", error.c_str());
+            return;
+        }
+        if (!m_catalog->removePendingEntriesThrough(author, segment.last_seq,
+                                                    error)) {
+            P2PP_WARN("catalog flush: pending cleanup failed: %s", error.c_str());
+            return;
+        }
+        cat::FeedHead new_head;
+        if (!m_catalog->head(author, new_head, error))
+            return;
+        const cat::CatalogSyncMessage update =
+            cat::CatalogSyncSession::makeHeadUpdate(new_head);
+        std::string update_wire;
+        std::string encode_error;
+        if (cat::encodeCatalogSyncMessage(update, update_wire, encode_error)) {
+            callSync([&](p2pp_daemon_t *d) {
+                p2pp_contact_t contacts[128];
+                int count = 0;
+                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+                    for (int i = 0; i < count; ++i) {
+                        p2pp_send_catalog_message(d, contacts[i].pk,
+                                                  update_wire.data(),
+                                                  update_wire.size());
+                    }
+                }
+                uint8_t self_pk[32];
+                if (cat::fromHex(author, self_pk, 32))
+                    p2pp_send_catalog_message(d, self_pk, update_wire.data(),
+                                              update_wire.size());
+            }, 10000);
+        }
+        if (segment.last_seq == pending.back().entry.seq)
+            break;
+    }
 }
 
 bool Node::importCatalogCollectionRaw(const std::string &raw,

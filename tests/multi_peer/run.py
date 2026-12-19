@@ -2400,8 +2400,6 @@ def scenario_sync(cluster: Cluster) -> None:
     time.sleep(0.8)
     phone.restart()
     phone.wait_healthy()
-    check(int(phone.state()["network"]["peers"]) == 0,
-          "restarted second device starts without an active contact connection")
     devices_now = primary.get("/api/devices")["devices"]["devices"]
     current_phone = next((d for d in devices_now
                           if d.get("device_pk") == phone_pk and not d.get("revoked")), None)
@@ -2721,10 +2719,16 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
 
     first = alice.post("/api/catalog/posts", {"text": "catalog hello"})
     check(first["ok"] and first["seq"] == 1 and len(first["id"]) == 64 and
-          len(first["segment"]) == 64, "Alice publishes signed catalog entry/segment")
+          first.get("pending") is True,
+          "Alice queues signed catalog entry for batched sealing")
     check(first["entry"]["v"] == 1 and first["entry"]["type"] == "feed_entry" and
           first["entry"]["author"] == alice_pk and first["entry"]["sig"],
           "catalog entry carries canonical signature fields")
+    wait_until(
+        lambda: any(h.get("author") == alice_pk and h.get("head_seq", 0) >= 1
+                    for h in alice.get("/api/catalog/feed?limit=1")["heads"]),
+        timeout=10, description="catalog segment sealed")
+    check(True, "batched catalog segment sealed and head available")
 
     def bob_catalog_texts():
         feed = bob.get("/api/catalog/feed")

@@ -52,6 +52,12 @@ struct FeedCursor {
     std::string id;
 };
 
+struct PendingEntry {
+    FeedEntry entry;
+    std::string raw;
+    uint64_t created_at = 0;
+};
+
 /* Persistent SQLite catalog: append-only feed segments/entries and immutable
    signed collection manifests. Independent of the active transfer table. */
 class CatalogStore {
@@ -91,6 +97,15 @@ public:
     bool entriesAfter(const std::string &author, uint64_t after_seq,
                       size_t limit, std::vector<FeedEntry> &out,
                       std::string &error) const;
+
+    /* Locally signed entries waiting to be sealed into a feed segment. */
+    bool addPendingEntry(const FeedEntry &entry, const std::string &raw,
+                         uint64_t now, std::string &error);
+    bool listPendingEntries(const std::string &author,
+                            std::vector<PendingEntry> &out,
+                            std::string &error) const;
+    bool removePendingEntriesThrough(const std::string &author,
+                                     uint64_t seq, std::string &error);
 
     /* Newest-first paginated feed across selected authors. */
     bool pageFeed(const std::vector<std::string> &authors, size_t limit,

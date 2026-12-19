@@ -144,6 +144,17 @@ bool CatalogStore::initSchema()
         "  UNIQUE(author, id));"
         "CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts DESC, id DESC);"
         "CREATE INDEX IF NOT EXISTS idx_entries_author_ts ON entries(author, ts DESC, id DESC);"
+        "CREATE TABLE IF NOT EXISTS pending_entries ("
+        "  author TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  id TEXT NOT NULL,"
+        "  kind TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  created_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(author, seq));"
+        "CREATE INDEX IF NOT EXISTS idx_pending_entries_author_seq "
+        "  ON pending_entries(author, seq);"
         "CREATE TABLE IF NOT EXISTS collections ("
         "  id TEXT PRIMARY KEY,"
         "  author TEXT NOT NULL,"
@@ -657,6 +668,101 @@ bool CatalogStore::entriesAfter(const std::string &author, uint64_t after_seq,
             error = sqlite3_errmsg(m_db);
             return false;
         }
+    }
+    return true;
+}
+
+bool CatalogStore::addPendingEntry(const FeedEntry &entry,
+                                   const std::string &raw, uint64_t now,
+                                   std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(entry.author, 64) || entry.seq == 0 || raw.empty()) {
+        error = "invalid pending entry";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO pending_entries(author, seq, id, kind, ts, raw, created_at) "
+                 "VALUES(?, ?, ?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, entry.author);
+    sqlite3_bind_int64(ins.stmt, 2, static_cast<sqlite3_int64>(entry.seq));
+    bindText(ins.stmt, 3, entry.id);
+    bindText(ins.stmt, 4, entry.kind);
+    sqlite3_bind_int64(ins.stmt, 5, static_cast<sqlite3_int64>(entry.ts));
+    bindText(ins.stmt, 6, raw);
+    sqlite3_bind_int64(ins.stmt, 7, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::listPendingEntries(const std::string &author,
+                                      std::vector<PendingEntry> &out,
+                                      std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw, created_at FROM pending_entries "
+                 "WHERE author = ? ORDER BY seq ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, author);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            PendingEntry p;
+            p.raw = colText(sel.stmt, 0);
+            p.created_at = colInt64(sel.stmt, 1);
+            if (!parseFeedEntryJson(p.raw, p.entry, error))
+                return false;
+            out.push_back(std::move(p));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::removePendingEntriesThrough(const std::string &author,
+                                               uint64_t seq,
+                                               std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt del;
+    if (!prepare(m_db,
+                 "DELETE FROM pending_entries WHERE author = ? AND seq <= ?;",
+                 del, error))
+        return false;
+    bindText(del.stmt, 1, author);
+    sqlite3_bind_int64(del.stmt, 2, static_cast<sqlite3_int64>(seq));
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
     }
     return true;
 }

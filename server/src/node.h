@@ -533,6 +533,7 @@ private:
     void contentMaintenanceLoop();
     void runContentMaintenance();
     void loadWorkers();
+    void flushPendingCatalog();
     bool saveWorkersLocked(std::string &error) const;
     bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);
     bool ingestContactDirectory(const std::string &expected_identity,

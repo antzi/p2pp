@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import Cluster, PeerError  # noqa: E402
+from harness import Cluster, PeerError, wait_until  # noqa: E402
 
 
 def check(condition, message):
@@ -41,6 +41,11 @@ def main() -> int:
         print(f"  published {count} catalog posts in {elapsed:.2f}s ({rate:.1f}/s)",
               flush=True)
         check(rate >= 10.0, "catalog publishing keeps up with burst rate")
+        wait_until(
+            lambda: (lambda f: f["heads"] and f["heads"][0]["head_seq"] == count)(
+                node.get("/api/catalog/feed?limit=1")),
+            timeout=15, description="batched catalog segment sealing")
+        check(True, "burst posts sealed into batched catalog segments")
 
         entries = []
         cursor = None
