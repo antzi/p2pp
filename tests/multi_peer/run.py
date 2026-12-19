@@ -4,6 +4,7 @@
 Examples:
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario social --keep
+    python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario device
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario companion \
         --sshd-bin /usr/sbin/sshd
     python3 tests/multi_peer/run.py --p2ppd build/server/p2ppd --scenario mirror \
@@ -110,6 +111,148 @@ def sign_grant_with_parent_seed(seed: bytes, message: str, workdir: Path) -> str
     if proc.returncode != 0:
         raise PeerError(f"openssl signing failed: {proc.stderr.strip()}")
     return sig_path.read_bytes().hex()
+
+
+_SODIUM = None
+
+
+def sodium_lib() -> Any:
+    global _SODIUM
+    if _SODIUM is None:
+        name = ctypes.util.find_library("sodium") or "libsodium.so.23"
+        lib = ctypes.CDLL(name)
+        lib.sodium_init()
+        lib.crypto_sign_seed_keypair.argtypes = [ctypes.c_void_p, ctypes.c_void_p,
+                                                 ctypes.c_void_p]
+        lib.crypto_sign_seed_keypair.restype = ctypes.c_int
+        lib.crypto_sign_ed25519_pk_to_curve25519.argtypes = [ctypes.c_void_p,
+                                                             ctypes.c_void_p]
+        lib.crypto_sign_ed25519_pk_to_curve25519.restype = ctypes.c_int
+        _SODIUM = lib
+    return _SODIUM
+
+
+def device_key_info(seed: bytes) -> tuple[str, str]:
+    if len(seed) != 32:
+        raise PeerError("device seed must be 32 bytes")
+    lib = sodium_lib()
+    pk = (ctypes.c_ubyte * 32)()
+    sk = (ctypes.c_ubyte * 64)()
+    seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(seed)
+    if lib.crypto_sign_seed_keypair(pk, sk, seed_buf) != 0:
+        raise PeerError("crypto_sign_seed_keypair failed")
+    xpk = (ctypes.c_ubyte * 32)()
+    if lib.crypto_sign_ed25519_pk_to_curve25519(xpk, pk) != 0:
+        raise PeerError("Ed25519->X25519 conversion failed")
+    return bytes(pk).hex(), bytes(xpk).hex()
+
+
+def make_device_cert(workdir: Path, root_seed: bytes, root_pk: str,
+                     device_seed: bytes, name: str, kind: str = "mobile",
+                     capabilities: str = "message,post,profile,react",
+                     lifetime_days: int = 540,
+                     issued_at: int | None = None) -> tuple[str, dict[str, Any]]:
+    device_pk, enc_pk = device_key_info(device_seed)
+    caps = ",".join(sorted({c.strip() for c in capabilities.split(",") if c.strip()}))
+    issued = int(time.time()) if issued_at is None else issued_at
+    expires = issued + lifetime_days * 86400
+    serial = secrets.token_hex(16)
+    fields = [
+        "ed25519", root_pk.lower(), "ed25519", device_pk, "x25519", enc_pk,
+        name, kind, caps, str(issued), str(expires), serial,
+    ]
+    canonical = "peeria-device-cert-v1\n"
+    for value in fields:
+        data = value.encode("utf-8")
+        canonical += f"{len(data)}:{value}\n"
+    sig_hex = sign_grant_with_parent_seed(root_seed, canonical, workdir)
+    token_bin = canonical.encode("utf-8") + bytes.fromhex(sig_hex)
+    token = "peeria-device-cert-v1." + base64.urlsafe_b64encode(token_bin).decode().rstrip("=")
+    meta = {
+        "v": 1,
+        "token": token,
+        "root_pk": root_pk.lower(),
+        "device_pk": device_pk,
+        "kind": kind,
+        "name": name,
+        "capabilities": caps.split(","),
+        "issued_at": issued,
+        "expires_at": expires,
+        "serial": serial,
+    }
+    return token, meta
+
+
+def write_device_identity(node: PeerNode, device_seed: bytes, meta: dict[str, Any]) -> None:
+    node.data_dir.mkdir(parents=True, exist_ok=True)
+    (node.data_dir / "device.seed").write_bytes(device_seed)
+    (node.data_dir / "device_cert.json").write_text(
+        json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+
+
+def _sign_field(value: str) -> bytes:
+    data = value.encode("utf-8")
+    return str(len(data)).encode("ascii") + b":" + data + b"\n"
+
+
+def v4_post_signing_bytes(desc: dict[str, Any]) -> bytes:
+    out = bytearray(b"peeria-post-sign-v4\n")
+    cert = str(desc.get("device_cert", ""))
+    out += _sign_field(hashlib.sha256(cert.encode("utf-8")).hexdigest())
+    out += _sign_field(str(desc.get("root_pk", desc.get("author", ""))))
+    out += _sign_field(str(desc.get("device_pk", "")))
+    out += _sign_field(str(desc.get("id", "")))
+    out += _sign_field(str(desc.get("author", "")))
+    out += _sign_field(str(int(desc.get("ts", 0))))
+    out += _sign_field(str(desc.get("text", "")))
+
+    def add_media(media: list[dict[str, Any]]) -> None:
+        nonlocal out
+        out += _sign_field(str(len(media)))
+        for m in media:
+            out += _sign_field(str(m.get("infohash", "")))
+            out += _sign_field(str(m.get("name", "")))
+            out += _sign_field(str(int(m.get("size", 0))))
+            out += _sign_field(str(m.get("mime", "")))
+            out += _sign_field(str(m.get("kind", "")))
+
+    add_media(list(desc.get("media", [])))
+    out += _sign_field(str(desc.get("repost_of", "")))
+    out += _sign_field(str(desc.get("repost_infohash", "")))
+    embedded = list(desc.get("embedded_posts", []))
+    out += _sign_field(str(len(embedded)))
+    for e in embedded:
+        out += _sign_field(str(e.get("id", "")))
+        out += _sign_field(str(e.get("infohash", "")))
+        out += _sign_field(str(e.get("author", "")))
+        out += _sign_field(str(e.get("author_name", "")))
+        out += _sign_field(str(int(e.get("ts", 0))))
+        out += _sign_field(str(e.get("text", "")))
+        add_media(list(e.get("media", [])))
+    return bytes(out)
+
+
+def verify_ed25519_openssl(public_key_hex: str, message: bytes,
+                           signature_hex: str, workdir: Path) -> bool:
+    openssl = find_executable("openssl", ["/usr/bin/openssl"])
+    if not openssl:
+        raise PeerError("openssl CLI is required for canonical cross-check")
+    workdir.mkdir(parents=True, exist_ok=True)
+    der = bytes.fromhex("302a300506032b6570032100") + bytes.fromhex(public_key_hex)
+    b64 = base64.b64encode(der).decode("ascii")
+    wrapped = "\n".join(b64[i:i + 64] for i in range(0, len(b64), 64))
+    pub = workdir / "device-ed25519.pem"
+    pub.write_text(f"-----BEGIN PUBLIC KEY-----\n{wrapped}\n-----END PUBLIC KEY-----\n",
+                   encoding="ascii")
+    msg_path = workdir / "v4-message.bin"
+    sig_path = workdir / "v4-signature.bin"
+    msg_path.write_bytes(message)
+    sig_path.write_bytes(bytes.fromhex(signature_hex))
+    proc = subprocess.run(
+        [openssl, "pkeyutl", "-verify", "-pubin", "-inkey", str(pub),
+         "-rawin", "-in", str(msg_path), "-sigfile", str(sig_path)],
+        capture_output=True, text=True, timeout=20)
+    return proc.returncode == 0
 
 
 def generate_ssh_key(workdir: Path, name: str = "parent_ed25519") -> tuple[Path, str]:
@@ -951,6 +1094,78 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
     check(repost_ih not in comp_torrent_ihs and other_media_ih not in comp_torrent_ihs,
           "unpin all stops seeding mirrored content")
 
+    # Phase 7.6: a delegated parent device (simulated phone) can create v4
+    # content that the companion mirror verifies under the paired parent root.
+    phone_seed = secrets.token_bytes(32)
+    token, meta = make_device_cert(cluster.root / "mirror-device-cert",
+                                   parent.identity_seed(), parent_pk,
+                                   phone_seed, "Mirror Phone", "mobile",
+                                   "message,post,profile,react", 540)
+    phone = cluster.add_node("Mirror-Phone", role="device",
+                             extra_args=["--no-lan-discovery"])
+    write_device_identity(phone, phone_seed, meta)
+    phone.start()
+    phone_post = phone.create_post(
+        text="Phone-signed post for mirror",
+        media=[{"path": str(own_photo), "name": "phone-mirror-photo.png"}],
+    )
+    phone_post_id = phone_post["post_id"]
+    phone_post_ih = phone_post["infohash"]
+    phone_state = phone.state()
+    check(phone_state["identity_pk"] == parent_pk and
+          phone_state["delegated_device"] is True and
+          phone_state["device_pk"] != parent_pk,
+          "mirror phone runs as delegated device under parent root")
+    phone_post_info = phone.find_post(phone_post_id)
+    phone_media_ih = phone_post_info["media"][0]["infohash"]
+    phone_desc_path = (phone.data_dir / "posts" /
+                       f"peeria-post-{phone_post_id}.json")
+    phone_desc = phone_desc_path.read_bytes()
+    phone_desc_obj = json.loads(phone_desc)
+    check(phone_desc_obj.get("v") == 4 and
+          phone_desc_obj.get("author") == parent_pk and
+          phone_desc_obj.get("device_pk") == meta["device_pk"] and
+          str(phone_desc_obj.get("device_cert", "")).startswith(
+              "peeria-device-cert-v1."),
+          "phone post descriptor is signed v4 with device certificate")
+
+    media_resp = companion.raw_post(
+        f"/api/companion/mirror/media/{phone_media_ih}?name=phone-mirror-photo.png",
+        own_photo.read_bytes())
+    check(media_resp.get("ok"), "phone-created media uploaded to mirror")
+    post_resp = companion.raw_post("/api/companion/mirror/posts", phone_desc,
+                                   "application/json")
+    check(post_resp.get("ok") and post_resp.get("id") == phone_post_id and
+          post_resp.get("infohash") == phone_post_ih,
+          "mirror accepts v4 parent-device post signed by linked phone")
+    mirrored_phone = companion.wait_post(
+        phone_post_id, timeout=15,
+        predicate=lambda p: p.get("verified") and p.get("author_pk") == parent_pk)
+    check(mirrored_phone["verified"] is True and
+          mirrored_phone["author_pk"] == parent_pk,
+          "mirrored phone post verifies under the paired parent identity")
+
+    tampered_phone = dict(phone_desc_obj)
+    tampered_phone["sig"] = ("0" if tampered_phone["sig"][0] != "0" else "1") + \
+        tampered_phone["sig"][1:]
+    try:
+        companion.raw_post("/api/companion/mirror/posts",
+                           json.dumps(tampered_phone).encode("utf-8"),
+                           "application/json")
+        raise PeerError("mirror accepted a tampered v4 phone signature")
+    except ApiError as exc:
+        check(exc.status == 400, "mirror rejects tampered v4 phone signature")
+    bad_cert_phone = dict(phone_desc_obj)
+    bad_cert_phone["id"] = "tampered-cert-phone"
+    bad_cert_phone["device_cert"] = str(bad_cert_phone["device_cert"])[:-1] + "A"
+    try:
+        companion.raw_post("/api/companion/mirror/posts",
+                           json.dumps(bad_cert_phone).encode("utf-8"),
+                           "application/json")
+        raise PeerError("mirror accepted a phone post with tampered certificate")
+    except ApiError as exc:
+        check(exc.status == 400, "mirror rejects phone post with tampered certificate")
+
 
 def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
     print("[scenario: mailbox] SSH control/presence, encrypted offline mailbox", flush=True)
@@ -1435,10 +1650,149 @@ def scenario_hardening(cluster: Cluster, sshd_bin: str) -> None:
                 proc2.wait(timeout=5)
 
 
+def scenario_device(cluster: Cluster) -> None:
+    print("[scenario: device] delegated device v4 content, envelopes, identity continuity",
+          flush=True)
+    fixtures = cluster.root / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    photo = fixtures / "phone-photo.png"
+    make_png(photo)
+
+    root = cluster.add_node("Device-Root", role="primary", extra_args=["--no-lan-discovery"])
+    contact = cluster.add_node("Device-Contact", role="contact",
+                               extra_args=["--no-lan-discovery"])
+    root.start()
+    contact.start()
+    root_pk = root.identity_pk()
+    contact_pk = contact.identity_pk()
+    root_state = root.state()
+    check(root_state.get("delegated_device") is False and
+          root_state.get("device_pk") == root_pk and
+          str(root_state.get("device_cert", "")).startswith("peeria-device-cert-v1."),
+          "primary node exposes root==device and self-signed device certificate")
+
+    root.connect_mutual(contact)
+    root.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+    root.wait_peers(1, timeout=25)
+    contact.wait_peers(1, timeout=25)
+
+    # Legacy v3 post from the primary root keeps verifying.
+    legacy = root.create_post("legacy v3 post from root")
+    legacy_id = legacy["post_id"]
+    contact.wait_post(legacy_id, predicate=lambda p: p.get("verified"))
+    legacy_post = contact.find_post(legacy_id)
+    check(legacy_post is not None and legacy_post["verified"] is True and
+          legacy_post["author_pk"] == root_pk,
+          "legacy v3 root-signed post verifies on contact")
+
+    root_seed = root.identity_seed()
+    root.stop()
+
+    # Create a delegated device (simulated phone) under the root identity.
+    device_seed = secrets.token_bytes(32)
+    cert_work = cluster.root / "device-cert"
+    token, meta = make_device_cert(cert_work, root_seed, root_pk, device_seed,
+                                   "Alice's phone", "mobile",
+                                   "message,post,profile,react", 540)
+    phone = cluster.add_node("Device-Phone", role="device",
+                             extra_args=["--no-lan-discovery"])
+    write_device_identity(phone, device_seed, meta)
+    phone.start()
+    phone_state = phone.state()
+    check(phone_state["identity_pk"] == root_pk and
+          phone_state["root_pk"] == root_pk and
+          phone_state["device_pk"] == meta["device_pk"] and
+          phone_state["device_pk"] != root_pk and
+          phone_state["delegated_device"] is True and
+          phone_state["device_cert"] == token,
+          "secondary device uses root identity_id with distinct device key/certificate")
+
+    phone.add_contact(contact, "Device-Contact")
+    phone.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+    phone.wait_peers(1, timeout=25)
+    contact.wait_peers(1, timeout=25)
+
+    # Phone post is signed v4 and contact verifies it as the same root person.
+    phone_post = phone.create_post("hello from the phone",
+                                   media=[{"path": str(photo),
+                                           "name": "phone-photo.png"}])
+    phone_post_id = phone_post["post_id"]
+    seen = contact.wait_post(phone_post_id,
+                             predicate=lambda p: p.get("verified") and
+                             p.get("media") and p["media"][0].get("available"))
+    check(seen["author_pk"] == root_pk and seen["verified"] is True and
+          seen["self"] is False,
+          "contact verifies v4 phone post under the same root identity and fetches media")
+    own_phone_post = phone.wait_post(phone_post_id, predicate=lambda p: p.get("verified"))
+    check(own_phone_post["author_pk"] == root_pk and own_phone_post["self"] is True,
+          "phone recognizes its delegated v4 post as its own root identity")
+
+    # Independent canonical cross-check with OpenSSL for the v4 post bytes.
+    phone_desc = phone.data_dir / "posts" / f"peeria-post-{phone_post_id}.json"
+    desc_obj = json.loads(phone_desc.read_text(encoding="utf-8"))
+    check(desc_obj.get("v") == 4 and desc_obj.get("author") == root_pk and
+          desc_obj.get("root_pk") == root_pk and
+          desc_obj.get("device_pk") == meta["device_pk"] and
+          str(desc_obj.get("device_cert", "")).startswith("peeria-device-cert-v1."),
+          "phone wrote v4 post descriptor with root/device certificate fields")
+    check(verify_ed25519_openssl(
+        meta["device_pk"], v4_post_signing_bytes(desc_obj),
+        desc_obj["sig"], cluster.root / "v4-openssl-check"),
+        "independent OpenSSL verification of v4 post canonical bytes succeeds")
+
+    # Contact posts; phone reacts with a signed v4 event envelope.
+    contact_post = contact.create_post("contact post for phone reaction")
+    contact_post_id = contact_post["post_id"]
+    phone.wait_post(contact_post_id, timeout=30)
+    phone.react(contact_post_id, "👍")
+    reacted = contact.wait_post(contact_post_id,
+                                predicate=lambda p: p.get("stats", {}).get("reacted", 0) >= 1)
+    check(reacted["stats"]["reacted"] >= 1,
+          "phone signed reaction event accepted and attributed to root identity")
+
+    # Signed message envelopes work both ways and store inner payloads.
+    phone.send_message(contact_pk, "hello from the phone")
+    contact.wait_messages(lambda msgs: any(
+        m.get("peer") == root_pk and m.get("text") == "hello from the phone"
+        for m in msgs), description="contact receives signed phone message")
+    check(True, "signed phone message envelope verifies and unwraps on contact")
+    contact.send_message(root_pk, "reply from contact")
+    phone.wait_messages(lambda msgs: any(
+        m.get("peer") == contact_pk and m.get("text") == "reply from contact"
+        for m in msgs), description="phone receives reply from contact")
+    check(True, "delegated device receives replies addressed to root identity")
+
+    # Restart persistence for the secondary device identity.
+    device_pk = meta["device_pk"]
+    phone.restart()
+    after = phone.state()
+    check(after["identity_pk"] == root_pk and after["root_pk"] == root_pk and
+          after["device_pk"] == device_pk and after["delegated_device"] is True,
+          "delegated device identity persists across restart")
+
+    # A tampered device certificate prevents startup.
+    bad = cluster.add_node("Bad-Phone", role="device",
+                           extra_args=["--no-lan-discovery"])
+    bad_token = token[:-1] + ("A" if token[-1] != "A" else "B")
+    bad_meta = dict(meta)
+    bad_meta["token"] = bad_token
+    write_device_identity(bad, secrets.token_bytes(32), bad_meta)
+    bad.launch()
+    deadline = time.time() + 8
+    while time.time() < deadline and bad.proc and bad.proc.poll() is None:
+        time.sleep(0.1)
+    exited = bad.proc is not None and bad.proc.poll() is not None
+    code = bad.proc.poll() if bad.proc else None
+    check(exited and code not in (0, None),
+          "tampered device certificate fails daemon startup")
+    bad.stop(quiet=True)
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
+    "device": scenario_device,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,

@@ -22,6 +22,7 @@ add_library(p2pp_core STATIC
     src/rate_limit.c
     src/store.c
     src/auth.c
+    src/identity.c
     src/trust.c
     src/revocation.c
     src/local_disc.c

@@ -98,6 +98,10 @@ void CoreThread::run()
     if (pk) {
         m_identityPkHex = QByteArray(reinterpret_cast<const char *>(pk), 32).toHex();
     }
+    const uint8_t *dev_pk = p2pp_daemon_get_device_pk(d);
+    if (dev_pk)
+        m_devicePkHex = QByteArray(reinterpret_cast<const char *>(dev_pk), 32).toHex();
+    m_delegatedDevice = p2pp_daemon_is_delegated_device(d) != 0;
 
     const char *pname = p2pp_daemon_get_profile_name(d);
     if (pname)

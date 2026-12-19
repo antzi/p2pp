@@ -58,6 +58,17 @@ int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
                               int conn_status,
                               size_t *out_len);
 
+/* Phase 7.6: includes root identity pk and compact device certificate token
+   alongside the transport/device identity pk. */
+int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
+                                 size_t metadata_size,
+                                 const uint8_t identity_pk[32],
+                                 const uint8_t root_pk[32],
+                                 const char *cert_token,
+                                 const char *our_extensions,
+                                 int conn_status,
+                                 size_t *out_len);
+
 int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,
                               p2pp_peer_ext_t *ext);
 

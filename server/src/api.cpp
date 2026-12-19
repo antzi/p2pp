@@ -446,6 +446,10 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
         << ",\"version\":" << quote(PEERIA_VERSION)
         << ",\"identity_pk\":" << quote(snap.identity_pk_hex)
+        << ",\"root_pk\":" << quote(snap.identity_pk_hex)
+        << ",\"device_pk\":" << quote(snap.device_pk_hex)
+        << ",\"device_cert\":" << quote(snap.device_cert_token)
+        << ",\"delegated_device\":" << (snap.delegated_device ? "true" : "false")
         << ",\"profile_name\":" << quote(snap.profile_name)
         << ",\"profile_magnet\":" << quote(snap.profile_magnet)
         << ",\"profile_published\":" << (snap.profile_published ? "true" : "false")
@@ -1090,7 +1094,25 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 }
                 payload = buildMessagePayload(text, refs);
             }
-            send_rc = p2pp_send_message(d, pk, payload.data(), payload.size());
+            std::string wire = payload;
+            if (p2pp_daemon_is_delegated_device(d)) {
+                const uint8_t *root_pk = p2pp_daemon_get_identity_pk(d);
+                char cert_token[1024] = {0};
+                if (!root_pk ||
+                    p2pp_daemon_get_device_cert_token(d, cert_token,
+                                                      sizeof(cert_token)) != 0) {
+                    send_rc = -2;
+                    return;
+                }
+                const std::string root_hex = hexEncode(root_pk, 32);
+                wire = buildSignedEnvelopeJson(d, "message", root_hex,
+                                               cert_token, payload);
+                if (wire.empty()) {
+                    send_rc = -2;
+                    return;
+                }
+            }
+            send_rc = p2pp_send_message(d, pk, wire.data(), wire.size());
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
@@ -1243,14 +1265,32 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             ParsedPost post;
             post.id = makePostId();
             post.author_pk_hex = author_pk_hex;
+            post.root_pk_hex = author_pk_hex;
             post.timestamp = static_cast<uint64_t>(std::time(nullptr));
             post.text = text;
             post.media = refs;
             post.repost_of = repost_of;
             post.repost_infohash = repost_infohash;
             post.embedded = embedded;
-            post.version = 3;
-            const std::string signing_bytes = postSigningBytes(post);
+            std::string signing_bytes;
+            if (p2pp_daemon_is_delegated_device(d)) {
+                const uint8_t *dev_pk = p2pp_daemon_get_device_pk(d);
+                char cert_token[1024] = {0};
+                if (!dev_pk ||
+                    p2pp_daemon_get_device_cert_token(d, cert_token,
+                                                      sizeof(cert_token)) != 0) {
+                    created_ok = false;
+                    created_error = "device certificate unavailable";
+                    return;
+                }
+                post.version = 4;
+                post.device_pk_hex = hexEncode(dev_pk, 32);
+                post.device_cert_token = cert_token;
+                signing_bytes = postSigningBytesV4(post);
+            } else {
+                post.version = 3;
+                signing_bytes = postSigningBytes(post);
+            }
             uint8_t signature[64] = {0};
             if (p2pp_daemon_sign(d,
                                  reinterpret_cast<const unsigned char *>(signing_bytes.data()),

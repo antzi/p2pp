@@ -1,7 +1,12 @@
 # Peeria Multi-Device Identity, Key Rotation & Endorsements
 
-> Status: **design agreed — Phase 7.6 planned, implementation not started.**
-> Milestone 1 (identity core + v4 protocol) is the first implementation slice.
+> Status: **Phase 7.6 in progress — Milestone 1 (identity core + v4 protocol)
+> implemented; Milestones 2–4 planned.**
+> Phase 7.6 M1 covers algorithm-agile certificate/rotation/witness/backup
+> primitives, delegated device mode in the core daemon/`p2ppd`, v4 post
+> descriptors, signed event/message/profile envelopes, legacy compatibility,
+> companion mirror acceptance and simulated-device tests. Device linking UI,
+> directory/routing/sync and endorsements remain Milestones 2–4.
 
 This document defines how one person can use Peeria on multiple devices (desktop,
 mobile, tablet) under a single identity, how keys expire and rotate like a
@@ -261,20 +266,28 @@ signature=<witness signature>
 Canonical names (all length-prefixed and domain-separated, with algorithm tags):
 
 - **Post descriptor v4** (`peeria-post-sign-v4`): descriptor has `v:4`,
-  `author=<identity_id>`, `root_pk`/root chain proof, `device_pk`, embedded
-  `device_cert`, existing post fields and `sig` by the device key. Embedding the
-  certificate keeps descriptors self-contained for contacts and companion
-  mirroring.
-- **Events** (`peeria-event-sign-v1`): signed envelope wraps
-  `post_seen`/`post_reaction`/`post_reshare`/`post_stats` with `from=identity_id`,
-  device certificate and signature; reactions/stats are keyed by the person's
-  `identity_id`.
-- **Messages** (`peeria-message-sign-v1`): signed envelope with sender
-  `identity_id`, device certificate/reference, stable message ID, timestamp and
-  signed body (text/media). Certificates are cached/resolved compactly to avoid
-  bloating the current 1 KB pending-message buffer.
-- **Profile** (`peeria-profile-sign-v2`): verification path for device-signed
-  profile updates; root-signed legacy profile descriptors remain valid.
+  `author=<identity_id>`, `root_pk`, `device_pk`, embedded `device_cert`
+  (compact `peeria-device-cert-v1` token), existing post fields and `sig` by
+  the device key. The v4 canonical signature input binds the certificate hash,
+  root/device keys and post fields. Embedding the certificate keeps descriptors
+  self-contained for contacts and companion mirroring. In M1 `root_pk` equals
+  `identity_id`/`author` (genesis root); core rotation-chain/witness
+  verification is implemented and tested, while live root-rotation distribution
+  into content/contacts/companion is wired in M2.
+- **Events** (`peeria-event-sign-v1`): generic signed envelope
+  (`peeria_envelope:1`, kind `event`, author/root, embedded device certificate,
+  base64url payload, Ed25519 signature over `peeria-envelope-sign-v1` canonical
+  bytes) wraps `post_seen`/`post_reaction`/`post_reshare`/`post_stats`;
+  reactions/stats are keyed by the person's `identity_id`.
+- **Messages** (`peeria-message-sign-v1`): signed envelope (kind `message`)
+  with sender `identity_id`, embedded device certificate, payload body
+  (text/media) and signature. Incoming valid envelopes are unwrapped to the
+  inner payload for storage/UI; certificates are compact tokens and the core
+  pending-message buffer was enlarged (4 KB) to fit signed envelopes offline.
+- **Profile** (`peeria-profile-sign-v2` / envelope kind `profile`): the signed
+  envelope verifier and `profile` capability check are implemented in M1;
+  root-signed legacy profile publishing remains in place for primary devices.
+  Live device-signed profile publication/distribution is M2.
 
 Verification accepts:
 
@@ -352,27 +365,55 @@ signature=<endorser root or device cert with endorse capability>
 
 ## 8. Milestones (Phase 7.6)
 
-### M1 — Identity core + v4 protocol (next implementation slice)
+### M1 — Identity core + v4 protocol ✅ COMPLETE
 
-- Algorithm-tagged key/signature types and registry; validity/fingerprint rules.
-- `identity_id` vs root generation chain; `peeria-device-cert-v1`,
-  `peeria-root-rotation-v1`, `peeria-rotation-witness-v1` canonical formats and
-  verification.
-- Secondary device mode: `device.seed` + `device_cert.json`; primary/legacy
-  `identity.seed` compatibility; self-signed primary cert.
-- Encrypted `peeria-identity-backup-v1` export/import.
-- v4 post descriptors, signed events/messages, profile v2 verification; event/
-  message/certificate caching; peer extension handshake root/cert mapping.
-- `p2ppd` identity/device API fields (`identity_pk`/`identity_id`, `device_pk`,
-  `device_cert`), mode-aware signing, companion mirror acceptance of valid v4
-  parent-device content.
-- Desktop `AppController` verification/signing mode awareness.
-- Tests: C unit `test_device_identity` (cert/rotation/expiry/tamper/fork/alg/
-  backup), multi-peer `device` scenario with simulated secondary phone
-  (`test_multi_device_identity`), independent OpenSSL canonical cross-check,
-  all existing tests unchanged.
-- Out of scope: linking UI, device directory/routing/fan-out, state sync,
-  device-signed companion control, per-device mailbox sealing, mobile keystores.
+Implemented in `core/include/p2pp/identity.h` / `core/src/identity.c`,
+`core/src/daemon.c`, `core/src/bt_wire.c`, `server/src/media.cpp`,
+`server/src/node.cpp`, `server/src/api.cpp` and `desktop-qml/src/app_controller.cpp`:
+
+- Algorithm-tagged device certificates (`peeria-device-cert-v1`) with
+  Ed25519 device keys + derived X25519 encryption keys, capabilities, serial,
+  max lifetime 2 years (default 540 days), expiry/clock-skew/tamper checks and
+  token encoding/hash helpers.
+- Root rotation records (`peeria-root-rotation-v1`) with old-root + new-root
+  signatures, monotonic chain enforcement, rollback/fork/gap rejection, expiry
+  checks and optional witness records (`peeria-rotation-witness-v1`).
+- Encrypted `peeria-identity-backup-v1` export/import using libsodium
+  `crypto_pwhash` + `crypto_secretbox`.
+- Generic signed envelope canonical bytes (`peeria-envelope-sign-v1`) with
+  event/message/profile capability checks.
+- Delegated device mode in the core daemon: `device.seed` + `device_cert.json`
+  (no root seed) or primary/legacy `identity.seed` with auto-generated
+  self-signed `device_cert.json`; `device_pk`/`device_sk` separated from
+  `root_pk`/`root_sk`; profile publishing/identity-record updates require the
+  root key; pending-message buffer enlarged to 4 KB.
+- Peer extension handshake carries `p2pp_pk` (transport device), `p2pp_root`
+  and compact `p2pp_cert`; receivers verify the certificate and map
+  `device_pk -> root identity`; legacy peers without cert map root == device.
+- v4 post descriptors (`peeria-post-sign-v4`, certificate hash/root/device/post
+  fields signed by device key), verified in `server/src/media.cpp` and desktop;
+  primary/legacy v3 descriptors remain readable/verifiable. `p2ppd` emits v3
+  on primary devices and v4 when running as a delegated device.
+- Signed event/message envelopes used by delegated devices for
+  `post_seen`/`post_reaction`/`post_reshare`/`post_stats` and chat messages;
+  legacy primary content remains accepted; desktop `AppController` signs and
+  verifies v4 posts, envelopes and shows root/device keys in Profile.
+- `p2ppd` `/api/state`/`/api/status` expose `identity_pk`/`root_pk`,
+  `device_pk`, `device_cert` and `delegated_device`. Companion mirror accepts
+  v4 parent-device posts/re-shares whose certificate chains to the paired
+  parent root and rejects tampered v4 signatures/certificates.
+- Tests: `test_device_identity` (certs, alg/tamper/expiry, root chain rotation/
+  rollback/fork, witnesses, encrypted backup, envelopes) and multi-peer
+  `device` scenario / `test_multi_device_identity` (primary v3 compatibility,
+  delegated device root continuity, v4 post/media fetch, signed reaction and
+  message envelopes both ways, restart persistence, tampered-cert startup
+  rejection, independent OpenSSL verification of v4 canonical bytes). The
+  `mirror` scenario also verifies v4 phone-signed content via the companion
+  mirror.
+- Deferred to M2+: live root-rotation chain distribution/wiring in content
+  and contacts, device linking UI, device directory/routing/fan-out, state
+  sync, device-signed companion control/per-device mailbox sealing, mobile
+  keystores.
 
 ### M2 — Linking + key lifecycle
 

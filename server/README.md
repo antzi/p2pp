@@ -184,7 +184,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 |---|---|---|---|
 | GET | `/` | — | Embedded Web UI |
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
-| GET | `/api/state` | — | Full snapshot: identity, profile, network, torrents, contacts, posts (feed), messages, activity |
+| GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, torrents, contacts, posts (feed), messages, activity |
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/torrents` | — | Active downloads and seeds (includes `is_post` for descriptor torrents) |
 | GET | `/api/contacts` | — | Contacts with auto-download flags |
@@ -519,6 +519,43 @@ Encrypted mailbox:
 - Note: optional UDP/DHT reachability through the node and mobile parent-app
   tunnel reuse remain future extensions (later phases).
 
+### Multi-device identity foundation (Phase 7.6 M1)
+
+`p2ppd` can run as a **primary/root device** or as a **delegated device** sharing
+the same stable `identity_id`:
+
+- Primary: existing `<data>/identity.seed` remains the root key; `p2ppd`
+  auto-generates a self-signed `peeria-device-cert-v1` and persists it in
+  `<data>/device_cert.json` (JSON containing `token` and metadata). Primary
+  devices keep emitting legacy v3 posts/v1 events.
+- Delegated: place a 32-byte Ed25519 `device.seed` and a root-signed
+  `device_cert.json` in `<data>` (no `identity.seed`). The node verifies the
+  certificate at startup and refuses to run if it is invalid/expired/tampered;
+  it never holds the root key. `/api/state` exposes `identity_pk`/`root_pk`,
+  `device_pk`, `device_cert` and `delegated_device`.
+- Delegated devices sign v4 post descriptors (`v:4`, `root_pk`, `device_pk`,
+  embedded `device_cert`, `sig` over `peeria-post-sign-v4`) and wrap events/
+  messages in signed `peeria_envelope` JSON (kind `event`/`message`/profile
+  capability checks, Ed25519 signature over `peeria-envelope-sign-v1`).
+  Receivers verify the certificate chain and unwrap inner payloads; legacy v3
+  posts/messages still verify. Peer extension handshakes carry `p2pp_root` and
+  `p2pp_cert`; contacts map the transport device key to the root contact.
+- Companion mirror accepts valid v4 posts/re-shares signed by a linked parent
+  device when the certificate chains to the paired parent root; tampered v4
+  signatures/certificates are rejected.
+- Core identity module (`core/include/p2pp/identity.h`, `core/src/identity.c`)
+  provides device certs (validity max 2 years), root rotation/witness chains
+  with rollback/fork/expiry checks, encrypted `peeria-identity-backup-v1`
+  recovery backup export/import, and generic envelope canonicalization. Live
+  root-rotation chain distribution into content/contacts/companion, device
+  linking UI, directory/revocation and per-device companion control/mailbox
+  keys are planned for M2+.
+- Tests: `test_device_identity` (C unit) and multi-peer scenario `device`
+  (`test_multi_device_identity`: simulated delegated phone v4 post/media,
+  signed reaction/message envelopes, legacy v3 compatibility, restart,
+  tampered-cert rejection, independent OpenSSL verification). The `mirror`
+  scenario also covers v4 phone-signed parent content.
+
 ## Multi-peer test harness
 
 For repeatable multi-peer scenarios (feed posts, media auto-fetch, reactions,
@@ -542,7 +579,9 @@ multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
 
 It starts several isolated `p2ppd` nodes on unique ports/data directories and
 drives them solely through the HTTP API; roles map to parent, companion node,
-contacts and an unconnected observer. The `companion` scenario tests managed
+contacts, delegated device and an unconnected observer. The `device` scenario
+tests delegated-device v4 posts/envelopes and legacy compatibility
+(`test_multi_device_identity`). The `companion` scenario tests managed
 sshd startup, delegated signed pairing, no-open-relay restrictions, parent
 reverse tunnel forwarding, post/media/reaction traffic through the tunnel, and
 unpair revocation. The `mirror` scenario tests signed v3 parent posts/re-shares

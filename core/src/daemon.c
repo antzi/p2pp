@@ -4,6 +4,7 @@
 #include "p2pp/bootstrap.h"
 #include "p2pp/bep44.h"
 #include "p2pp/bep46.h"
+#include "p2pp/identity.h"
 #include "p2pp/anti_censor.h"
 #include "p2pp/bt_wire.h"
 #include "p2pp/bt_pieces.h"
@@ -79,7 +80,7 @@ typedef struct {
 typedef struct {
     uint8_t recipient_pk[32];
     uint8_t mid[16];
-    char msg[1024];
+    char msg[4096]; /* room for signed envelopes + device certificates */
     int pending;
 } p2pp_pending_msg_t;
 
@@ -126,9 +127,15 @@ struct p2pp_daemon {
     int tcp_fd;
 
     uint8_t node_id[20];
-    uint8_t identity_pk[32];
-    uint8_t identity_sk[64];
-    uint8_t identity_seed[32];
+    uint8_t identity_pk[32];   /* stable person/root identity (identity_id) */
+    uint8_t root_sk[64];       /* root key secret (primary/root mode only) */
+    uint8_t device_pk[32];     /* transport/device key */
+    uint8_t device_sk[64];     /* device key secret (used for signing) */
+    uint8_t identity_seed[32]; /* root seed (primary/root mode only) */
+    int has_root_key;
+    int delegated_device;      /* device cert device_pk != root_pk */
+    p2pp_device_cert_t device_cert;
+    char device_cert_token[1024];
 
     char profile_name[256];
     uint8_t profile_infohash[20];
@@ -673,7 +680,8 @@ static void on_disc_data(int fd, uint32_t events, void *userdata)
                          (struct sockaddr *)&from, &fromlen);
     if (n != (ssize_t)sizeof(pkt)) return;
     if (memcmp(pkt.magic, "P2PPD1", 6) != 0) return;
-    if (memcmp(pkt.pk, d->identity_pk, 32) == 0) return;
+    if (memcmp(pkt.pk, d->device_pk, 32) == 0 ||
+        memcmp(pkt.pk, d->identity_pk, 32) == 0) return;
 
     uint16_t port = (uint16_t)ntohs(pkt.port);
     if (port == 0) return;
@@ -704,7 +712,7 @@ static void disc_announce(p2pp_daemon_t *d)
     p2pp_disc_pkt_t pkt;
     memset(&pkt, 0, sizeof(pkt));
     memcpy(pkt.magic, "P2PPD1", 6);
-    memcpy(pkt.pk, d->identity_pk, 32);
+    memcpy(pkt.pk, d->device_pk, 32);
     pkt.port = htons((uint16_t)d->config.listen_port);
 
     struct sockaddr_in to;
@@ -1100,7 +1108,8 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
         text_len = (int)text_b->u.string.len;
     }
 
-    int for_us = memcmp(to_pk, d->identity_pk, 32) == 0;
+    int for_us = memcmp(to_pk, d->identity_pk, 32) == 0 ||
+                 memcmp(to_pk, d->device_pk, 32) == 0;
 
     if (!for_us) {
         if (outbox_seen_recently(d, id)) {
@@ -1660,7 +1669,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                 /* Respond with our handshake */
                 uint8_t our_peer_id[20];
                 memcpy(our_peer_id, "-p2pp", 5);
-                memcpy(our_peer_id + 5, d->identity_pk, 15);
+                memcpy(our_peer_id + 5, d->device_pk, 15);
                 bt_peer_send_handshake(peer, our_peer_id);
 
                 /* Set up extension callback and send ext handshake first
@@ -1672,8 +1681,10 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                    bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
-                                              d->conn_status);
+                    bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
+                                                  d->identity_pk,
+                                                  d->device_cert_token,
+                                                  d->conn_status);
                     peer->needs_ext_hs = 0;
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
@@ -1760,8 +1771,10 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                     bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
-                                              d->conn_status);
+                     bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
+                                                   d->identity_pk,
+                                                   d->device_cert_token,
+                                                   d->conn_status);
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
             } else {
@@ -1827,8 +1840,9 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             }
             P2PP_INFO("sending post-MSE ext handshake (metadata_size=%zu)", meta_size);
             bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
-            bt_peer_send_ext_handshake(peer, meta_size, d->identity_pk,
-                                              d->conn_status);
+            bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
+                                          d->identity_pk, d->device_cert_token,
+                                          d->conn_status);
         }
 
         /* Handle incoming piece requests */
@@ -2078,6 +2092,217 @@ static int create_tcp_socket(int port)
     return fd;
 }
 
+static int daemon_read_small_file(const char *path, char *out, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(out, 1, cap - 1, f);
+    fclose(f);
+    out[n] = '\0';
+    return (int)n;
+}
+
+static int daemon_write_private_file(const char *path, const void *data, size_t len)
+{
+    FILE *f = fopen(path, "wb");
+    if (!f) return -1;
+    int ok = fwrite(data, 1, len, f) == len;
+    fclose(f);
+    chmod(path, 0600);
+    return ok ? 0 : -1;
+}
+
+/* Extract a compact cert token from device_cert.json (object with a
+   "token" string, a JSON string, or a raw token file). */
+static int daemon_extract_cert_token(const char *path, char *out, size_t cap)
+{
+    char buf[4096];
+    int n = daemon_read_small_file(path, buf, sizeof(buf));
+    if (n <= 0) return -1;
+    char *start = buf;
+    while (*start == ' ' || *start == '\t' || *start == '\r' || *start == '\n')
+        start++;
+    char *end = start + strlen(start);
+    while (end > start && (end[-1] == ' ' || end[-1] == '\t' ||
+                           end[-1] == '\r' || end[-1] == '\n'))
+        *--end = '\0';
+    if (*start == '{') {
+        char *tok = strstr(start, "\"token\"");
+        if (!tok) return -1;
+        tok += strlen("\"token\"");
+        while (*tok == ' ' || *tok == '\t') tok++;
+        if (*tok != ':') return -1;
+        tok++;
+        while (*tok == ' ' || *tok == '\t') tok++;
+        if (*tok != '"') return -1;
+        tok++;
+        char *close = strchr(tok, '"');
+        if (!close) return -1;
+        size_t len = (size_t)(close - tok);
+        if (len == 0 || len >= cap) return -1;
+        memcpy(out, tok, len);
+        out[len] = '\0';
+        return 0;
+    }
+    if (*start == '"') {
+        start++;
+        char *close = strrchr(start, '"');
+        if (!close) return -1;
+        *close = '\0';
+    }
+    size_t len = strlen(start);
+    if (len == 0 || len >= cap) return -1;
+    memcpy(out, start, len + 1);
+    return 0;
+}
+
+static void daemon_copy_cert_token(p2pp_daemon_t *d, const char *token)
+{
+    if (!token) {
+        d->device_cert_token[0] = '\0';
+        return;
+    }
+    snprintf(d->device_cert_token, sizeof(d->device_cert_token), "%s", token);
+}
+
+static int daemon_save_primary_cert(p2pp_daemon_t *d, const char *token)
+{
+    char path[600];
+    snprintf(path, sizeof(path), "%s/device_cert.json", d->config.data_dir);
+    char root_hex[65], dev_hex[65];
+    p2pp_bytes_to_hex(d->device_cert.root_pk, 32, root_hex);
+    p2pp_bytes_to_hex(d->device_cert.device_pk, 32, dev_hex);
+    char buf[2048];
+    int n = snprintf(buf, sizeof(buf),
+        "{\"v\":1,\"token\":\"%s\",\"root_pk\":\"%s\",\"device_pk\":\"%s\","
+        "\"kind\":\"%s\",\"name\":\"%s\",\"issued_at\":%llu,\"expires_at\":%llu,"
+        "\"serial\":\"%s\"}\n",
+        token, root_hex, dev_hex, d->device_cert.kind, d->device_cert.name,
+        (unsigned long long)d->device_cert.issued_at,
+        (unsigned long long)d->device_cert.expires_at, d->device_cert.serial);
+    if (n <= 0 || (size_t)n >= sizeof(buf)) return -1;
+    return daemon_write_private_file(path, buf, (size_t)n);
+}
+
+static int daemon_ensure_primary_cert(p2pp_daemon_t *d, const char *name,
+                                      int force_new)
+{
+    char path[600];
+    snprintf(path, sizeof(path), "%s/device_cert.json", d->config.data_dir);
+    uint64_t now = (uint64_t)time(NULL);
+    if (!force_new) {
+        char token[1024];
+        if (daemon_extract_cert_token(path, token, sizeof(token)) == 0) {
+            p2pp_device_cert_t cert;
+            if (p2pp_device_cert_from_token(token, &cert) == 0 &&
+                p2pp_device_cert_verify(&cert, now, 0, NULL) &&
+                memcmp(cert.root_pk, d->identity_pk, 32) == 0 &&
+                memcmp(cert.device_pk, d->identity_pk, 32) == 0) {
+                d->device_cert = cert;
+                daemon_copy_cert_token(d, token);
+                return 0;
+            }
+            P2PP_WARN("primary device_cert.json is missing/invalid/expired; regenerating self-signed certificate");
+        }
+    }
+    p2pp_device_cert_t cert;
+    if (p2pp_device_cert_make_primary(&cert, d->root_sk,
+                                      (name && name[0]) ? name : "Primary device",
+                                      now) != 0) {
+        P2PP_ERROR("failed to create primary device certificate");
+        return -1;
+    }
+    char *token = p2pp_device_cert_to_token(&cert);
+    if (!token) return -1;
+    d->device_cert = cert;
+    daemon_copy_cert_token(d, token);
+    int rc = daemon_save_primary_cert(d, token);
+    free(token);
+    if (rc != 0)
+        P2PP_WARN("failed to persist device_cert.json");
+    return 0;
+}
+
+static int daemon_load_identity(p2pp_daemon_t *d)
+{
+    char device_seed_path[600], device_cert_path[600], seed_path[600];
+    snprintf(device_seed_path, sizeof(device_seed_path), "%s/device.seed",
+             d->config.data_dir);
+    snprintf(device_cert_path, sizeof(device_cert_path), "%s/device_cert.json",
+             d->config.data_dir);
+    snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
+             d->config.data_dir);
+
+    FILE *dsf = fopen(device_seed_path, "rb");
+    if (dsf) {
+        uint8_t device_seed[32];
+        size_t got = fread(device_seed, 1, sizeof(device_seed), dsf);
+        fclose(dsf);
+        if (got != sizeof(device_seed)) {
+            P2PP_ERROR("device.seed is not a 32-byte Ed25519 seed");
+            return -1;
+        }
+        crypto_sign_seed_keypair(d->device_pk, d->device_sk, device_seed);
+        sodium_memzero(device_seed, sizeof(device_seed));
+
+        char token[1024];
+        if (daemon_extract_cert_token(device_cert_path, token, sizeof(token)) != 0) {
+            P2PP_ERROR("secondary device requires a device_cert.json certificate");
+            return -1;
+        }
+        p2pp_device_cert_t cert;
+        const char *reason = NULL;
+        if (p2pp_device_cert_from_token(token, &cert) != 0 ||
+            !p2pp_device_cert_verify(&cert, (uint64_t)time(NULL),
+                                     P2PP_CLOCK_SKEW_SECONDS, &reason)) {
+            P2PP_ERROR("invalid device certificate: %s",
+                       reason ? reason : "parse failure");
+            return -1;
+        }
+        if (memcmp(cert.device_pk, d->device_pk, 32) != 0) {
+            P2PP_ERROR("device certificate does not match device.seed");
+            return -1;
+        }
+        d->device_cert = cert;
+        daemon_copy_cert_token(d, token);
+        memcpy(d->identity_pk, cert.root_pk, 32);
+        d->has_root_key = 0;
+        d->delegated_device = memcmp(cert.device_pk, cert.root_pk, 32) != 0;
+        memset(d->root_sk, 0, sizeof(d->root_sk));
+        memset(d->identity_seed, 0, sizeof(d->identity_seed));
+        P2PP_INFO("delegated device identity loaded (root=%02x%02x%02x%02x device=%02x%02x%02x%02x)",
+                  d->identity_pk[0], d->identity_pk[1], d->identity_pk[2], d->identity_pk[3],
+                  d->device_pk[0], d->device_pk[1], d->device_pk[2], d->device_pk[3]);
+        return 0;
+    }
+
+    /* Primary/root mode: identity.seed is the root key and initial device key. */
+    FILE *sf = fopen(seed_path, "rb");
+    int have_seed = 0;
+    if (sf) {
+        if (fread(d->identity_seed, 1, 32, sf) == 32)
+            have_seed = 1;
+        fclose(sf);
+    }
+    if (!have_seed) {
+        randombytes_buf(d->identity_seed, 32);
+        if (daemon_write_private_file(seed_path, d->identity_seed, 32) != 0)
+            P2PP_WARN("failed to save identity seed: %s", seed_path);
+        else
+            P2PP_INFO("identity generated and saved to %s", seed_path);
+    } else {
+        P2PP_INFO("identity loaded from %s", seed_path);
+    }
+    crypto_sign_seed_keypair(d->identity_pk, d->root_sk, d->identity_seed);
+    memcpy(d->device_pk, d->identity_pk, 32);
+    memcpy(d->device_sk, d->root_sk, 64);
+    d->has_root_key = 1;
+    d->delegated_device = 0;
+    if (daemon_ensure_primary_cert(d, "Primary device", 0) != 0)
+        return -1;
+    return 0;
+}
+
 p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
 {
     if (sodium_init() < 0) {
@@ -2128,37 +2353,10 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
     uint8_t ip[4] = {0};
     p2pp_compute_node_id(d->node_id, ip);
 
-    /* Load or generate identity */
+    /* Load or generate identity (primary root mode or delegated device). */
+    if (daemon_load_identity(d) != 0)
+        goto fail;
     {
-        char seed_path[512];
-        snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
-                 d->config.data_dir);
-
-        FILE *sf = fopen(seed_path, "rb");
-        if (sf) {
-            if (fread(d->identity_seed, 1, 32, sf) == 32) {
-                crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
-                                         d->identity_seed);
-                P2PP_INFO("identity loaded from %s", seed_path);
-            } else {
-                randombytes_buf(d->identity_seed, 32);
-                crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
-                                         d->identity_seed);
-            }
-            fclose(sf);
-        } else {
-            randombytes_buf(d->identity_seed, 32);
-            crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
-                                     d->identity_seed);
-            /* Save seed for persistence */
-            sf = fopen(seed_path, "wb");
-            if (sf) {
-                fwrite(d->identity_seed, 1, 32, sf);
-                fclose(sf);
-                P2PP_INFO("identity generated and saved to %s", seed_path);
-            }
-        }
-
         /* Load profile name */
         char name_path[512];
         snprintf(name_path, sizeof(name_path), "%s/profile_name",
@@ -2236,7 +2434,8 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
     p2pp_bep44_destroy(d->bep44_store);
     p2pp_bootstrap_destroy(d->bootstrap);
     p2pp_store_destroy(d->store);
-    sodium_memzero(d->identity_sk, sizeof(d->identity_sk));
+    sodium_memzero(d->root_sk, sizeof(d->root_sk));
+    sodium_memzero(d->device_sk, sizeof(d->device_sk));
     sodium_memzero(d->identity_seed, sizeof(d->identity_seed));
     if (g_daemon == d) g_daemon = NULL;
     free(d);
@@ -3337,6 +3536,32 @@ const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d)
     return d ? d->identity_pk : NULL;
 }
 
+const uint8_t *p2pp_daemon_get_root_pk(const p2pp_daemon_t *d)
+{
+    return d ? d->identity_pk : NULL;
+}
+
+const uint8_t *p2pp_daemon_get_device_pk(const p2pp_daemon_t *d)
+{
+    return d ? d->device_pk : NULL;
+}
+
+int p2pp_daemon_get_device_cert_token(const p2pp_daemon_t *d,
+                                      char *out, size_t out_len)
+{
+    if (!d || !out || out_len == 0) return -1;
+    if (!d->device_cert_token[0]) return -1;
+    size_t len = strlen(d->device_cert_token);
+    if (len >= out_len) return -1;
+    memcpy(out, d->device_cert_token, len + 1);
+    return 0;
+}
+
+int p2pp_daemon_is_delegated_device(const p2pp_daemon_t *d)
+{
+    return d ? d->delegated_device : 0;
+}
+
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20])
 {
@@ -3430,7 +3655,7 @@ int p2pp_daemon_sign(p2pp_daemon_t *d, const unsigned char *msg, size_t len,
                      unsigned char sig[64])
 {
     if (!d || !msg || !sig) return -1;
-    crypto_sign_detached(sig, NULL, msg, len, d->identity_sk);
+    crypto_sign_detached(sig, NULL, msg, len, d->device_sk);
     return 0;
 }
 
@@ -3453,21 +3678,25 @@ void p2pp_daemon_set_parent_post_filter(p2pp_daemon_t *d,
 int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)
 {
     if (!d) return -1;
+    if (!d->has_root_key) {
+        P2PP_WARN("identity regeneration requires the root identity on the primary device");
+        return -1;
+    }
 
     randombytes_buf(d->identity_seed, 32);
-    crypto_sign_seed_keypair(d->identity_pk, d->identity_sk,
-                             d->identity_seed);
+    crypto_sign_seed_keypair(d->identity_pk, d->root_sk, d->identity_seed);
+    memcpy(d->device_pk, d->identity_pk, 32);
+    memcpy(d->device_sk, d->root_sk, 64);
 
     char seed_path[512];
     snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
              d->config.data_dir);
-    FILE *sf = fopen(seed_path, "wb");
-    if (!sf) {
+    if (daemon_write_private_file(seed_path, d->identity_seed, 32) != 0) {
         P2PP_ERROR("failed to save identity seed: %s", seed_path);
         return -1;
     }
-    fwrite(d->identity_seed, 1, 32, sf);
-    fclose(sf);
+    if (daemon_ensure_primary_cert(d, "Primary device", 1) != 0)
+        return -1;
 
     P2PP_INFO("identity regenerated and saved to %s", seed_path);
     return 0;
@@ -3590,6 +3819,7 @@ static void auto_share_load(p2pp_daemon_t *d)
    see the latest address even though the TCP port changes each start. */
 static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
 {
+    if (!d->has_root_key) return;
     bencode_t *dict = bencode_new_dict();
     if (!dict) return;
 
@@ -3625,7 +3855,7 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq)
                addrs[0] ? addrs : "?", d->conn_status);
 
     dht_put_mutable(NULL, 0, (const unsigned char *)enc, (int)len,
-                    (long long)seq, d->identity_sk);
+                    (long long)seq, d->root_sk);
     bencode_encode_free(enc);
 }
 
@@ -3668,6 +3898,10 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
 {
     if (!d) return -1;
     if (magnet_out && magnet_len > 0) magnet_out[0] = 0;
+    if (!d->has_root_key) {
+        P2PP_WARN("profile publishing requires the root identity on the primary device");
+        return -2;
+    }
 
     /* Build bencoded profile value: d4:name<name>2:pk32<sk>3:seqi<seq>e */
     size_t name_len = strlen(d->profile_name);
@@ -3690,7 +3924,7 @@ int p2pp_daemon_publish_profile(p2pp_daemon_t *d, uint64_t seq,
     memcpy(v + pos, d->identity_pk, 32); pos += 32;
     v[pos++] = 'e';
 
-    int ret = p2pp_bep44_put_mutable(d->bep44_store, d->identity_sk,
+    int ret = p2pp_bep44_put_mutable(d->bep44_store, d->root_sk,
                                       v, pos, seq, NULL, 0);
     free(v);
 

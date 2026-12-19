@@ -9,8 +9,12 @@
 #include <sstream>
 
 #include <sodium.h>
+#include <ctime>
 
 #include "json.h"
+extern "C" {
+#include "p2pp/identity.h"
+}
 
 namespace {
 
@@ -155,11 +159,19 @@ std::vector<MediaRef> parseMediaArray(const Value *media)
 std::string buildPostJson(const ParsedPost &post)
 {
     std::ostringstream out;
-    const int version = post.version >= 3 || !post.sig_hex.empty() ? 3 : 2;
+    const bool v4 = post.version >= 4 || !post.device_cert_token.empty() ||
+                    !post.device_pk_hex.empty();
+    const int version = v4 ? 4 : (post.version >= 3 || !post.sig_hex.empty() ? 3 : 2);
     out << "{\"v\":" << version << ",\"type\":\"post\""
         << ",\"id\":" << quote(post.id)
-        << ",\"author\":" << quote(post.author_pk_hex)
-        << ",\"ts\":" << post.timestamp
+        << ",\"author\":" << quote(post.author_pk_hex);
+    if (v4) {
+        out << ",\"root_pk\":"
+            << quote(post.root_pk_hex.empty() ? post.author_pk_hex : post.root_pk_hex)
+            << ",\"device_pk\":" << quote(post.device_pk_hex)
+            << ",\"device_cert\":" << quote(post.device_cert_token);
+    }
+    out << ",\"ts\":" << post.timestamp
         << ",\"text\":" << quote(post.text)
         << ",\"media\":";
     writeMediaArray(out, post.media);
@@ -198,6 +210,11 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
     out.version = static_cast<int>(root.getInt("v", 2));
     out.id = root.getString("id", "");
     out.author_pk_hex = lower(root.getString("author", ""));
+    out.root_pk_hex = lower(root.getString("root_pk", ""));
+    if (out.root_pk_hex.empty())
+        out.root_pk_hex = out.author_pk_hex;
+    out.device_pk_hex = lower(root.getString("device_pk", ""));
+    out.device_cert_token = root.getString("device_cert", "");
     out.timestamp = static_cast<uint64_t>(root.getInt("ts", 0));
     out.text = root.getString("text", "");
     out.media = parseMediaArray(root.get("media"));
@@ -257,6 +274,35 @@ void signMediaList(std::string &out, const std::vector<MediaRef> &media)
 std::string postSigningBytes(const ParsedPost &post)
 {
     std::string out = "peeria-post-sign-v3\n";
+    signField(out, post.id);
+    signField(out, post.author_pk_hex);
+    signField(out, post.timestamp);
+    signField(out, post.text);
+    signMediaList(out, post.media);
+    signField(out, post.repost_of);
+    signField(out, post.repost_infohash);
+    signField(out, static_cast<uint64_t>(post.embedded.size()));
+    for (const EmbeddedPostRef &e : post.embedded) {
+        signField(out, e.id);
+        signField(out, e.infohash);
+        signField(out, e.author_pk_hex);
+        signField(out, e.author_name);
+        signField(out, e.timestamp);
+        signField(out, e.text);
+        signMediaList(out, e.media);
+    }
+    return out;
+}
+
+std::string postSigningBytesV4(const ParsedPost &post)
+{
+    std::string out = "peeria-post-sign-v4\n";
+    char cert_hash[65] = {0};
+    if (!post.device_cert_token.empty())
+        p2pp_device_cert_token_hash_hex(post.device_cert_token.c_str(), cert_hash);
+    signField(out, std::string(cert_hash));
+    signField(out, post.root_pk_hex.empty() ? post.author_pk_hex : post.root_pk_hex);
+    signField(out, post.device_pk_hex);
     signField(out, post.id);
     signField(out, post.author_pk_hex);
     signField(out, post.timestamp);
@@ -350,20 +396,72 @@ bool signPostDescriptor(ParsedPost &post, const uint8_t sk[64])
     return true;
 }
 
+bool signPostDescriptorV4(ParsedPost &post, const uint8_t device_sk[64])
+{
+    if (!device_sk || post.device_cert_token.empty() ||
+        !looksLikeHex(post.device_pk_hex, 64) ||
+        !looksLikeHex(post.author_pk_hex, 64))
+        return false;
+    if (sodium_init() < 0)
+        return false;
+    if (post.root_pk_hex.empty())
+        post.root_pk_hex = post.author_pk_hex;
+    const std::string bytes = postSigningBytesV4(post);
+    uint8_t sig[64];
+    if (crypto_sign_detached(sig, nullptr,
+                             reinterpret_cast<const unsigned char *>(bytes.data()),
+                             bytes.size(), device_sk) != 0)
+        return false;
+    post.sig_hex = hexOf(sig, sizeof(sig));
+    post.version = 4;
+    return true;
+}
+
 bool verifyPostSignature(const ParsedPost &post)
 {
     if (post.sig_hex.empty() || !looksLikeHex(post.author_pk_hex, 64))
         return false;
     if (sodium_init() < 0)
         return false;
-    uint8_t pk[32], sig[64];
-    if (!parseHex64(post.author_pk_hex, pk) ||
-        !parseHex64Bytes(post.sig_hex, sig))
+    uint8_t sig[64];
+    if (!parseHex64Bytes(post.sig_hex, sig))
         return false;
-    const std::string bytes = postSigningBytes(post);
+
+    const bool v4 = post.version >= 4 || !post.device_pk_hex.empty() ||
+                    !post.device_cert_token.empty();
+    if (!v4) {
+        uint8_t pk[32];
+        if (!parseHex64(post.author_pk_hex, pk))
+            return false;
+        const std::string bytes = postSigningBytes(post);
+        return crypto_sign_verify_detached(
+                   sig, reinterpret_cast<const unsigned char *>(bytes.data()),
+                   bytes.size(), pk) == 0;
+    }
+
+    if (post.device_cert_token.empty() ||
+        !looksLikeHex(post.device_pk_hex, 64) ||
+        !looksLikeHex(post.root_pk_hex, 64))
+        return false;
+    uint8_t author_pk[32], root_pk[32], device_pk[32];
+    if (!parseHex64(post.author_pk_hex, author_pk) ||
+        !parseHex64(post.root_pk_hex, root_pk) ||
+        !parseHex64(post.device_pk_hex, device_pk))
+        return false;
+    p2pp_device_cert_t cert;
+    if (p2pp_device_cert_from_token(post.device_cert_token.c_str(), &cert) != 0 ||
+        !p2pp_device_cert_verify(&cert, static_cast<uint64_t>(std::time(nullptr)),
+                                 P2PP_CLOCK_SKEW_SECONDS, nullptr))
+        return false;
+    if (memcmp(cert.root_pk, root_pk, 32) != 0 ||
+        memcmp(cert.root_pk, author_pk, 32) != 0 ||
+        memcmp(cert.device_pk, device_pk, 32) != 0 ||
+        !p2pp_device_cert_has_capability(&cert, "post"))
+        return false;
+    const std::string bytes = postSigningBytesV4(post);
     return crypto_sign_verify_detached(
                sig, reinterpret_cast<const unsigned char *>(bytes.data()),
-               bytes.size(), pk) == 0;
+               bytes.size(), cert.device_pk) == 0;
 }
 
 bool parseMessagePayload(const std::string &raw, std::string &text,
@@ -417,6 +515,109 @@ std::string buildMessagePayload(const std::string &text,
     }
     out << "]}";
     return out.str();
+}
+
+std::string buildSignedEnvelopeJson(p2pp_daemon_t *d,
+                                    const std::string &kind,
+                                    const std::string &author_root_hex,
+                                    const std::string &cert_token,
+                                    const std::string &payload)
+{
+    if (!d || kind.empty() || !looksLikeHex(author_root_hex, 64) ||
+        cert_token.empty())
+        return std::string();
+    if (sodium_init() < 0)
+        return std::string();
+    char *bytes = nullptr;
+    size_t bytes_len = 0;
+    if (p2pp_envelope_signing_bytes(
+            kind.c_str(), author_root_hex.c_str(), author_root_hex.c_str(),
+            cert_token.c_str(),
+            reinterpret_cast<const uint8_t *>(payload.data()), payload.size(),
+            &bytes, &bytes_len) != 0)
+        return std::string();
+    uint8_t sig[64];
+    bool signed_ok = p2pp_daemon_sign(
+        d, reinterpret_cast<const unsigned char *>(bytes), bytes_len, sig) == 0;
+    free(bytes);
+    if (!signed_ok)
+        return std::string();
+    char *payload_b64 = p2pp_base64url_encode(
+        reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
+    if (!payload_b64)
+        return std::string();
+    std::ostringstream out;
+    out << "{\"peeria_envelope\":1,\"kind\":" << quote(kind)
+        << ",\"author\":" << quote(lower(author_root_hex))
+        << ",\"root_pk\":" << quote(lower(author_root_hex))
+        << ",\"device_cert\":" << quote(cert_token)
+        << ",\"payload\":" << quote(payload_b64)
+        << ",\"sig_alg\":\"ed25519\",\"sig\":" << quote(hexOf(sig, sizeof(sig)))
+        << "}";
+    free(payload_b64);
+    return out.str();
+}
+
+bool parseSignedEnvelopeJson(const std::string &raw, SignedEnvelope &out)
+{
+    if (raw.empty() || raw[0] != '{')
+        return false;
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isObject())
+        return false;
+    const Value *ver = root.get("peeria_envelope");
+    if (!ver || !ver->isNumber() || ver->number != 1)
+        return false;
+    SignedEnvelope env;
+    env.version = 1;
+    env.kind = root.getString("kind", "");
+    env.author_hex = lower(root.getString("author", ""));
+    env.root_hex = lower(root.getString("root_pk", ""));
+    env.device_cert_token = root.getString("device_cert", "");
+    env.sig_alg = root.getString("sig_alg", "");
+    env.sig_hex = lower(root.getString("sig", ""));
+    const std::string payload_b64 = root.getString("payload", "");
+    if (payload_b64.empty() || env.kind.empty() || env.author_hex.empty())
+        return false;
+    uint8_t *decoded = nullptr;
+    size_t decoded_len = 0;
+    if (p2pp_base64url_decode(payload_b64.c_str(), &decoded, &decoded_len) != 0)
+        return false;
+    env.payload.assign(reinterpret_cast<const char *>(decoded), decoded_len);
+    free(decoded);
+    out = std::move(env);
+    return true;
+}
+
+bool verifySignedEnvelopeJson(const std::string &raw,
+                              const std::string &expected_kind,
+                              const char *required_capability,
+                              SignedEnvelope &out,
+                              std::string &error)
+{
+    SignedEnvelope env;
+    if (!parseSignedEnvelopeJson(raw, env)) {
+        error = "invalid signed envelope JSON";
+        return false;
+    }
+    if (!expected_kind.empty() && env.kind != expected_kind) {
+        error = "signed envelope kind mismatch";
+        return false;
+    }
+    const char *reason = nullptr;
+    if (!p2pp_envelope_verify(
+            env.kind.c_str(), env.author_hex.c_str(), env.root_hex.c_str(),
+            env.device_cert_token.c_str(),
+            reinterpret_cast<const uint8_t *>(env.payload.data()),
+            env.payload.size(), env.sig_alg.c_str(), env.sig_hex.c_str(),
+            required_capability,
+            static_cast<uint64_t>(std::time(nullptr)),
+            P2PP_CLOCK_SKEW_SECONDS, &reason)) {
+        error = reason ? reason : "invalid signed envelope signature";
+        return false;
+    }
+    out = std::move(env);
+    return true;
 }
 
 std::string readTextFileLimited(const std::string &path, size_t max_bytes)

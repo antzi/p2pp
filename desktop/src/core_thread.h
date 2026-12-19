@@ -23,6 +23,8 @@ public:
     void stopAndWait();
     bool isDaemonReady() const { return m_daemonReady; }
     QByteArray identityPkHex() const { return m_identityPkHex; }
+    QByteArray devicePkHex() const { return m_devicePkHex; }
+    bool isDelegatedDevice() const { return m_delegatedDevice; }
     QString profileName() const { return m_profileName; }
 
     void postAction(std::function<void(p2pp_daemon_t *)> action);
@@ -70,6 +72,8 @@ private:
     bool m_daemonReady = false;
     bool m_stopRequested = false;
     QByteArray m_identityPkHex;
+    QByteArray m_devicePkHex;
+    bool m_delegatedDevice = false;
     QString m_profileName;
     QMutex m_mutex;
 };

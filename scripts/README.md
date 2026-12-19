@@ -36,6 +36,9 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 Scenarios currently cover: `smoke` (two peers), `social` (five nodes with a
 media post, reactions/stats, re-share, message media and observer isolation),
 `offline` (queued message delivery after reconnect + restart persistence),
+`device` (delegated device under root identity, v4 posts/events/messages,
+legacy v3 compatibility, tampered cert rejection and OpenSSL v4 cross-check;
+needs `openssl` + libsodium runtime via ctypes but no `sshd`),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
 unpair revocation), `mirror` (signed parent-only post/re-share mirroring,

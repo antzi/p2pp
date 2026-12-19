@@ -121,6 +121,9 @@ struct NodeSnapshot {
     bool ok = false;
     std::string error;
     std::string identity_pk_hex;
+    std::string device_pk_hex;
+    std::string device_cert_token;
+    bool delegated_device = false;
     std::string profile_name;
     std::string profile_magnet;
     bool profile_published = false;
@@ -296,6 +299,9 @@ private:
     std::vector<MessageItem> m_messages;
     std::vector<ActivityItem> m_activity;
     std::string m_identity_pk_hex;
+    std::string m_device_pk_hex;
+    std::string m_device_cert_token;
+    bool m_delegated_device = false;
     std::unordered_set<std::string> m_requested_media;
     std::map<std::string, PostStatsRecord> m_postStats;
     std::unique_ptr<Companion> m_companion;

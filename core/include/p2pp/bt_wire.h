@@ -105,9 +105,14 @@ typedef struct {
     p2pp_mse_peer_t mse;
     int needs_ext_hs;           /* need to send ext handshake after post-MSE BT handshake */
 
-    /* Remote identity (from extension handshake) */
+    /* Remote identity (from extension handshake). remote_pk is the contact /
+       person identity (root pk); remote_device_pk is the transport device pk. */
     uint8_t remote_pk[32];
     int remote_pk_valid;
+    uint8_t remote_device_pk[32];
+    int remote_device_pk_valid;
+    char remote_cert_token[1024];
+    int remote_cert_valid;
 
     /* Remote address, for connecting back for other torrents. */
     uint8_t remote_ip[16];
@@ -145,6 +150,11 @@ void bt_peer_set_ext_callback(p2pp_bt_peer_t *peer, p2pp_ext_msg_cb cb,
 int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
                                const uint8_t identity_pk[32],
                                int conn_status);
+int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
+                                  const uint8_t identity_pk[32],
+                                  const uint8_t root_pk[32],
+                                  const char *cert_token,
+                                  int conn_status);
 int bt_peer_send_extended(p2pp_bt_peer_t *peer, uint8_t ext_id,
                           const uint8_t *data, size_t len);
 

@@ -32,6 +32,13 @@ Scenarios:
   media, protocol-event filtering.
 - `offline` — node stops/restarts cleanly, message queued while a peer is
   offline is delivered after reconnect, posts persist across restart.
+- `device` — Phase 7.6 M1: delegated secondary device (`device.seed` +
+  root-signed `device_cert.json`) under the primary root identity; primary v3
+  post compatibility; v4 phone post/media verified under the same root author;
+  independent OpenSSL verification of v4 canonical bytes; signed reaction and
+  message envelopes both directions; restart persistence; tampered device
+  certificate startup rejection. CMake registers this as
+  `test_multi_device_identity` (no `sshd` required).
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
   connecting through the tunnel to fetch post/media and send a reaction,
@@ -45,7 +52,10 @@ Scenarios:
   non-parent posts not durably fetched/retained/reshared, companion mode
   restriction checks, tampered signature/mismatched media rejection, mirror
   index persistence across restart, selective unpin and unpin-all cleanup
-  (CMake registers this as `test_parent_mirror` when OpenSSH is found).
+  (CMake registers this as `test_parent_mirror` when OpenSSH is found). Also
+  covers Phase 7.6 v4 parent-device content: a simulated delegated phone post
+  is accepted/verified under the paired parent root, while tampered v4
+  signatures/certificates are rejected.
 - `mailbox` — Phase 7.5 M3: signed control API through an SSH local forward,
   heartbeat/presence, replay/stale-timestamp/wrong-identity rejection, E2E
   sealed mailbox envelopes decrypted by the parent seed (ctypes libsodium),
@@ -113,9 +123,13 @@ The harness roles map directly to the Phase 7.5 companion-node tests:
   only path from contact to parent is through the companion tunnel
 - **companion** — runs `--companion` with managed sshd, a restricted
   `permitlisten` reverse-tunnel port, parent-only signed post mirroring
-  (`mirror` scenario) including re-shares, encrypted offline mailbox/control
-  channel (`mailbox` scenario) and multi-device SSH limits/revocation
-  (`hardening` scenario)
+  (`mirror` scenario) including re-shares and v4 linked-parent-device content,
+  encrypted offline mailbox/control channel (`mailbox` scenario) and
+  multi-device SSH limits/revocation (`hardening` scenario)
+- **delegated device** — `device` scenario: a secondary `p2ppd` running with
+  `device.seed` + `device_cert.json` under a parent root identity signs v4
+  posts/envelopes while contacts see the same person; simulated phone tests
+  keep desktop/mobile API paths verified headlessly
 - **contact-a / contact-b** — direct peers; in `companion`, the contact uses
   `POST /api/peers/connect` to reach the parent via the tunnel endpoint
 - **observer** — unconnected peer used for isolation and security checks

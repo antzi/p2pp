@@ -23,6 +23,10 @@ add_executable(test_actions test_actions.c)
 target_link_libraries(test_actions PRIVATE p2pp_core pthread)
 add_test(NAME test_actions COMMAND test_actions)
 
+add_executable(test_device_identity test_device_identity.c)
+target_link_libraries(test_device_identity PRIVATE p2pp_core sodium)
+add_test(NAME test_device_identity COMMAND test_device_identity)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
@@ -47,6 +51,10 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
                     $<TARGET_FILE:p2ppd>)
         set_tests_properties(test_multi_peer PROPERTIES TIMEOUT 240)
+        add_test(NAME test_multi_device_identity
+            COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                    $<TARGET_FILE:p2ppd> --scenario device)
+        set_tests_properties(test_multi_device_identity PROPERTIES TIMEOUT 180)
         find_program(PEERIA_TEST_SSHD sshd PATHS /usr/sbin /usr/local/sbin /sbin)
         find_program(PEERIA_TEST_SSH ssh PATHS /usr/bin /usr/local/bin /bin)
         if(PEERIA_TEST_SSHD AND PEERIA_TEST_SSH)

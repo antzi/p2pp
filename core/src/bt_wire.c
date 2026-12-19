@@ -1,9 +1,11 @@
 #include "p2pp/bt_wire.h"
 #include "p2pp/bt_metadata.h"
 #include "p2pp/bencode.h"
+#include "p2pp/identity.h"
 #include "p2pp/log.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 #include <errno.h>
 #include <sodium.h>
@@ -429,16 +431,56 @@ static int handle_message(p2pp_bt_peer_t *peer)
 
                     const bencode_t *pk = bencode_dict_get(b, "p2pp_pk");
                     if (pk && pk->type == BENCODE_STRING && pk->u.string.len == 32) {
-                        memcpy(peer->remote_pk, pk->u.string.data, 32);
-                        peer->remote_pk_valid = 1;
+                        const bencode_t *root = bencode_dict_get(b, "p2pp_root");
+                        const bencode_t *cert_b = bencode_dict_get(b, "p2pp_cert");
+                        int identity_ok = 0;
+                        if (root && root->type == BENCODE_STRING &&
+                            root->u.string.len == 32 &&
+                            cert_b && cert_b->type == BENCODE_STRING &&
+                            cert_b->u.string.len > 0 &&
+                            cert_b->u.string.len < sizeof(peer->remote_cert_token)) {
+                            char token[1024];
+                            memcpy(token, cert_b->u.string.data, cert_b->u.string.len);
+                            token[cert_b->u.string.len] = '\0';
+                            p2pp_device_cert_t cert;
+                            const char *reason = NULL;
+                            if (p2pp_device_cert_from_token(token, &cert) == 0 &&
+                                p2pp_device_cert_verify(&cert, (uint64_t)time(NULL),
+                                                        P2PP_CLOCK_SKEW_SECONDS, &reason) &&
+                                memcmp(cert.device_pk, pk->u.string.data, 32) == 0 &&
+                                memcmp(cert.root_pk, root->u.string.data, 32) == 0) {
+                                memcpy(peer->remote_device_pk, pk->u.string.data, 32);
+                                peer->remote_device_pk_valid = 1;
+                                memcpy(peer->remote_pk, root->u.string.data, 32);
+                                peer->remote_pk_valid = 1;
+                                memcpy(peer->remote_cert_token, token, cert_b->u.string.len + 1);
+                                peer->remote_cert_valid = 1;
+                                identity_ok = 1;
+                            } else {
+                                P2PP_WARN("peer %d presented invalid device certificate: %s",
+                                          peer->fd, reason ? reason : "parse failure");
+                            }
+                        } else {
+                            /* Legacy peer: transport identity is the person identity. */
+                            memcpy(peer->remote_pk, pk->u.string.data, 32);
+                            memcpy(peer->remote_device_pk, pk->u.string.data, 32);
+                            peer->remote_device_pk_valid = 1;
+                            peer->remote_pk_valid = 1;
+                            identity_ok = 1;
+                        }
                         const bencode_t *conn = bencode_dict_get(b, "p2pp_conn");
                         if (conn && conn->type == BENCODE_INT)
                             peer->remote_conn_status = (int)conn->u.integer;
-                        P2PP_INFO("peer %d reported identity %02x%02x%02x%02x conn=%d",
-                                  peer->fd,
-                                  peer->remote_pk[0], peer->remote_pk[1],
-                                  peer->remote_pk[2], peer->remote_pk[3],
-                                  peer->remote_conn_status);
+                        if (identity_ok) {
+                            P2PP_INFO("peer %d reported identity %02x%02x%02x%02x "
+                                      "device %02x%02x%02x%02x conn=%d cert=%d",
+                                      peer->fd,
+                                      peer->remote_pk[0], peer->remote_pk[1],
+                                      peer->remote_pk[2], peer->remote_pk[3],
+                                      peer->remote_device_pk[0], peer->remote_device_pk[1],
+                                      peer->remote_device_pk[2], peer->remote_device_pk[3],
+                                      peer->remote_conn_status, peer->remote_cert_valid);
+                        }
                     }
 
                     bencode_free(b);
@@ -666,14 +708,24 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
                                const uint8_t identity_pk[32],
                                int conn_status)
 {
-    uint8_t buf[1024];
+    return bt_peer_send_ext_handshake_ex(peer, metadata_size, identity_pk,
+                                         NULL, NULL, conn_status);
+}
+
+int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
+                                  const uint8_t identity_pk[32],
+                                  const uint8_t root_pk[32],
+                                  const char *cert_token,
+                                  int conn_status)
+{
+    uint8_t buf[4096];
     size_t out_len = 0;
 
-    if (p2pp_ext_handshake_encode(buf, sizeof(buf), metadata_size,
-                                  identity_pk,
-                                  "ut_metadata,ut_pex,chat,torrents,outbox",
-                                  conn_status,
-                                  &out_len) < 0) {
+    if (p2pp_ext_handshake_encode_ex(buf, sizeof(buf), metadata_size,
+                                     identity_pk, root_pk, cert_token,
+                                     "ut_metadata,ut_pex,chat,torrents,outbox",
+                                     conn_status,
+                                     &out_len) < 0) {
         return -1;
     }
 

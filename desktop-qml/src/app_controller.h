@@ -21,6 +21,8 @@ class QJsonObject;
 class AppController : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString identityPkHex READ identityPkHex NOTIFY identityPkHexChanged)
+    Q_PROPERTY(QString devicePkHex READ devicePkHex NOTIFY identityPkHexChanged)
+    Q_PROPERTY(bool delegatedDevice READ delegatedDevice NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
     Q_PROPERTY(QString profileMagnet READ profileMagnet NOTIFY profileMagnetChanged)
     Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
@@ -43,6 +45,8 @@ public:
     ConversationModel *conversation() const { return m_conversation; }
 
     QString identityPkHex() const { return m_identityPkHex; }
+    QString devicePkHex() const { return m_devicePkHex; }
+    bool delegatedDevice() const { return m_delegatedDevice; }
     QString profileName() const { return m_profileName; }
     QString profileMagnet() const { return m_profileMagnet; }
     bool autoShareEnabled() const { return m_autoShareEnabled; }
@@ -169,6 +173,8 @@ private:
 
     QString m_dataDir;
     QString m_identityPkHex;
+    QString m_devicePkHex;
+    bool m_delegatedDevice = false;
     QString m_profileName;
     QString m_profileMagnet;
     bool m_autoShareEnabled = false;

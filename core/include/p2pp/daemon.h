@@ -169,6 +169,12 @@ int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled);
 int p2pp_get_peer_count(p2pp_daemon_t *d);
 
 const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d);
+const uint8_t *p2pp_daemon_get_root_pk(const p2pp_daemon_t *d);
+const uint8_t *p2pp_daemon_get_device_pk(const p2pp_daemon_t *d);
+/* Compact peeria-device-cert-v1 token for this daemon's device key. */
+int p2pp_daemon_get_device_cert_token(const p2pp_daemon_t *d,
+                                      char *out, size_t out_len);
+int p2pp_daemon_is_delegated_device(const p2pp_daemon_t *d);
 
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20]);

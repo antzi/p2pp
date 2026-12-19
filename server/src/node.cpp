@@ -290,6 +290,16 @@ bool Node::start(std::string &error)
         std::lock_guard<std::mutex> lock(m_state_mutex);
         m_identity_pk_hex = toHex(pk, 32);
     }
+    {
+        const uint8_t *dev = p2pp_daemon_get_device_pk(m_daemon);
+        if (dev)
+            m_device_pk_hex = toHex(dev, 32);
+        char cert_token[1024] = {0};
+        if (p2pp_daemon_get_device_cert_token(m_daemon, cert_token,
+                                              sizeof(cert_token)) == 0)
+            m_device_cert_token = cert_token;
+        m_delegated_device = p2pp_daemon_is_delegated_device(m_daemon) != 0;
+    }
     m_lastProfileSeq.store(static_cast<uint64_t>(std::time(nullptr)));
     p2pp_daemon_set_event_cb(m_daemon, &Node::eventCallback, this);
 
@@ -925,7 +935,7 @@ bool Node::mirrorUploadPost(const std::string &descriptor_raw,
         return false;
     }
     if (pp.version < 3 || pp.sig_hex.empty()) {
-        error = "post descriptor must be signed v3";
+        error = "post descriptor must be signed v3 or v4";
         return false;
     }
     if (!verifyPostSignature(pp)) {
@@ -1366,7 +1376,16 @@ void Node::sendEventTo(p2pp_daemon_t *d, const std::string &peer_pk_hex,
     uint8_t pk[32];
     if (!parseHexBytes(peer_pk_hex, pk, 32))
         return;
-    p2pp_send_message(d, pk, event_json.data(), event_json.size());
+    std::string wire = event_json;
+    if (p2pp_daemon_is_delegated_device(d)) {
+        if (m_device_cert_token.empty())
+            return;
+        wire = buildSignedEnvelopeJson(d, "event", m_identity_pk_hex,
+                                       m_device_cert_token, event_json);
+        if (wire.empty())
+            return;
+    }
+    p2pp_send_message(d, pk, wire.data(), wire.size());
 }
 
 void Node::broadcastPostStats(p2pp_daemon_t *d, const std::string &post_id)
@@ -1664,16 +1683,48 @@ void Node::onEvent(const p2pp_event_t *event)
                     toHex(reinterpret_cast<const uint8_t *>(event->u.progress.infohash), 20));
         break;
     case P2PP_EVENT_MESSAGE_RECEIVED: {
-        const std::string sender = toHex(event->u.message.sender_pk, 32);
+        std::string sender = toHex(event->u.message.sender_pk, 32);
         std::string raw;
         if (event->u.message.msg && event->u.message.msg_len > 0)
             raw.assign(event->u.message.msg, event->u.message.msg_len);
-        if (handlePostEvent(sender, raw))
+        std::string body = raw;
+        if (raw.find("\"peeria_envelope\"") != std::string::npos) {
+            SignedEnvelope parsed_env;
+            if (!parseSignedEnvelopeJson(raw, parsed_env)) {
+                P2PP_WARN("ignoring malformed signed envelope from %s",
+                          sender.c_str());
+                break;
+            }
+            const char *cap = parsed_env.kind == "event" ? "react" :
+                              (parsed_env.kind == "profile" ? "profile" : "message");
+            SignedEnvelope env;
+            std::string verify_error;
+            if (!verifySignedEnvelopeJson(raw, parsed_env.kind, cap, env,
+                                          verify_error)) {
+                P2PP_WARN("rejecting signed envelope from %s: %s",
+                          sender.c_str(), verify_error.c_str());
+                break;
+            }
+            if (env.author_hex != sender) {
+                P2PP_WARN("ignoring signed envelope with mismatched transport identity from %s",
+                          sender.c_str());
+                break;
+            }
+            sender = env.author_hex;
+            body = env.payload;
+            if (env.kind == "event") {
+                handlePostEvent(sender, body);
+                break;
+            }
+            if (env.kind != "message")
+                break;
+        }
+        if (handlePostEvent(sender, body))
             break;
         MessageItem msg;
         msg.timestamp = static_cast<uint64_t>(std::time(nullptr));
         msg.peer_pk_hex = sender;
-        msg.text = raw;
+        msg.text = body;
         msg.outgoing = false;
         storeMessage(msg);
         addActivity("message", "Message from " + msg.peer_pk_hex.substr(0, 8));
@@ -1685,7 +1736,7 @@ void Node::onEvent(const p2pp_event_t *event)
                 payload << "{\"kind\":\"message\",\"sender_pk\":"
                         << peeria::json::quote(sender)
                         << ",\"timestamp\":" << msg.timestamp
-                        << ",\"text\":" << peeria::json::quote(raw) << "}";
+                        << ",\"text\":" << peeria::json::quote(body) << "}";
                 enqueueMailbox("message", payload.str(), "");
             }
         }
@@ -1718,6 +1769,9 @@ NodeSnapshot Node::snapshot()
 {
     NodeSnapshot s;
     s.identity_pk_hex = identityPkHex();
+    s.device_pk_hex = m_device_pk_hex;
+    s.device_cert_token = m_device_cert_token;
+    s.delegated_device = m_delegated_device;
     s.listen_port = m_cfg.listen_port;
     s.dht_port = m_cfg.dht_port;
     const bool companion_mode = m_cfg.companion_enabled;

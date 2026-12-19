@@ -78,6 +78,20 @@ int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
                               int conn_status,
                               size_t *out_len)
 {
+    return p2pp_ext_handshake_encode_ex(buf, buf_cap, metadata_size,
+                                        identity_pk, NULL, NULL,
+                                        our_extensions, conn_status, out_len);
+}
+
+int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
+                                 size_t metadata_size,
+                                 const uint8_t identity_pk[32],
+                                 const uint8_t root_pk[32],
+                                 const char *cert_token,
+                                 const char *our_extensions,
+                                 int conn_status,
+                                 size_t *out_len)
+{
     /* BEP-10 extension handshake: bencoded dict with "m" dict
      * e.g. d1:mi1e5:ut_metadatai1e6:ut_pexi2ee
      * message type = 20 (extended) */
@@ -117,6 +131,12 @@ int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
                             bencode_new_string((const char *)identity_pk, 32));
         bencode_dict_insert(dict, "p2pp_conn",
                             bencode_new_int((int64_t)conn_status));
+        if (root_pk)
+            bencode_dict_insert(dict, "p2pp_root",
+                                bencode_new_string((const char *)root_pk, 32));
+        if (cert_token && cert_token[0])
+            bencode_dict_insert(dict, "p2pp_cert",
+                                bencode_new_string(cert_token, strlen(cert_token)));
     }
 
     size_t dict_len;

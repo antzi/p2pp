@@ -73,7 +73,9 @@ Item {
                             }
                             Text {
                                 Layout.fillWidth: true
-                                text: "Your identity is an Ed25519 key pair — no phone number, no e-mail, no account provider."
+                                text: app.delegatedDevice
+                                      ? "Your identity is delegated by your primary device — posts, messages and reactions are signed by this device's key under your root identity."
+                                      : "Your identity is an Ed25519 key pair — no phone number, no e-mail, no account provider."
                                 color: theme.textMuted
                                 font.pixelSize: 12
                                 wrapMode: Text.Wrap
@@ -105,6 +107,27 @@ Item {
                             text: "Copy"
                             iconName: "copy"
                             onClicked: app.copyText(app.identityPkHex)
+                        }
+                    }
+
+                    Text {
+                        text: app.delegatedDevice ? "Device key (delegated)" : "Device key"
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        AppTextField {
+                            Layout.fillWidth: true
+                            readOnly: true
+                            mono: true
+                            text: app.devicePkHex
+                        }
+                        AppButton {
+                            text: "Copy"
+                            iconName: "copy"
+                            onClicked: app.copyText(app.devicePkHex)
                         }
                     }
                 }
