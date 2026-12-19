@@ -1,0 +1,407 @@
+# Peeria Multi-Device Identity, Key Rotation & Endorsements
+
+> Status: **design agreed — Phase 7.6 planned, implementation not started.**
+> Milestone 1 (identity core + v4 protocol) is the first implementation slice.
+
+This document defines how one person can use Peeria on multiple devices (desktop,
+mobile, tablet) under a single identity, how keys expire and rotate like a
+lightweight certificate hierarchy, how identities survive algorithm changes, and
+how people can cryptographically endorse each other.
+
+The design stays decentralized: there is no central authority or account server.
+Existing Ed25519 identities and v3 signed posts remain valid throughout the
+migration.
+
+## 1. Goals and non-goals
+
+### Goals
+
+- One person is represented by one stable `identity_id` on all of their devices.
+- Contacts see one person, one conversation and one author even when posts or
+  messages originate from different devices.
+- Each device has its own revocable key and certificate; the root/private key is
+  not copied to secondary devices.
+- Device keys expire on a short schedule (2 years or less); root keys live longer
+  and rotate with an overlapping, verifiable continuity chain.
+- A person's identity survives root key rotation and future algorithm changes
+  (including post-quantum migration) without losing contacts or history.
+- Contacts and companion nodes detect conflicting root rotations (forks) and
+  reject rollbacks.
+- People can publish signed endorsements for another person's stable identity,
+  forming an opt-in web of trust that resists impersonation and Sybil-only
+  authority.
+- Existing installs, contacts, v3 posts/events and companion flows keep working.
+
+### Non-goals (for Phase 7.6)
+
+- No global username registry, central certificate authority, or mandatory
+  network-wide identity verification.
+- Endorsements are claims by peers, not absolute proof of real-world identity.
+- The companion node never holds the parent's root key.
+- Mobile UI/keystore integration is Phase 9; the core APIs and testbed are built
+  first using a simulated secondary `p2ppd` device.
+
+## 2. Terminology and identity hierarchy
+
+| Concept | Meaning |
+|---|---|
+| `identity_id` | Stable person identifier derived from the genesis root key. For current Ed25519 identities this is the existing 64-hex `identity_pk`, preserving contacts and content compatibility. It never changes. |
+| Root key / root generation | Time-limited key (default 5 years) authorized to sign device certificates, root rotations, witnesses and identity-level endorsements. It is not the normal transport/content key. |
+| Device key | Per-device signing key (Ed25519 now; algorithm-tagged for the future) used for peer transport and signing content, events, messages and sync envelopes. |
+| Device certificate | Root-signed certificate binding `identity_id`, current root, device key, encryption key, name/kind and capabilities. |
+| Device encryption key (`enc_pk`) | Per-device X25519 key used for encrypted own-device sync and mailbox sealing. |
+| Device directory | Root-signed list of active device certificates, revocations and sequence/revision, published for contacts/companion nodes. |
+| Companion node | A delegated service device (separate node identity) authorized by the parent/root grant for `mirror`, `mailbox` and `tunnel`; it never receives the root key. |
+| Witness | A contact or peer that countersigns a root rotation after verifying it, helping distribute and protect the rotation chain against forks/rollbacks. |
+| Endorsement | A signed claim by one identity about another stable `identity_id` (e.g. verified identity, display name, role/authority). |
+
+Root key custody (decided):
+
+- The root/admin key lives on the **primary device** in OS secure storage where
+  available (Keychain / Android Keystore / Secret Service; permission-0600 file
+  fallback on Linux), protected by encrypted recovery backup.
+- The long-term target is a **separate primary device key** as well, so the root
+  key is only used for certificates, rotations and witnesses. Existing installs
+  map `identity.seed` to both the root key and the legacy primary device key
+  (`device_pk == root_pk`, self-signed certificate) so contacts, BEP-46 records
+  and v3 content keep working. Once v4 is deployed, the primary can rotate to a
+  separate device key without changing `identity_id`.
+- Secondary devices hold only `device.seed` + `device_cert.json` (and never
+  `identity.seed`).
+- Recovery backup: passphrase-encrypted root backup
+  (`peeria-identity-backup-v1`, libsodium `crypto_pwhash` + `crypto_secretbox`),
+  restorable on a new primary. Normal planned root rotation requires the old root
+  key; if the root key itself may be compromised, recovery rotates to a new
+  identity (and witnesses help detect conflicting chains).
+
+### Key and signature agility
+
+All new canonical formats are algorithm-agile from day one:
+
+- Keys and signatures carry an explicit algorithm identifier (e.g. `ed25519`,
+  future `ml-dsa-65`, hybrid `ed25519+ml-dsa-65`).
+- Key IDs/fingerprints hash over `(alg, key_bytes)`, not just raw key bytes.
+- Signatures are domain-separated, versioned and length-prefixed; unknown
+  algorithms are rejected, not guessed.
+- Envelopes/certificates may carry multiple signatures so algorithm migrations
+  can use dual/hybrid signatures during a transition period.
+- Root rotation can authorize a new algorithm while keeping `identity_id`;
+  rotation records from the old algorithm are dual-signed by the new key and
+  preserved/witnessed so a later break of the old algorithm cannot silently
+  forge an alternative rotation chain.
+
+## 3. Identity lifecycle
+
+### 3.1 Primary/root mode and migration
+
+- Existing `identity.seed` remains the root key and `identity_pk`/`identity_id`.
+- A self-signed primary device certificate (`device_pk == root_pk`, full
+  capabilities) is generated for v4 verification and linked-device flows.
+- Primary continues emitting legacy v3 posts / v1 events while compatibility is
+  needed; it accepts both legacy and v4.
+- New installations can generate the root key plus a separate primary device
+  key from the start; existing installs can adopt the separate primary device
+  key after v4-aware contacts are available.
+
+### 3.2 Device linking (Milestone 2 UI, protocol in Milestone 1)
+
+1. New device generates its `device_pk` + `enc_pk` and a pairing request
+   (device name/kind, nonce, ephemeral endpoint/relay details) shown as QR or
+   one-time code.
+2. Primary/root device confirms the device and signs
+   `peeria-device-cert-v1` with the root key.
+3. New device imports and stores the certificate; root key never leaves the
+   primary.
+4. Both devices perform an encrypted bootstrap sync of contacts/profile/
+   conversations/pins (Milestone 3) and the primary publishes an updated
+   root-signed device directory.
+5. Any device can be primary; the flow is symmetric. Desktop can display the QR
+   and receive the request over LAN/companion relay; phone scans it later.
+
+### 3.3 Device certificate
+
+`peeria-device-cert-v1` canonical fields (length-prefixed signing input;
+JSON is the wire/display representation):
+
+```text
+peeria-device-cert-v1
+root_alg=<alg>
+root_pk=<key>
+device_alg=<alg>
+device_pk=<key>
+enc_alg=<alg>
+enc_pk=<key>
+name=<device name>
+kind=desktop|mobile|tablet|server
+capabilities=<sorted comma-separated: post,message,react,endorse,profile,sync>
+issued_at=<unix>
+expires_at=<unix>
+serial=<random hex>
+signature=<root signature>
+```
+
+Defaults and rules:
+
+- Device certificate lifetime: **default 18 months, hard maximum 2 years**; it
+  must never outlive the signing root generation.
+- Renewal window opens around 90 days before expiry; the device generates a new
+  device key, requests renewal from the current root, and old/new certs overlap
+  briefly before the old key expires or is explicitly revoked.
+- The root-signed directory/revocations invalidate a device before expiry when
+  needed (lost/stolen device).
+- Capabilities are explicit so a device cannot sign operations it was not
+  authorized for.
+
+## 4. Root key rotation and witnesses
+
+### 4.1 Root rotation record
+
+```text
+peeria-root-rotation-v1
+identity_id=<hex>
+seq=<monotonic integer>
+prev_root_alg=<alg>
+prev_root_pk=<key>
+new_root_alg=<alg>
+new_root_pk=<key>
+issued_at=<unix>
+effective_at=<unix>
+new_not_after=<unix>
+old_retire_at=<unix>
+reason=planned|algorithm|other
+old_root_sig=<signature over canonical record>
+new_root_sig=<signature by new root proving possession>
+optional_witness_sigs=[...]
+```
+
+Validation rules:
+
+- Chain starts at the genesis root recorded for `identity_id`; sequence numbers
+  are contiguous and monotonic.
+- Each rotation has a valid signature by the previous root (authorization) and by
+  the new root (possession). During algorithm migrations both algorithms sign.
+- Historical signatures are verified against the key that signed them **at
+  issuance time**, even after that key has expired. The current root generation
+  and device certificate must be valid at present time.
+- `old_retire_at` defines an overlap window. Old-root-signed device certs remain
+  accepted until `min(cert.expires_at, old_retire_at)`; active devices are
+  reissued certificates under the new root during the overlap.
+- A valid rotation with a higher sequence supersedes an older chain; rollbacks
+  to lower sequences are rejected.
+- Default root lifetime is **5 years**; planned rotation starts around 6 months
+  before expiry. The identity itself never expires.
+
+Distribution and discovery:
+
+- Rotation chains are distributed via signed P2P events, own-device sync,
+  companion relay/mailbox, profile/identity descriptors and contact cards.
+- Existing contacts cache the latest verified chain and the companion node
+  updates its paired-parent root chain on rotation.
+- During overlap the old root's BEP-46 identity record points to the new identity
+  descriptor. New contacts receive `identity_id` plus the current chain (or a
+  chain reference/current root proof) in the contact card; there is no global
+  username lookup dependency.
+
+### 4.2 Fork detection and witnesses
+
+Recovery uses the encrypted root backup plus witness-protected rotation chains
+(decided). Contacts, endorsers and optionally companion nodes can countersign a
+verified rotation:
+
+```text
+peeria-rotation-witness-v1
+identity_id=<hex>
+seq=<n>
+prev_root=<alg:key>
+new_root=<alg:key>
+chain_hash=<sha256 of canonical rotation record>
+witness_identity=<hex>
+witness_root=<alg:key>
+issued_at=<unix>
+signature=<witness signature>
+```
+
+- Witnesses sign only after verifying authorization, possession and chain
+  continuity.
+- Peers cache the highest valid chain and gossip new rotation/witness records.
+- Two valid records for the same `identity_id`/`seq` with different keys are a
+  **fork**: peers never auto-switch, keep both chains as evidence, and surface a
+  clear warning.
+- Local policy treats a rotation as confirmed once it has old/new signatures
+  plus enough witnesses from trusted contacts; a fork conflicting with a
+  previously witnessed chain is rejected.
+- Witnesses also make algorithm migrations safer: they preserve evidence of the
+  intended successor even if an old algorithm is later broken.
+- Optional future strengthening (not chosen now): a pre-authorized offline
+  recovery key or threshold admin devices for emergency rotation when the root
+  key is lost/compromised.
+
+## 5. Device directory, contacts and routing (Milestone 3)
+
+- Contacts stay keyed by `identity_id`; local contact state includes a cached
+  `devices[]` list from the root-signed device directory
+  (`peeria-device-directory-v1`: certificates, revoked serials, revision).
+- Primary/root publishes directory updates on link/revoke/rotation. Each device
+  publishes its own BEP-46 reachability record keyed by `device_pk` with current
+  addresses/connection status, so device roaming does not need the root key.
+- Peer extension handshake carries `p2pp_root` + compact device certificate
+  alongside the existing transport `p2pp_pk`. Verification maps `device_pk` to
+  `identity_id`; legacy peers omit both fields, so root == device.
+- Messages addressed to a person resolve the directory and fan out to reachable
+  devices, deduplicated by stable message IDs; offline devices are served by the
+  companion mailbox/outbox.
+- Own-device state sync uses encrypted pairwise device channels (direct
+  LAN/P2P or companion node as a payload-blind relay/mailbox) and syncs
+  contacts, conversations/read state, own posts, reactions/stats, profile,
+  blocks and pinned/keep state. Device-local settings (paths, ports, bind
+  addresses) stay local. Sync uses cursors, idempotent upserts and tombstones.
+
+## 6. Signed content v4
+
+Canonical names (all length-prefixed and domain-separated, with algorithm tags):
+
+- **Post descriptor v4** (`peeria-post-sign-v4`): descriptor has `v:4`,
+  `author=<identity_id>`, `root_pk`/root chain proof, `device_pk`, embedded
+  `device_cert`, existing post fields and `sig` by the device key. Embedding the
+  certificate keeps descriptors self-contained for contacts and companion
+  mirroring.
+- **Events** (`peeria-event-sign-v1`): signed envelope wraps
+  `post_seen`/`post_reaction`/`post_reshare`/`post_stats` with `from=identity_id`,
+  device certificate and signature; reactions/stats are keyed by the person's
+  `identity_id`.
+- **Messages** (`peeria-message-sign-v1`): signed envelope with sender
+  `identity_id`, device certificate/reference, stable message ID, timestamp and
+  signed body (text/media). Certificates are cached/resolved compactly to avoid
+  bloating the current 1 KB pending-message buffer.
+- **Profile** (`peeria-profile-sign-v2`): verification path for device-signed
+  profile updates; root-signed legacy profile descriptors remain valid.
+
+Verification accepts:
+
+1. **Legacy v3 / v1:** signed by `author`/sender directly (genesis/current root
+   key acts as unit chain).
+2. **v4:** `author == identity_id`, root chain valid from genesis to current
+   root, device certificate signed by current root, `cert.device_pk == signer`,
+   capability allows the operation, certificate not expired/revoked, and then
+   the content signature verifies with the device key.
+
+Primary devices continue producing legacy formats during transition for old
+peers; delegated devices produce v4/signed envelopes. Existing contacts and v3
+content remain readable; old clients see primary content as before, while
+secondary-device content requires updated peers to verify.
+
+Companion integration:
+
+- Pairing binds `parent_pk` to the parent's `identity_id` (root).
+- Companion mirror accepts v4 parent posts/re-shares when `author == paired
+  parent identity_id` and the device certificate chains to the paired parent's
+  trusted root chain; unknown, revoked or non-parent certificates are rejected.
+- Companion mailbox/event handling verifies v4 parent events. Per-device
+  certificate control signatures and per-device mailbox sealing are part of the
+  device-linking/control work after Milestone 1 (root-key sealing stays for
+  primary compatibility until then).
+
+## 7. Cross-person endorsements (web of trust)
+
+Stable identity + claims (decided). Endorsements bind to the person's stable
+`identity_id` with current root/chain context, so they survive legitimate root
+rotation and are not inherited by a new/impersonating identity.
+
+```text
+peeria-endorsement-v1
+id=<content id>
+endorser_identity=<identity_id>
+endorser_root_chain=<proof or chain reference>
+subject_identity=<identity_id>
+subject_root=<current root key + chain seq snapshot>
+claims=[
+  {"type":"identity_verified"},
+  {"type":"name","value":"Alice"},
+  {"type":"role","value":"community-moderator"},
+  {"type":"custom.<namespace>","value":"..."}
+]
+issued_at=<unix>
+expires_at=<unix or 0>
+visibility=public|contacts
+note="optional text"
+signature=<endorser root or device cert with endorse capability>
+```
+
+- Canonical signing input: `peeria-endorsement-sign-v1`, algorithm-tagged and
+  length-prefixed.
+- Signing authority: normally the endorser's root key on the primary device;
+  delegated device certificates with the `endorse` capability may sign after
+  explicit user confirmation.
+- Withdrawal: a signed `peeria-endorsement-withdrawal-v1` removes an
+  endorsement; optional expiry (default configurable, e.g. 2 years) and renewal
+  are supported.
+- Distribution: small signed content-addressed descriptors/events announced to
+  contacts, forwarded via outbox/companion mailbox, referenced from the subject's
+  identity/profile descriptor and cached in the local `endorsements` store. No
+  central registry is required.
+- Trust evaluation: UI shows "endorsed by N of your contacts" and the endorser
+  list/identities relative to the viewer's trusted graph (direct endorsements
+  first, optional transitive weighting). A raw global count is not treated as
+  proof: Sybil keys can endorse each other, but they cannot inherit another
+  identity's continuity chain, history or endorsements. Unendorsed or
+  conflicting/forked identities are clearly warned about.
+- Rotation synergy: contacts/endorsers may co-sign root rotation records as
+  witnesses; legitimate rotations keep endorsements tied to the same
+  `identity_id`, while forks/compromises surface through conflicting witnesses
+  and require re-verification.
+
+## 8. Milestones (Phase 7.6)
+
+### M1 — Identity core + v4 protocol (next implementation slice)
+
+- Algorithm-tagged key/signature types and registry; validity/fingerprint rules.
+- `identity_id` vs root generation chain; `peeria-device-cert-v1`,
+  `peeria-root-rotation-v1`, `peeria-rotation-witness-v1` canonical formats and
+  verification.
+- Secondary device mode: `device.seed` + `device_cert.json`; primary/legacy
+  `identity.seed` compatibility; self-signed primary cert.
+- Encrypted `peeria-identity-backup-v1` export/import.
+- v4 post descriptors, signed events/messages, profile v2 verification; event/
+  message/certificate caching; peer extension handshake root/cert mapping.
+- `p2ppd` identity/device API fields (`identity_pk`/`identity_id`, `device_pk`,
+  `device_cert`), mode-aware signing, companion mirror acceptance of valid v4
+  parent-device content.
+- Desktop `AppController` verification/signing mode awareness.
+- Tests: C unit `test_device_identity` (cert/rotation/expiry/tamper/fork/alg/
+  backup), multi-peer `device` scenario with simulated secondary phone
+  (`test_multi_device_identity`), independent OpenSSL canonical cross-check,
+  all existing tests unchanged.
+- Out of scope: linking UI, device directory/routing/fan-out, state sync,
+  device-signed companion control, per-device mailbox sealing, mobile keystores.
+
+### M2 — Linking + key lifecycle
+
+- QR/one-time-code linking flow using Milestone 1 formats.
+- Device management UI (list/labels/fingerprints/revoke) in desktop/Web.
+- Root-signed device directory publication; device cert renewal/rotation with
+  overlap and expiry warnings; recovery backup UI.
+- Root rotation workflow: new root key generation, dual-signed rotation record,
+  witness collection/gossip, distribution to contacts/companion, device cert
+  reissue, old root retirement; fork warnings.
+- Companion accepts rotation chains/revocation updates; per-device control
+  signatures and mailbox encryption keys.
+
+### M3 — Multi-device routing + sync
+
+- Contact `devices[]`/directory resolution, multi-endpoint connections.
+- Message fan-out/dedupe, offline queueing via companion mailbox/outbox.
+- Encrypted own-device state sync (direct/companion relay) incl. contacts,
+  conversations/read state, own posts, reactions/stats, pins/availability.
+
+### M4 — Cross-person endorsements
+
+- `peeria-endorsement-v1` and withdrawal records, store/verification/distribution.
+- P2P contacts, companion relay/mailbox, identity/profile references.
+- Desktop/Web UI to endorse/verify people, show "endorsed by N of your
+  contacts", warnings for unendorsed/conflicting identities.
+- Optional rotation witness co-signing from contacts/endorsers.
+
+### Phase 9 — Mobile integration
+
+- Android Keystore / iOS Keychain storage, QR scanning, device renewal prompts,
+  rotation/recovery UI, background sync/notifications using the same core APIs.
