@@ -172,7 +172,15 @@ directory; no root/identity seed on rented hosts.
   cap on new provisions (survives restarts and resets on a new UTC day).
   `validation_provider_command.py` verifies secret injection/suppression, budget
   capping/persistence/rollover, and audit events end-to-end.
-- Future: Nomad provider, additional VPS API providers (DigitalOcean/Vultr/…),
-  Kubernetes operator/CRD polish, credential rotation, image signing/update
-  channels and multi-provider failure-domain tests; keep provider work outside
-  routine CI.
+- Implemented Nomad HTTP API provider command (`scripts/provisioner-nomad.py`):
+  one service job/Docker task per worker with host networking, `/data` bind
+  mount, task CPU/memory resources, datacenter/namespace/region and optional
+  node-class constraint, Meta labels; token only from `NOMAD_TOKEN` (or
+  `--allow-anonymous` for ACL-disabled dev clusters), waits for a running
+  allocation, discovers node IP via `/v1/node`, and purges the job on destroy.
+  Validated against an authenticated mock Nomad API that launches local
+  workers and verifies job specs, enrollment, collection fetch and cleanup
+  (`tests/multi_peer/validation_provider_nomad.py`).
+- Future: additional VPS API providers (DigitalOcean/Vultr/…), Kubernetes
+  operator/CRD polish, credential rotation, image signing/update channels and
+  multi-provider failure-domain tests; keep provider work outside routine CI.

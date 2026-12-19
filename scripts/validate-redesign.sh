@@ -36,6 +36,12 @@ python3 "$REPO_ROOT/tests/multi_peer/validation_provider_hetzner.py" \
     --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
     --hetzner-provisioner "$REPO_ROOT/scripts/provisioner-hetzner.py"
 
+echo "== redesign validation: nomad provisioner (mock API) =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_provider_nomad.py" \
+    --p2ppd "$P2PPD" \
+    --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
+    --nomad-provisioner "$REPO_ROOT/scripts/provisioner-nomad.py"
+
 echo "== redesign validation: kubernetes provisioner (mock kubectl) =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_provider_k8s.py" \
     --p2ppd "$P2PPD" \
