@@ -155,7 +155,14 @@ directory; no root/identity seed on rented hosts.
   `tests/multi_peer/mock_kubectl.py` + `validation_provider_k8s.py`. For
   production clusters use a PVC/CSI volume, RBAC-scoped kubeconfig and
   explicit node placement or Service/NodePort/LoadBalancer exposure.
-- Future: Nomad and VPS API provider commands producing the same protocol,
-  Kubernetes operator/CRD polish, credential management (env-only secrets),
-  budgets/audit logs and multi-provider failure-domain tests; keep provider work
-  outside routine CI.
+- Implemented Hetzner Cloud VPS provider command
+  (`scripts/provisioner-hetzner.py`): token from `HCLOUD_TOKEN` environment
+  only (never argv/logs), `POST /servers` with labels (worker id/ports),
+  cloud-init install from `--node-deb-url` + `systemd-run` worker or custom
+  `--user-data-file` placeholders, poll until running IPv4, return endpoints,
+  destroy via `DELETE /servers/{id}`; validated end-to-end against an
+  authenticated mock API that launches local workers
+  (`tests/multi_peer/validation_provider_hetzner.py`).
+- Future: Nomad provider, additional VPS API providers (DigitalOcean/Vultr/…),
+  Kubernetes operator/CRD polish, credential rotation/budgets/audit logs and
+  multi-provider failure-domain tests; keep provider work outside routine CI.
