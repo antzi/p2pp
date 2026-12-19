@@ -303,4 +303,4 @@ cd peeria-node-0.1.0-linux-x86_64
 
 ## Redesign validation (run only during protocol/infrastructure redesign)
 
-`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, worker directory enrollment/placement, and a 150-post catalog burst/pagination/persistence/zero-torrent check.
+`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, worker directory enrollment/placement, and a 150-post catalog burst/pagination/persistence/zero-torrent check.

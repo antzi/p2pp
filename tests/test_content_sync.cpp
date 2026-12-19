@@ -106,6 +106,35 @@ int main()
     CHECK(!encodeContentMessage(bad_ranges, wire, err),
           "reversed have_blocks range rejected");
 
+    ContentMessage want_providers;
+    want_providers.type = ContentMessageType::WantProviders;
+    want_providers.collection = cid;
+    CHECK(encodeContentMessage(want_providers, wire, err) &&
+              decodeContentMessage(wire, decoded, err) &&
+              decoded.type == ContentMessageType::WantProviders &&
+              decoded.collection == cid,
+          "want_providers round-trip");
+    ContentProvider provider;
+    provider.pk = makeCollectionId(7);
+    provider.endpoint = "127.0.0.1:6881";
+    provider.ranges = {{0, 2}, {4, 4}};
+    ContentMessage providers;
+    providers.type = ContentMessageType::Providers;
+    providers.collection = cid;
+    providers.providers.push_back(provider);
+    CHECK(encodeContentMessage(providers, wire, err), "providers encodes");
+    CHECK(decodeContentMessage(wire, decoded, err) &&
+              decoded.type == ContentMessageType::Providers &&
+              decoded.providers.size() == 1 &&
+              decoded.providers[0].pk == provider.pk &&
+              decoded.providers[0].endpoint == provider.endpoint &&
+              decoded.providers[0].ranges == provider.ranges,
+          "providers round-trip");
+    ContentMessage bad_provider = providers;
+    bad_provider.providers[0].pk = "short";
+    CHECK(!encodeContentMessage(bad_provider, wire, err),
+          "invalid provider pk rejected");
+
     /* Sequential block assembly. */
     BlockAssembly assembly;
     bool complete = false;

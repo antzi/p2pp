@@ -4325,6 +4325,38 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
     return 0;
 }
 
+int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
+                                  char *host_out, size_t host_len,
+                                  uint16_t *port_out)
+{
+    if (!d || !pk || !host_out || host_len == 0 || !port_out)
+        return -1;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        const p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer || !peer->remote_pk_valid || peer->remote_ip_len != 4 ||
+            memcmp(peer->remote_pk, pk, 32) != 0)
+            continue;
+        int port = peer->remote_listen_port > 0 ? peer->remote_listen_port
+                                                : peer->remote_port;
+        if (port <= 0 || port > 65535)
+            continue;
+        if (!inet_ntop(AF_INET, peer->remote_ip, host_out, host_len))
+            continue;
+        *port_out = (uint16_t)port;
+        return 0;
+    }
+    for (int i = 0; i < P2PP_DISC_MAX; i++) {
+        if (!d->peer_endpoints[i].valid || d->peer_endpoints[i].port == 0 ||
+            memcmp(d->peer_endpoints[i].identity_pk, pk, 32) != 0)
+            continue;
+        if (!inet_ntop(AF_INET, d->peer_endpoints[i].ip, host_out, host_len))
+            continue;
+        *port_out = d->peer_endpoints[i].port;
+        return 0;
+    }
+    return -1;
+}
+
 int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
                                      const char *host, uint16_t port)
 {

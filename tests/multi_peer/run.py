@@ -3084,6 +3084,97 @@ def scenario_worker_pool(cluster: Cluster) -> None:
                      404, "removing unknown worker rejected")
 
 
+def scenario_catalog_pex(cluster: Cluster) -> None:
+    print("[scenario: catalog_pex] provider relay and auto-connect through a hub", flush=True)
+    alice = cluster.add_node("Pex-Alice", role="hub",
+                             extra_args=["--no-lan-discovery"])
+    bob = cluster.add_node("Pex-Bob", role="seed",
+                           extra_args=["--no-lan-discovery"])
+    carol = cluster.add_node("Pex-Carol", role="follower",
+                             extra_args=["--no-lan-discovery"])
+    cluster.start_all()
+    alice_pk = alice.identity_pk()
+    bob_pk = bob.identity_pk()
+    carol_pk = carol.identity_pk()
+    alice.connect_mutual(bob)
+    alice.connect_mutual(carol)
+    for node, other, other_pk in [
+        (bob, alice, alice_pk), (alice, bob, bob_pk),
+        (carol, alice, alice_pk), (alice, carol, carol_pk),
+    ]:
+        node.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
+    alice.wait_peers(2, timeout=30)
+    bob.wait_peers(1, timeout=30)
+    carol.wait_peers(1, timeout=30)
+
+    asset = cluster.root / "pex-asset.bin"
+    data = bytes((i * 11 + 3) % 256 for i in range(500 * 1024))
+    asset.write_bytes(data)
+    made = alice.post("/api/catalog/collections/local", {
+        "title": "PEX Collection",
+        "files": [{
+            "path": str(asset),
+            "collection_path": "media/pex-asset.bin",
+            "mime": "application/octet-stream",
+            "kind": "file",
+        }],
+    })
+    check(made["ok"] and made["block_count"] == 2,
+          "hub creates two-block collection")
+    alice.post("/api/catalog/posts", {
+        "text": "pex media post",
+        "media": [{
+            "collection": made["id"], "path": "media/pex-asset.bin",
+            "name": "pex-asset.bin", "size": len(data),
+            "mime": "application/octet-stream", "kind": "file",
+        }],
+    })
+
+    def wait_collection(node):
+        def ready():
+            d = node.get(f"/api/catalog/collections/{made['id']}")
+            return d if d.get("blocks_known") and d.get("block_count") == 2 else None
+        return wait_until(ready, timeout=25, description="collection sync")
+
+    wait_collection(bob)
+    wait_collection(carol)
+
+    bob_fetch = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {})
+    check(bob_fetch["ok"] and bob_fetch["requested_blocks"] == 2,
+          "Bob fetches collection from hub")
+
+    def get_file(node):
+        url = node.base_url + f"/api/catalog/collections/{made['id']}/files/media/pex-asset.bin"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return resp.read()
+        except urllib.error.HTTPError:
+            return None
+
+    wait_until(lambda: get_file(bob) == data, timeout=25,
+               description="Bob downloads collection")
+    check(bob.get(f"/api/catalog/collections/{made['id']}")["blocks_present"] == 2,
+          "Bob caches both blocks")
+
+    # Bob's HaveBlocks reaches hub Alice, which relays provider hints (with
+    # Bob's endpoint) to Carol. Bob and Carol are not contacts/connected.
+    wait_until(lambda: carol.get("/api/catalog/content/status")["provider_hints"] >= 1,
+               timeout=15, description="Carol receives relayed provider hints")
+    check(carol.get("/api/catalog/content/status")["provider_hint_collections"] >= 1,
+          "Carol stores relayed provider endpoint hint")
+
+    alice.stop()
+    carol_fetch = carol.post(f"/api/catalog/collections/{made['id']}/fetch", {})
+    check(carol_fetch["ok"] and carol_fetch["requested_blocks"] == 2 and
+          bob_pk in carol_fetch["providers_used"],
+          f"Carol schedules relayed provider Bob and auto-connects: {carol_fetch}")
+    wait_until(lambda: get_file(carol) == data, timeout=25,
+               description="Carol downloads via relayed provider Bob")
+    check(True, "provider PEX + auto-connect works after hub goes offline")
+    check(bob.get("/api/catalog/content/status")["blocks_served"] >= 2,
+          "Bob serves blocks to Carol over the new connection")
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
@@ -3093,6 +3184,7 @@ SCENARIOS = {
     "endorse": scenario_endorse,
     "catalog_sync": scenario_catalog_sync,
     "worker_pool": scenario_worker_pool,
+    "catalog_pex": scenario_catalog_pex,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,

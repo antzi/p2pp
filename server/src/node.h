@@ -664,11 +664,13 @@ private:
         uint64_t block = 0;
         std::string provider_pk;
         std::set<std::string> tried_providers;
+        int connect_rounds = 0;
         uint64_t requested_at = 0;
         peeria::catalog::BlockAssembly assembly;
     };
     struct ContentProviderHint {
         uint64_t last_seen = 0;
+        std::string endpoint;
         std::vector<std::pair<uint64_t, uint64_t>> ranges;
     };
     mutable std::mutex m_content_mutex;

@@ -20,6 +20,14 @@ enum class ContentMessageType {
     BlockChunk,
     BlockUnavailable,
     HaveBlocks,
+    WantProviders,
+    Providers,
+};
+
+struct ContentProvider {
+    std::string pk;       /* provider identity, 64 hex */
+    std::string endpoint; /* optional "host:port" hint */
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
 };
 
 struct ContentMessage {
@@ -33,6 +41,9 @@ struct ContentMessage {
 
     /* HaveBlocks: inclusive present block ranges, sorted and disjoint. */
     std::vector<std::pair<uint64_t, uint64_t>> ranges;
+
+    /* Providers: provider hints for a collection. */
+    std::vector<ContentProvider> providers;
 };
 
 const char *contentMessageTypeName(ContentMessageType type);

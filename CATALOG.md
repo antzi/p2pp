@@ -250,7 +250,15 @@ Initial implementation scope remains local processes/systemd/containers.
   collection media fetch buttons, and directory heads. Redesign-only validation
   lives in `scripts/validate-redesign.sh` (catalog_sync, worker_pool, and
   `validation_burst.py` 150-post burst/pagination/zero-torrent-slot/restart
-  checks) and is intentionally outside routine CTest.
+  checks) and is intentionally outside routine CTest. Content provider PEX is
+  implemented: `have_blocks` announcements are relayed as `providers` hints
+  (identity, ranges, endpoint) one hop to other contacts, `want_providers` /
+  `providers` request-response exists for explicit catch-up, and fetch attempts
+  auto-connect to hinted providers that are not currently connected (core
+  `p2pp_daemon_get_peer_endpoint` lookup; pending connect retries bounded to 5
+  maintenance ticks). The `catalog_pex` scenario verifies a star topology where
+  Bob caches blocks, the hub Alice goes offline, and Carol learns Bob through
+  relayed provider hints, auto-connects to Bob and downloads the collection.
 - **M2 — Server/desktop/companion integration (started):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
   `catalog_sync` scenario; remaining work is switching server/desktop feed/UI

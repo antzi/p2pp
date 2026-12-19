@@ -248,6 +248,12 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
 /* Connect to a contact by public key at an explicit host:port (IPv4 or
    hostname resolved to IPv4).  Uses the identity-derived infohash for the
    BitTorrent handshake; useful for LAN tests and tunnel/forwarded endpoints. */
+/* Look up a known reachable endpoint (IPv4 host string + TCP port) for an
+   identity from active peers or the learned endpoint cache. */
+int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
+                                  char *host_out, size_t host_len,
+                                  uint16_t *port_out);
+
 int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
                                      const char *host, uint16_t port);
 /* Resolve/connect one device of a contact identity (cached endpoint or

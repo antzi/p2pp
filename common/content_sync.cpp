@@ -34,6 +34,73 @@ bool getInt(const bencode_t *dict, const char *key, int64_t &out)
     return true;
 }
 
+bool encodeRanges(const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+                  bencode_t **out, std::string &error)
+{
+    *out = nullptr;
+    if (ranges.empty() || ranges.size() > kMaxHaveRanges) {
+        error = "invalid have_blocks ranges";
+        return false;
+    }
+    bencode_t *list = bencode_new_list();
+    uint64_t previous_end = 0;
+    bool first = true;
+    for (const auto &range : ranges) {
+        if (range.first > range.second ||
+            range.second >= kMaxContentBlockIndex ||
+            (!first && range.first <= previous_end)) {
+            bencode_free(list);
+            error = "invalid have_blocks range values";
+            return false;
+        }
+        first = false;
+        previous_end = range.second;
+        bencode_t *pair = bencode_new_list();
+        bencode_list_append(pair, bencode_new_int(
+            static_cast<int64_t>(range.first)));
+        bencode_list_append(pair, bencode_new_int(
+            static_cast<int64_t>(range.second)));
+        bencode_list_append(list, pair);
+    }
+    *out = list;
+    return true;
+}
+
+bool decodeRanges(const bencode_t *ranges,
+                  std::vector<std::pair<uint64_t, uint64_t>> &out,
+                  std::string &error)
+{
+    out.clear();
+    if (!ranges || ranges->type != BENCODE_LIST || ranges->u.list.count == 0 ||
+        ranges->u.list.count > kMaxHaveRanges) {
+        error = "malformed block ranges";
+        return false;
+    }
+    uint64_t previous_end = 0;
+    bool first = true;
+    for (size_t i = 0; i < ranges->u.list.count; ++i) {
+        const bencode_t *pair = ranges->u.list.items[i];
+        if (!pair || pair->type != BENCODE_LIST || pair->u.list.count != 2) {
+            error = "malformed block range entry";
+            return false;
+        }
+        const bencode_t *a = pair->u.list.items[0];
+        const bencode_t *b = pair->u.list.items[1];
+        if (!a || !b || a->type != BENCODE_INT || b->type != BENCODE_INT ||
+            a->u.integer < 0 || b->u.integer < a->u.integer ||
+            static_cast<uint64_t>(b->u.integer) >= kMaxContentBlockIndex ||
+            (!first && static_cast<uint64_t>(a->u.integer) <= previous_end)) {
+            error = "invalid block range values";
+            return false;
+        }
+        first = false;
+        previous_end = static_cast<uint64_t>(b->u.integer);
+        out.emplace_back(static_cast<uint64_t>(a->u.integer),
+                         static_cast<uint64_t>(b->u.integer));
+    }
+    return true;
+}
+
 } // namespace
 
 const char *contentMessageTypeName(ContentMessageType type)
@@ -43,6 +110,8 @@ const char *contentMessageTypeName(ContentMessageType type)
     case ContentMessageType::BlockChunk: return "block_chunk";
     case ContentMessageType::BlockUnavailable: return "block_unavailable";
     case ContentMessageType::HaveBlocks: return "have_blocks";
+    case ContentMessageType::WantProviders: return "want_providers";
+    case ContentMessageType::Providers: return "providers";
     }
     return "unknown";
 }
@@ -55,6 +124,10 @@ bool contentMessageTypeFromName(const std::string &name, ContentMessageType &out
         out = ContentMessageType::BlockUnavailable;
     else if (name == "have_blocks")
         out = ContentMessageType::HaveBlocks;
+    else if (name == "want_providers")
+        out = ContentMessageType::WantProviders;
+    else if (name == "providers")
+        out = ContentMessageType::Providers;
     else return false;
     return true;
 }
@@ -87,38 +160,49 @@ bool encodeContentMessage(const ContentMessage &message, std::string &out,
     case ContentMessageType::WantBlock:
     case ContentMessageType::BlockUnavailable:
         break;
-    case ContentMessageType::HaveBlocks:
-        if (message.ranges.empty() ||
-            message.ranges.size() > kMaxHaveRanges) {
+    case ContentMessageType::WantProviders:
+        break;
+    case ContentMessageType::HaveBlocks: {
+        bencode_t *ranges = nullptr;
+        if (!encodeRanges(message.ranges, &ranges, error)) {
             bencode_free(root);
-            error = "invalid have_blocks ranges";
             return false;
         }
-        {
-            bencode_t *ranges = bencode_new_list();
-            uint64_t previous_end = 0;
-            bool first = true;
-            for (const auto &range : message.ranges) {
-                if (range.first > range.second ||
-                    range.second >= kMaxContentBlockIndex ||
-                    (!first && range.first <= previous_end)) {
-                    bencode_free(ranges);
-                    bencode_free(root);
-                    error = "invalid have_blocks range values";
-                    return false;
-                }
-                first = false;
-                previous_end = range.second;
-                bencode_t *pair = bencode_new_list();
-                bencode_list_append(pair, bencode_new_int(
-                    static_cast<int64_t>(range.first)));
-                bencode_list_append(pair, bencode_new_int(
-                    static_cast<int64_t>(range.second)));
-                bencode_list_append(ranges, pair);
-            }
-            bencode_dict_insert(root, "ranges", ranges);
-        }
+        bencode_dict_insert(root, "ranges", ranges);
         break;
+    }
+    case ContentMessageType::Providers: {
+        if (message.providers.empty() || message.providers.size() > 16) {
+            bencode_free(root);
+            error = "invalid providers list";
+            return false;
+        }
+        bencode_t *list = bencode_new_list();
+        for (const ContentProvider &provider : message.providers) {
+            if (!isHex(provider.pk, 64) || provider.endpoint.size() > 512) {
+                bencode_free(list);
+                bencode_free(root);
+                error = "invalid provider entry";
+                return false;
+            }
+            bencode_t *dict = bencode_new_dict();
+            bencode_dict_insert(dict, "pk", makeString(provider.pk));
+            if (!provider.endpoint.empty())
+                bencode_dict_insert(dict, "endpoint",
+                                    makeString(provider.endpoint));
+            bencode_t *ranges = nullptr;
+            if (!encodeRanges(provider.ranges, &ranges, error)) {
+                bencode_free(dict);
+                bencode_free(list);
+                bencode_free(root);
+                return false;
+            }
+            bencode_dict_insert(dict, "ranges", ranges);
+            bencode_list_append(list, dict);
+        }
+        bencode_dict_insert(root, "providers", list);
+        break;
+    }
     case ContentMessageType::BlockChunk:
         if (message.total_len == 0 ||
             message.total_len > kMaxContentBlockBytes ||
@@ -205,37 +289,44 @@ bool decodeContentMessage(const std::string &raw, ContentMessage &out,
         msg.total_len = static_cast<uint64_t>(total_len);
     } else if (msg.type == ContentMessageType::HaveBlocks) {
         const bencode_t *ranges = bencode_dict_get(root, "ranges");
-        if (!ranges || ranges->type != BENCODE_LIST || ranges->u.list.count == 0 ||
-            ranges->u.list.count > kMaxHaveRanges) {
+        if (!decodeRanges(ranges, msg.ranges, error)) {
             bencode_free(root);
-            error = "malformed have_blocks ranges";
             return false;
         }
-        uint64_t previous_end = 0;
-        bool first = true;
-        for (size_t i = 0; i < ranges->u.list.count; ++i) {
-            const bencode_t *pair = ranges->u.list.items[i];
-            if (!pair || pair->type != BENCODE_LIST ||
-                pair->u.list.count != 2) {
+    } else if (msg.type == ContentMessageType::Providers) {
+        const bencode_t *list = bencode_dict_get(root, "providers");
+        if (!list || list->type != BENCODE_LIST || list->u.list.count == 0 ||
+            list->u.list.count > 16) {
+            bencode_free(root);
+            error = "malformed providers list";
+            return false;
+        }
+        for (size_t i = 0; i < list->u.list.count; ++i) {
+            const bencode_t *pv = list->u.list.items[i];
+            if (!pv || pv->type != BENCODE_DICT) {
                 bencode_free(root);
-                error = "malformed have_blocks range entry";
+                error = "malformed provider entry";
                 return false;
             }
-            const bencode_t *a = pair->u.list.items[0];
-            const bencode_t *b = pair->u.list.items[1];
-            if (!a || !b || a->type != BENCODE_INT || b->type != BENCODE_INT ||
-                a->u.integer < 0 || b->u.integer < a->u.integer ||
-                static_cast<uint64_t>(b->u.integer) >= kMaxContentBlockIndex ||
-                (!first &&
-                 static_cast<uint64_t>(a->u.integer) <= previous_end)) {
+            ContentProvider provider;
+            if (!getString(pv, "pk", provider.pk) ||
+                !isHex(provider.pk, 64)) {
                 bencode_free(root);
-                error = "invalid have_blocks range values";
+                error = "invalid provider key";
                 return false;
             }
-            first = false;
-            previous_end = static_cast<uint64_t>(b->u.integer);
-            msg.ranges.emplace_back(static_cast<uint64_t>(a->u.integer),
-                                    static_cast<uint64_t>(b->u.integer));
+            getString(pv, "endpoint", provider.endpoint);
+            if (provider.endpoint.size() > 512) {
+                bencode_free(root);
+                error = "provider endpoint too long";
+                return false;
+            }
+            if (!decodeRanges(bencode_dict_get(pv, "ranges"), provider.ranges,
+                              error)) {
+                bencode_free(root);
+                return false;
+            }
+            msg.providers.push_back(std::move(provider));
         }
     }
     bencode_free(root);

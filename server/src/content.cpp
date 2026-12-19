@@ -239,19 +239,129 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
 
     if (msg.type == cat::ContentMessageType::HaveBlocks) {
         const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        const std::string endpoint = [&]() {
+            uint8_t pk[32];
+            if (!cat::fromHex(sender_pk_hex, pk, 32))
+                return std::string();
+            char host[64] = {0};
+            uint16_t port = 0;
+            if (p2pp_daemon_get_peer_endpoint(m_daemon, pk, host, sizeof(host),
+                                              &port) != 0 ||
+                port == 0)
+                return std::string();
+            return std::string(host) + ":" + std::to_string(port);
+        }();
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            auto &providers = m_content_providers[msg.collection];
+            if (!providers.count(sender_pk_hex) && providers.size() >= 64) {
+                auto oldest = providers.begin();
+                for (auto it = providers.begin(); it != providers.end(); ++it)
+                    if (it->second.last_seen < oldest->second.last_seen)
+                        oldest = it;
+                providers.erase(oldest);
+            }
+            ContentProviderHint hint;
+            hint.last_seen = now;
+            hint.endpoint = endpoint;
+            hint.ranges = msg.ranges;
+            providers[sender_pk_hex] = std::move(hint);
+        }
+        /* Relay provider hints one hop to other contacts (PEX). */
+        cat::ContentMessage fwd;
+        fwd.type = cat::ContentMessageType::Providers;
+        fwd.collection = msg.collection;
+        cat::ContentProvider provider;
+        provider.pk = sender_pk_hex;
+        provider.endpoint = endpoint;
+        provider.ranges = msg.ranges;
+        fwd.providers.push_back(std::move(provider));
+        std::string wire;
+        std::string enc_error;
+        if (cat::encodeContentMessage(fwd, wire, enc_error)) {
+            p2pp_contact_t contacts[128];
+            int count = 0;
+            if (p2pp_daemon_list_contacts(m_daemon, contacts, 128, &count) == 0) {
+                for (int i = 0; i < count; ++i) {
+                    if (cat::toHex(contacts[i].pk, 32) == sender_pk_hex)
+                        continue;
+                    p2pp_send_content_message(m_daemon, contacts[i].pk,
+                                              wire.data(), wire.size());
+                }
+            }
+        }
+        return;
+    }
+
+    if (msg.type == cat::ContentMessageType::WantProviders) {
+        std::map<std::string, ContentProviderHint> hints;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            auto hit = m_content_providers.find(msg.collection);
+            if (hit != m_content_providers.end())
+                hints = hit->second;
+        }
+        std::vector<std::pair<uint64_t, std::string>> order;
+        for (const auto &kv : hints) {
+            if (kv.first == sender_pk_hex ||
+                kv.first == m_identity_pk_hex ||
+                kv.second.ranges.empty())
+                continue;
+            order.emplace_back(kv.second.last_seen, kv.first);
+        }
+        std::sort(order.begin(), order.end(),
+                  [](const auto &a, const auto &b) {
+                      if (a.first != b.first)
+                          return a.first > b.first;
+                      return a.second < b.second;
+                  });
+        cat::ContentMessage out;
+        out.type = cat::ContentMessageType::Providers;
+        out.collection = msg.collection;
+        for (const auto &hp : order) {
+            if (out.providers.size() >= 16)
+                break;
+            const ContentProviderHint &hint = hints[hp.second];
+            cat::ContentProvider provider;
+            provider.pk = hp.second;
+            provider.endpoint = hint.endpoint;
+            provider.ranges = hint.ranges;
+            out.providers.push_back(std::move(provider));
+        }
+        if (!out.providers.empty()) {
+            std::string wire;
+            std::string error;
+            if (cat::encodeContentMessage(out, wire, error))
+                p2pp_send_content_message(m_daemon, sender_pk, wire.data(),
+                                          wire.size());
+        }
+        return;
+    }
+
+    if (msg.type == cat::ContentMessageType::Providers) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
         std::lock_guard<std::mutex> lock(m_content_mutex);
         auto &providers = m_content_providers[msg.collection];
-        if (!providers.count(sender_pk_hex) && providers.size() >= 64) {
-            auto oldest = providers.begin();
-            for (auto it = providers.begin(); it != providers.end(); ++it)
-                if (it->second.last_seen < oldest->second.last_seen)
-                    oldest = it;
-            providers.erase(oldest);
+        for (const cat::ContentProvider &provider : msg.providers) {
+            if (provider.pk == m_identity_pk_hex)
+                continue;
+            if (!providers.count(provider.pk) && providers.size() >= 64) {
+                auto oldest = providers.begin();
+                for (auto it = providers.begin(); it != providers.end(); ++it)
+                    if (it->second.last_seen < oldest->second.last_seen)
+                        oldest = it;
+                providers.erase(oldest);
+            }
+            ContentProviderHint hint;
+            hint.last_seen = now;
+            auto existing = providers.find(provider.pk);
+            if (!provider.endpoint.empty())
+                hint.endpoint = provider.endpoint;
+            else if (existing != providers.end())
+                hint.endpoint = existing->second.endpoint;
+            hint.ranges = provider.ranges;
+            providers[provider.pk] = std::move(hint);
         }
-        ContentProviderHint hint;
-        hint.last_seen = now;
-        hint.ranges = msg.ranges;
-        providers[sender_pk_hex] = std::move(hint);
         return;
     }
 
@@ -369,6 +479,7 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
     std::string collection;
     uint64_t block = 0;
     std::set<std::string> tried;
+    bool was_queued = false;
     std::map<std::string, ContentProviderHint> hints;
     {
         std::lock_guard<std::mutex> lock(m_content_mutex);
@@ -378,6 +489,7 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
         if (!failed_provider.empty() && !it->second.provider_pk.empty() &&
             it->second.provider_pk != failed_provider)
             return;
+        was_queued = it->second.provider_pk.empty();
         const std::string failed = failed_provider.empty()
             ? it->second.provider_pk : failed_provider;
         tried = it->second.tried_providers;
@@ -466,8 +578,17 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
         publishStreamEvent("catalog", ev.str());
         return;
     }
-    std::lock_guard<std::mutex> lock(m_content_mutex);
-    m_pending_blocks.erase(key);
+    {
+        std::lock_guard<std::mutex> lock(m_content_mutex);
+        auto it = m_pending_blocks.find(key);
+        if (it != m_pending_blocks.end() && was_queued &&
+            it->second.connect_rounds < 5) {
+            it->second.connect_rounds++;
+            it->second.requested_at = now;
+            return;
+        }
+        m_pending_blocks.erase(key);
+    }
 }
 
 void Node::contentMaintenanceLoop()
@@ -493,7 +614,8 @@ void Node::runContentMaintenance()
         std::lock_guard<std::mutex> lock(m_content_mutex);
         for (const auto &kv : m_pending_blocks) {
             const PendingContentBlock &p = kv.second;
-            if (p.requested_at > 0 && now > p.requested_at + 5)
+            if (p.requested_at > 0 &&
+                (p.provider_pk.empty() || now > p.requested_at + 5))
                 stale.push_back(kv.first);
         }
     }
@@ -625,6 +747,7 @@ bool Node::fetchCatalogCollectionContent(
                     continue;
                 }
                 bool sent = false;
+                bool queued = false;
                 for (const std::string &provider_hex : ordered) {
                     uint8_t pk[32];
                     if (!cat::fromHex(provider_hex, pk, 32))
@@ -643,8 +766,27 @@ bool Node::fetchCatalogCollectionContent(
                         used_providers.insert(provider_hex);
                         break;
                     }
+                    auto hit = hints.find(provider_hex);
+                    if (hit == hints.end() || hit->second.endpoint.empty())
+                        continue;
+                    const std::string &ep = hit->second.endpoint;
+                    const size_t colon = ep.rfind(':');
+                    if (colon == std::string::npos || colon == 0 ||
+                        colon + 1 >= ep.size())
+                        continue;
+                    const std::string host = ep.substr(0, colon);
+                    const unsigned long port = std::strtoul(
+                        ep.substr(colon + 1).c_str(), nullptr, 10);
+                    if (port == 0 || port > 65535)
+                        continue;
+                    if (p2pp_daemon_connect_contact_addr(
+                            d, pk, host.c_str(), (uint16_t)port) == 0) {
+                        queued = true;
+                        used_providers.insert(provider_hex);
+                        break;
+                    }
                 }
-                if (sent)
+                if (sent || queued)
                     ++sent_count;
                 else
                     unsent_keys.push_back(keys[i]);
