@@ -104,6 +104,50 @@ bool Node::publishCatalogPost(
     const std::string &repost_of,
     std::string &response_json, std::string &error)
 {
+    return publishCatalogEntry("post", text, media, repost_of, "", response_json,
+                               error);
+}
+
+bool Node::publishCatalogReaction(const std::string &post_id,
+                                  const std::string &reaction, bool remove,
+                                  std::string &response_json,
+                                  std::string &error)
+{
+    std::string pid = lower(post_id);
+    if (!cat::isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (reaction.empty() || reaction.size() > 64) {
+        error = "reaction is required";
+        return false;
+    }
+    std::string extra = "{\"post_id\":" + quote(pid) +
+                        ",\"reaction\":" + quote(reaction) +
+                        ",\"remove\":" + (remove ? "true" : "false") + "}";
+    return publishCatalogEntry("reaction", "", {}, "", extra, response_json,
+                               error);
+}
+
+bool Node::publishCatalogProfile(const std::string &name,
+                                 std::string &response_json,
+                                 std::string &error)
+{
+    if (name.empty() || name.size() > 128) {
+        error = "profile name is required (max 128 bytes)";
+        return false;
+    }
+    std::string extra = "{\"name\":" + quote(name) + "}";
+    return publishCatalogEntry("profile", "", {}, "", extra, response_json,
+                               error);
+}
+
+bool Node::publishCatalogEntry(
+    const std::string &kind, const std::string &text,
+    const std::vector<cat::FeedMediaRef> &media,
+    const std::string &repost_of, const std::string &extra,
+    std::string &response_json, std::string &error)
+{
     if (!m_catalog || !m_catalog_sync) {
         error = "catalog store unavailable";
         return false;
@@ -121,13 +165,14 @@ bool Node::publishCatalogPost(
         return false;
 
     cat::FeedEntry entry;
-    entry.kind = "post";
+    entry.kind = kind;
     entry.author = author;
     entry.seq = seq;
     entry.ts = now;
     entry.text = text;
     entry.media = media;
     entry.repost_of = repost_of;
+    entry.extra = extra;
     entry.auth.root_pk = m_root_pk_hex;
     entry.auth.device_pk = m_device_pk_hex;
     entry.auth.device_cert = m_device_cert_token;
@@ -157,10 +202,12 @@ bool Node::publishCatalogPost(
     std::ostringstream out;
     out << "{\"ok\":true,\"id\":" << quote(entry.id)
         << ",\"seq\":" << entry.seq
+        << ",\"kind\":" << quote(entry.kind)
         << ",\"pending\":true"
         << ",\"entry\":" << trimTrailingNewline(entry_raw) << "}\n";
     response_json = out.str();
-    addActivity("catalog", "Queued catalog post " + entry.id.substr(0, 12));
+    addActivity("catalog", "Queued catalog " + kind + " " +
+                               entry.id.substr(0, 12));
     return true;
 }
 

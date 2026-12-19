@@ -3004,6 +3004,29 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     finally:
         os.kill(carol.proc.pid, signal.SIGCONT)
 
+    # Catalog social events: signed profile update + reaction entries.
+    profile = alice.post("/api/catalog/profile", {"name": "Alice Catalog"})
+    check(profile["ok"] and profile["kind"] == "profile" and
+          profile.get("pending") is True, "Alice queues signed catalog profile entry")
+    reaction = bob.post("/api/catalog/reactions", {
+        "post_id": media_post["id"], "reaction": "❤️", "remove": False,
+    })
+    check(reaction["ok"] and reaction["kind"] == "reaction" and
+          reaction.get("pending") is True, "Bob queues signed catalog reaction entry")
+
+    def catalog_has(node, kind, author, needle):
+        feed = node.get("/api/catalog/feed?limit=100")
+        for e in feed.get("entries", []):
+            if e.get("kind") == kind and e.get("author") == author and                needle in str(e.get("extra", "")):
+                return True
+        return False
+
+    wait_until(lambda: catalog_has(bob, "profile", alice_pk, "Alice Catalog"),
+               timeout=15, description="Bob syncs catalog profile entry")
+    wait_until(lambda: catalog_has(alice, "reaction", bob_pk, media_post["id"]),
+               timeout=15, description="Alice syncs catalog reaction entry")
+    check(True, "catalog profile and reaction entries sync as signed feed events")
+
 
 def scenario_worker_pool(cluster: Cluster) -> None:
     print("[scenario: worker_pool] signed worker directory, cert enrollment, placement", flush=True)

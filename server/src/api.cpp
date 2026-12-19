@@ -1803,6 +1803,35 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/catalog/reactions" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot publish catalog reactions");
+        Value rbody;
+        std::string rparse_error;
+        if (!parseJsonBody(req, rbody, rparse_error))
+            return jsonError(400, rparse_error);
+        const std::string post_id = rbody.getString("post_id", "");
+        const std::string reaction = rbody.getString("reaction", "");
+        const bool remove = rbody.getBool("remove", false);
+        std::string response, err;
+        if (!node.publishCatalogReaction(post_id, reaction, remove, response,
+                                         err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/profile" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot publish catalog profiles");
+        Value pbody;
+        std::string pparse_error;
+        if (!parseJsonBody(req, pbody, pparse_error))
+            return jsonError(400, pparse_error);
+        std::string response, err;
+        if (!node.publishCatalogProfile(pbody.getString("name", ""),
+                                        response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/collections" && method == "POST") {
         std::string response, err;
         if (!node.importCatalogCollectionRaw(req.body, response, err))

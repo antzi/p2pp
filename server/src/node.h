@@ -255,6 +255,11 @@ public:
                             const std::vector<peeria::catalog::FeedMediaRef> &media,
                             const std::string &repost_of,
                             std::string &response_json, std::string &error);
+    bool publishCatalogReaction(const std::string &post_id,
+                                const std::string &reaction, bool remove,
+                                std::string &response_json, std::string &error);
+    bool publishCatalogProfile(const std::string &name,
+                               std::string &response_json, std::string &error);
     bool importCatalogCollectionRaw(const std::string &raw,
                                     std::string &response_json, std::string &error);
     bool publishCatalogCollectionLocal(
@@ -537,6 +542,11 @@ private:
     void contentMaintenanceLoop();
     void runContentMaintenance();
     void loadWorkers();
+    bool publishCatalogEntry(const std::string &kind, const std::string &text,
+                             const std::vector<peeria::catalog::FeedMediaRef> &media,
+                             const std::string &repost_of,
+                             const std::string &extra,
+                             std::string &response_json, std::string &error);
     void flushPendingCatalog();
     bool saveWorkersLocked(std::string &error) const;
     bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);

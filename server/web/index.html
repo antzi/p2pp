@@ -800,12 +800,41 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const el = $("catalog-feed");
     if (!el) return;
     const entries = data.entries || [];
-    if (!entries.length) {
+    const selfPk = state && state.identity_pk || "";
+    const profileNames = {};
+    const reactions = {};
+    const ordered = entries.slice().sort(function (a, b) {
+      const ta = Number(a.ts || 0), tb = Number(b.ts || 0);
+      if (ta !== tb) return ta - tb;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
+    ordered.forEach(function (e) {
+      let extra = {};
+      try { extra = JSON.parse(e.extra || "{}") || {}; } catch (_) { extra = {}; }
+      if (e.kind === "profile") {
+        if (extra.name) profileNames[e.author] = extra.name;
+      } else if (e.kind === "reaction") {
+        if (!extra.post_id || !extra.reaction) return;
+        const m = reactions[extra.post_id] ||
+          (reactions[extra.post_id] = { counts: {}, own: "" });
+        m.counts[extra.reaction] = m.counts[extra.reaction] || 0;
+        if (extra.remove) {
+          m.counts[extra.reaction] = Math.max(0, m.counts[extra.reaction] - 1);
+          if (e.author === selfPk && m.own === extra.reaction) m.own = "";
+        } else {
+          m.counts[extra.reaction] += 1;
+          if (e.author === selfPk) m.own = extra.reaction;
+        }
+      }
+    });
+    const posts = entries.filter(function (e) { return !e.kind || e.kind === "post"; });
+    if (!posts.length) {
       el.innerHTML = '<div class="card"><div class="hint">No catalog posts yet.</div></div>';
       return;
     }
-    el.innerHTML = entries.map(function (e) {
-      const author = (e.author || "").substring(0, 12);
+    el.innerHTML = posts.map(function (e) {
+      const author = profileNames[e.author] ||
+        ((e.author || "").substring(0, 12) + "…");
       const ts = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
       const media = (e.media || []).map(function (m) {
         const encodedPath = String(m.path || "").split("/").map(encodeURIComponent).join("/");
@@ -817,8 +846,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           esc(m.collection || "") + '" data-path="' + esc(m.path || "") + '">Fetch</button>' +
           '</div>';
       }).join("");
-      return '<div class="card"><div class="meta">' + esc(author) + '… · ' + esc(ts) +
-        '</div><div style="margin-top:6px">' + esc(e.text || "") + '</div>' + media + '</div>';
+      const rm = reactions[e.id] || { counts: {}, own: "" };
+      const reactionButtons = ["❤️", "👍"].map(function (emoji) {
+        const count = rm.counts[emoji] || 0;
+        const active = rm.own === emoji;
+        return '<button class="btn small' + (active ? ' primary' : '') +
+          '" data-action="catalog-react" data-post-id="' + esc(e.id || "") +
+          '" data-reaction="' + esc(emoji) + '" data-remove="' + (active ? "true" : "false") +
+          '">' + emoji + (count > 0 ? " " + count : "") + '</button>';
+      }).join(" ");
+      return '<div class="card"><div class="meta">' + esc(author) + ' · ' + esc(ts) +
+        '</div><div style="margin-top:6px">' + esc(e.text || "") + '</div>' + media +
+        '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div></div>';
     }).join("");
   }
 
@@ -2062,6 +2101,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await refreshCatalog();
         await refresh();
       } catch (e) { showToast(e.message || "Folder share failed", true); }
+    } else if (action === "catalog-react") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const reaction = el.getAttribute("data-reaction") || "❤️";
+      const remove = el.getAttribute("data-remove") === "true";
+      try {
+        await postJson("/api/catalog/reactions", {
+          post_id: postId, reaction: reaction, remove: remove,
+        });
+        showToast(remove ? "Reaction removed" : "Reaction queued");
+        setTimeout(function () { refreshCatalog(); }, 1300);
+      } catch (e) { showToast(e.message || "Reaction failed", true); }
     } else if (action === "catalog-fetch") {
       const collection = el.getAttribute("data-collection") || "";
       const filePath = el.getAttribute("data-path") || "";
