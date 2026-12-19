@@ -2,6 +2,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <thread>
 
@@ -51,15 +52,27 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    HttpServer server(cfg.http_bind, cfg.http_port,
-                      [&](const HttpRequest &req) {
-                          return handleApiRequest(req, node, cfg);
-                      });
+    auto handler = [&](const HttpRequest &req) {
+        return handleApiRequest(req, node, cfg);
+    };
+    HttpServer server(cfg.http_bind, cfg.http_port, handler);
     if (!server.start(error)) {
         std::fprintf(stderr, "p2ppd: %s\n", error.c_str());
         node.stop();
         node.join();
         return 1;
+    }
+    std::unique_ptr<HttpServer> unix_server;
+    if (!cfg.unix_socket.empty()) {
+        unix_server = std::make_unique<HttpServer>(cfg.unix_socket, handler);
+        if (!unix_server->start(error)) {
+            std::fprintf(stderr, "p2ppd: %s\n", error.c_str());
+            server.stop();
+            server.join();
+            node.stop();
+            node.join();
+            return 1;
+        }
     }
 
     NodeSnapshot snap = node.snapshot();
@@ -82,6 +95,8 @@ int main(int argc, char **argv)
                     snap.auto_share_recursive ? " (recursive)" : "");
     if (!cfg.advertise_addrs.empty())
         std::printf("  advertise : %s\n", cfg.advertise_addrs.c_str());
+    if (!cfg.unix_socket.empty())
+        std::printf("  unix api  : %s\n", cfg.unix_socket.c_str());
     if (cfg.companion_enabled)
         std::printf("  companion : SSH %s:%d, parent tunnel %s:%d\n",
                     cfg.ssh_bind.c_str(), cfg.ssh_port,
@@ -98,7 +113,13 @@ int main(int argc, char **argv)
     std::printf("p2ppd: shutting down\n");
     std::fflush(stdout);
     server.stop();
+    if (unix_server)
+        unix_server->stop();
     server.join();
+    if (unix_server) {
+        unix_server->join();
+        unix_server.reset();
+    }
     node.stop();
     node.join();
     return exit_code;

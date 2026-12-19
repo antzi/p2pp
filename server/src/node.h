@@ -4,6 +4,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -41,6 +42,7 @@ struct TorrentItem {
     int times_completed = 0;
     bool is_seed = false;
     bool is_profile = false;
+    bool pinned = false;
 };
 
 struct ContactDeviceItem {
@@ -206,6 +208,15 @@ struct NodeSnapshot {
     std::map<std::string, uint64_t> read_state;
     std::vector<ForkWarningItem> fork_warnings;
     std::vector<EndorsementViewItem> endorsements;
+    uint64_t cache_quota_bytes = 0;
+    uint64_t cache_used_bytes = 0;
+    int cache_pinned_count = 0;
+};
+
+struct StreamEvent {
+    uint64_t seq = 0;
+    std::string type;
+    std::string data;
 };
 
 /* Headless Peeria Node: owns the C core daemon on a worker thread and
@@ -309,6 +320,19 @@ public:
                           std::string &response_fields, std::string &error);
     bool mirrorUnpin(const std::string &post_id, const std::string &infohash,
                      bool all, std::string &error);
+
+    /* Phase 7.7: realtime events, storage pins and cache policy. */
+    uint64_t streamSeq() const;
+    std::vector<StreamEvent> waitStreamEvents(uint64_t since, int timeout_ms,
+                                              uint64_t &current_seq);
+    void publishStreamEvent(const std::string &type,
+                            const std::string &data_json);
+    bool setTorrentPinned(const std::string &infohash, bool pinned,
+                          std::string &response_json, std::string &error);
+    bool isTorrentPinned(const std::string &infohash) const;
+    std::string pinsJson() const;
+    bool setCacheQuotaMb(int quota_mb, std::string &error);
+    bool pruneCache(std::string &response_json, std::string &error);
 
     /* Phase 7.6 M4: cross-person endorsements (web of trust). */
     bool createEndorsement(const std::string &subject_hex,
@@ -471,6 +495,10 @@ private:
                                    const std::string &payload,
                                    bool from_daemon_thread);
     void loadEndorsements();
+    void loadPins();
+    void savePinsLocked() const;
+    bool isPinned(const std::string &infohash) const;
+    int pruneCacheOnDaemon(p2pp_daemon_t *d, uint64_t *freed_out);
     void saveEndorsementsLocked();
     void sendEndorsementEnvelope(const std::string &kind,
                                  const std::string &payload,
@@ -540,6 +568,14 @@ private:
     };
     mutable std::mutex m_endorsements_mutex;
     std::map<std::string, StoredEndorsementRecord> m_endorsements;
+
+    mutable std::mutex m_stream_mutex;
+    std::condition_variable m_stream_cv;
+    std::deque<StreamEvent> m_stream_events;
+    uint64_t m_stream_seq = 0;
+    mutable std::mutex m_pins_mutex;
+    std::set<std::string> m_pins;
+    uint64_t m_cache_quota_bytes = 0;
 
     mutable std::mutex m_mirror_mutex;
     std::map<std::string, MirrorPostRecord> m_mirror_posts;

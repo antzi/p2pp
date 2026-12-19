@@ -145,6 +145,10 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.companion_url = value;
     } else if (key == "companion_api_token") {
         cfg.companion_api_token = value;
+    } else if (key == "unix_socket") {
+        cfg.unix_socket = value;
+    } else if (key == "cache_quota_mb") {
+        if (!parseInt(value, cfg.cache_quota_mb)) { error = "invalid cache_quota_mb"; return false; }
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -280,6 +284,10 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (const char *v = std::getenv("PEERIA_COMPANION_API_TOKEN")) {
         cfg.companion_api_token = v;
     }
+    if (const char *v = std::getenv("PEERIA_UNIX_SOCKET")) {
+        cfg.unix_socket = v;
+    }
+    if (!envInt("PEERIA_CACHE_QUOTA_MB", cfg.cache_quota_mb, error)) return false;
     return true;
 }
 
@@ -474,6 +482,15 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.companion_api_token = value;
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "unix-socket", value, missing)) {
+            if (missing) { error = "--unix-socket requires a value"; return false; }
+            cfg.unix_socket = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "cache-quota-mb", value, missing)) {
+            if (missing || !parseInt(value, cfg.cache_quota_mb)) { error = "invalid --cache-quota-mb"; return false; }
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -545,6 +562,8 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.ssh_bind.empty()) { error = "ssh bind address must not be empty"; return false; }
     if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
     if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
+    if (cfg.cache_quota_mb < 0) { error = "cache quota must not be negative"; return false; }
+    if (cfg.unix_socket.size() >= 104) { error = "unix socket path too long"; return false; }
     if (cfg.mailbox_ttl_hours < 1) { error = "mailbox TTL must be at least 1 hour"; return false; }
     if (cfg.mailbox_max_items < 1) { error = "mailbox max items must be at least 1"; return false; }
     if (cfg.ssh_max_sessions < 1 || cfg.ssh_max_sessions > 64) { error = "ssh_max_sessions out of range"; return false; }
@@ -595,6 +614,8 @@ void printServerUsage(const char *prog)
         "  --ssh-idle-timeout N    Managed sshd idle timeout in seconds (default: 90)\n"
         "  --companion-url URL     Paired companion node base URL for automatic directory updates\n"
         "  --companion-api-token T API token for the paired companion node (if required)\n"
+        "  --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)\n"
+        "  --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -605,6 +626,7 @@ void printServerUsage(const char *prog)
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
         "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
-        "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN).\n",
+        "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
+        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB).\n",
         prog);
 }

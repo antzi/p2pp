@@ -12,6 +12,7 @@ scripts/
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
 ├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
 ├── peeria-device-pair.py       Link a new delegated device using a one-time pairing code
+├── peeria-node.service         Standalone systemd unit template for p2ppd
 └── README.md
 ```
 
@@ -28,6 +29,12 @@ test feed, messaging, contacts, re-shares and event propagation before trying
 the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/README.md).
 
 ```sh
+# Node 7.7 runtime helpers:
+# --unix-socket /run/peeria-node/peeria.sock : local HTTP API socket
+# --cache-quota-mb 4096                      : prune oldest unpinned cached media
+# GET /api/events                            : SSE push stream (Web UI subscribes)
+# POST /api/torrents/pin                     : keep/pin transfers
+
 # after building build/server/p2ppd
 ./scripts/run-multi-peer-tests.sh                       # all scenarios
 ./scripts/run-multi-peer-tests.sh --scenario social --keep

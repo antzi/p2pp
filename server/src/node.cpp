@@ -190,7 +190,9 @@ Node::Node(const ServerConfig &cfg)
     : m_cfg(cfg),
       m_backup_all(cfg.companion_enabled ? false : cfg.backup_all),
       m_mirror_quota_bytes(static_cast<uint64_t>(cfg.mirror_quota_mb) * 1024ULL * 1024ULL),
-      m_mailbox(std::make_unique<Mailbox>(cfg)) {}
+      m_mailbox(std::make_unique<Mailbox>(cfg)) {
+    m_cache_quota_bytes = static_cast<uint64_t>(cfg.cache_quota_mb) * 1024ULL * 1024ULL;
+}
 
 Node::~Node()
 {
@@ -369,6 +371,16 @@ bool Node::start(std::string &error)
         if (!initDeviceState(device_error))
             P2PP_WARN("device directory initialization failed: %s",
                       device_error.c_str());
+    }
+    loadPins();
+    {
+        std::ifstream qf(m_cfg.data_dir + "/cache_quota_mb");
+        int quota = -1;
+        if (qf >> quota && quota >= 0) {
+            std::lock_guard<std::mutex> lock(m_pins_mutex);
+            if (m_cache_quota_bytes == 0)
+                m_cache_quota_bytes = static_cast<uint64_t>(quota) * 1024ULL * 1024ULL;
+        }
     }
     {
         std::ifstream pf(m_cfg.data_dir + "/profile_signed");
@@ -1228,10 +1240,266 @@ void Node::addActivity(const std::string &type, const std::string &text)
     item.timestamp = static_cast<uint64_t>(std::time(nullptr));
     item.type = type;
     item.text = text;
-    std::lock_guard<std::mutex> lock(m_state_mutex);
-    m_activity.push_back(item);
-    if (m_activity.size() > 200)
-        m_activity.erase(m_activity.begin(), m_activity.begin() + (m_activity.size() - 200));
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_activity.push_back(item);
+        if (m_activity.size() > 200)
+            m_activity.erase(m_activity.begin(), m_activity.begin() + (m_activity.size() - 200));
+    }
+    std::ostringstream ev;
+    ev << "{\"timestamp\":" << item.timestamp
+       << ",\"type\":" << peeria::json::quote(item.type)
+       << ",\"text\":" << peeria::json::quote(item.text) << "}";
+    publishStreamEvent("activity", ev.str());
+}
+
+uint64_t Node::streamSeq() const
+{
+    std::lock_guard<std::mutex> lock(m_stream_mutex);
+    return m_stream_seq;
+}
+
+void Node::publishStreamEvent(const std::string &type,
+                              const std::string &data_json)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_stream_mutex);
+        StreamEvent ev;
+        ev.seq = ++m_stream_seq;
+        ev.type = type.empty() ? std::string("message") : type;
+        ev.data = data_json;
+        m_stream_events.push_back(std::move(ev));
+        while (m_stream_events.size() > 256)
+            m_stream_events.pop_front();
+    }
+    m_stream_cv.notify_all();
+}
+
+std::vector<StreamEvent> Node::waitStreamEvents(uint64_t since, int timeout_ms,
+                                                uint64_t &current_seq)
+{
+    std::unique_lock<std::mutex> lock(m_stream_mutex);
+    m_stream_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&]() {
+        return m_stream_seq > since;
+    });
+    std::vector<StreamEvent> out;
+    for (const StreamEvent &ev : m_stream_events) {
+        if (ev.seq > since)
+            out.push_back(ev);
+    }
+    current_seq = m_stream_seq;
+    return out;
+}
+
+void Node::loadPins()
+{
+    std::string raw = readTextFileLimited(m_cfg.data_dir + "/pins.json", 1024 * 1024);
+    peeria::json::Value root;
+    if (!peeria::json::parse(raw, root) || !root.isArray())
+        return;
+    std::lock_guard<std::mutex> lock(m_pins_mutex);
+    for (const peeria::json::Value &v : root.array) {
+        if (!v.isString()) continue;
+        const std::string ih = lower(v.string);
+        if (looksLikeHex(ih, 40))
+            m_pins.insert(ih);
+    }
+}
+
+void Node::savePinsLocked() const
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const std::string &ih : m_pins) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(ih);
+    }
+    out << "]\n";
+    std::ofstream f(m_cfg.data_dir + "/pins.json", std::ios::binary | std::ios::trunc);
+    if (f) f << out.str();
+}
+
+bool Node::isPinned(const std::string &infohash) const
+{
+    std::lock_guard<std::mutex> lock(m_pins_mutex);
+    return m_pins.count(infohash) > 0;
+}
+
+std::string Node::pinsJson() const
+{
+    std::lock_guard<std::mutex> lock(m_pins_mutex);
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const std::string &ih : m_pins) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(ih);
+    }
+    out << "]";
+    return out.str();
+}
+
+bool Node::isTorrentPinned(const std::string &infohash) const
+{
+    return isPinned(lower(infohash));
+}
+
+bool Node::setTorrentPinned(const std::string &infohash, bool pinned,
+                            std::string &response_json, std::string &error)
+{
+    const std::string ih = lower(infohash);
+    if (!looksLikeHex(ih, 40)) {
+        error = "infohash must be 40 hexadecimal characters";
+        return false;
+    }
+    bool exists = false;
+    bool ok = callSync([&](p2pp_daemon_t *d) {
+        p2pp_torrent_info_t tors[128];
+        int n = 0;
+        if (p2pp_daemon_list_torrents(d, tors, 128, &n) != 0)
+            return;
+        for (int i = 0; i < n; i++) {
+            if (toHex(tors[i].infohash, 20) == ih) {
+                exists = true;
+                break;
+            }
+        }
+    }, 5000);
+    if (!ok) {
+        error = "daemon unavailable";
+        return false;
+    }
+    if (!exists) {
+        error = "torrent not found";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        if (pinned) m_pins.insert(ih);
+        else m_pins.erase(ih);
+        savePinsLocked();
+    }
+    addActivity("cache", std::string(pinned ? "Pinned " : "Unpinned ") + ih.substr(0, 12));
+    response_json = "{\"ok\":true,\"infohash\":" + peeria::json::quote(ih) +
+                    ",\"pinned\":" + (pinned ? "true" : "false") + "}\n";
+    return true;
+}
+
+bool Node::setCacheQuotaMb(int quota_mb, std::string &error)
+{
+    if (quota_mb < 0) {
+        error = "cache quota must not be negative";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        m_cache_quota_bytes = static_cast<uint64_t>(quota_mb) * 1024ULL * 1024ULL;
+    }
+    std::ofstream f(m_cfg.data_dir + "/cache_quota_mb", std::ios::trunc);
+    if (f) f << quota_mb << "\n";
+    return true;
+}
+
+int Node::pruneCacheOnDaemon(p2pp_daemon_t *d, uint64_t *freed_out)
+{
+    if (freed_out) *freed_out = 0;
+    if (!d) return -1;
+    uint64_t quota = 0;
+    std::set<std::string> pins;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        quota = m_cache_quota_bytes;
+        pins = m_pins;
+    }
+    if (quota == 0) return 0;
+    p2pp_torrent_info_t tors[128];
+    int nt = 0;
+    if (p2pp_daemon_list_torrents(d, tors, 128, &nt) != 0)
+        return -1;
+    uint64_t used = 0;
+    struct Candidate {
+        uint64_t added_at;
+        uint64_t size;
+        char name[256];
+        uint8_t ih[20];
+    };
+    std::vector<Candidate> candidates;
+    const std::string data_prefix = m_cfg.data_dir + "/";
+    for (int i = 0; i < nt; i++) {
+        used += tors[i].total_size;
+        if (!tors[i].is_seed || tors[i].total_size == 0) continue;
+        const std::string ih = toHex(tors[i].infohash, 20);
+        if (pins.count(ih)) continue;
+        const std::string path = tors[i].filepath ? tors[i].filepath : "";
+        if (path.rfind(data_prefix, 0) != 0) continue;
+        const std::string rel = path.substr(data_prefix.size());
+        if (rel.rfind("posts/", 0) == 0 || rel.rfind("profiles/", 0) == 0 ||
+            rel == "profile.dat" || rel == "state.db" || rel == "messages.log")
+            continue;
+        if (tors[i].is_profile || strcmp(tors[i].name, "profile") == 0) continue;
+        Candidate c;
+        c.added_at = tors[i].added_at;
+        c.size = tors[i].total_size;
+        snprintf(c.name, sizeof(c.name), "%s", tors[i].name);
+        memcpy(c.ih, tors[i].infohash, 20);
+        candidates.push_back(c);
+    }
+    if (used <= quota) return 0;
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate &a, const Candidate &b) {
+                  if (a.added_at != b.added_at) return a.added_at < b.added_at;
+                  return strcmp(a.name, b.name) < 0;
+              });
+    int removed = 0;
+    uint64_t freed = 0;
+    for (const Candidate &c : candidates) {
+        if (used <= quota) break;
+        if (p2pp_daemon_remove_torrent(d, c.ih, 1) == 0) {
+            used = used > c.size ? used - c.size : 0;
+            freed += c.size;
+            removed++;
+        }
+    }
+    if (freed_out) *freed_out = freed;
+    if (removed > 0) {
+        addActivity("cache", "Pruned " + std::to_string(removed) +
+                                " unpinned cached item(s)");
+        std::ostringstream ev;
+        ev << "{\"removed\":" << removed << ",\"freed_bytes\":" << freed << "}";
+        publishStreamEvent("cache", ev.str());
+    }
+    return removed;
+}
+
+bool Node::pruneCache(std::string &response_json, std::string &error)
+{
+    uint64_t freed = 0;
+    int removed = -1;
+    bool ok = callSync([&](p2pp_daemon_t *d) {
+        removed = pruneCacheOnDaemon(d, &freed);
+    }, 10000);
+    if (!ok) {
+        error = "daemon unavailable";
+        return false;
+    }
+    if (removed < 0) {
+        error = "cache prune failed";
+        return false;
+    }
+    uint64_t quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        quota = m_cache_quota_bytes;
+    }
+    std::ostringstream fields;
+    fields << "\"removed\":" << removed
+           << ",\"freed_bytes\":" << freed
+           << ",\"quota_bytes\":" << quota;
+    response_json = "{\"ok\":true," + fields.str() + "}\n";
+    return true;
 }
 
 void Node::loadMessages()
@@ -1752,6 +2020,15 @@ void Node::eventCallback(const p2pp_event_t *event, void *userdata)
 
 void Node::onEvent(const p2pp_event_t *event)
 {
+    if (event->type == P2PP_EVENT_PEER_CONNECTED) {
+        const std::string pid = boundedString(event->u.peer.peer_id, sizeof(event->u.peer.peer_id));
+        publishStreamEvent("peer", "{\"state\":\"connected\",\"peer_id\":" +
+                                       peeria::json::quote(pid) + "}");
+    } else if (event->type == P2PP_EVENT_PEER_DISCONNECTED) {
+        const std::string pid = boundedString(event->u.peer.peer_id, sizeof(event->u.peer.peer_id));
+        publishStreamEvent("peer", "{\"state\":\"disconnected\",\"peer_id\":" +
+                                       peeria::json::quote(pid) + "}");
+    }
     switch (event->type) {
     case P2PP_EVENT_DHT_STATS: {
         std::lock_guard<std::mutex> lock(m_state_mutex);
@@ -1767,10 +2044,23 @@ void Node::onEvent(const p2pp_event_t *event)
         addActivity("download", "Download started: " + (name.empty() ? ih.substr(0, 12) : name));
         break;
     }
-    case P2PP_EVENT_DOWNLOAD_COMPLETE:
-        addActivity("complete", "Download complete: " +
-                    toHex(reinterpret_cast<const uint8_t *>(event->u.progress.infohash), 20));
+    case P2PP_EVENT_DOWNLOAD_COMPLETE: {
+        const std::string ih = toHex(reinterpret_cast<const uint8_t *>(event->u.progress.infohash), 20);
+        addActivity("complete", "Download complete: " + ih);
+        std::ostringstream ev;
+        ev << "{\"infohash\":" << peeria::json::quote(ih) << "}";
+        publishStreamEvent("download", ev.str());
+        if (m_daemon) {
+            bool has_quota = false;
+            {
+                std::lock_guard<std::mutex> plock(m_pins_mutex);
+                has_quota = m_cache_quota_bytes > 0;
+            }
+            if (has_quota)
+                pruneCacheOnDaemon(m_daemon, nullptr);
+        }
         break;
+    }
     case P2PP_EVENT_MESSAGE_RECEIVED: {
         std::string sender = toHex(event->u.message.sender_pk, 32);
         std::string raw;
@@ -1911,6 +2201,10 @@ NodeSnapshot Node::snapshot()
     s.delegated_device = m_delegated_device;
     s.listen_port = m_cfg.listen_port;
     s.dht_port = m_cfg.dht_port;
+    {
+        std::lock_guard<std::mutex> plock(m_pins_mutex);
+        s.cache_quota_bytes = m_cache_quota_bytes;
+    }
     const bool companion_mode = m_cfg.companion_enabled;
     const std::string mirror_parent_pk = companionParentPk();
 
@@ -1986,6 +2280,9 @@ NodeSnapshot Node::snapshot()
                 t.times_completed = torrents[i].times_completed;
                 t.is_seed = torrents[i].is_seed != 0;
                 t.is_profile = torrents[i].is_profile != 0;
+                t.pinned = isPinned(t.infohash);
+                s.cache_used_bytes += t.total_size;
+                if (t.pinned) s.cache_pinned_count++;
                 s.torrents.push_back(std::move(t));
             }
         }

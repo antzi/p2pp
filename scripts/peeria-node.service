@@ -1,0 +1,27 @@
+[Unit]
+Description=Peeria Node (headless P2P server)
+Documentation=https://github.com/antzi/p2pp
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+StateDirectory=peeria-node
+ConfigurationDirectory=peeria-node
+ExecStart=/usr/bin/p2ppd --config /etc/peeria-node/node.conf
+Restart=on-failure
+RestartSec=5
+# Optional: override environment variables in /etc/peeria-node/peeria-node.env
+# EnvironmentFile=-/etc/peeria-node/peeria-node.env
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/peeria-node
+# Local Unix-socket API (optional): add --unix-socket /run/peeria-node/peeria.sock
+# to ExecStart and RuntimeDirectory=peeria-node above. The socket is created 0600.
+AmbientCapabilities=
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

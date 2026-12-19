@@ -540,6 +540,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Cache &amp; pins</div>
+      <div class="hint">Pin important transfers so automatic cache pruning never removes them. Cached-media quota applies to old unpinned downloaded items (own shares, posts and profiles are never pruned).</div>
+      <div id="cache-body" class="muted small"></div>
+      <div class="form-row" style="margin-top:10px">
+        <input id="cache-quota" type="number" min="0" max="1048576" step="1" placeholder="0 = unlimited" style="max-width:150px">
+        <button class="btn primary" data-action="save-cache-quota">Save quota</button>
+        <button class="btn" data-action="prune-cache">Prune now</button>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Devices &amp; identity</div>
       <div class="hint">One root identity across devices. Approve pairing requests, renew or revoke device certificates, rotate the root key, or export an encrypted recovery backup.</div>
       <div id="devices-body"></div>
@@ -833,13 +844,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         : (pct + "% · " + fmtSize(t.downloaded) + " of " + fmtSize(t.size) + " · " + t.peers + " peers");
       return '<div class="item">' +
         '<div class="item-col">' +
-          '<div class="row-between"><div class="item-title">' + esc(t.name || t.infohash) + '</div>' +
+          '<div class="row-between"><div class="item-title">' + esc(t.name || t.infohash) +
+            (t.pinned ? ' <span class="pill seeding">Pinned</span>' : '') + '</div>' +
           '<span class="pill ' + esc(status) + '">' + esc(status) + '</span></div>' +
           '<div class="item-sub mono">' + esc(t.infohash) + '</div>' +
           '<div class="progress ' + esc(status) + '"><div style="width:' + pct + '%"></div></div>' +
           '<div class="item-sub">' + esc(detail) + '</div>' +
         '</div>' +
         '<div class="item-actions">' +
+          '<button class="btn small" data-action="torrent-pin" data-ih="' + esc(t.infohash) +
+            '" data-pinned="' + (t.pinned ? "1" : "0") + '">' +
+            (t.pinned ? "Unpin" : "Pin") + '</button>' +
           '<button class="btn small danger" data-action="remove-torrent" data-ih="' + esc(t.infohash) + '">Remove</button>' +
         '</div></div>';
     }).join("");
@@ -1392,6 +1407,23 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  function syncCache() {
+    if (!state) return;
+    const c = state.cache || {};
+    const el = $("cache-body");
+    if (el) {
+      el.innerHTML = 'Used <b>' + esc(fmtSize(Number(c.used_bytes) || 0)) + '</b> of ' +
+        (c.quota_bytes ? esc(fmtSize(Number(c.quota_bytes))) : 'unlimited') +
+        ' · <b>' + esc(String(c.pinned_count || 0)) + '</b> pinned transfer(s)';
+    }
+    const qi = $("cache-quota");
+    if (qi && document.activeElement !== qi) {
+      const mb = Math.round((Number(c.quota_bytes) || 0) / (1024 * 1024));
+      qi.value = mb > 0 ? String(mb) : "";
+      qi.placeholder = "0 = unlimited";
+    }
+  }
+
   function syncCompanion() {
     if (!state) return;
     const c = state.companion || { enabled: false, paired: false };
@@ -1645,6 +1677,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderFeed();
     renderMessages();
     syncSettings();
+    syncCache();
     syncCompanion();
     syncDevices();
     renderPostChips();
@@ -1937,6 +1970,29 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const ih = el.getAttribute("data-ih");
       await perform("/api/download", { infohash: ih, name: el.getAttribute("data-name") || "",
         sender_pk: el.getAttribute("data-sender") || "" }, "Download added");
+    } else if (action === "torrent-pin") {
+      const ih = el.getAttribute("data-ih");
+      const pinned = el.getAttribute("data-pinned") !== "1";
+      try {
+        await postJson("/api/torrents/pin", { infohash: ih, pinned: pinned });
+        showToast(pinned ? "Transfer pinned" : "Transfer unpinned");
+        await refresh();
+      } catch (e) { showToast(e.message || "Pin failed", true); }
+    } else if (action === "save-cache-quota") {
+      const raw = ($("cache-quota") && $("cache-quota").value || "").trim();
+      const quota = raw === "" ? 0 : Math.max(0, Math.min(1048576, Math.round(Number(raw) || 0)));
+      try {
+        const res = await postJson("/api/settings", { cache_quota_mb: quota });
+        showToast("Cache quota saved" +
+          (res && res.cache_pruned ? " · pruned " + res.cache_pruned + " item(s)" : ""));
+        await refresh();
+      } catch (e) { showToast(e.message || "Save failed", true); }
+    } else if (action === "prune-cache") {
+      try {
+        const res = await postJson("/api/cache/prune", {});
+        showToast("Pruned " + (res.removed || 0) + " item(s), freed " + fmtSize(Number(res.freed_bytes) || 0));
+        await refresh();
+      } catch (e) { showToast(e.message || "Prune failed", true); }
     } else if (action === "remove-torrent") {
       const ih = el.getAttribute("data-ih");
       if (confirm("Remove this transfer?")) {
@@ -2102,6 +2158,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       state = data;
       $("token-modal").classList.add("hidden");
       renderAll();
+      if (typeof connectEvents === "function") connectEvents();
       showToast("Connected");
     }).catch(function (e) {
       $("token-error").textContent = e.message === "unauthorized" ? "Incorrect token." : e.message;
@@ -2130,8 +2187,27 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   });
   window.addEventListener("scroll", hideGalleryTooltip, true);
 
+  let eventSource = null;
+  function connectEvents() {
+    if (!window.EventSource) return;
+    if (eventSource) { try { eventSource.close(); } catch (e) {} eventSource = null; }
+    const url = "/api/events" + (token ? "?token=" + encodeURIComponent(token) : "");
+    try { eventSource = new EventSource(url); } catch (e) { return; }
+    function onPush() { if (!document.hidden && !refreshing) refresh(); }
+    eventSource.addEventListener("activity", onPush);
+    eventSource.addEventListener("peer", onPush);
+    eventSource.addEventListener("download", onPush);
+    eventSource.addEventListener("cache", onPush);
+    eventSource.onopen = onPush;
+    eventSource.onerror = function () {
+      if (eventSource) { try { eventSource.close(); } catch (e) {} eventSource = null; }
+      setTimeout(connectEvents, 5000);
+    };
+  }
+
   refresh();
-  setInterval(function () { if (!document.hidden) refresh(); }, 2000);
+  connectEvents();
+  setInterval(function () { if (!document.hidden) refresh(); }, 10000);
 })();
 </script>
 </body>

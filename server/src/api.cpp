@@ -296,6 +296,7 @@ std::string torrentsJson(const NodeSnapshot &snap)
             << ",\"is_seed\":" << (t.is_seed ? "true" : "false")
             << ",\"is_profile\":" << (t.is_profile ? "true" : "false")
             << ",\"is_post\":" << (is_post ? "true" : "false")
+            << ",\"pinned\":" << (t.pinned ? "true" : "false")
             << ",\"mime\":" << quote(mediaMime(t.name))
             << ",\"kind\":" << quote(kind);
         if (t.is_seed && kind == "text" && !t.filepath.empty())
@@ -626,6 +627,9 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"peers\":" << snap.peers << "}"
         << ",\"backup_all\":" << (snap.backup_all ? "true" : "false")
         << ",\"auto_share\":" << autoShareJson(snap)
+        << ",\"cache\":{\"quota_bytes\":" << snap.cache_quota_bytes
+        << ",\"used_bytes\":" << snap.cache_used_bytes
+        << ",\"pinned_count\":" << snap.cache_pinned_count << "}"
         << ",\"api_token_required\":" << (!cfg.api_token.empty() ? "true" : "false")
         << ",\"companion\":" << (companion_json.empty() ? "{\"enabled\":false,\"paired\":false}"
                                                         : companion_json)
@@ -915,6 +919,63 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
         return jsonResponse(200, "{\"ok\":true,\"torrents\":" + torrentsJson(snap) + "}\n");
+    }
+    if (path == "/api/pins" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"pins\":" + node.pinsJson() + "}\n");
+    }
+    if (path == "/api/events" && method == "GET") {
+        HttpResponse resp;
+        resp.contentType = "text/event-stream; charset=utf-8";
+        resp.headers.emplace_back("X-Accel-Buffering", "no");
+        uint64_t since = node.streamSeq();
+        auto hit = req.headers.find("last-event-id");
+        if (hit != req.headers.end() && !hit->second.empty())
+            since = std::strtoull(hit->second.c_str(), nullptr, 10);
+        auto qit = req.query.find("since");
+        if (qit != req.query.end() && !qit->second.empty())
+            since = std::strtoull(qit->second.c_str(), nullptr, 10);
+        resp.stream = [&node, since](const HttpResponse::StreamWriter &writer) mutable {
+            const char retry[] = "retry: 1500\n\n";
+            if (!writer(retry, sizeof(retry) - 1))
+                return;
+            uint64_t current = node.streamSeq();
+            if (since > current) since = current;
+            {
+                std::ostringstream hello;
+                hello << "event: hello\ndata: {\"seq\":" << current << "}\n\n";
+                const std::string msg = hello.str();
+                if (!writer(msg.data(), msg.size()))
+                    return;
+            }
+            int idle_ticks = 0;
+            for (;;) {
+                uint64_t seq_now = 0;
+                std::vector<StreamEvent> events =
+                    node.waitStreamEvents(since, 1000, seq_now);
+                for (const StreamEvent &ev : events) {
+                    std::ostringstream msg;
+                    msg << "id: " << ev.seq << "\nevent: " << ev.type
+                        << "\ndata: " << ev.data << "\n\n";
+                    const std::string text = msg.str();
+                    if (!writer(text.data(), text.size()))
+                        return;
+                    since = ev.seq;
+                    idle_ticks = 0;
+                }
+                if (events.empty()) {
+                    idle_ticks++;
+                    if (idle_ticks >= 1) {
+                        const char keepalive[] = ": keepalive\n\n";
+                        if (!writer(keepalive, sizeof(keepalive) - 1))
+                            return;
+                        idle_ticks = 0;
+                    }
+                }
+                if (seq_now > since)
+                    since = seq_now;
+            }
+        };
+        return resp;
     }
     if (path == "/api/endorsements" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -1819,12 +1880,32 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk("\"infohash\":" + quote(ih_hex) + ",\"name\":" + quote(name));
     }
 
+    if (path == "/api/torrents/pin") {
+        const std::string ih_hex = lower(body.getString("infohash", ""));
+        const bool pinned = body.has("pinned")
+                                ? body.getBool("pinned", true)
+                                : !body.getBool("remove", false);
+        std::string response, err;
+        if (!node.setTorrentPinned(ih_hex, pinned, response, err))
+            return jsonError(err == "torrent not found" ? 404 : 400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/cache/prune") {
+        std::string response, err;
+        if (!node.pruneCache(response, err))
+            return jsonError(503, err);
+        return jsonResponse(200, response);
+    }
+
     if (path == "/api/torrents/remove") {
         const std::string ih_hex = lower(body.getString("infohash", ""));
         uint8_t ih[20];
         if (!parseHex(ih_hex, ih, 20))
             return jsonError(400, "infohash must be 40 hexadecimal characters");
         const bool delete_file = body.getBool("delete_file", false);
+        const bool force = body.getBool("force", false);
+        if (!force && node.isTorrentPinned(ih_hex))
+            return jsonError(400, "torrent is pinned; unpin it first or pass force=true");
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
             p2pp_daemon_remove_torrent(d, ih, delete_file ? 1 : 0);
         });
@@ -1921,9 +2002,27 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 return jsonError(503, "daemon unavailable");
             changed = true;
         }
+        int pruned = 0;
+        if (body.has("cache_quota_mb")) {
+            const int quota = static_cast<int>(body.getInt("cache_quota_mb", 0));
+            std::string err;
+            if (!node.setCacheQuotaMb(quota, err))
+                return jsonError(400, err);
+            node.addActivity("settings", "Cache quota set to " +
+                                             std::to_string(quota) + " MiB");
+            if (quota > 0) {
+                std::string response, perr;
+                if (node.pruneCache(response, perr)) {
+                    const size_t pos = response.find("\"removed\":");
+                    if (pos != std::string::npos)
+                        pruned = std::atoi(response.c_str() + pos + 10);
+                }
+            }
+            changed = true;
+        }
         if (!changed)
             return jsonError(400, "no recognised settings fields");
-        return jsonOk();
+        return jsonOk(std::string("\"cache_pruned\":") + std::to_string(pruned));
     }
 
     return jsonError(404, "not found");

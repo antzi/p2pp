@@ -26,6 +26,9 @@ struct HttpResponse {
     std::string contentType = "application/json; charset=utf-8";
     std::string body;
     std::vector<std::pair<std::string, std::string>> headers;
+    /* When set, the body is streamed through this callback (e.g. SSE). */
+    using StreamWriter = std::function<bool(const char *, size_t)>;
+    std::function<void(const StreamWriter &)> stream;
     /* When filePath is set the body is streamed from disk instead of body. */
     std::string filePath;
     uint64_t fileOffset = 0;
@@ -38,6 +41,8 @@ public:
     using Handler = std::function<HttpResponse(const HttpRequest &)>;
 
     HttpServer(const std::string &bind_addr, int port, Handler handler);
+    /* Optional Unix-domain HTTP listener (AF_UNIX, HTTP/1.1 same API). */
+    HttpServer(const std::string &unix_path, Handler handler);
     ~HttpServer();
 
     HttpServer(const HttpServer &) = delete;
@@ -54,7 +59,8 @@ private:
     void handleClient(int fd);
 
     std::string m_bind;
-    int m_port;
+    int m_port = 0;
+    std::string m_unix_path;
     Handler m_handler;
     int m_fd = -1;
     std::atomic<bool> m_stop{false};

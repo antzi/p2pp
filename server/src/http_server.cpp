@@ -9,7 +9,10 @@
 #include <poll.h>
 #include <sstream>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/un.h>
+#include <filesystem>
 #include <unistd.h>
 
 namespace {
@@ -94,6 +97,9 @@ std::string urlDecode(const std::string &text)
 HttpServer::HttpServer(const std::string &bind_addr, int port, Handler handler)
     : m_bind(bind_addr), m_port(port), m_handler(std::move(handler)) {}
 
+HttpServer::HttpServer(const std::string &unix_path, Handler handler)
+    : m_unix_path(unix_path), m_handler(std::move(handler)) {}
+
 HttpServer::~HttpServer()
 {
     stop();
@@ -102,6 +108,41 @@ HttpServer::~HttpServer()
 
 bool HttpServer::start(std::string &error)
 {
+    if (!m_unix_path.empty()) {
+        if (m_unix_path.size() >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
+            error = "unix socket path too long";
+            return false;
+        }
+        std::error_code ec;
+        std::filesystem::path parent = std::filesystem::path(m_unix_path).parent_path();
+        if (!parent.empty())
+            std::filesystem::create_directories(parent, ec);
+        unlink(m_unix_path.c_str());
+        int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd < 0) {
+            error = std::string("cannot create unix socket: ") + std::strerror(errno);
+            return false;
+        }
+        struct sockaddr_un addr;
+        std::memset(&addr, 0, sizeof(addr));
+        addr.sun_family = AF_UNIX;
+        std::snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", m_unix_path.c_str());
+        if (bind(fd, reinterpret_cast<struct sockaddr *>(&addr), sizeof(addr)) != 0 ||
+            listen(fd, 64) != 0) {
+            error = "cannot listen on unix socket " + m_unix_path + ": " +
+                    std::strerror(errno);
+            close(fd);
+            return false;
+        }
+        chmod(m_unix_path.c_str(), 0600);
+        m_fd = fd;
+        m_stop.store(false);
+        m_stopping.store(false);
+        for (int i = 0; i < 8; ++i)
+            m_workers.emplace_back(&HttpServer::worker, this);
+        m_thread = std::thread(&HttpServer::run, this);
+        return true;
+    }
     struct addrinfo hints;
     std::memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -141,7 +182,7 @@ bool HttpServer::start(std::string &error)
 
     m_stop.store(false);
     m_stopping.store(false);
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 8; ++i)
         m_workers.emplace_back(&HttpServer::worker, this);
     m_thread = std::thread(&HttpServer::run, this);
     return true;
@@ -160,6 +201,8 @@ void HttpServer::join()
         close(m_fd);
         m_fd = -1;
     }
+    if (!m_unix_path.empty())
+        unlink(m_unix_path.c_str());
     {
         std::lock_guard<std::mutex> lock(m_queue_mutex);
         m_stopping.store(true);
@@ -192,7 +235,11 @@ void HttpServer::run()
         if (rc == 0)
             continue;
         if (pfd.revents & (POLLIN | POLLERR | POLLHUP)) {
-            int client = accept(m_fd, nullptr, nullptr);
+            struct sockaddr_storage peer_addr;
+            socklen_t peer_len = sizeof(peer_addr);
+            int client = accept(m_fd,
+                                reinterpret_cast<struct sockaddr *>(&peer_addr),
+                                &peer_len);
             if (client >= 0) {
                 struct timeval tv;
                 tv.tv_sec = 3;
@@ -433,6 +480,28 @@ void HttpServer::handleClient(int fd)
         resp.status = 500;
         resp.contentType = "application/json; charset=utf-8";
         resp.body = std::string("{\"error\":\"internal server error\"}\n");
+    }
+
+    if (resp.stream) {
+        std::ostringstream out;
+        out << "HTTP/1.1 " << resp.status << " " << statusText(resp.status) << "\r\n";
+        out << "Content-Type: " << resp.contentType << "\r\n";
+        out << "Connection: close\r\n";
+        out << "Cache-Control: no-store\r\n";
+        out << "X-Content-Type-Options: nosniff\r\n";
+        for (const auto &h : resp.headers)
+            out << h.first << ": " << h.second << "\r\n";
+        out << "\r\n";
+        const std::string raw = out.str();
+        if (!writeAll(fd, raw.data(), raw.size()))
+            return;
+        HttpResponse::StreamWriter writer = [this, fd](const char *data, size_t len) {
+            if (m_stop.load())
+                return false;
+            return writeAll(fd, data, len);
+        };
+        resp.stream(writer);
+        return;
     }
 
     const bool streaming = !resp.filePath.empty();
