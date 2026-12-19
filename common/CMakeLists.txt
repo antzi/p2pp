@@ -5,8 +5,10 @@ add_library(peeria_catalog STATIC
     json.cpp
     catalog_protocol.cpp
     collection.cpp
+    collection_content.cpp
     feed.cpp
     placement.cpp
+    worker_directory.cpp
     catalog_store.cpp
 )
 

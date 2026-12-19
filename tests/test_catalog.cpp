@@ -3,9 +3,12 @@
 #include "feed.h"
 #include "placement.h"
 #include "catalog_store.h"
+#include "worker_directory.h"
+#include "collection_content.h"
 
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <ctime>
 #include <set>
 #include <string>
@@ -398,6 +401,153 @@ int main()
                 ++unchanged;
         }
         CHECK(unchanged > 20, "rendezvous hashing keeps placements mostly stable");
+    }
+
+    /* Multi-file collection content layout, Merkle root and block verification. */
+    {
+        const std::string fa = "test_catalog_content_a.tmp";
+        const std::string fb = "test_catalog_content_b.tmp";
+        {
+            std::ofstream a(fa, std::ios::binary | std::ios::trunc);
+            a << "0123456789abcdefghij"; /* 20 bytes */
+            std::ofstream b(fb, std::ios::binary | std::ios::trunc);
+            b << "KLMNOPQRST"; /* 10 bytes */
+        }
+        ContentFileSource sa{"photos/a.jpg", fa, "image/jpeg", "image"};
+        ContentFileSource sb{"photos/b.jpg", fb, "image/jpeg", "image"};
+        CollectionContent content;
+        content.manifest.author = root_pk;
+        content.manifest.ts = now;
+        content.manifest.title = "Built album";
+        content.manifest.auth = auth;
+        std::string e;
+        CHECK(buildCollectionContent(content, {sb, sa}, 16, e),
+              "collection content built");
+        CHECK(content.manifest.total_size == 30, "content total size");
+        CHECK(content.manifest.block_size == 16 &&
+                  content.manifest.files.size() == 2 &&
+                  content.manifest.files[0].path == "photos/a.jpg" &&
+                  content.manifest.files[0].offset == 0 &&
+                  content.manifest.files[1].offset == 20 &&
+                  content.manifest.files[1].block_end == 1,
+              "content file layout");
+        CHECK(content.block_hashes.size() == 2, "two content blocks");
+        CHECK(isHex(content.manifest.infohash, 64), "Merkle root as infohash");
+        CHECK(verifyCollectionContent(content, e), "collection content verifies");
+        std::string block0 = "0123456789abcdef";
+        std::string block1 = "ghijKLMNOPQRST";
+        CHECK(verifyCollectionBlock(content, 0,
+                                    reinterpret_cast<const uint8_t *>(block0.data()),
+                                    block0.size(), e),
+              "block 0 verified");
+        CHECK(verifyCollectionBlock(content, 1,
+                                    reinterpret_cast<const uint8_t *>(block1.data()),
+                                    block1.size(), e),
+              "block 1 crosses file boundary and verifies");
+        std::string bad_block = block1;
+        bad_block[0] = 'X';
+        CHECK(!verifyCollectionBlock(content, 1,
+                                     reinterpret_cast<const uint8_t *>(bad_block.data()),
+                                     bad_block.size(), e),
+              "tampered block rejected");
+        CHECK(!verifyCollectionBlock(content, 0,
+                                     reinterpret_cast<const uint8_t *>(block0.data()),
+                                     block0.size() - 1, e),
+              "wrong block length rejected");
+        std::vector<std::string> hashes;
+        CHECK(parseCollectionBlockHashesJson(
+                  buildCollectionBlockHashesJson(content), hashes, e) &&
+                  e.empty() && hashes.size() == 2,
+              "block hashes JSON round-trip");
+        CHECK(buildCollectionManifest(content.manifest, root_sk, now, e),
+              "built content manifest signed");
+        CHECK(verifyCollectionManifest(content.manifest, now, 300, "post", e),
+              "built content manifest verifies");
+        CHECK(chooseCollectionBlockSize(1024) == 256ULL * 1024,
+              "small content default block size");
+        CHECK(chooseCollectionBlockSize(8ULL * 1024 * 1024 * 1024, 8192) >=
+                  1024ULL * 1024,
+              "large content grows block size");
+        std::remove(fa.c_str());
+        std::remove(fb.c_str());
+    }
+
+    /* Signed worker directory: restricted worker certs and placement. */
+    {
+        unsigned char worker_sk[64], worker2_sk[64];
+        std::string worker_pk, worker2_pk;
+        makeKeypair(4, worker_sk, worker_pk);
+        makeKeypair(5, worker2_sk, worker2_pk);
+        AuthFields worker_auth, worker2_auth;
+        CHECK(makeAuthFields(root_sk, worker_sk, "Content A", "content",
+                             "serve-content,serve-catalog", now, now + 86400,
+                             worker_auth, err),
+              "content worker auth created");
+        CHECK(makeAuthFields(root_sk, worker2_sk, "Catalog B", "content",
+                             "serve-catalog", now, now + 86400, worker2_auth,
+                             err),
+              "catalog worker auth created");
+        WorkerDirectory dir;
+        dir.identity = root_pk;
+        dir.epoch = 1;
+        dir.auth = auth;
+        WorkerEntry w1;
+        w1.id = "worker-a";
+        w1.device_pk = worker_auth.device_pk;
+        w1.device_cert = worker_auth.device_cert;
+        w1.endpoints = {"tcp://host-a:6881"};
+        w1.roles = "content";
+        w1.host = "host-a";
+        w1.provider = "prov-a";
+        w1.asn = "asn-a";
+        w1.region = "eu";
+        w1.weight = 1.0;
+        WorkerEntry w2;
+        w2.id = "worker-b";
+        w2.device_pk = worker_auth.device_pk;
+        w2.device_cert = worker_auth.device_cert;
+        w2.endpoints = {"tcp://host-b:6881", "quic://host-b:6882"};
+        w2.roles = "content,catalog";
+        w2.host = "host-b";
+        w2.provider = "prov-b";
+        w2.asn = "asn-b";
+        w2.region = "us";
+        w2.weight = 2.0;
+        dir.workers = {w2, w1};
+        CHECK(buildWorkerDirectory(dir, root_sk, now, err),
+              "worker directory built");
+        CHECK(dir.workers[0].id == "worker-a", "workers sorted by id");
+        CHECK(verifyWorkerDirectory(dir, now, 300, err),
+              "worker directory verifies");
+        WorkerDirectory parsed_dir;
+        CHECK(parseWorkerDirectoryJson(buildWorkerDirectoryJson(dir),
+                                       parsed_dir, err),
+              "worker directory JSON round-trip");
+        CHECK(parsed_dir.hash == dir.hash && parsed_dir.workers.size() == 2,
+              "worker directory parsed fields");
+
+        WorkerDirectory bad_dir = dir;
+        bad_dir.workers[0].roles = "content,catalog";
+        bad_dir.workers[0].device_cert = worker2_auth.device_cert;
+        bad_dir.workers[0].device_pk = worker2_auth.device_pk;
+        bad_dir.auth.sig.clear();
+        std::string build_err;
+        CHECK(buildWorkerDirectory(bad_dir, root_sk, now, build_err),
+              "bad capability directory signed");
+        std::string verify_err;
+        CHECK(!verifyWorkerDirectory(bad_dir, now, 300, verify_err),
+              "worker lacking required capability rejected");
+
+        WorkerDirectory tampered = parsed_dir;
+        tampered.workers[0].host = "evil-host";
+        CHECK(!verifyWorkerDirectory(tampered, now, 300, verify_err),
+              "tampered worker directory rejected");
+
+        auto placement_workers = workerDirectoryToPlacement(parsed_dir);
+        CHECK(placement_workers.size() == 2, "directory converts to placement");
+        auto selected = selectReplicas(manifest.id, placement_workers, 2,
+                                       true, "content");
+        CHECK(selected.size() == 2, "directory workers placed across domains");
     }
 
     if (g_failures == 0)

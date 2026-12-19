@@ -3,6 +3,7 @@ add_library(p2pp_core STATIC
     src/log.c
     src/event_loop.c
     src/bencode.c
+    src/merkle.c
     src/bep44.c
     src/bep46.c
     src/bootstrap.c

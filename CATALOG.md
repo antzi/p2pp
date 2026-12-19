@@ -192,9 +192,13 @@ Initial implementation scope remains local processes/systemd/containers.
   collection manifests, signing/verification with device cert chains, SQLite
   catalog store + pagination/sync cursors, weighted failure-domain placement
   helper, tests. (complete; `common/`, `test_catalog`)
-- **M1 — Core transport/content rewrite:** dynamic peer/session scheduler,
-  multiplexed sessions, multi-file Merkle block engine with selective ranges,
-  lazy seeding, DHT/PEX discovery, worker-capable daemon role.
+- **M1 — Core transport/content rewrite (in progress):** dynamic peer/session
+  scheduler, multiplexed sessions, multi-file Merkle block engine with
+  selective ranges, lazy seeding, DHT/PEX discovery, worker-capable daemon
+  role. Started: core Merkle tree/proofs (`p2pp/merkle.h`, `test_merkle`),
+  collection content layout/block verification (`common/collection_content.*`),
+  signed worker directory with restricted capability checks and failure-domain
+  placement (`common/worker_directory.*`).
 - **M2 — Server/desktop/companion integration:** switch feed/publishing to
   catalog/collections, paginated APIs/SSE, collection fetch/pin/cache, worker
   pool controller and local auto-deployer, remove legacy descriptor/torrent

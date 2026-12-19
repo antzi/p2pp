@@ -152,7 +152,15 @@ bool layoutCollectionFiles(CollectionManifest &manifest, std::string &error)
         offset += f.size;
     }
     manifest.total_size = offset;
-    return validateCollectionFiles(manifest, error);
+    if (manifest.files.empty()) {
+        error = "collection must contain at least one file";
+        return false;
+    }
+    if (offset == 0) {
+        error = "collection must contain non-empty files";
+        return false;
+    }
+    return true;
 }
 
 std::string collectionPayload(const CollectionManifest &manifest)

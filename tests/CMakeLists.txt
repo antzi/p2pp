@@ -31,6 +31,10 @@ add_executable(test_endorsement test_endorsement.c)
 target_link_libraries(test_endorsement PRIVATE p2pp_core sodium)
 add_test(NAME test_endorsement COMMAND test_endorsement)
 
+add_executable(test_merkle test_merkle.c)
+target_link_libraries(test_merkle PRIVATE p2pp_core)
+add_test(NAME test_merkle COMMAND test_merkle)
+
 add_executable(test_catalog test_catalog.cpp)
 target_link_libraries(test_catalog PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog COMMAND test_catalog)
