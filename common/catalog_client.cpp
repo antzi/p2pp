@@ -1,0 +1,1063 @@
+#include "catalog_client.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdlib>
+#include <ctime>
+#include <filesystem>
+#include <set>
+#include <sstream>
+
+namespace peeria {
+namespace catalog {
+
+namespace {
+
+std::string lower(std::string s)
+{
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+std::string blockKey(const std::string &collection, uint64_t block)
+{
+    return collection + ":" + std::to_string(block);
+}
+
+} // namespace
+
+CatalogClient::CatalogClient(const std::string &data_dir)
+    : m_data_dir(data_dir)
+{
+}
+
+CatalogClient::~CatalogClient() = default;
+
+bool CatalogClient::open(std::string &error)
+{
+    error.clear();
+    std::error_code ec;
+    if (!m_data_dir.empty())
+        std::filesystem::create_directories(m_data_dir, ec);
+    m_store = std::make_unique<CatalogStore>(
+        m_data_dir + "/catalog.db");
+    if (!m_store->ok()) {
+        error = "cannot open catalog database: " + m_store->error();
+        m_store.reset();
+        m_sync.reset();
+        return false;
+    }
+    m_sync = std::make_unique<CatalogSyncSession>(*m_store);
+    return true;
+}
+
+void CatalogClient::setCallbacks(CatalogClientCallbacks callbacks)
+{
+    m_cb = std::move(callbacks);
+}
+
+void CatalogClient::setIdentity(const CatalogIdentity &identity)
+{
+    m_identity = identity;
+}
+
+bool CatalogClient::identityReady() const
+{
+    return isHex(m_identity.identity_pk, 64) &&
+           isHex(m_identity.root_pk, 64) &&
+           isHex(m_identity.device_pk, 64) &&
+           !m_identity.device_cert.empty();
+}
+
+AuthFields CatalogClient::authFields() const
+{
+    AuthFields auth;
+    auth.root_pk = m_identity.root_pk;
+    auth.device_pk = m_identity.device_pk;
+    auth.device_cert = m_identity.device_cert;
+    auth.root_chain = m_identity.root_chain;
+    return auth;
+}
+
+bool CatalogClient::signWithCallbacks(const std::string &signing_bytes,
+                                      std::string &sig_hex) const
+{
+    if (!m_cb.sign)
+        return false;
+    sig_hex.clear();
+    return m_cb.sign(signing_bytes, sig_hex) && sig_hex.size() == 128;
+}
+
+void CatalogClient::sendHello(const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog || !isHex(recipient_pk_hex, 64))
+        return;
+    CatalogSyncMessage hello;
+    std::string error;
+    if (!m_sync->makeHello(hello, error))
+        return;
+    std::string wire;
+    if (!encodeCatalogSyncMessage(hello, wire, error))
+        return;
+    m_cb.send_catalog(recipient_pk_hex, wire);
+}
+
+void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
+                                         const std::string &raw, uint64_t now)
+{
+    if (!m_store || !m_sync || !isHex(sender_pk_hex, 64) || raw.empty())
+        return;
+    CatalogSyncMessage incoming;
+    std::string error;
+    if (!decodeCatalogSyncMessage(raw, incoming, error))
+        return;
+    std::vector<CatalogSyncMessage> replies;
+    if (!m_sync->handleMessage(incoming, now, replies, error))
+        return;
+    if (!m_cb.send_catalog)
+        return;
+    for (const CatalogSyncMessage &reply : replies) {
+        std::string wire;
+        if (encodeCatalogSyncMessage(reply, wire, error))
+            m_cb.send_catalog(sender_pk_hex, wire);
+    }
+}
+
+bool CatalogClient::publishEntry(const std::string &kind,
+                                 const std::string &text,
+                                 const std::vector<FeedMediaRef> &media,
+                                 const std::string &repost_of,
+                                 const std::string &extra,
+                                 FeedEntry &out_entry, std::string &error)
+{
+    error.clear();
+    if (!m_store || !m_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!identityReady()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t seq = 0;
+    if (!m_store->allocateSeq(m_identity.identity_pk, seq, error))
+        return false;
+    FeedEntry entry;
+    entry.kind = kind;
+    entry.author = m_identity.identity_pk;
+    entry.seq = seq;
+    entry.ts = now;
+    entry.text = text;
+    entry.media = media;
+    entry.repost_of = repost_of;
+    entry.extra = extra;
+    entry.auth = authFields();
+    std::string signing_bytes;
+    if (!prepareFeedEntry(entry, signing_bytes, error))
+        return false;
+    std::string sig_hex;
+    if (!signWithCallbacks(signing_bytes, sig_hex)) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    entry.auth.sig = sig_hex;
+    const std::string raw = buildFeedEntryJson(entry);
+    if (!m_store->addPendingEntry(entry, raw, now, error))
+        return false;
+    out_entry = entry;
+    return true;
+}
+
+void CatalogClient::broadcastHeadUpdate(const FeedHead &head)
+{
+    if (!m_cb.send_catalog)
+        return;
+    const CatalogSyncMessage update = CatalogSyncSession::makeHeadUpdate(head);
+    std::string wire;
+    std::string error;
+    if (!encodeCatalogSyncMessage(update, wire, error))
+        return;
+    if (m_cb.list_contacts) {
+        const std::vector<std::string> contacts = m_cb.list_contacts();
+        for (const std::string &pk : contacts)
+            m_cb.send_catalog(pk, wire);
+    }
+    if (isHex(m_identity.identity_pk, 64))
+        m_cb.send_catalog(m_identity.identity_pk, wire);
+}
+
+bool CatalogClient::flushPending(uint64_t now, std::string &error)
+{
+    error.clear();
+    if (!m_store || !m_sync)
+        return false;
+    if (!identityReady())
+        return true;
+    const std::string author = m_identity.identity_pk;
+    std::vector<PendingEntry> pending;
+    if (!m_store->listPendingEntries(author, pending, error))
+        return false;
+    if (pending.empty())
+        return true;
+    {
+        FeedHead initial_head;
+        if (!m_store->head(author, initial_head, error))
+            return false;
+        if (pending.front().entry.seq <= initial_head.head_seq) {
+            if (!m_store->removePendingEntriesThrough(
+                    author, initial_head.head_seq, error))
+                return false;
+            if (!m_store->listPendingEntries(author, pending, error) ||
+                pending.empty())
+                return true;
+        }
+    }
+    size_t index = 0;
+    while (index < pending.size()) {
+        std::vector<std::string> raws;
+        size_t bytes = 0;
+        while (index < pending.size() && raws.size() < 256) {
+            const std::string &raw = pending[index].raw;
+            if (!raws.empty() && bytes + raw.size() > 400 * 1024)
+                break;
+            raws.push_back(raw);
+            bytes += raw.size();
+            ++index;
+        }
+        FeedHead head;
+        if (!m_store->head(author, head, error))
+            return false;
+        const std::string prev_hash =
+            head.head_seq == 0 ? genesisFeedHash() : head.head_segment;
+        FeedSegment segment;
+        std::string signing_bytes;
+        AuthFields auth = authFields();
+        if (!prepareFeedSegment(author, raws, prev_hash, now, auth, now,
+                                segment, signing_bytes, error))
+            return false;
+        std::string sig_hex;
+        if (!signWithCallbacks(signing_bytes, sig_hex)) {
+            error = "daemon signing unavailable";
+            return false;
+        }
+        segment.auth.sig = sig_hex;
+        if (!m_store->addSegment(segment, now, error))
+            return false;
+        if (!m_store->removePendingEntriesThrough(author, segment.last_seq,
+                                                  error))
+            return false;
+        FeedHead new_head;
+        if (!m_store->head(author, new_head, error))
+            return false;
+        broadcastHeadUpdate(new_head);
+        if (segment.last_seq == pending.back().entry.seq)
+            break;
+    }
+    return true;
+}
+
+void CatalogClient::sendHaveBlocks(
+    const std::string &collection,
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+    const std::string &exclude_pk_hex)
+{
+    if (ranges.empty() || !m_cb.send_content || !m_cb.list_contacts)
+        return;
+    ContentMessage msg;
+    msg.type = ContentMessageType::HaveBlocks;
+    msg.collection = collection;
+    msg.ranges = ranges;
+    std::string wire;
+    std::string error;
+    if (!encodeContentMessage(msg, wire, error))
+        return;
+    for (const std::string &pk : m_cb.list_contacts()) {
+        if (!exclude_pk_hex.empty() && pk == exclude_pk_hex)
+            continue;
+        m_cb.send_content(pk, wire);
+    }
+}
+
+bool CatalogClient::publishLocalCollection(
+    const std::string &title,
+    const std::vector<ContentFileSource> &sources, uint64_t now,
+    CollectionManifest &out_manifest, std::string &error)
+{
+    error.clear();
+    if (!m_store || !m_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!identityReady()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    CollectionContent content;
+    content.manifest.author = m_identity.identity_pk;
+    content.manifest.ts = now;
+    content.manifest.title = title;
+    content.manifest.auth = authFields();
+    if (!buildCollectionContent(content, sources, 0, error))
+        return false;
+    std::string signing_bytes;
+    if (!prepareCollectionManifest(content.manifest, signing_bytes, error))
+        return false;
+    std::string sig_hex;
+    if (!signWithCallbacks(signing_bytes, sig_hex)) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    content.manifest.auth.sig = sig_hex;
+    if (!verifyCollectionManifest(content.manifest, now, 300, "post", error))
+        return false;
+    if (!m_store->addCollection(content.manifest, now, error))
+        return false;
+    const std::string blocks_raw = buildCollectionBlockHashesJson(content);
+    if (!m_store->setCollectionBlockHashes(content.manifest.id, blocks_raw,
+                                           now, error))
+        return false;
+    std::map<std::string, std::string> source_map;
+    for (const ContentFileSource &src : sources)
+        source_map[src.path] = src.source_path;
+    if (!m_store->setCollectionSources(content.manifest.id, source_map, error))
+        return false;
+    for (uint64_t block = 0; block < content.block_hashes.size(); ++block) {
+        if (!m_store->markBlockPresent(content.manifest.id, block, error))
+            return false;
+    }
+    std::vector<uint64_t> all_blocks(content.block_hashes.size());
+    for (size_t i = 0; i < all_blocks.size(); ++i)
+        all_blocks[i] = static_cast<uint64_t>(i);
+    sendHaveBlocks(content.manifest.id, compressBlockRanges(all_blocks));
+    out_manifest = content.manifest;
+    return true;
+}
+
+bool CatalogClient::loadCollectionContent(const std::string &id,
+                                          CollectionManifest &manifest,
+                                          CollectionContent &content,
+                                          std::string &error) const
+{
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!m_store->getCollection(id, manifest, error))
+        return false;
+    std::vector<std::string> hashes;
+    if (!m_store->getCollectionBlockHashes(id, hashes, error))
+        return false;
+    content.manifest = manifest;
+    content.block_hashes = std::move(hashes);
+    return verifyCollectionContent(content, error);
+}
+
+bool CatalogClient::collectionActualPaths(
+    const std::string &id, const CollectionManifest &manifest,
+    std::map<std::string, std::string> &paths, bool &using_local_sources,
+    std::string &error) const
+{
+    paths.clear();
+    using_local_sources = false;
+    std::map<std::string, std::string> sources;
+    if (!m_store->getCollectionSources(id, sources, error))
+        return false;
+    if (!sources.empty()) {
+        if (sources.size() != manifest.files.size()) {
+            error = "collection source map is incomplete";
+            return false;
+        }
+        for (const CollectionFile &f : manifest.files) {
+            auto it = sources.find(f.path);
+            if (it == sources.end()) {
+                error = "collection source map missing " + f.path;
+                return false;
+            }
+            paths[f.path] = it->second;
+        }
+        using_local_sources = true;
+        return true;
+    }
+    const std::string root =
+        (std::filesystem::path(m_data_dir) / "collections" / id).string();
+    for (const CollectionFile &f : manifest.files)
+        paths[f.path] = (std::filesystem::path(root) / f.path).string();
+    return true;
+}
+
+void CatalogClient::handleContentMessage(const std::string &sender_pk_hex,
+                                         const std::string &raw, uint64_t now)
+{
+    uint8_t sender_pk[32];
+    if (!fromHex(sender_pk_hex, sender_pk, 32) || !m_store || raw.empty())
+        return;
+    ContentMessage msg;
+    std::string error;
+    if (!decodeContentMessage(raw, msg, error))
+        return;
+
+    if (msg.type == ContentMessageType::WantBlock) {
+        CollectionManifest manifest;
+        CollectionContent content;
+        std::string load_error;
+        ContentMessage unavailable;
+        unavailable.type = ContentMessageType::BlockUnavailable;
+        unavailable.collection = msg.collection;
+        unavailable.block = msg.block;
+        auto send_unavailable = [&]() {
+            if (!m_cb.send_content)
+                return;
+            std::string wire;
+            std::string enc_error;
+            if (encodeContentMessage(unavailable, wire, enc_error))
+                m_cb.send_content(sender_pk_hex, wire);
+        };
+        if (!loadCollectionContent(msg.collection, manifest, content,
+                                   load_error)) {
+            send_unavailable();
+            return;
+        }
+        std::map<std::string, std::string> paths;
+        bool local_sources = false;
+        if (!collectionActualPaths(msg.collection, manifest, paths,
+                                   local_sources, load_error)) {
+            send_unavailable();
+            return;
+        }
+        std::vector<uint8_t> block_data;
+        if (!readCollectionBlock(manifest, paths, msg.block, block_data,
+                                 load_error)) {
+            send_unavailable();
+            return;
+        }
+        if (!verifyCollectionBlock(content, msg.block, block_data.data(),
+                                   block_data.size(), load_error)) {
+            send_unavailable();
+            return;
+        }
+        if (!m_cb.send_content)
+            return;
+        size_t offset = 0;
+        while (offset < block_data.size()) {
+            const size_t chunk_len =
+                std::min(kContentChunkSize, block_data.size() - offset);
+            ContentMessage chunk;
+            chunk.type = ContentMessageType::BlockChunk;
+            chunk.collection = msg.collection;
+            chunk.block = msg.block;
+            chunk.offset = offset;
+            chunk.total_len = block_data.size();
+            chunk.data.assign(
+                reinterpret_cast<const char *>(block_data.data() + offset),
+                chunk_len);
+            std::string wire;
+            if (!encodeContentMessage(chunk, wire, error))
+                return;
+            if (m_cb.send_content(sender_pk_hex, wire) != 0)
+                return;
+            offset += chunk_len;
+        }
+        ++m_blocks_served;
+        return;
+    }
+
+    if (msg.type == ContentMessageType::BlockUnavailable) {
+        retryContentBlock(blockKey(msg.collection, msg.block), sender_pk_hex,
+                          now);
+        return;
+    }
+
+    if (msg.type == ContentMessageType::HaveBlocks) {
+        const std::string endpoint =
+            m_cb.peer_endpoint ? m_cb.peer_endpoint(sender_pk_hex)
+                               : std::string();
+        {
+            auto &providers = m_content_providers[msg.collection];
+            if (!providers.count(sender_pk_hex) && providers.size() >= 64) {
+                auto oldest = providers.begin();
+                for (auto it = providers.begin(); it != providers.end(); ++it)
+                    if (it->second.last_seen < oldest->second.last_seen)
+                        oldest = it;
+                providers.erase(oldest);
+            }
+            ContentProviderHint hint;
+            hint.last_seen = now;
+            hint.endpoint = endpoint;
+            hint.ranges = msg.ranges;
+            providers[sender_pk_hex] = std::move(hint);
+        }
+        /* Relay provider hints one hop to other contacts (PEX). */
+        if (m_cb.send_content && m_cb.list_contacts) {
+            ContentMessage fwd;
+            fwd.type = ContentMessageType::Providers;
+            fwd.collection = msg.collection;
+            ContentProvider provider;
+            provider.pk = sender_pk_hex;
+            provider.endpoint = endpoint;
+            provider.ranges = msg.ranges;
+            fwd.providers.push_back(std::move(provider));
+            std::string wire;
+            if (encodeContentMessage(fwd, wire, error)) {
+                for (const std::string &pk : m_cb.list_contacts()) {
+                    if (pk == sender_pk_hex)
+                        continue;
+                    m_cb.send_content(pk, wire);
+                }
+            }
+        }
+        return;
+    }
+
+    if (msg.type == ContentMessageType::WantProviders) {
+        std::map<std::string, ContentProviderHint> hints;
+        auto hit = m_content_providers.find(msg.collection);
+        if (hit != m_content_providers.end())
+            hints = hit->second;
+        std::vector<std::pair<uint64_t, std::string>> order;
+        for (const auto &kv : hints) {
+            if (kv.first == sender_pk_hex ||
+                kv.first == m_identity.identity_pk ||
+                kv.second.ranges.empty())
+                continue;
+            order.emplace_back(kv.second.last_seen, kv.first);
+        }
+        std::sort(order.begin(), order.end(),
+                  [](const auto &a, const auto &b) {
+                      if (a.first != b.first)
+                          return a.first > b.first;
+                      return a.second < b.second;
+                  });
+        ContentMessage out;
+        out.type = ContentMessageType::Providers;
+        out.collection = msg.collection;
+        for (const auto &hp : order) {
+            if (out.providers.size() >= 16)
+                break;
+            const ContentProviderHint &hint = hints[hp.second];
+            ContentProvider provider;
+            provider.pk = hp.second;
+            provider.endpoint = hint.endpoint;
+            provider.ranges = hint.ranges;
+            out.providers.push_back(std::move(provider));
+        }
+        if (!out.providers.empty() && m_cb.send_content) {
+            std::string wire;
+            if (encodeContentMessage(out, wire, error))
+                m_cb.send_content(sender_pk_hex, wire);
+        }
+        return;
+    }
+
+    if (msg.type == ContentMessageType::Providers) {
+        auto &providers = m_content_providers[msg.collection];
+        for (const ContentProvider &provider : msg.providers) {
+            if (provider.pk == m_identity.identity_pk)
+                continue;
+            if (!providers.count(provider.pk) && providers.size() >= 64) {
+                auto oldest = providers.begin();
+                for (auto it = providers.begin(); it != providers.end(); ++it)
+                    if (it->second.last_seen < oldest->second.last_seen)
+                        oldest = it;
+                providers.erase(oldest);
+            }
+            ContentProviderHint hint;
+            hint.last_seen = now;
+            auto existing = providers.find(provider.pk);
+            if (!provider.endpoint.empty())
+                hint.endpoint = provider.endpoint;
+            else if (existing != providers.end())
+                hint.endpoint = existing->second.endpoint;
+            hint.ranges = provider.ranges;
+            providers[provider.pk] = std::move(hint);
+        }
+        return;
+    }
+
+    if (msg.type == ContentMessageType::BlockChunk) {
+        const std::string key = blockKey(msg.collection, msg.block);
+        std::string collection;
+        uint64_t block = 0;
+        std::vector<uint8_t> completed;
+        {
+            auto it = m_pending_blocks.find(key);
+            if (it == m_pending_blocks.end())
+                return;
+            if (!it->second.provider_pk.empty() &&
+                it->second.provider_pk != sender_pk_hex)
+                return;
+            bool complete = false;
+            std::string add_error;
+            if (!it->second.assembly.addChunk(msg.offset, msg.total_len,
+                                              msg.data, complete, add_error)) {
+                m_pending_blocks.erase(it);
+                return;
+            }
+            if (complete) {
+                collection = it->second.collection;
+                block = it->second.block;
+                completed = std::move(it->second.assembly.data);
+                m_pending_blocks.erase(it);
+            }
+        }
+        if (completed.empty())
+            return;
+        CollectionManifest manifest;
+        CollectionContent content;
+        if (!loadCollectionContent(collection, manifest, content, error))
+            return;
+        if (!verifyCollectionBlock(content, block, completed.data(),
+                                   completed.size(), error)) {
+            return;
+        }
+        const std::string root =
+            (std::filesystem::path(m_data_dir) / "collections" / collection)
+                .string();
+        if (!writeCollectionBlock(manifest, root, block, completed.data(),
+                                  completed.size(), error)) {
+            return;
+        }
+        if (!m_store->markBlockPresent(collection, block, error))
+            return;
+        ++m_blocks_received;
+        std::vector<uint64_t> present;
+        if (m_store->listPresentBlocks(collection, present, error) &&
+            !present.empty()) {
+            sendHaveBlocks(collection, compressBlockRanges(present));
+        }
+        if (m_cb.on_block)
+            m_cb.on_block(collection, block);
+        return;
+    }
+}
+
+void CatalogClient::sendAvailability(const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_cb.send_content || !isHex(recipient_pk_hex, 64))
+        return;
+    std::vector<std::string> ids;
+    std::string error;
+    if (!m_store->listCollectionsWithPresentBlocks(32, ids, error))
+        return;
+    for (const std::string &id : ids) {
+        std::vector<uint64_t> blocks;
+        if (!m_store->listPresentBlocks(id, blocks, error) || blocks.empty())
+            continue;
+        ContentMessage msg;
+        msg.type = ContentMessageType::HaveBlocks;
+        msg.collection = id;
+        msg.ranges = compressBlockRanges(blocks);
+        std::string wire;
+        if (!encodeContentMessage(msg, wire, error))
+            continue;
+        m_cb.send_content(recipient_pk_hex, wire);
+    }
+}
+
+void CatalogClient::retryContentBlock(const std::string &key,
+                                      const std::string &failed_provider,
+                                      uint64_t now)
+{
+    if (!m_store)
+        return;
+    std::string collection;
+    uint64_t block = 0;
+    std::set<std::string> tried;
+    bool was_queued = false;
+    std::map<std::string, ContentProviderHint> hints;
+    {
+        auto it = m_pending_blocks.find(key);
+        if (it == m_pending_blocks.end())
+            return;
+        if (!failed_provider.empty() && !it->second.provider_pk.empty() &&
+            it->second.provider_pk != failed_provider)
+            return;
+        was_queued = it->second.provider_pk.empty();
+        const std::string failed = failed_provider.empty()
+            ? it->second.provider_pk : failed_provider;
+        tried = it->second.tried_providers;
+        if (!failed.empty())
+            tried.insert(failed);
+        collection = it->second.collection;
+        block = it->second.block;
+        it->second.tried_providers = tried;
+        it->second.provider_pk.clear();
+        it->second.requested_at = now;
+        it->second.assembly = BlockAssembly();
+        it->second.assembly.collection = collection;
+        it->second.assembly.block = block;
+        auto hit = m_content_providers.find(collection);
+        if (hit != m_content_providers.end())
+            hints = hit->second;
+    }
+    CollectionManifest manifest;
+    std::string error;
+    if (!m_store->getCollection(collection, manifest, error)) {
+        m_pending_blocks.erase(key);
+        return;
+    }
+    std::vector<std::pair<uint64_t, std::string>> hint_order;
+    for (const auto &kv : hints)
+        hint_order.emplace_back(kv.second.last_seen, kv.first);
+    std::sort(hint_order.begin(), hint_order.end(),
+              [](const auto &a, const auto &b) {
+                  if (a.first != b.first)
+                      return a.first > b.first;
+                  return a.second < b.second;
+              });
+    std::vector<std::string> ordered;
+    for (const auto &hp : hint_order) {
+        auto hit = hints.find(hp.second);
+        if (hit != hints.end() &&
+            contentRangesContain(hit->second.ranges, block) &&
+            !tried.count(hp.second))
+            ordered.push_back(hp.second);
+    }
+    if (isHex(manifest.author, 64) && !tried.count(manifest.author))
+        ordered.push_back(manifest.author);
+    if (m_cb.list_contacts) {
+        for (const std::string &pk_hex : m_cb.list_contacts()) {
+            if (tried.count(pk_hex) ||
+                std::find(ordered.begin(), ordered.end(), pk_hex) !=
+                    ordered.end())
+                continue;
+            ordered.push_back(pk_hex);
+        }
+    }
+    ContentMessage want;
+    want.type = ContentMessageType::WantBlock;
+    want.collection = collection;
+    want.block = block;
+    std::string wire;
+    if (!encodeContentMessage(want, wire, error) || !m_cb.send_content) {
+        m_pending_blocks.erase(key);
+        return;
+    }
+    for (const std::string &provider : ordered) {
+        if (m_cb.send_content(provider, wire) != 0)
+            continue;
+        auto it = m_pending_blocks.find(key);
+        if (it == m_pending_blocks.end())
+            return;
+        it->second.provider_pk = provider;
+        it->second.tried_providers.insert(provider);
+        it->second.requested_at = now;
+        ++m_retries;
+        return;
+    }
+    auto it = m_pending_blocks.find(key);
+    if (it != m_pending_blocks.end() && was_queued &&
+        it->second.connect_rounds < 5) {
+        it->second.connect_rounds++;
+        it->second.requested_at = now;
+        return;
+    }
+    m_pending_blocks.erase(key);
+}
+
+void CatalogClient::runMaintenance(uint64_t now)
+{
+    if (!m_store)
+        return;
+    std::vector<std::string> stale;
+    for (const auto &kv : m_pending_blocks) {
+        const PendingContentBlock &p = kv.second;
+        if (p.requested_at > 0 &&
+            (p.provider_pk.empty() || now > p.requested_at + 5))
+            stale.push_back(kv.first);
+    }
+    for (const std::string &key : stale)
+        retryContentBlock(key, "", now);
+}
+
+bool CatalogClient::fetchCollection(const std::string &id,
+                                    const std::vector<std::string> &files,
+                                    uint64_t now, CatalogFetchResult &out,
+                                    std::string &error)
+{
+    error.clear();
+    out = CatalogFetchResult();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    CollectionManifest manifest;
+    CollectionContent content;
+    if (!loadCollectionContent(id, manifest, content, error))
+        return false;
+    std::vector<uint64_t> wanted;
+    if (!collectionBlocksForFiles(manifest, files, wanted, error))
+        return false;
+    if (wanted.empty()) {
+        error = "collection has no blocks to fetch";
+        return false;
+    }
+    if (wanted.size() > 2048) {
+        error = "too many blocks requested in one fetch";
+        return false;
+    }
+    std::vector<uint64_t> to_request;
+    std::vector<std::string> keys;
+    std::map<std::string, ContentProviderHint> hints;
+    for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {
+        if (now > it->second.requested_at + 30)
+            it = m_pending_blocks.erase(it);
+        else
+            ++it;
+    }
+    for (uint64_t block : wanted) {
+        bool present = false;
+        if (!m_store->blockPresent(id, block, present, error))
+            return false;
+        if (present)
+            continue;
+        const std::string key = blockKey(id, block);
+        if (m_pending_blocks.count(key))
+            continue;
+        PendingContentBlock pending;
+        pending.collection = id;
+        pending.block = block;
+        pending.requested_at = now;
+        pending.assembly.collection = id;
+        pending.assembly.block = block;
+        m_pending_blocks[key] = std::move(pending);
+        to_request.push_back(block);
+        keys.push_back(key);
+    }
+    auto pit = m_content_providers.find(id);
+    if (pit != m_content_providers.end())
+        hints = pit->second;
+
+    size_t sent_count = 0;
+    std::vector<std::string> unsent_keys;
+    std::set<std::string> used_providers;
+    if (!to_request.empty()) {
+        const bool author_ok = isHex(manifest.author, 64);
+        std::vector<std::pair<uint64_t, std::string>> hint_order;
+        for (const auto &kv : hints)
+            hint_order.emplace_back(kv.second.last_seen, kv.first);
+        std::sort(hint_order.begin(), hint_order.end(),
+                  [](const auto &a, const auto &b) {
+                      if (a.first != b.first)
+                          return a.first > b.first;
+                      return a.second < b.second;
+                  });
+        std::vector<std::string> contacts;
+        if (m_cb.list_contacts)
+            contacts = m_cb.list_contacts();
+        for (size_t i = 0; i < to_request.size(); ++i) {
+            const uint64_t block = to_request[i];
+            std::vector<std::string> ordered;
+            std::vector<std::string> with_block;
+            for (const auto &hp : hint_order) {
+                auto hit = hints.find(hp.second);
+                if (hit != hints.end() &&
+                    contentRangesContain(hit->second.ranges, block))
+                    with_block.push_back(hp.second);
+            }
+            for (size_t j = 0; j < with_block.size(); ++j)
+                ordered.push_back(with_block[(i + j) % with_block.size()]);
+            if (author_ok &&
+                std::find(ordered.begin(), ordered.end(), manifest.author) ==
+                    ordered.end())
+                ordered.push_back(manifest.author);
+            for (const std::string &c : contacts) {
+                if (std::find(ordered.begin(), ordered.end(), c) ==
+                    ordered.end())
+                    ordered.push_back(c);
+            }
+            ContentMessage want;
+            want.type = ContentMessageType::WantBlock;
+            want.collection = id;
+            want.block = block;
+            std::string wire;
+            std::string enc_error;
+            if (!encodeContentMessage(want, wire, enc_error)) {
+                unsent_keys.push_back(keys[i]);
+                continue;
+            }
+            bool sent = false;
+            bool queued = false;
+            for (const std::string &provider_hex : ordered) {
+                if (!m_cb.send_content)
+                    break;
+                if (m_cb.send_content(provider_hex, wire) == 0) {
+                    sent = true;
+                    auto pending = m_pending_blocks.find(keys[i]);
+                    if (pending != m_pending_blocks.end()) {
+                        pending->second.provider_pk = provider_hex;
+                        pending->second.tried_providers.insert(provider_hex);
+                    }
+                    used_providers.insert(provider_hex);
+                    break;
+                }
+                auto hit = hints.find(provider_hex);
+                if (hit == hints.end() || hit->second.endpoint.empty() ||
+                    !m_cb.connect_contact)
+                    continue;
+                const std::string &ep = hit->second.endpoint;
+                const size_t colon = ep.rfind(':');
+                if (colon == std::string::npos || colon == 0 ||
+                    colon + 1 >= ep.size())
+                    continue;
+                const std::string host = ep.substr(0, colon);
+                const unsigned long port = std::strtoul(
+                    ep.substr(colon + 1).c_str(), nullptr, 10);
+                if (port == 0 || port > 65535)
+                    continue;
+                if (m_cb.connect_contact(provider_hex, host,
+                                         static_cast<uint16_t>(port))) {
+                    queued = true;
+                    used_providers.insert(provider_hex);
+                    break;
+                }
+            }
+            if (sent || queued)
+                ++sent_count;
+            else
+                unsent_keys.push_back(keys[i]);
+        }
+    }
+    for (const std::string &key : unsent_keys)
+        m_pending_blocks.erase(key);
+    if (!to_request.empty() && sent_count == 0) {
+        error = "no connected provider for collection";
+        return false;
+    }
+    uint64_t present_total = 0;
+    if (!m_store->countPresentBlocks(id, present_total, error))
+        return false;
+    out.requested_blocks = sent_count;
+    out.wanted_blocks = wanted.size();
+    out.blocks_present = present_total;
+    out.block_count = content.block_hashes.size();
+    out.providers_used.assign(used_providers.begin(), used_providers.end());
+    return true;
+}
+
+bool CatalogClient::collectionFileInfo(const std::string &id,
+                                       const std::string &path,
+                                       std::string &local_path,
+                                       std::string &mime, uint64_t &size,
+                                       std::string &error) const
+{
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!m_store->getCollection(id, manifest, error))
+        return false;
+    const CollectionFile *target = nullptr;
+    for (const CollectionFile &f : manifest.files) {
+        if (f.path == path) {
+            target = &f;
+            break;
+        }
+    }
+    if (!target) {
+        error = "collection file not found";
+        return false;
+    }
+    std::map<std::string, std::string> paths;
+    bool local_sources = false;
+    if (!collectionActualPaths(id, manifest, paths, local_sources, error))
+        return false;
+    if (!local_sources) {
+        for (uint64_t block = target->block_start;
+             block <= target->block_end; ++block) {
+            bool present = false;
+            if (!m_store->blockPresent(id, block, present, error))
+                return false;
+            if (!present) {
+                error = "collection file is not downloaded yet";
+                return false;
+            }
+        }
+    }
+    auto it = paths.find(path);
+    if (it == paths.end()) {
+        error = "collection file path missing";
+        return false;
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(it->second, ec) || ec) {
+        error = "collection file is missing on disk";
+        return false;
+    }
+    local_path = it->second;
+    mime = target->mime.empty() ? "application/octet-stream" : target->mime;
+    size = target->size;
+    return true;
+}
+
+bool CatalogClient::feedPage(size_t limit, const FeedCursor &before,
+                             const std::vector<std::string> &authors,
+                             std::vector<FeedEntry> &out, FeedCursor &next,
+                             std::vector<FeedHead> &heads,
+                             std::string &error) const
+{
+    error.clear();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (limit == 0)
+        limit = 50;
+    if (limit > 200)
+        limit = 200;
+    if (!m_store->listFeeds(1024, heads, error))
+        return false;
+    std::vector<std::string> query_authors;
+    if (authors.empty()) {
+        for (const FeedHead &h : heads)
+            query_authors.push_back(h.author);
+    } else {
+        for (const std::string &a : authors) {
+            const std::string low = lower(a);
+            if (isHex(low, 64))
+                query_authors.push_back(low);
+        }
+    }
+    return m_store->pageFeed(query_authors, limit, before, out, next, error);
+}
+
+bool CatalogClient::collectionStatus(const std::string &id,
+                                     CatalogCollectionStatus &out,
+                                     std::string &error) const
+{
+    error.clear();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!m_store->getCollection(id, out.manifest, error))
+        return false;
+    if (!m_store->hasCollectionBlockHashes(id, out.blocks_known, error))
+        return false;
+    if (!m_store->countPresentBlocks(id, out.blocks_present, error))
+        return false;
+    out.block_count = out.manifest.block_size > 0
+        ? (out.manifest.total_size + out.manifest.block_size - 1) /
+              out.manifest.block_size
+        : 0;
+    return true;
+}
+
+CatalogContentStatus CatalogClient::contentStatus() const
+{
+    CatalogContentStatus status;
+    status.pending_blocks = m_pending_blocks.size();
+    status.provider_hint_collections = m_content_providers.size();
+    for (const auto &kv : m_content_providers)
+        status.provider_hints += kv.second.size();
+    status.blocks_received = m_blocks_received;
+    status.blocks_served = m_blocks_served;
+    status.retries = m_retries;
+    return status;
+}
+
+} // namespace catalog
+} // namespace peeria

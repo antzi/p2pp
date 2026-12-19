@@ -11,6 +11,7 @@ add_library(peeria_catalog STATIC
     worker_directory.cpp
     catalog_store.cpp
     catalog_sync.cpp
+    catalog_client.cpp
     content_sync.cpp
 )
 

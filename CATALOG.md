@@ -265,7 +265,13 @@ Initial implementation scope remains local processes/systemd/containers.
   and publishing fully to catalog/collections, collection content serving and
   fetch/pin/cache, SSE catalog events, worker-pool controller and local
   auto-deployer, and removing legacy descriptor/torrent feed paths and profile
-  torrents.
+  torrents. Shared client engine slice: `common/catalog_client.{h,cpp}` owns a
+  SQLite catalog store, pull sync session, pending-entry sealing, local
+  collection publishing, content provider hints/PEX, selective verified block
+  fetch/serve and maintenance retries behind transport/crypto callbacks;
+  `tests/test_catalog_client.cpp` exercises two independent clients
+  (signed post + collection sync, Merkle-verified block download and file
+  reassembly) so desktop/server can embed the same catalog logic without drift.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

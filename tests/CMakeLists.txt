@@ -47,6 +47,10 @@ add_executable(test_content_sync test_content_sync.cpp)
 target_link_libraries(test_content_sync PRIVATE peeria_catalog sodium)
 add_test(NAME test_content_sync COMMAND test_content_sync)
 
+add_executable(test_catalog_client test_catalog_client.cpp)
+target_link_libraries(test_catalog_client PRIVATE peeria_catalog sodium)
+add_test(NAME test_catalog_client COMMAND test_catalog_client)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
