@@ -9,6 +9,7 @@
 struct ChatMessage {
     QString text;
     QString timestamp;
+    QString status; /* sending | sent | failed for outgoing */
     bool outgoing = false;
     QVariantList media; /* embedded media maps */
 };
@@ -23,6 +24,7 @@ public:
         OutgoingRole,
         TimestampRole,
         MediaRole,
+        StatusRole,
     };
 
     explicit ConversationModel(QObject *parent = nullptr);

@@ -96,6 +96,24 @@ Item {
                         }
 
                         Rectangle {
+                            visible: model.pinned
+                            width: pinnedText.implicitWidth + 16
+                            height: 22
+                            radius: 11
+                            color: theme.accentSoft
+                            border.width: 1
+                            border.color: "#1E5E59"
+                            Text {
+                                id: pinnedText
+                                anchors.centerIn: parent
+                                text: "Pinned"
+                                color: theme.accent
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+
+                        Rectangle {
                             width: statusText.implicitWidth + 16
                             height: 22
                             radius: 11
@@ -115,11 +133,24 @@ Item {
                         }
 
                         AppButton {
+                            iconName: "check"
+                            variant: model.pinned ? "primary" : "secondary"
+                            small: true
+                            text: model.pinned ? "Unpin" : "Pin"
+                            onClicked: app.setTorrentPinned(model.infohash, !model.pinned)
+                        }
+                        AppButton {
                             iconName: "trash"
                             variant: "ghost"
                             small: true
                             text: ""
-                            onClicked: app.removeTorrent(model.infohash)
+                            onClicked: {
+                                if (model.pinned) {
+                                    app.showToast("Unpin this transfer before removing it");
+                                } else {
+                                    app.removeTorrent(model.infohash);
+                                }
+                            }
                         }
                     }
 
@@ -155,7 +186,9 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
-                            text: model.peers + (model.peers === 1 ? " peer" : " peers")
+                            text: "Held by " + Math.max(0, model.availability) +
+                                  (model.availability === 1 ? " node" : " nodes") +
+                                  " · " + model.peers + (model.peers === 1 ? " peer" : " peers")
                             color: theme.textMuted
                             font.pixelSize: 11
                         }

@@ -4765,6 +4765,7 @@ int p2pp_daemon_list_torrents(p2pp_daemon_t *d, p2pp_torrent_info_t *out,
         t->num_pieces = dl->num_pieces;
         t->bytes_served = dl->bytes_served;
         t->connected_peers = dl->connected_peers;
+        t->availability = dl->connected_peers + (dl->is_seed ? 1 : 0);
         t->times_completed = dl->times_completed;
         t->is_seed = dl->is_seed ? 1 : 0;
         t->active = 1;

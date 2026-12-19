@@ -89,6 +89,9 @@ public:
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void removeContact(const QString &pkHex);
+    Q_INVOKABLE void setTorrentPinned(const QString &infohash, bool pinned);
+    Q_INVOKABLE bool isTorrentPinned(const QString &infohash) const;
+    Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
     Q_INVOKABLE void createEndorsement(const QString &pkHex,
                                        const QString &nameClaim,
                                        const QString &roleClaim,
@@ -105,6 +108,7 @@ public:
     Q_INVOKABLE void regenerateIdentity();
     Q_INVOKABLE void setAutoShare(bool enabled, const QString &folder, bool recursive);
     Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void showToast(const QString &message) { toast(message); }
 
 signals:
     void identityPkHexChanged();
@@ -116,6 +120,7 @@ signals:
     void unreadTotalChanged();
     void endorsementsChanged();
     void daemonReadyChanged();
+    void notificationRequested(const QString &title, const QString &body);
     void toastRequested(const QString &message);
     void shareResult(const QString &magnet, const QString &error);
     void postShared();
@@ -138,6 +143,7 @@ private:
         QString peerPkHex;
         QString text; /* raw wire payload (plain text or structured JSON) */
         QString timestamp;
+        QString status; /* sending | sent | failed (outgoing) */
         bool outgoing = false;
     };
 
@@ -164,6 +170,8 @@ private:
     void loadPostStats();
     void savePostStats() const;
     void loadEndorsements();
+    void loadPins();
+    void savePins() const;
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
     void refreshEndorsementSummary();
@@ -185,6 +193,7 @@ private:
     QTimer *m_feedTimer = nullptr;
 
     QHash<QString, QString> m_contactNames;
+    QSet<QString> m_pins;
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_torrentMedia;

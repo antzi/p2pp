@@ -26,6 +26,31 @@ bool TorrentModel::contains(const QString &infohash) const
     return rowFor(infohash) >= 0;
 }
 
+QVariantList TorrentModel::search(const QString &query, int limit) const
+{
+    const QString needle = query.trimmed().toLower();
+    QVariantList out;
+    if (needle.isEmpty())
+        return out;
+    for (const Entry &e : m_entries) {
+        if (out.size() >= limit)
+            break;
+        const QString name = e.name.isEmpty() ? e.infohash.left(16) : e.name;
+        if (!name.toLower().contains(needle) && !e.infohash.contains(needle))
+            continue;
+        QVariantMap m;
+        m.insert(QStringLiteral("kind"), QStringLiteral("transfer"));
+        m.insert(QStringLiteral("title"), name);
+        m.insert(QStringLiteral("subtitle"),
+                 e.infohash.left(12) + QStringLiteral("… · ") +
+                     (e.seeding ? QStringLiteral("seeding") : QStringLiteral("transfer")));
+        m.insert(QStringLiteral("id"), e.infohash);
+        m.insert(QStringLiteral("page"), 3);
+        out.append(m);
+    }
+    return out;
+}
+
 QVariantList TorrentModel::sharedMedia() const
 {
     QVariantList out;
@@ -114,6 +139,8 @@ QVariant TorrentModel::data(const QModelIndex &index, int role) const
     case FileUrlRole: return e.fileUrl;
     case FilePathRole: return e.filePath;
     case TextPreviewRole: return e.textPreview;
+    case AvailabilityRole: return e.availability;
+    case PinnedRole: return e.pinned;
     default: return QVariant();
     }
 }
@@ -139,6 +166,8 @@ QHash<int, QByteArray> TorrentModel::roleNames() const
         {FileUrlRole, "fileUrl"},
         {FilePathRole, "filePath"},
         {TextPreviewRole, "textPreview"},
+        {AvailabilityRole, "availability"},
+        {PinnedRole, "pinned"},
     };
 }
 
@@ -263,6 +292,7 @@ void TorrentModel::updateSeeding(const QString &infohash, const QString &name,
         e.total = totalSize;
     e.uploaded = bytesServed;
     e.peers = connectedPeers;
+    e.availability = connectedPeers + 1;
     e.complete = true;
     e.seeding = true;
     if (e.total > 0)
@@ -296,6 +326,31 @@ void TorrentModel::updateMediaInfo(const QString &infohash, const QString &kind,
     notifyRow(row);
     if (e.seeding)
         emit sharedMediaChanged();
+}
+
+void TorrentModel::updateAvailability(const QString &infohash, int availability)
+{
+    const int row = rowFor(infohash);
+    if (row < 0)
+        return;
+    Entry &e = m_entries[row];
+    const int v = qMax(0, availability);
+    if (e.availability == v)
+        return;
+    e.availability = v;
+    notifyRow(row);
+}
+
+void TorrentModel::setPinned(const QString &infohash, bool pinned)
+{
+    const int row = rowFor(infohash);
+    if (row < 0)
+        return;
+    Entry &e = m_entries[row];
+    if (e.pinned == pinned)
+        return;
+    e.pinned = pinned;
+    notifyRow(row);
 }
 
 void TorrentModel::removeTorrent(const QString &infohash)

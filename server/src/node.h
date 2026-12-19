@@ -39,6 +39,7 @@ struct TorrentItem {
     uint64_t added_at = 0;
     uint32_t num_pieces = 0;
     int connected_peers = 0;
+    int availability = 0;
     int times_completed = 0;
     bool is_seed = false;
     bool is_profile = false;

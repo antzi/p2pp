@@ -1,4 +1,4 @@
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml Widgets)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -27,6 +27,7 @@ target_link_libraries(peeria_desktop
         Qt6::QuickControls2
         Qt6::Qml
         Qt6::Gui
+        Qt6::Widgets
 )
 
 file(GLOB_RECURSE PEERIA_QML_FILES CONFIGURE_DEPENDS

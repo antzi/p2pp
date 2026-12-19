@@ -191,7 +191,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, torrents (with `pinned`), contacts, posts (feed), messages, activity, cache quota/usage, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
-| GET | `/api/torrents` | — | Active downloads and seeds (includes `is_post` for descriptor torrents) |
+| GET | `/api/torrents` | — | Active downloads and seeds (includes `is_post`, `pinned`, `availability` holder estimate for each torrent) |
 | GET | `/api/contacts` | — | Contacts with auto-download flags |
 | GET | `/api/feed` | — | Feed posts with author, text and embedded media (availability/progress) |
 | GET | `/api/files` | — | Files available in the auto-share folder (for the post composer) |

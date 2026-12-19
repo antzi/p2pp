@@ -19,6 +19,7 @@ QVariant ConversationModel::data(const QModelIndex &index, int role) const
     case OutgoingRole: return m.outgoing;
     case TimestampRole: return m.timestamp;
     case MediaRole: return m.media;
+    case StatusRole: return m.status;
     default: return QVariant();
     }
 }
@@ -30,6 +31,7 @@ QHash<int, QByteArray> ConversationModel::roleNames() const
         {OutgoingRole, "outgoing"},
         {TimestampRole, "timestamp"},
         {MediaRole, "media"},
+        {StatusRole, "status"},
     };
 }
 
@@ -41,7 +43,8 @@ bool ConversationModel::setMessages(const QVector<ChatMessage> &messages)
             const ChatMessage &a = m_messages[i];
             const ChatMessage &b = messages[i];
             if (a.text != b.text || a.timestamp != b.timestamp ||
-                a.outgoing != b.outgoing || a.media != b.media) {
+                a.status != b.status || a.outgoing != b.outgoing ||
+                a.media != b.media) {
                 same = false;
                 break;
             }

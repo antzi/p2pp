@@ -307,8 +307,15 @@ Item {
                                 anchors.left: msgDelegate.isOutgoing ? undefined : parent.left
                                 anchors.rightMargin: 20
                                 anchors.leftMargin: 20
-                                text: model.timestamp
-                                color: theme.textMuted
+                                text: model.timestamp + (msgDelegate.isOutgoing &&
+                                      String(model.status || "").length > 0 &&
+                                      model.status !== "sent"
+                                      ? " · " + (model.status === "failed" ? "Failed"
+                                             : model.status === "sending" ? "Sending…"
+                                             : model.status)
+                                      : (msgDelegate.isOutgoing && model.status === "sent"
+                                         ? " · Sent" : ""))
+                                color: model.status === "failed" ? theme.red : theme.textMuted
                                 font.pixelSize: 10
                             }
                         }

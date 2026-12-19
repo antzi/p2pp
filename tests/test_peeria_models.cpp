@@ -60,6 +60,20 @@ int main(int argc, char **argv)
         CHECK(t.data(seedIdx, TorrentModel::NameRole).toString()
                   == QStringLiteral("seed.bin"),
               "seeding name");
+        CHECK(t.data(seedIdx, TorrentModel::AvailabilityRole).toInt() == 4,
+              "availability counts self seed + connected peers");
+        t.updateAvailability(ih2, 7);
+        CHECK(t.data(seedIdx, TorrentModel::AvailabilityRole).toInt() == 7,
+              "availability updates");
+        t.setPinned(ih2, true);
+        CHECK(t.data(seedIdx, TorrentModel::PinnedRole).toBool(), "transfer pinned");
+        const QVariantList found = t.search(QStringLiteral("seed"), 10);
+        CHECK(found.size() == 1 &&
+              found.at(0).toMap().value(QStringLiteral("kind")).toString()
+                  == QStringLiteral("transfer"),
+              "torrent search finds transfers");
+        t.setPinned(ih2, false);
+        CHECK(!t.data(seedIdx, TorrentModel::PinnedRole).toBool(), "transfer unpinned");
 
         t.removeTorrent(ih1);
         CHECK(t.count() == 1, "torrent removed");
@@ -181,6 +195,7 @@ int main(int argc, char **argv)
         m2.text = QStringLiteral("Hello");
         m2.timestamp = QStringLiteral("10:01");
         m2.outgoing = true;
+        m2.status = QStringLiteral("sent");
         QVariantMap embedded;
         embedded.insert(QStringLiteral("infohash"), QStringLiteral("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"));
         embedded.insert(QStringLiteral("name"), QStringLiteral("clip.mp4"));
@@ -201,6 +216,9 @@ int main(int argc, char **argv)
               "message timestamp");
         CHECK(conv.data(conv.index(1, 0), ConversationModel::MediaRole).toList().size() == 1,
               "message embedded media");
+        CHECK(conv.data(conv.index(1, 0), ConversationModel::StatusRole).toString()
+                  == QStringLiteral("sent"),
+              "outgoing delivery status role");
         CHECK(!conv.setMessages({m1, m2}), "unchanged conversation does not reset");
         CHECK(conv.setMessages({}), "conversation changed on clear");
         CHECK(conv.count() == 0, "conversation reset");

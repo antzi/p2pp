@@ -13,6 +13,8 @@ Item {
     property var pendingAttachPosts: []
     property var repostTarget: null
     property bool attachPanelOpen: false
+    property bool onboardingDismissed: false
+    signal navigate(int page)
     property var galleryHoverItem: null
     property real galleryHoverX: 0
     property real galleryHoverTop: 0
@@ -1218,8 +1220,102 @@ Item {
             }
         }
 
+        Rectangle {
+            visible: feed.count === 0 && contacts.count === 0 && !root.onboardingDismissed
+            anchors.centerIn: parent
+            width: Math.min(parent.width, 560)
+            radius: 16
+            color: theme.surface
+            border.width: 1
+            border.color: theme.border
+            implicitHeight: onboardCol.implicitHeight + 40
+
+            ColumnLayout {
+                id: onboardCol
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: 20
+                spacing: 10
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Welcome to Peeria"
+                        color: theme.text
+                        font.pixelSize: 19
+                        font.weight: Font.Bold
+                    }
+                    AppButton {
+                        text: "Dismiss"
+                        variant: "ghost"
+                        small: true
+                        onClicked: root.onboardingDismissed = true
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Your people. Your media. Your network — nobody else's. Three quick steps to get started:"
+                    color: theme.textMuted
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                Repeater {
+                    model: [
+                        { title: "Set your profile name and publish it", done: app.profileMagnet.length > 0, page: 4, action: "Open Profile" },
+                        { title: "Add a contact by their public key", done: contacts.count > 0, page: 2, action: "Open People" },
+                        { title: "Share a first post above", done: feed.count > 0, page: 0, action: "Compose" }
+                    ]
+                    delegate: Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 48
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: modelData.done ? "#1E5E59" : theme.border
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 10
+                            Rectangle {
+                                width: 22
+                                height: 22
+                                radius: 11
+                                color: modelData.done ? theme.accent : theme.surface
+                                border.width: 1
+                                border.color: modelData.done ? theme.accent : theme.border
+                                Icon {
+                                    anchors.centerIn: parent
+                                    visible: modelData.done
+                                    name: "check"
+                                    size: 13
+                                    color: theme.onAccent
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.title
+                                color: modelData.done ? theme.textMuted : theme.text
+                                font.pixelSize: 12
+                                elide: Text.ElideRight
+                            }
+                            AppButton {
+                                visible: !modelData.done
+                                text: modelData.action
+                                small: true
+                                onClicked: root.navigate(modelData.page)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         EmptyState {
-            visible: feed.count === 0
+            visible: feed.count === 0 && !(contacts.count === 0 && !root.onboardingDismissed)
             anchors.centerIn: parent
             width: parent.width
             iconName: "feed"

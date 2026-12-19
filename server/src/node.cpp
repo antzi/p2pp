@@ -2277,6 +2277,7 @@ NodeSnapshot Node::snapshot()
                 t.added_at = torrents[i].added_at;
                 t.num_pieces = torrents[i].num_pieces;
                 t.connected_peers = torrents[i].connected_peers;
+                t.availability = torrents[i].availability;
                 t.times_completed = torrents[i].times_completed;
                 t.is_seed = torrents[i].is_seed != 0;
                 t.is_profile = torrents[i].is_profile != 0;

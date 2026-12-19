@@ -283,6 +283,7 @@ GitHub repository secrets required for Docker Hub publishing:
 ```sh
 # Desktop app (Ubuntu/Debian with Qt 6 QML runtime packages from the .deb Depends)
 sudo apt install ./dist/peeria_0.1.0_amd64.deb
+# Or use the portable desktop tarball (peeria_0.1.0_linux_x86_64.tar.gz)
 
 # Headless server as a systemd service
 sudo apt install ./dist/peeria-node_0.1.0_amd64.deb

@@ -24,7 +24,8 @@ VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT
 VERSION="${VERSION:-0.1.0}"
 ARCH="$(dpkg --print-architecture)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-deb.XXXXXX")"
-cleanup() { rm -rf "$STAGE"; }
+TARSTAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-desktop-tar.XXXXXX")"
+cleanup() { rm -rf "$STAGE" "$TARSTAGE"; }
 trap cleanup EXIT
 
 mkdir -p "$OUT_DIR"
@@ -100,4 +101,18 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 
 OUT="$OUT_DIR/peeria_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT" >/dev/null
+
+# Portable desktop tarball (binary, desktop entry, icon, docs)
+UNAME_ARCH="$(uname -m)"
+TARDIR="$TARSTAGE/peeria-${VERSION}-linux-${UNAME_ARCH}"
+mkdir -p "$TARDIR"
+install -m 0755 "$BIN" "$TARDIR/peeria_desktop"
+install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$TARDIR/peeria.desktop"
+install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$TARDIR/peeria.svg"
+[ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$TARDIR/README.md"
+[ -f "$REPO_ROOT/BRANDING.md" ] && install -m 0644 "$REPO_ROOT/BRANDING.md" "$TARDIR/BRANDING.md"
+OUT_TAR="$OUT_DIR/peeria_${VERSION}_linux_${UNAME_ARCH}.tar.gz"
+tar -C "$TARSTAGE" -czf "$OUT_TAR" "$(basename "$TARDIR")"
+
 echo "$OUT"
+echo "$OUT_TAR"

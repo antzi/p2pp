@@ -22,7 +22,8 @@ ApplicationWindow {
         { label: "People", icon: "people", page: 2 },
         { label: "Transfers", icon: "transfers", page: 3 },
         { label: "Profile", icon: "profile", page: 4 },
-        { label: "Settings", icon: "settings", page: 5 }
+        { label: "Settings", icon: "settings", page: 5 },
+        { label: "Search", icon: "search", page: 6 }
     ]
 
     function goToPage(index) {
@@ -92,7 +93,7 @@ ApplicationWindow {
                     }
 
                     Repeater {
-                        model: window.navModel.slice(0, 5)
+                        model: window.navModel.slice(0, 6)
                         delegate: NavItem {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 40
@@ -169,6 +170,7 @@ ApplicationWindow {
                 FeedPage {
                     anchors.fill: parent
                     visible: window.currentPage === 0
+                    onNavigate: function(page) { window.goToPage(page); }
                 }
                 MessagesPage {
                     anchors.fill: parent
@@ -193,6 +195,15 @@ ApplicationWindow {
                 SettingsPage {
                     anchors.fill: parent
                     visible: window.currentPage === 5
+                }
+                SearchPage {
+                    anchors.fill: parent
+                    visible: window.currentPage === 6
+                    onActivate: function(page, pk) {
+                        if (pk.length > 0 && (page === 1 || page === 2))
+                            app.selectConversation(pk);
+                        window.goToPage(page === 2 ? 1 : page);
+                    }
                 }
             }
         }

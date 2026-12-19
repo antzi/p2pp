@@ -1,10 +1,15 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QGuiApplication>
+#include <QAction>
+#include <QApplication>
+#include <QIcon>
+#include <QMenu>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQuickStyle>
+#include <QQuickWindow>
+#include <QSystemTrayIcon>
 
 #include "app_controller.h"
 #include "theme.h"
@@ -29,7 +34,7 @@ static void copyDirRecursive(const QString &src, const QString &dst)
 
 int main(int argc, char *argv[])
 {
-    QGuiApplication app(argc, argv);
+    QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Peeria"));
     app.setApplicationDisplayName(QStringLiteral("Peeria"));
     app.setOrganizationName(QStringLiteral("Peeria"));
@@ -63,6 +68,44 @@ int main(int argc, char *argv[])
     engine.load(QUrl(QStringLiteral("qrc:/Main.qml")));
     if (engine.rootObjects().isEmpty())
         return -1;
+
+    const QIcon appIcon(QStringLiteral(":/assets/peeria.svg"));
+    app.setWindowIcon(appIcon);
+
+    QSystemTrayIcon *tray = nullptr;
+    QQuickWindow *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    if (QSystemTrayIcon::isSystemTrayAvailable()) {
+        tray = new QSystemTrayIcon(appIcon, &app);
+        tray->setToolTip(QStringLiteral("Peeria"));
+        QMenu *trayMenu = new QMenu();
+        QAction *showAction = trayMenu->addAction(QStringLiteral("Show Peeria"));
+        QAction *quitAction = trayMenu->addAction(QStringLiteral("Quit"));
+        tray->setContextMenu(trayMenu);
+        QObject::connect(showAction, &QAction::triggered, &app, [window]() {
+            if (window) {
+                window->show();
+                window->raise();
+                window->requestActivate();
+            }
+        });
+        QObject::connect(tray, &QSystemTrayIcon::activated, &app,
+                         [window](QSystemTrayIcon::ActivationReason reason) {
+            if (!window)
+                return;
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick) {
+                window->show();
+                window->raise();
+                window->requestActivate();
+            }
+        });
+        QObject::connect(quitAction, &QAction::triggered, &app, &QCoreApplication::quit);
+        QObject::connect(&controller, &AppController::notificationRequested, &app,
+                         [tray](const QString &title, const QString &body) {
+            if (tray && tray->isVisible())
+                tray->showMessage(title, body, QSystemTrayIcon::Information, 5000);
+        });
+        tray->show();
+    }
 
     return app.exec();
 }

@@ -32,6 +32,8 @@ public:
         FileUrlRole,
         FilePathRole,
         TextPreviewRole,
+        AvailabilityRole,
+        PinnedRole,
     };
 
     explicit TorrentModel(QObject *parent = nullptr);
@@ -44,6 +46,7 @@ public:
     QVariantList sharedMedia() const;
 
     Q_INVOKABLE bool contains(const QString &infohash) const;
+    Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
 
 public slots:
     void addTorrent(const QString &infohash, const QString &name, quint64 total = 0);
@@ -54,6 +57,8 @@ public slots:
     void updateMediaInfo(const QString &infohash, const QString &kind,
                          const QString &fileUrl, const QString &filePath,
                          const QString &textPreview);
+    void updateAvailability(const QString &infohash, int availability);
+    void setPinned(const QString &infohash, bool pinned);
     void removeTorrent(const QString &infohash);
 
 signals:
@@ -68,6 +73,8 @@ private:
         quint64 downloaded = 0;
         quint64 uploaded = 0;
         int peers = 0;
+        int availability = 0;
+        bool pinned = false;
         bool complete = false;
         bool seeding = false;
         QString kind;

@@ -695,6 +695,7 @@ AppController::AppController(QObject *parent)
     connect(m_core, &CoreThread::downloadStarted, this,
             [this](const QString &ih, const QString &name, quint64 total) {
                 m_torrents->addTorrent(ih, name, total);
+                m_torrents->setPinned(ih, m_pins.contains(ih.trimmed().toLower()));
                 refreshFeed();
             });
     connect(m_core, &CoreThread::downloadProgress, this,
@@ -710,6 +711,7 @@ AppController::AppController(QObject *parent)
             [this](const QString &ih, const QString &name, uint64_t totalSize,
                    uint32_t, uint64_t bytesServed, int connectedPeers, int) {
                 m_torrents->updateSeeding(ih, name, totalSize, bytesServed, connectedPeers);
+                m_torrents->setPinned(ih, m_pins.contains(ih.trimmed().toLower()));
             });
     connect(m_core, &CoreThread::torrentRemoved, this,
             [this](const QString &ih) {
@@ -729,6 +731,7 @@ AppController::AppController(QObject *parent)
 
     loadPostStats();
     loadEndorsements();
+    loadPins();
     m_core->start();
 }
 
@@ -924,9 +927,10 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     m_messages.append(sm);
 
     const ParsedMessage parsed = parseMessageRaw(body);
-    m_contacts->setLastMessage(peer, parsed.text.isEmpty()
-                                         ? QStringLiteral("[media]")
-                                         : parsed.text);
+    const QString preview = parsed.text.isEmpty() ? QStringLiteral("[media]") : parsed.text;
+    m_contacts->setLastMessage(peer, preview);
+    const QString notifyName = cleanDisplayName(peer, m_contactNames.value(peer));
+    emit notificationRequested(notifyName, preview.left(180));
     for (const QVariant &v : parsed.media) {
         const QVariantMap m = v.toMap();
         requestMediaFetch(peer, m.value(QStringLiteral("infohash")).toString(),
@@ -995,6 +999,7 @@ void AppController::rebuildConversation()
         const ParsedMessage parsed = parseMessageRaw(sm.text);
         m.text = parsed.text;
         m.timestamp = sm.timestamp;
+        m.status = sm.status;
         m.outgoing = sm.outgoing;
         m.media = enrichMediaList(parsed.media, m_torrentMedia);
         list.append(m);
@@ -1036,6 +1041,7 @@ void AppController::refreshFeed()
             quint64 downloaded = 0;
             quint64 addedAt = 0;
             bool seed = false;
+            int availability = 0;
         };
         QVector<TT> tlist;
         QHash<QString, TT> tmap;
@@ -1054,11 +1060,13 @@ void AppController::refreshFeed()
                 t.downloaded = tors[i].downloaded;
                 t.addedAt = tors[i].added_at;
                 t.seed = tors[i].is_seed != 0;
+                t.availability = tors[i].availability;
                 tlist.append(t);
                 tmap.insert(t.ih, t);
 
                 QVariantMap mi;
                 mi.insert(QStringLiteral("available"), t.seed);
+                mi.insert(QStringLiteral("availability"), t.availability);
                 mi.insert(QStringLiteral("progress"),
                           t.seed ? 1.0
                                  : (t.total > 0 ? double(t.downloaded) / double(t.total) : 0.0));
@@ -1322,6 +1330,9 @@ void AppController::refreshFeed()
                     mi.value(QStringLiteral("fileUrl")).toString(),
                     mi.value(QStringLiteral("filePath")).toString(),
                     mi.value(QStringLiteral("textPreview")).toString());
+                m_torrents->updateAvailability(
+                    it.key(), mi.value(QStringLiteral("availability")).toInt());
+                m_torrents->setPinned(it.key(), m_pins.contains(it.key().toLower()));
             }
             QVector<FeedPost> enriched = posts;
             for (int i = 0; i < enriched.size(); ++i)
@@ -2553,20 +2564,39 @@ void AppController::sendMessage(const QString &text)
     sm.peerPkHex = m_currentPeerPk;
     sm.text = body;
     sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
+    sm.status = QStringLiteral("sending");
     sm.outgoing = true;
     m_messages.append(sm);
-    m_contacts->setLastMessage(m_currentPeerPk, body);
+    const QString peer = m_currentPeerPk;
+    m_contacts->setLastMessage(peer, body);
 
     const QByteArray utf8 = body.toUtf8();
-    m_core->postAction([pk, utf8](p2pp_daemon_t *d) {
+    m_core->postAction([this, pk, utf8, peer](p2pp_daemon_t *d) {
         QByteArray wire = utf8;
+        int rc = -1;
         if (p2pp_daemon_should_sign_v4(d)) {
             wire = makeSignedEnvelopeJson(d, QStringLiteral("message"), utf8);
-            if (wire.isEmpty())
-                return;
+            if (!wire.isEmpty())
+                rc = p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
+                                       wire.constData(), static_cast<size_t>(wire.size()));
+        } else {
+            rc = p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
+                                   wire.constData(), static_cast<size_t>(wire.size()));
         }
-        p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
-                          wire.constData(), static_cast<size_t>(wire.size()));
+        const QString payload = QString::fromUtf8(utf8);
+        QMetaObject::invokeMethod(this, [this, peer, payload, rc]() {
+            for (int i = m_messages.size() - 1; i >= 0; --i) {
+                StoredMessage &stored = m_messages[i];
+                if (stored.outgoing && stored.peerPkHex == peer &&
+                    stored.text == payload && stored.status == QLatin1String("sending")) {
+                    stored.status = rc == 0 ? QStringLiteral("sent") : QStringLiteral("failed");
+                    break;
+                }
+            }
+            if (rc != 0)
+                toast(QStringLiteral("Failed to queue message"));
+            rebuildConversation();
+        }, Qt::QueuedConnection);
     });
     rebuildConversation();
 }
@@ -2654,6 +2684,7 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
             sm.peerPkHex = peer;
             sm.text = rawPayload;
             sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
+            sm.status = rc == 0 ? QStringLiteral("sent") : QStringLiteral("failed");
             sm.outgoing = true;
             m_messages.append(sm);
             const ParsedMessage parsed = parseMessageRaw(rawPayload);
@@ -2664,6 +2695,102 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
             refreshFeed();
         }, Qt::QueuedConnection);
     });
+}
+
+void AppController::loadPins()
+{
+    QFile f(m_dataDir + QStringLiteral("/pins.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isArray())
+        return;
+    for (const QJsonValue &v : doc.array()) {
+        if (!v.isString())
+            continue;
+        const QString ih = v.toString().trimmed().toLower();
+        if (ih.size() == 40)
+            m_pins.insert(ih);
+    }
+}
+
+void AppController::savePins() const
+{
+    QJsonArray arr;
+    for (const QString &ih : m_pins)
+        arr.append(ih);
+    QFile f(m_dataDir + QStringLiteral("/pins.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+}
+
+void AppController::setTorrentPinned(const QString &infohash, bool pinned)
+{
+    const QString ih = infohash.trimmed().toLower();
+    if (ih.size() != 40)
+        return;
+    if (pinned) m_pins.insert(ih);
+    else m_pins.remove(ih);
+    savePins();
+    m_torrents->setPinned(ih, pinned);
+    toast(pinned ? QStringLiteral("Transfer pinned") : QStringLiteral("Transfer unpinned"));
+}
+
+bool AppController::isTorrentPinned(const QString &infohash) const
+{
+    return m_pins.contains(infohash.trimmed().toLower());
+}
+
+QVariantList AppController::search(const QString &query, int limit) const
+{
+    QVariantList out;
+    const QString needle = query.trimmed().toLower();
+    if (needle.isEmpty() || limit <= 0)
+        return out;
+    auto matches = [&](const QString &s) {
+        return s.toLower().contains(needle);
+    };
+    auto add = [&](const QString &kind, const QString &title, const QString &subtitle,
+                   const QString &id, const QString &pk, int page) {
+        if (out.size() >= limit) return;
+        QVariantMap m;
+        m.insert(QStringLiteral("kind"), kind);
+        m.insert(QStringLiteral("title"), title);
+        m.insert(QStringLiteral("subtitle"), subtitle);
+        m.insert(QStringLiteral("id"), id);
+        m.insert(QStringLiteral("pk"), pk);
+        m.insert(QStringLiteral("page"), page);
+        out.append(m);
+    };
+    for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd(); ++it) {
+        const QString name = cleanDisplayName(it.key(), it.value());
+        if (matches(name) || matches(it.key()))
+            add(QStringLiteral("contact"), name, it.key(), it.key(), it.key(), 1);
+    }
+    for (const FeedPost &p : m_feed->posts()) {
+        const QString body = p.text.isEmpty() ? p.title : p.text;
+        if (matches(body) || matches(p.authorName) || matches(p.title)) {
+            add(QStringLiteral("post"), body.left(90), p.authorName, p.id, p.authorPk, 0);
+        }
+    }
+    for (int i = m_messages.size() - 1; i >= 0 && out.size() < limit; --i) {
+        const StoredMessage &sm = m_messages[i];
+        const ParsedMessage pm = parseMessageRaw(sm.text);
+        if (!matches(pm.text))
+            continue;
+        const QString peerName = cleanDisplayName(sm.peerPkHex, m_contactNames.value(sm.peerPkHex));
+        add(QStringLiteral("message"), pm.text.left(90),
+            (sm.outgoing ? QStringLiteral("You → ") : QStringLiteral("From ")) + peerName,
+            sm.timestamp, sm.peerPkHex, 1);
+    }
+    const QVariantList transfers = m_torrents->search(query, limit);
+    for (const QVariant &v : transfers) {
+        if (out.size() >= limit)
+            break;
+        out.append(v);
+    }
+    return out;
 }
 
 void AppController::updateProfileName(const QString &name)

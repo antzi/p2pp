@@ -97,6 +97,7 @@ typedef struct {
     uint64_t added_at;        /* epoch seconds when seeding/download started */
     uint32_t num_pieces;
     int connected_peers;
+    int availability;         /* estimated holders: self seed + connected peers */
     int times_completed;
     int is_seed;
     int active;

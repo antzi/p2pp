@@ -288,6 +288,7 @@ std::string torrentsJson(const NodeSnapshot &snap)
         const std::string kind = mediaKind(t.name);
         out << "{\"infohash\":" << quote(t.infohash)
             << ",\"name\":" << quote(t.name)
+            << ",\"availability\":" << t.availability
             << ",\"size\":" << t.total_size
             << ",\"downloaded\":" << t.downloaded
             << ",\"progress\":" << progressText(progress)
