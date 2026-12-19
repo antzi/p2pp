@@ -181,6 +181,13 @@ directory; no root/identity seed on rented hosts.
   end-to-end against an authenticated mock API that launches local workers and
   verifies failure-domain metadata/placement
   (`tests/multi_peer/validation_provider_digitalocean.py`).
+- Provider credential rotation is supported through the env file:
+  `EnvFileTracker` re-reads `--provisioner-env-file` on every provision/destroy
+  call (shared across multi-provider commands), so operators can atomically
+  replace token files while the supervisor runs; only changed key names are
+  written to the audit log (`credentials_reloaded`), never values. Validated
+  end-to-end (initial token, atomic rotation, auto-scale with new token, audit
+  hygiene) by `tests/multi_peer/validation_provider_rotation.py`.
 - Multi-provider pools are supported in `scripts/peeria-worker-pool.py`:
   repeating `--provisioner-command` round-robins new workers across provider
   commands and routes destroy back to the originating provider; validated with
@@ -203,6 +210,5 @@ directory; no root/identity seed on rented hosts.
   workers and verifies job specs, enrollment, collection fetch and cleanup
   (`tests/multi_peer/validation_provider_nomad.py`).
 - Future: additional VPS API providers (Vultr/Linode/AWS/GCP/…), Kubernetes
-  operator/CRD polish, credential rotation, image signing/update channels and
-  larger multi-provider failure/eviction simulations; keep provider work outside
-  routine CI.
+  operator/CRD polish, image signing/update channels and larger multi-provider
+  failure/eviction simulations; keep provider work outside routine CI.

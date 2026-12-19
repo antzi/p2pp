@@ -92,12 +92,24 @@ def main() -> int:
     parser.add_argument("--placement-host", default="")
     parser.add_argument("--placement-region", default="")
     parser.add_argument("--placement-asn", default="")
+    parser.add_argument("--record-env", action="append", default=[],
+                        metavar="KEY=FILE",
+                        help="append the environment value for KEY to FILE on provision (test only)")
     args = parser.parse_args()
     payload = json.loads(sys.stdin.read())
     action = payload.get("action")
     if action == "provision":
         spec = payload.get("spec") or {}
         result = provision(spec)
+        for item in args.record_env:
+            if "=" not in item:
+                continue
+            key, path = item.split("=", 1)
+            try:
+                with open(path, "a", encoding="utf-8") as f:
+                    f.write(os.environ.get(key, "") + "\n")
+            except OSError:
+                pass
         if args.placement_provider:
             wid = str(spec.get("worker_id", "worker"))
             result["placement"] = {

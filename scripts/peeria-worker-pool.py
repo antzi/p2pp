@@ -156,6 +156,48 @@ class AuditLog:
             pass
 
 
+class EnvFileTracker:
+    """Loads a KEY=VALUE provider env file on every call and audits rotation.
+
+    Values are never logged; only changed key names are recorded when the
+    file content changes (e.g. an operator atomically replaces tokens).
+    """
+
+    def __init__(self, path: str, audit: AuditLog | None = None):
+        self.path = Path(path) if path else None
+        self.audit = audit
+        self.last: dict[str, str] | None = None
+
+    def load(self) -> dict[str, str]:
+        if self.path is None:
+            return {}
+        if not self.path.exists():
+            raise RuntimeError(f"provisioner env file not found: {self.path}")
+        values: dict[str, str] = {}
+        for line in self.path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, value = line.split("=", 1)
+            key = key.strip()
+            value = value.strip()
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+                value = value[1:-1]
+            if key:
+                values[key] = value
+        if self.last is not None and values != self.last:
+            changed = sorted(
+                k for k in set(self.last) | set(values)
+                if self.last.get(k) != values.get(k))
+            if self.audit is not None:
+                self.audit.write("credentials_reloaded",
+                                 env_file=str(self.path), keys=changed)
+        self.last = values
+        return values
+
+
 class DailyProvisionBudget:
     """UTC-day provision counter persisted to a small JSON state file.
 
@@ -220,31 +262,18 @@ class CommandProvisioner:
     supervisor falls back to fields from `instance` or generic labels.
     """
 
-    def __init__(self, command: str, env_file: str = ""):
+    def __init__(self, command: str, env_file: str = "",
+                 audit: AuditLog | None = None,
+                 tracker: EnvFileTracker | None = None):
         self.argv = shlex.split(command)
         if not self.argv:
             raise RuntimeError("empty provisioner command")
         self.env_file = env_file
+        self.env_tracker = tracker or EnvFileTracker(env_file, audit)
 
     def _environment(self) -> dict:
         env = os.environ.copy()
-        if self.env_file:
-            path = Path(self.env_file)
-            if not path.exists():
-                raise RuntimeError(f"provisioner env file not found: {path}")
-            for line in path.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                if line.startswith("export "):
-                    line = line[7:].strip()
-                key, value = line.split("=", 1)
-                key = key.strip()
-                value = value.strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-                    value = value[1:-1]
-                if key:
-                    env[key] = value
+        env.update(self.env_tracker.load())
         return env
 
     def _call(self, payload: dict) -> dict:
@@ -276,9 +305,13 @@ class MultiCommandProvisioner:
     metadata so destroy is routed back to the provider that created it.
     """
 
-    def __init__(self, commands: list[str], env_file: str = ""):
-        self.provisioners = [CommandProvisioner(command, env_file)
-                             for command in commands]
+    def __init__(self, commands: list[str], env_file: str = "",
+                 audit: AuditLog | None = None):
+        tracker = EnvFileTracker(env_file, audit)
+        self.provisioners = [
+            CommandProvisioner(command, env_file, audit, tracker)
+            for command in commands
+        ]
         if not self.provisioners:
             raise RuntimeError("empty provisioner command list")
         self.next_index = 0
@@ -712,6 +745,7 @@ def main() -> int:
         primary_state = http_json(primary_url + "/api/state")
         primary_pk = primary_state["identity_pk"]
         primary_port = int(primary_state["listen_port"])
+        audit = AuditLog(args.audit_log)
         command_provisioner = None
         if args.provisioner == "command":
             commands = [c for c in args.provisioner_command if c.strip()]
@@ -719,11 +753,10 @@ def main() -> int:
                 raise RuntimeError("--provisioner command requires --provisioner-command")
             if len(commands) == 1:
                 command_provisioner = CommandProvisioner(
-                    commands[0], args.provisioner_env_file)
+                    commands[0], args.provisioner_env_file, audit)
             else:
                 command_provisioner = MultiCommandProvisioner(
-                    commands, args.provisioner_env_file)
-        audit = AuditLog(args.audit_log)
+                    commands, args.provisioner_env_file, audit)
         budget_file = args.budget_file or str(
             Path(args.workers_dir) / "provision-budget.json")
         budget = DailyProvisionBudget(budget_file, args.daily_provision_limit)
