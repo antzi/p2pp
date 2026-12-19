@@ -506,6 +506,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Devices &amp; identity</div>
+      <div class="hint">One root identity across devices. Approve pairing requests, renew or revoke device certificates, rotate the root key, or export an encrypted recovery backup.</div>
+      <div id="devices-body"></div>
+      <div class="form-row" style="margin-top:10px" id="device-admin-actions">
+        <button class="btn small" id="device-pair-start-btn" data-action="device-pair-start">Create pairing code</button>
+        <button class="btn small danger" id="device-root-rotate-btn" data-action="device-root-rotate">Rotate root key</button>
+      </div>
+      <pre class="embedded-text hidden" id="device-pair-output" style="margin-top:8px"></pre>
+      <div class="form-row" style="margin-top:8px" id="device-backup-row">
+        <input id="device-backup-pass" type="password" placeholder="Recovery backup passphrase">
+        <button class="btn small" data-action="device-backup">Export recovery backup</button>
+      </div>
+      <pre class="embedded-text hidden" id="device-backup-output" style="margin-top:8px"></pre>
+    </div>
+
+    <div class="card">
       <div class="card-title">Companion gateway</div>
       <div class="hint">Managed OpenSSH gateway for the paired parent user. Only the allocated reverse-tunnel port is permitted; no shell, SOCKS, or open relay.</div>
       <div id="companion-body"></div>
@@ -1412,6 +1428,80 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     unpairBtn.classList.toggle("hidden", !c.paired);
   }
 
+  function syncDevices() {
+    if (!state) return;
+    const d = state.devices || {};
+    const body = $("devices-body");
+    const admin = $("device-admin-actions");
+    const backupRow = $("device-backup-row");
+    const canManage = !!d.can_manage;
+    admin.classList.toggle("hidden", !canManage);
+    backupRow.classList.toggle("hidden", !canManage);
+    let html = "";
+    html += '<div class="kv"><span>Stable identity</span><b class="mono" style="font-size:11px">' +
+      esc(d.identity_pk || state.identity_pk || "") + '</b></div>';
+    html += '<div class="kv"><span>Current root key</span><b class="mono" style="font-size:11px">' +
+      esc(d.root_pk || "") + '</b></div>';
+    html += '<div class="kv"><span>This device key</span><b class="mono" style="font-size:11px">' +
+      esc(d.device_pk || "") + '</b></div>';
+    const own = d.own_certificate || {};
+    if (own.valid) {
+      html += '<div class="kv"><span>Device certificate</span><b>' +
+        esc(String(own.name || "")) + ' · ' + esc(String(own.kind || "")) +
+        ' · ' + esc(String(own.days_left || 0)) + ' day(s) left</b></div>';
+      if (own.expiring_soon) {
+        html += '<div class="error-text" style="margin:6px 0">Device certificate expires soon (' +
+          esc(String(own.expires_at || 0)) + '). Renew it from the primary device.</div>';
+      }
+    }
+    html += '<div class="kv"><span>Root chain / directory</span><b>' +
+      esc(String((d.root_chain || []).length)) + ' rotation(s) · rev ' +
+      esc(String(d.directory_revision || 0)) + ' · ' +
+      esc(String(d.root_witness_count || 0)) + ' witness(es)</b></div>';
+    if (!canManage) {
+      html += '<div class="hint" style="margin:8px 0 0">This is a delegated device. Linking, renewal, revocation and root rotation are managed by the primary device.</div>';
+    }
+    const pending = d.pending_requests || [];
+    if (canManage && pending.length) {
+      html += '<div style="margin-top:10px"><b class="small">Pending pairing requests</b><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">';
+      pending.forEach(function (r) {
+        html += '<div class="row-between" style="gap:8px">' +
+          '<span class="small">' + esc(r.name || "") + ' · ' + esc(r.kind || "") +
+          ' · <span class="mono">' + esc(String(r.device_pk || "").slice(0, 12)) + '…</span></span>' +
+          '<span style="display:flex;gap:6px">' +
+          '<button class="btn small primary" data-action="device-pair-approve" data-request-id="' +
+          esc(r.id || "") + '">Approve</button>' +
+          '<button class="btn small danger" data-action="device-pair-reject" data-request-id="' +
+          esc(r.id || "") + '">Reject</button></span></div>';
+      });
+      html += '</div></div>';
+    }
+    const devices = d.devices || [];
+    if (devices.length) {
+      html += '<div style="margin-top:12px"><b class="small">Devices</b><div style="display:flex;flex-direction:column;gap:6px;margin-top:6px">';
+      devices.forEach(function (dev) {
+        const revoked = !!dev.revoked;
+        const serial = String(dev.serial || "");
+        html += '<div class="row-between" style="gap:8px">' +
+          '<span class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+          esc(dev.name || "") + ' · ' + esc(dev.kind || "") +
+          (dev.is_primary ? ' · primary' : '') +
+          (dev.is_this_device ? ' · this device' : '') +
+          (revoked ? ' · revoked' : (dev.expiring_soon ? ' · expires soon' : ' · ' + esc(String(dev.days_left || 0)) + 'd left')) +
+          '<br><span class="mono" style="font-size:10px;color:var(--text-muted)">' +
+          esc(serial.slice(0, 16)) + '… · ' + esc(String(dev.device_pk || "").slice(0, 16)) + '…</span></span>' +
+          (canManage && !dev.is_primary && !revoked
+            ? '<span style="display:flex;gap:6px">' +
+              '<button class="btn small" data-action="device-renew" data-serial="' + esc(serial) + '">Renew</button>' +
+              '<button class="btn small danger" data-action="device-revoke" data-serial="' + esc(serial) + '">Revoke</button></span>'
+            : '') +
+          '</div>';
+      });
+      html += '</div></div>';
+    }
+    body.innerHTML = html;
+  }
+
   function renderAll() {
     if (!state) return;
     renderHeader();
@@ -1422,6 +1512,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderMessages();
     syncSettings();
     syncCompanion();
+    syncDevices();
     renderPostChips();
     renderRepostBanner();
     renderAttachPanel();
@@ -1724,6 +1815,75 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(all ? "All mirrored parent content unpinned" : "Mirrored post unpinned");
         await refresh();
       } catch (e) { showToast(e.message || "Unpin failed", true); }
+    } else if (action === "device-pair-start") {
+      try {
+        const res = await postJson("/api/devices/pair/start", {});
+        const out = $("device-pair-output");
+        out.textContent = "Pairing code: " + (res.code || "") + "\n" +
+          "Pairing URI: " + (res.pairing_uri || "") + "\n" +
+          "Expires at: " + (res.expires_at || "") + " (10 minutes)\n" +
+          "On the new device run:\n" +
+          "  scripts/peeria-device-pair.py request --node-url " + location.origin +
+          " --code " + (res.code || "") + " --data-dir <device-dir>";
+        out.classList.remove("hidden");
+        showToast("Pairing code created");
+        await refresh();
+      } catch (e) { showToast(e.message || "Pairing start failed", true); }
+    } else if (action === "device-pair-approve") {
+      const requestId = el.getAttribute("data-request-id");
+      if (!requestId) return;
+      try {
+        await postJson("/api/devices/pair/approve", { request_id: requestId });
+        showToast("Device approved and certificate issued");
+        await refresh();
+      } catch (e) { showToast(e.message || "Approve failed", true); }
+    } else if (action === "device-pair-reject") {
+      const requestId = el.getAttribute("data-request-id");
+      if (!requestId) return;
+      try {
+        await postJson("/api/devices/pair/reject", { request_id: requestId });
+        showToast("Pairing request rejected");
+        await refresh();
+      } catch (e) { showToast(e.message || "Reject failed", true); }
+    } else if (action === "device-renew") {
+      const serial = el.getAttribute("data-serial") || "";
+      if (!serial) return;
+      try {
+        await postJson("/api/devices/renew", { serial: serial, expires_days: 540 });
+        showToast("Device certificate renewed");
+        await refresh();
+      } catch (e) { showToast(e.message || "Renew failed", true); }
+    } else if (action === "device-revoke") {
+      const serial = el.getAttribute("data-serial") || "";
+      if (!serial) return;
+      if (!confirm("Revoke this device certificate? The device will no longer be trusted for parent content or companion access.")) return;
+      try {
+        await postJson("/api/devices/revoke", { serial: serial });
+        showToast("Device certificate revoked");
+        await refresh();
+      } catch (e) { showToast(e.message || "Revoke failed", true); }
+    } else if (action === "device-root-rotate") {
+      if (!confirm("Rotate the root key? Device certificates will be reissued for active devices and a new root rotation record will be published.")) return;
+      try {
+        await postJson("/api/identity/root/rotate", { reason: "planned" });
+        showToast("Root key rotated; distribute the updated device certificates");
+        await refresh();
+      } catch (e) { showToast(e.message || "Root rotation failed", true); }
+    } else if (action === "device-backup") {
+      const pass = $("device-backup-pass").value;
+      if (!pass) { showToast("Enter a backup passphrase first", true); return; }
+      try {
+        const res = await postJson("/api/identity/backup", { passphrase: pass });
+        const out = $("device-backup-output");
+        out.textContent = "Recovery backup (keep private):\n" +
+          (res.backup_token || "") + "\n\n" +
+          "Identity: " + (res.identity_pk || "") + "\n" +
+          "Root key: " + (res.root_pk || "") + "\n" +
+          "Rotation records: " + ((res.root_chain || []).length);
+        out.classList.remove("hidden");
+        $("device-backup-pass").value = "";
+        showToast("Recovery backup exported");
+      } catch (e) { showToast(e.message || "Backup failed", true); }
     }
   });
 

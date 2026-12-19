@@ -25,6 +25,9 @@ public:
     QByteArray identityPkHex() const { return m_identityPkHex; }
     QByteArray devicePkHex() const { return m_devicePkHex; }
     bool isDelegatedDevice() const { return m_delegatedDevice; }
+    qint64 deviceCertExpiresAt() const { return m_deviceCertExpiresAt; }
+    int deviceCertDaysLeft() const { return m_deviceCertDaysLeft; }
+    QString deviceCertSerial() const { return m_deviceCertSerial; }
     QString profileName() const { return m_profileName; }
 
     void postAction(std::function<void(p2pp_daemon_t *)> action);
@@ -74,6 +77,9 @@ private:
     QByteArray m_identityPkHex;
     QByteArray m_devicePkHex;
     bool m_delegatedDevice = false;
+    qint64 m_deviceCertExpiresAt = 0;
+    int m_deviceCertDaysLeft = 0;
+    QString m_deviceCertSerial;
     QString m_profileName;
     QMutex m_mutex;
 };

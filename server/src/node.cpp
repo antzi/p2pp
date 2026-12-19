@@ -21,6 +21,7 @@
 extern "C" {
 #include "p2pp/log.h"
 #include "p2pp/bt_metadata.h"
+#include "p2pp/identity.h"
 }
 
 #ifndef PEERIA_VERSION
@@ -291,6 +292,9 @@ bool Node::start(std::string &error)
         m_identity_pk_hex = toHex(pk, 32);
     }
     {
+        const uint8_t *root = p2pp_daemon_get_root_pk(m_daemon);
+        if (root)
+            m_root_pk_hex = toHex(root, 32);
         const uint8_t *dev = p2pp_daemon_get_device_pk(m_daemon);
         if (dev)
             m_device_pk_hex = toHex(dev, 32);
@@ -299,6 +303,13 @@ bool Node::start(std::string &error)
                                               sizeof(cert_token)) == 0)
             m_device_cert_token = cert_token;
         m_delegated_device = p2pp_daemon_is_delegated_device(m_daemon) != 0;
+        m_root_chain_tokens.clear();
+        const size_t chain_count = p2pp_daemon_root_chain_count(m_daemon);
+        for (size_t i = 0; i < chain_count; i++) {
+            char tok[1024] = {0};
+            if (p2pp_daemon_root_chain_token(m_daemon, i, tok, sizeof(tok)) == 0)
+                m_root_chain_tokens.emplace_back(tok);
+        }
     }
     m_lastProfileSeq.store(static_cast<uint64_t>(std::time(nullptr)));
     p2pp_daemon_set_event_cb(m_daemon, &Node::eventCallback, this);
@@ -351,6 +362,13 @@ bool Node::start(std::string &error)
         stop();
         join();
         return false;
+    }
+
+    {
+        std::string device_error;
+        if (!initDeviceState(device_error))
+            P2PP_WARN("device directory initialization failed: %s",
+                      device_error.c_str());
     }
 
     if (m_cfg.publish_profile) {
@@ -435,6 +453,10 @@ bool Node::companionCompletePairing(const peeria::json::Value &body,
         if (m_mailbox)
             m_mailbox->clear();
         resetCompanionPresence();
+        {
+            std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
+            clearCompanionDirectoryLocked();
+        }
     }
     return ok;
 }
@@ -452,6 +474,10 @@ bool Node::companionUnpair(std::string &error)
         if (m_mailbox)
             m_mailbox->clear();
         resetCompanionPresence();
+        {
+            std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
+            clearCompanionDirectoryLocked();
+        }
     }
     return ok;
 }
@@ -459,14 +485,26 @@ bool Node::companionUnpair(std::string &error)
 bool Node::companionControlVerify(const std::string &method, const std::string &path,
                                   const std::string &timestamp, const std::string &nonce,
                                   const std::string &signature, const std::string &body,
+                                  const std::string &device_cert_token,
+                                  const std::string &root_chain_csv,
                                   std::string &error)
 {
     if (!m_companion) {
         error = "companion not initialized";
         return false;
     }
+    if (!device_cert_token.empty()) {
+        std::string dir_error;
+        if (companionDirectoryRejectsCert(device_cert_token, dir_error)) {
+            error = dir_error.empty() ? "device certificate rejected"
+                                      : dir_error;
+            return false;
+        }
+    }
     if (!m_companion->verifyControlRequest(method, path, timestamp, nonce,
-                                           signature, body, error))
+                                           signature, body,
+                                           device_cert_token, root_chain_csv,
+                                           error))
         return false;
     std::lock_guard<std::mutex> lock(m_presence_mutex);
     m_parent_last_seen = static_cast<uint64_t>(std::time(nullptr));
@@ -547,8 +585,27 @@ void Node::enqueueMailbox(const std::string &kind, const std::string &payload,
     const std::string parent_pk = m_companion->parentPkHex();
     if (parent_pk.empty() || !m_companion->hasCapability("mailbox"))
         return;
+    std::vector<MailboxDeviceKey> device_keys;
+    {
+        std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
+        std::string ignored;
+        loadCompanionDirectoryLocked(ignored);
+        if (m_companion_directory_loaded) {
+            for (const DeviceDirectoryEntry &e : m_companion_directory.devices) {
+                if (e.revoked) continue;
+                p2pp_device_cert_t cert;
+                if (p2pp_device_cert_from_token(e.cert_token.c_str(), &cert) != 0)
+                    continue;
+                MailboxDeviceKey dk;
+                dk.device_pk_hex = toHex(cert.device_pk, 32);
+                dk.enc_pk_hex = toHex(cert.enc_pk, 32);
+                device_keys.push_back(std::move(dk));
+            }
+        }
+    }
     std::string error;
-    if (!m_mailbox->enqueue(parent_pk, kind, payload, dedupe_key, error)) {
+    if (!m_mailbox->enqueue(parent_pk, kind, payload, dedupe_key,
+                            device_keys, error)) {
         P2PP_WARN("mailbox: enqueue failed: %s", error.c_str());
     }
 }
@@ -945,6 +1002,14 @@ bool Node::mirrorUploadPost(const std::string &descriptor_raw,
     if (lower(pp.author_pk_hex) != parent_pk) {
         error = "post author is not the paired parent";
         return false;
+    }
+    if (!pp.device_cert_token.empty()) {
+        std::string cert_error;
+        if (companionDirectoryRejectsCert(pp.device_cert_token, cert_error)) {
+            error = cert_error.empty() ? "device certificate rejected by parent directory"
+                                       : cert_error;
+            return false;
+        }
     }
     if (!isSafeMirrorId(pp.id)) {
         error = "invalid post id";
@@ -1377,7 +1442,7 @@ void Node::sendEventTo(p2pp_daemon_t *d, const std::string &peer_pk_hex,
     if (!parseHexBytes(peer_pk_hex, pk, 32))
         return;
     std::string wire = event_json;
-    if (p2pp_daemon_is_delegated_device(d)) {
+    if (p2pp_daemon_should_sign_v4(d)) {
         if (m_device_cert_token.empty())
             return;
         wire = buildSignedEnvelopeJson(d, "event", m_identity_pk_hex,
@@ -1769,8 +1834,10 @@ NodeSnapshot Node::snapshot()
 {
     NodeSnapshot s;
     s.identity_pk_hex = identityPkHex();
+    s.root_pk_hex = m_root_pk_hex;
     s.device_pk_hex = m_device_pk_hex;
     s.device_cert_token = m_device_cert_token;
+    s.root_chain_tokens = m_root_chain_tokens;
     s.delegated_device = m_delegated_device;
     s.listen_port = m_cfg.listen_port;
     s.dht_port = m_cfg.dht_port;

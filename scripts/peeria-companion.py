@@ -9,6 +9,8 @@ Examples:
     peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
     peeria-companion.py devices --node-url http://127.0.0.1:18787
     peeria-companion.py revoke-device --node-url http://127.0.0.1:18787 --fingerprint HEX
+    peeria-companion.py mailbox --node-url http://127.0.0.1:18787 \
+        --device-dir ~/.peeria-device --ack
 
 Requires Python stdlib + openssl/ssh-keygen/ssh CLI; mailbox decryption uses the
 system libsodium runtime via ctypes.
@@ -189,40 +191,89 @@ class ParentSeal:
         return bytes(m_buf[:len(cipher) - 48])
 
 
-def control_request(base_url: str, identity_path: Path, path: str,
-                    body: dict | None = None) -> dict:
+def load_device_credentials(device_dir: Path) -> tuple[bytes, str, str, str]:
     try:
-        seed = identity_path.read_bytes()[:32]
+        seed = (device_dir / "device.seed").read_bytes()
     except OSError as exc:
-        die(f"cannot read parent identity seed {identity_path}: {exc}")
+        die(f"cannot read {device_dir / 'device.seed'}: {exc}")
     if len(seed) != 32:
-        die(f"{identity_path} is not a 32-byte identity.seed")
+        die(f"{device_dir / 'device.seed'} is not a 32-byte device seed")
+    try:
+        meta = json.loads((device_dir / "device_cert.json").read_text(encoding="utf-8"))
+        token = meta.get("token", "")
+        device_pk = meta.get("device_pk", "")
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"cannot read {device_dir / 'device_cert.json'}: {exc}")
+    if not token:
+        die(f"{device_dir / 'device_cert.json'} has no device certificate token")
+    chain: list[str] = []
+    chain_path = device_dir / "root_chain.json"
+    if chain_path.exists():
+        try:
+            loaded = json.loads(chain_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, list):
+                chain = [str(v).strip() for v in loaded if str(v).strip()]
+        except json.JSONDecodeError as exc:
+            die(f"invalid {chain_path}: {exc}")
+    return seed[:32], token, ",".join(chain), device_pk
+
+
+def resolve_device_dir(args: argparse.Namespace, profile: dict) -> Path | None:
+    raw = getattr(args, "device_dir", "") or profile.get("device_dir", "")
+    return Path(raw).expanduser() if raw else None
+
+
+def control_request(base_url: str, identity_path: Path, path: str,
+                    body: dict | None = None,
+                    device_dir: Path | None = None) -> dict:
     body = body if body is not None else {}
     raw_body = json.dumps(body).encode("utf-8")
     ts = int(time.time())
     nonce = secrets.token_hex(16)
     digest = hashlib.sha256(raw_body).hexdigest()
-    canonical = (
-        "peeria-companion-control-v1\n"
-        "method=POST\n"
-        f"path={path}\n"
-        f"timestamp={ts}\n"
-        f"nonce={nonce}\n"
-        f"body_sha256={digest}\n"
-    )
+    headers = {}
+    if device_dir is not None:
+        seed, device_cert, root_chain_csv, _ = load_device_credentials(device_dir)
+        canonical = (
+            "peeria-companion-control-v2\n"
+            "method=POST\n"
+            f"path={path}\n"
+            f"timestamp={ts}\n"
+            f"nonce={nonce}\n"
+            f"body_sha256={digest}\n"
+            f"device_cert={device_cert.strip()}\n"
+            f"root_chain={root_chain_csv.strip()}\n"
+        )
+        headers["X-Peeria-Device-Cert"] = device_cert
+        headers["X-Peeria-Root-Chain"] = root_chain_csv
+    else:
+        try:
+            seed = identity_path.read_bytes()[:32]
+        except OSError as exc:
+            die(f"cannot read parent identity seed {identity_path}: {exc}")
+        if len(seed) != 32:
+            die(f"{identity_path} is not a 32-byte identity.seed")
+        canonical = (
+            "peeria-companion-control-v1\n"
+            "method=POST\n"
+            f"path={path}\n"
+            f"timestamp={ts}\n"
+            f"nonce={nonce}\n"
+            f"body_sha256={digest}\n"
+        )
     with tempfile.TemporaryDirectory(prefix="peeria-control-") as td:
-        pem_path = Path(td) / "parent-ed25519.pem"
+        pem_path = Path(td) / "signer-ed25519.pem"
         pem_path.write_text(seed_to_pem(seed), encoding="ascii")
         try:
             os.chmod(pem_path, 0o600)
         except OSError:
             pass
         sig = sign_with_pem(pem_path, canonical.encode("utf-8"))
-    headers = {
+    headers.update({
         "X-Peeria-Timestamp": str(ts),
         "X-Peeria-Nonce": nonce,
         "X-Peeria-Signature": sig,
-    }
+    })
     return api_call(base_url, "", "POST", path, body, headers=headers)
 
 
@@ -369,7 +420,9 @@ def cmd_heartbeat(args: argparse.Namespace) -> int:
     if not node_url:
         die("--node-url is required when no companion profile exists")
     identity = resolve_identity(args, profile)
-    data = control_request(node_url, identity, "/api/companion/control/heartbeat", {})
+    device_dir = resolve_device_dir(args, profile)
+    data = control_request(node_url, identity, "/api/companion/control/heartbeat", {},
+                           device_dir=device_dir)
     print(json.dumps(data, indent=2))
     return 0
 
@@ -383,17 +436,32 @@ def cmd_mailbox(args: argparse.Namespace) -> int:
     if not node_url:
         die("--node-url is required when no companion profile exists")
     identity = resolve_identity(args, profile)
-    seed = identity.read_bytes()[:32]
+    device_dir = resolve_device_dir(args, profile)
+    device_pk = ""
+    if device_dir is not None:
+        seed, _token, _chain, device_pk = load_device_credentials(device_dir)
+    else:
+        try:
+            seed = identity.read_bytes()[:32]
+        except OSError as exc:
+            die(f"cannot read parent identity seed {identity}: {exc}")
+        if len(seed) != 32:
+            die(f"{identity} is not a 32-byte identity.seed")
     seal = ParentSeal(seed)
     data = control_request(node_url, identity, "/api/companion/control/poll",
-                           {"limit": args.limit})
+                           {"limit": args.limit}, device_dir=device_dir)
     mailbox = data.get("mailbox", {})
     items = mailbox.get("items", [])
     output = []
     ids = []
     for item in items:
+        payload_b64 = item.get("payload", "")
+        if device_pk:
+            dev_payloads = item.get("device_payloads") or {}
+            if device_pk in dev_payloads:
+                payload_b64 = dev_payloads[device_pk]
         try:
-            payload = json.loads(seal.open(item.get("payload", "")).decode("utf-8"))
+            payload = json.loads(seal.open(payload_b64).decode("utf-8"))
         except Exception as exc:
             payload = {"error": f"decrypt failed: {exc}"}
         out_item = {
@@ -414,7 +482,8 @@ def cmd_mailbox(args: argparse.Namespace) -> int:
     }, indent=2))
     if args.ack and ids:
         ack = control_request(node_url, identity,
-                              "/api/companion/control/ack", {"ids": ids})
+                              "/api/companion/control/ack", {"ids": ids},
+                              device_dir=device_dir)
         print(f"Acknowledged {ack.get('acked', 0)} item(s); "
               f"remaining {ack.get('mailbox', {}).get('count', 0)}.",
               file=sys.stderr)
@@ -430,7 +499,9 @@ def cmd_devices(args: argparse.Namespace) -> int:
     if not node_url:
         die("--node-url is required when no companion profile exists")
     identity = resolve_identity(args, profile)
-    data = control_request(node_url, identity, "/api/companion/control/status", {})
+    device_dir = resolve_device_dir(args, profile)
+    data = control_request(node_url, identity, "/api/companion/control/status", {},
+                           device_dir=device_dir)
     companion = data.get("companion", {})
     print(json.dumps({
         "paired": companion.get("paired", False),
@@ -473,7 +544,9 @@ def cmd_revoke_device(args: argparse.Namespace) -> int:
         body = {"ssh_public_key": read_ssh_public_key(Path(args.key).expanduser())}
     else:
         die("provide --fingerprint, --key or --ssh-public-key")
-    data = control_request(node_url, identity, "/api/companion/control/revoke", body)
+    device_dir = resolve_device_dir(args, profile)
+    data = control_request(node_url, identity, "/api/companion/control/revoke", body,
+                           device_dir=device_dir)
     print(json.dumps(data, indent=2))
     return 0
 
@@ -534,6 +607,10 @@ def main() -> int:
                         help="API token (or PEERIA_API_TOKEN env)")
     common.add_argument("--profile", default=str(default_profile_path()),
                         help="companion profile JSON path")
+    common.add_argument("--device-dir", default="",
+                        help="use a delegated device directory (device.seed, "
+                             "device_cert.json, root_chain.json) for signed "
+                             "control requests and per-device mailbox decryption")
 
     p = sub.add_parser("pair", parents=[common], help="pair this parent identity with a node")
     p.add_argument("--identity", default=str(home_dir() / ".peeria" / "identity.seed"),

@@ -1,6 +1,10 @@
 #include "core_thread.h"
 #include <QDebug>
 #include <cstring>
+#include <ctime>
+extern "C" {
+#include "p2pp/identity.h"
+}
 
 CoreThread::CoreThread(const p2pp_config_t *config, QObject *parent)
     : QThread(parent)
@@ -102,6 +106,19 @@ void CoreThread::run()
     if (dev_pk)
         m_devicePkHex = QByteArray(reinterpret_cast<const char *>(dev_pk), 32).toHex();
     m_delegatedDevice = p2pp_daemon_is_delegated_device(d) != 0;
+    {
+        char cert_token[1024] = {0};
+        p2pp_device_cert_t cert;
+        if (p2pp_daemon_get_device_cert_token(d, cert_token, sizeof(cert_token)) == 0 &&
+            p2pp_device_cert_from_token(cert_token, &cert) == 0) {
+            m_deviceCertExpiresAt = static_cast<qint64>(cert.expires_at);
+            m_deviceCertSerial = QString::fromLatin1(cert.serial);
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            m_deviceCertDaysLeft = cert.expires_at > now
+                ? static_cast<int>((cert.expires_at - now + 86399ULL) / 86400ULL)
+                : 0;
+        }
+    }
 
     const char *pname = p2pp_daemon_get_profile_name(d);
     if (pname)

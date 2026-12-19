@@ -36,6 +36,7 @@ struct ParsedPost {
     std::string root_pk_hex;   /* current root key (v4) */
     std::string device_pk_hex; /* signing device key (v4) */
     std::string device_cert_token; /* peeria-device-cert-v1 token (v4) */
+    std::vector<std::string> root_chain_tokens; /* peeria-root-rotation-v1 tokens */
     uint64_t timestamp = 0;
     std::string text;
     std::vector<MediaRef> media;
@@ -51,8 +52,34 @@ struct SignedEnvelope {
     std::string author_hex; /* identity_id (root) */
     std::string root_hex;
     std::string device_cert_token;
+    std::vector<std::string> root_chain_tokens;
     std::string payload;
     std::string sig_alg;
+    std::string sig_hex;
+};
+
+struct DeviceDirectoryEntry {
+    std::string cert_token;
+    std::string name;
+    std::string kind;
+    std::string device_pk;
+    std::string serial;
+    uint64_t issued_at = 0;
+    uint64_t expires_at = 0;
+    bool revoked = false;
+    uint64_t revoked_at = 0;
+};
+
+struct DeviceDirectory {
+    int version = 1;
+    std::string identity_pk_hex;
+    std::string root_pk_hex;
+    uint64_t revision = 0;
+    uint64_t issued_at = 0;
+    std::vector<std::string> root_chain_tokens;
+    std::vector<DeviceDirectoryEntry> devices;
+    std::vector<std::string> revoked_serials;
+    std::string sig_alg = "ed25519";
     std::string sig_hex;
 };
 
@@ -89,6 +116,15 @@ bool verifySignedEnvelopeJson(const std::string &raw,
                               const char *required_capability,
                               SignedEnvelope &out,
                               std::string &error);
+
+/* Root-signed device directory (Phase 7.6 M2). */
+std::string deviceDirectorySigningBytes(const DeviceDirectory &dir);
+std::string buildDeviceDirectoryJson(const DeviceDirectory &dir);
+bool verifyDeviceDirectoryJson(const std::string &raw,
+                               const std::string &expected_identity_hex,
+                               DeviceDirectory &out, std::string &error);
+bool deviceDirectoryRejectsSerial(const DeviceDirectory &dir,
+                                  const std::string &serial);
 
 /* Structured chat messages with embedded media (plain text stays plain). */
 bool parseMessagePayload(const std::string &raw, std::string &text,

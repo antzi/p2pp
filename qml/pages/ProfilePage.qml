@@ -130,6 +130,15 @@ Item {
                             onClicked: app.copyText(app.devicePkHex)
                         }
                     }
+                    Text {
+                        visible: app.deviceCertDaysLeft > 0 && app.deviceCertExpiringSoon
+                        Layout.fillWidth: true
+                        text: "Device certificate expires in " + app.deviceCertDaysLeft +
+                              " day(s) — renew it from the primary device."
+                        color: theme.red
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
 

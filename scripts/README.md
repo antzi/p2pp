@@ -10,7 +10,8 @@ scripts/
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
-├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke + SSH tunnel
+├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
+├── peeria-device-pair.py       Link a new delegated device using a one-time pairing code
 └── README.md
 ```
 
@@ -72,7 +73,40 @@ scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
 scripts/peeria-companion.py devices --node-url http://127.0.0.1:18787
 scripts/peeria-companion.py revoke-device --node-url http://127.0.0.1:18787 \
   --fingerprint <sha256-hex-from-devices>
+
+# Delegated device identity (Phase 7.6 M2): sign control v2 and decrypt
+# per-device sealed mailbox payloads without holding the root seed
+scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787 \
+  --device-dir ~/.peeria-device
+scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 \
+  --device-dir ~/.peeria-device --ack
 ```
+
+## Device pairing helper
+
+`scripts/peeria-device-pair.py` links a new device to a primary Peeria Node /
+Web UI using a one-time pairing code:
+
+```sh
+# On the primary Web UI Settings → Devices & identity click "Create pairing code",
+# or: curl -X POST .../api/devices/pair/start
+
+# On the new device (needs Python stdlib + libsodium runtime):
+scripts/peeria-device-pair.py request \
+  --node-url http://primary:8787 --code <CODE> \
+  --data-dir ~/.peeria-device --name "Alice's phone" --kind mobile
+
+# Approve in the primary Web UI (or pass --approve with --token on the request).
+# The script writes device.seed, device_cert.json and root_chain.json; then:
+p2ppd --data-dir ~/.peeria-device ...
+
+# Inspect local device metadata
+scripts/peeria-device-pair.py show --data-dir ~/.peeria-device
+```
+
+Primary device management is also available via the Web UI (Devices & identity
+card: pairing code/approve/reject, renew/revoke, root-key rotation, recovery
+backup export) and `/api/devices/*` + `/api/identity/*` APIs.
 
 The node side requires OpenSSH server (`--companion`, `--ssh-bind 0.0.0.0`,
 `--public-host node.example.com`, `--tunnel-port 16881`); see

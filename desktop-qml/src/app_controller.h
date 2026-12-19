@@ -23,6 +23,9 @@ class AppController : public QObject {
     Q_PROPERTY(QString identityPkHex READ identityPkHex NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString devicePkHex READ devicePkHex NOTIFY identityPkHexChanged)
     Q_PROPERTY(bool delegatedDevice READ delegatedDevice NOTIFY identityPkHexChanged)
+    Q_PROPERTY(int deviceCertDaysLeft READ deviceCertDaysLeft NOTIFY identityPkHexChanged)
+    Q_PROPERTY(bool deviceCertExpiringSoon READ deviceCertExpiringSoon NOTIFY identityPkHexChanged)
+    Q_PROPERTY(QString deviceCertSerial READ deviceCertSerial NOTIFY identityPkHexChanged)
     Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
     Q_PROPERTY(QString profileMagnet READ profileMagnet NOTIFY profileMagnetChanged)
     Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
@@ -47,6 +50,11 @@ public:
     QString identityPkHex() const { return m_identityPkHex; }
     QString devicePkHex() const { return m_devicePkHex; }
     bool delegatedDevice() const { return m_delegatedDevice; }
+    int deviceCertDaysLeft() const { return m_deviceCertDaysLeft; }
+    bool deviceCertExpiringSoon() const {
+        return m_deviceCertDaysLeft > 0 && m_deviceCertDaysLeft <= 90;
+    }
+    QString deviceCertSerial() const { return m_deviceCertSerial; }
     QString profileName() const { return m_profileName; }
     QString profileMagnet() const { return m_profileMagnet; }
     bool autoShareEnabled() const { return m_autoShareEnabled; }
@@ -175,6 +183,8 @@ private:
     QString m_identityPkHex;
     QString m_devicePkHex;
     bool m_delegatedDevice = false;
+    int m_deviceCertDaysLeft = 0;
+    QString m_deviceCertSerial;
     QString m_profileName;
     QString m_profileMagnet;
     bool m_autoShareEnabled = false;

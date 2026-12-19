@@ -169,7 +169,15 @@ std::string buildPostJson(const ParsedPost &post)
         out << ",\"root_pk\":"
             << quote(post.root_pk_hex.empty() ? post.author_pk_hex : post.root_pk_hex)
             << ",\"device_pk\":" << quote(post.device_pk_hex)
-            << ",\"device_cert\":" << quote(post.device_cert_token);
+            << ",\"device_cert\":" << quote(post.device_cert_token)
+            << ",\"root_chain\":[";
+        bool cfirst = true;
+        for (const std::string &tok : post.root_chain_tokens) {
+            if (!cfirst) out << ",";
+            cfirst = false;
+            out << quote(tok);
+        }
+        out << "]";
     }
     out << ",\"ts\":" << post.timestamp
         << ",\"text\":" << quote(post.text)
@@ -215,6 +223,12 @@ bool parsePostJson(const std::string &text, ParsedPost &out)
         out.root_pk_hex = out.author_pk_hex;
     out.device_pk_hex = lower(root.getString("device_pk", ""));
     out.device_cert_token = root.getString("device_cert", "");
+    if (const Value *chain = root.get("root_chain")) {
+        if (chain->isArray())
+            for (const Value &tv : chain->array)
+                if (tv.isString() && !tv.string.empty())
+                    out.root_chain_tokens.push_back(tv.string);
+    }
     out.timestamp = static_cast<uint64_t>(root.getInt("ts", 0));
     out.text = root.getString("text", "");
     out.media = parseMediaArray(root.get("media"));
@@ -449,15 +463,38 @@ bool verifyPostSignature(const ParsedPost &post)
         !parseHex64(post.device_pk_hex, device_pk))
         return false;
     p2pp_device_cert_t cert;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     if (p2pp_device_cert_from_token(post.device_cert_token.c_str(), &cert) != 0 ||
-        !p2pp_device_cert_verify(&cert, static_cast<uint64_t>(std::time(nullptr)),
-                                 P2PP_CLOCK_SKEW_SECONDS, nullptr))
+        !p2pp_device_cert_verify(&cert, now, P2PP_CLOCK_SKEW_SECONDS, nullptr))
         return false;
     if (memcmp(cert.root_pk, root_pk, 32) != 0 ||
-        memcmp(cert.root_pk, author_pk, 32) != 0 ||
         memcmp(cert.device_pk, device_pk, 32) != 0 ||
         !p2pp_device_cert_has_capability(&cert, "post"))
         return false;
+    if (post.root_chain_tokens.empty()) {
+        if (memcmp(cert.root_pk, author_pk, 32) != 0)
+            return false;
+    } else {
+        std::vector<const char *> chain_ptrs;
+        chain_ptrs.reserve(post.root_chain_tokens.size());
+        for (const std::string &tok : post.root_chain_tokens)
+            chain_ptrs.push_back(tok.c_str());
+        p2pp_root_chain_t chain;
+        const char *reason = nullptr;
+        if (p2pp_root_chain_from_tokens(author_pk, 0, chain_ptrs.data(),
+                                        chain_ptrs.size(), now,
+                                        P2PP_CLOCK_SKEW_SECONDS, &chain,
+                                        &reason) != 0)
+            return false;
+        uint8_t cur_pk[32];
+        char cur_alg[16];
+        if (p2pp_root_chain_current(&chain, now, P2PP_CLOCK_SKEW_SECONDS,
+                                    cur_pk, cur_alg, nullptr, &reason) != 0)
+            return false;
+        if (memcmp(cur_pk, root_pk, 32) != 0 ||
+            strcmp(cur_alg, cert.root_alg) != 0)
+            return false;
+    }
     const std::string bytes = postSigningBytesV4(post);
     return crypto_sign_verify_detached(
                sig, reinterpret_cast<const unsigned char *>(bytes.data()),
@@ -519,19 +556,29 @@ std::string buildMessagePayload(const std::string &text,
 
 std::string buildSignedEnvelopeJson(p2pp_daemon_t *d,
                                     const std::string &kind,
-                                    const std::string &author_root_hex,
+                                    const std::string &author_identity_hex,
                                     const std::string &cert_token,
                                     const std::string &payload)
 {
-    if (!d || kind.empty() || !looksLikeHex(author_root_hex, 64) ||
+    if (!d || kind.empty() || !looksLikeHex(author_identity_hex, 64) ||
         cert_token.empty())
         return std::string();
     if (sodium_init() < 0)
         return std::string();
+    const uint8_t *root_pk = p2pp_daemon_get_root_pk(d);
+    if (!root_pk) return std::string();
+    const std::string root_hex = hexOf(root_pk, 32);
+    std::vector<std::string> chain_tokens;
+    const size_t chain_count = p2pp_daemon_root_chain_count(d);
+    for (size_t i = 0; i < chain_count; i++) {
+        char tok[1024] = {0};
+        if (p2pp_daemon_root_chain_token(d, i, tok, sizeof(tok)) == 0)
+            chain_tokens.emplace_back(tok);
+    }
     char *bytes = nullptr;
     size_t bytes_len = 0;
     if (p2pp_envelope_signing_bytes(
-            kind.c_str(), author_root_hex.c_str(), author_root_hex.c_str(),
+            kind.c_str(), lower(author_identity_hex).c_str(), root_hex.c_str(),
             cert_token.c_str(),
             reinterpret_cast<const uint8_t *>(payload.data()), payload.size(),
             &bytes, &bytes_len) != 0)
@@ -548,10 +595,17 @@ std::string buildSignedEnvelopeJson(p2pp_daemon_t *d,
         return std::string();
     std::ostringstream out;
     out << "{\"peeria_envelope\":1,\"kind\":" << quote(kind)
-        << ",\"author\":" << quote(lower(author_root_hex))
-        << ",\"root_pk\":" << quote(lower(author_root_hex))
+        << ",\"author\":" << quote(lower(author_identity_hex))
+        << ",\"root_pk\":" << quote(root_hex)
         << ",\"device_cert\":" << quote(cert_token)
-        << ",\"payload\":" << quote(payload_b64)
+        << ",\"root_chain\":[";
+    bool cfirst = true;
+    for (const std::string &tok : chain_tokens) {
+        if (!cfirst) out << ",";
+        cfirst = false;
+        out << quote(tok);
+    }
+    out << "],\"payload\":" << quote(payload_b64)
         << ",\"sig_alg\":\"ed25519\",\"sig\":" << quote(hexOf(sig, sizeof(sig)))
         << "}";
     free(payload_b64);
@@ -574,6 +628,12 @@ bool parseSignedEnvelopeJson(const std::string &raw, SignedEnvelope &out)
     env.author_hex = lower(root.getString("author", ""));
     env.root_hex = lower(root.getString("root_pk", ""));
     env.device_cert_token = root.getString("device_cert", "");
+    if (const Value *chain = root.get("root_chain")) {
+        if (chain->isArray())
+            for (const Value &tv : chain->array)
+                if (tv.isString() && !tv.string.empty())
+                    env.root_chain_tokens.push_back(tv.string);
+    }
     env.sig_alg = root.getString("sig_alg", "");
     env.sig_hex = lower(root.getString("sig", ""));
     const std::string payload_b64 = root.getString("payload", "");
@@ -604,10 +664,16 @@ bool verifySignedEnvelopeJson(const std::string &raw,
         error = "signed envelope kind mismatch";
         return false;
     }
+    std::vector<const char *> chain_ptrs;
+    chain_ptrs.reserve(env.root_chain_tokens.size());
+    for (const std::string &tok : env.root_chain_tokens)
+        chain_ptrs.push_back(tok.c_str());
     const char *reason = nullptr;
-    if (!p2pp_envelope_verify(
+    if (!p2pp_envelope_verify_chain(
             env.kind.c_str(), env.author_hex.c_str(), env.root_hex.c_str(),
             env.device_cert_token.c_str(),
+            chain_ptrs.empty() ? nullptr : chain_ptrs.data(),
+            chain_ptrs.size(),
             reinterpret_cast<const uint8_t *>(env.payload.data()),
             env.payload.size(), env.sig_alg.c_str(), env.sig_hex.c_str(),
             required_capability,
@@ -617,6 +683,234 @@ bool verifySignedEnvelopeJson(const std::string &raw,
         return false;
     }
     out = std::move(env);
+    return true;
+}
+
+std::string deviceDirectorySigningBytes(const DeviceDirectory &dir)
+{
+    std::string out = "peeria-device-directory-v1\n";
+    signField(out, lower(dir.identity_pk_hex));
+    signField(out, lower(dir.root_pk_hex));
+    signField(out, dir.revision);
+    signField(out, dir.issued_at);
+    signField(out, static_cast<uint64_t>(dir.root_chain_tokens.size()));
+    for (const std::string &tok : dir.root_chain_tokens)
+        signField(out, tok);
+    std::vector<std::string> certs;
+    certs.reserve(dir.devices.size());
+    for (const DeviceDirectoryEntry &d : dir.devices)
+        certs.push_back(d.cert_token);
+    std::sort(certs.begin(), certs.end());
+    signField(out, static_cast<uint64_t>(certs.size()));
+    for (const std::string &c : certs)
+        signField(out, c);
+    std::vector<std::string> revoked = dir.revoked_serials;
+    std::sort(revoked.begin(), revoked.end());
+    signField(out, static_cast<uint64_t>(revoked.size()));
+    for (const std::string &s : revoked)
+        signField(out, s);
+    return out;
+}
+
+std::string buildDeviceDirectoryJson(const DeviceDirectory &dir)
+{
+    std::ostringstream out;
+    out << "{\"v\":" << dir.version
+        << ",\"identity_pk\":" << quote(lower(dir.identity_pk_hex))
+        << ",\"root_pk\":" << quote(lower(dir.root_pk_hex))
+        << ",\"revision\":" << dir.revision
+        << ",\"issued_at\":" << dir.issued_at
+        << ",\"root_chain\":[";
+    bool first = true;
+    for (const std::string &tok : dir.root_chain_tokens) {
+        if (!first) out << ",";
+        first = false;
+        out << quote(tok);
+    }
+    out << "],\"devices\":[";
+    first = true;
+    for (const DeviceDirectoryEntry &d : dir.devices) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"cert\":" << quote(d.cert_token)
+            << ",\"name\":" << quote(d.name)
+            << ",\"kind\":" << quote(d.kind)
+            << ",\"device_pk\":" << quote(lower(d.device_pk))
+            << ",\"serial\":" << quote(lower(d.serial))
+            << ",\"issued_at\":" << d.issued_at
+            << ",\"expires_at\":" << d.expires_at
+            << ",\"revoked\":" << (d.revoked ? "true" : "false")
+            << ",\"revoked_at\":" << d.revoked_at << "}";
+    }
+    out << "],\"revoked_serials\":[";
+    std::vector<std::string> revoked = dir.revoked_serials;
+    std::sort(revoked.begin(), revoked.end());
+    first = true;
+    for (const std::string &s : revoked) {
+        if (!first) out << ",";
+        first = false;
+        out << quote(lower(s));
+    }
+    out << "],\"sig_alg\":" << quote(dir.sig_alg)
+        << ",\"sig\":" << quote(lower(dir.sig_hex)) << "}";
+    return out.str();
+}
+
+bool deviceDirectoryRejectsSerial(const DeviceDirectory &dir,
+                                  const std::string &serial)
+{
+    const std::string s = lower(serial);
+    if (s.empty()) return true;
+    for (const std::string &rs : dir.revoked_serials)
+        if (lower(rs) == s) return true;
+    return false;
+}
+
+bool verifyDeviceDirectoryJson(const std::string &raw,
+                               const std::string &expected_identity_hex,
+                               DeviceDirectory &out, std::string &error)
+{
+    if (raw.empty() || raw[0] != '{') {
+        error = "invalid device directory JSON";
+        return false;
+    }
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isObject()) {
+        error = "invalid device directory JSON";
+        return false;
+    }
+    DeviceDirectory dir;
+    dir.version = static_cast<int>(root.getInt("v", 1));
+    dir.identity_pk_hex = lower(root.getString("identity_pk", ""));
+    dir.root_pk_hex = lower(root.getString("root_pk", ""));
+    dir.revision = static_cast<uint64_t>(root.getInt("revision", 0));
+    dir.issued_at = static_cast<uint64_t>(root.getInt("issued_at", 0));
+    if (!looksLikeHex(dir.identity_pk_hex, 64) ||
+        !looksLikeHex(dir.root_pk_hex, 64) ||
+        dir.issued_at == 0) {
+        error = "device directory missing identity/root/timestamp";
+        return false;
+    }
+    if (!expected_identity_hex.empty() &&
+        dir.identity_pk_hex != lower(expected_identity_hex)) {
+        error = "device directory is for a different identity";
+        return false;
+    }
+    if (const Value *chain = root.get("root_chain")) {
+        if (chain->isArray())
+            for (const Value &tv : chain->array)
+                if (tv.isString() && !tv.string.empty())
+                    dir.root_chain_tokens.push_back(tv.string);
+    }
+    const Value *devices = root.get("devices");
+    if (devices && devices->isArray()) {
+        for (const Value &dv : devices->array) {
+            if (!dv.isObject()) continue;
+            DeviceDirectoryEntry e;
+            e.cert_token = dv.getString("cert", "");
+            e.name = dv.getString("name", "");
+            e.kind = dv.getString("kind", "");
+            e.device_pk = lower(dv.getString("device_pk", ""));
+            e.serial = lower(dv.getString("serial", ""));
+            e.issued_at = static_cast<uint64_t>(dv.getInt("issued_at", 0));
+            e.expires_at = static_cast<uint64_t>(dv.getInt("expires_at", 0));
+            e.revoked = dv.getBool("revoked", false);
+            e.revoked_at = static_cast<uint64_t>(dv.getInt("revoked_at", 0));
+            if (e.cert_token.empty()) {
+                error = "device directory entry missing certificate";
+                return false;
+            }
+            dir.devices.push_back(std::move(e));
+        }
+    }
+    if (const Value *rv = root.get("revoked_serials")) {
+        if (rv->isArray())
+            for (const Value &sv : rv->array)
+                if (sv.isString() && !sv.string.empty())
+                    dir.revoked_serials.push_back(lower(sv.string));
+    }
+    dir.sig_alg = root.getString("sig_alg", "");
+    dir.sig_hex = lower(root.getString("sig", ""));
+    if (!p2pp_identity_alg_is_signing(dir.sig_alg.c_str()) ||
+        !looksLikeHex(dir.sig_hex, 128)) {
+        error = "device directory signature metadata invalid";
+        return false;
+    }
+    if (sodium_init() < 0) {
+        error = "libsodium init failed";
+        return false;
+    }
+    uint8_t identity_pk[32], root_pk[32], sig[64];
+    if (!parseHex64(dir.identity_pk_hex, identity_pk) ||
+        !parseHex64(dir.root_pk_hex, root_pk) ||
+        !parseHex64Bytes(dir.sig_hex, sig)) {
+        error = "device directory key/signature invalid";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    if (!dir.root_chain_tokens.empty()) {
+        std::vector<const char *> ptrs;
+        ptrs.reserve(dir.root_chain_tokens.size());
+        for (const std::string &tok : dir.root_chain_tokens)
+            ptrs.push_back(tok.c_str());
+        p2pp_root_chain_t chain;
+        const char *reason = nullptr;
+        if (p2pp_root_chain_from_tokens(identity_pk, 0, ptrs.data(), ptrs.size(),
+                                        now, P2PP_CLOCK_SKEW_SECONDS, &chain,
+                                        &reason) != 0) {
+            error = reason ? reason : "invalid directory root chain";
+            return false;
+        }
+        uint8_t cur_pk[32];
+        char cur_alg[16];
+        if (p2pp_root_chain_current(&chain, now, P2PP_CLOCK_SKEW_SECONDS,
+                                    cur_pk, cur_alg, nullptr, &reason) != 0) {
+            error = reason ? reason : "directory root chain expired";
+            return false;
+        }
+        if (memcmp(cur_pk, root_pk, 32) != 0 ||
+            strcmp(cur_alg, P2PP_ALG_ED25519) != 0) {
+            error = "device directory root key does not match rotation chain";
+            return false;
+        }
+    } else if (memcmp(identity_pk, root_pk, 32) != 0) {
+        error = "device directory is missing root rotation chain";
+        return false;
+    }
+    const std::string bytes = deviceDirectorySigningBytes(dir);
+    if (crypto_sign_verify_detached(
+            sig, reinterpret_cast<const unsigned char *>(bytes.data()),
+            bytes.size(), root_pk) != 0) {
+        error = "invalid device directory signature";
+        return false;
+    }
+    for (DeviceDirectoryEntry &e : dir.devices) {
+        p2pp_device_cert_t cert;
+        const char *reason = nullptr;
+        if (p2pp_device_cert_from_token(e.cert_token.c_str(), &cert) != 0 ||
+            !p2pp_device_cert_verify(&cert, cert.issued_at, 0, &reason) ||
+            memcmp(cert.root_pk, root_pk, 32) != 0) {
+            error = reason ? reason : "invalid certificate in device directory";
+            return false;
+        }
+        char dev_hex[65], serial_hex[65];
+        p2pp_bytes_to_hex(cert.device_pk, 32, dev_hex);
+        snprintf(serial_hex, sizeof(serial_hex), "%s", cert.serial);
+        if (!e.device_pk.empty() && e.device_pk != lower(dev_hex)) {
+            error = "device directory entry device key mismatch";
+            return false;
+        }
+        if (e.serial.empty()) e.serial = lower(serial_hex);
+        else if (e.serial != lower(serial_hex)) {
+            error = "device directory entry serial mismatch";
+            return false;
+        }
+        if (e.name.empty()) e.name = cert.name;
+        if (e.kind.empty()) e.kind = cert.kind;
+        if (e.issued_at == 0) e.issued_at = cert.issued_at;
+        if (e.expires_at == 0) e.expires_at = cert.expires_at;
+    }
+    out = std::move(dir);
     return true;
 }
 

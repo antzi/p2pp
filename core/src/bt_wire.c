@@ -444,11 +444,55 @@ static int handle_message(p2pp_bt_peer_t *peer)
                             token[cert_b->u.string.len] = '\0';
                             p2pp_device_cert_t cert;
                             const char *reason = NULL;
+                            uint64_t now_unix = (uint64_t)time(NULL);
+                            int cert_ok = 0;
                             if (p2pp_device_cert_from_token(token, &cert) == 0 &&
-                                p2pp_device_cert_verify(&cert, (uint64_t)time(NULL),
+                                p2pp_device_cert_verify(&cert, now_unix,
                                                         P2PP_CLOCK_SKEW_SECONDS, &reason) &&
-                                memcmp(cert.device_pk, pk->u.string.data, 32) == 0 &&
-                                memcmp(cert.root_pk, root->u.string.data, 32) == 0) {
+                                memcmp(cert.device_pk, pk->u.string.data, 32) == 0) {
+                                const bencode_t *chain_b =
+                                    bencode_dict_get(b, "p2pp_chain");
+                                if (chain_b && chain_b->type == BENCODE_STRING &&
+                                    chain_b->u.string.len > 0) {
+                                    char chain_buf[8192];
+                                    if (chain_b->u.string.len < sizeof(chain_buf)) {
+                                        memcpy(chain_buf, chain_b->u.string.data,
+                                               chain_b->u.string.len);
+                                        chain_buf[chain_b->u.string.len] = '\0';
+                                        const char *ptrs[P2PP_MAX_ROOT_CHAIN];
+                                        size_t ntok = 0;
+                                        char *save = NULL;
+                                        for (char *tok = strtok_r(chain_buf, ",", &save);
+                                             tok && ntok < P2PP_MAX_ROOT_CHAIN;
+                                             tok = strtok_r(NULL, ",", &save)) {
+                                            ptrs[ntok++] = tok;
+                                        }
+                                        if (ntok > 0) {
+                                            p2pp_root_chain_t chain;
+                                            if (p2pp_root_chain_from_tokens(
+                                                    root->u.string.data, 0,
+                                                    ptrs, ntok, now_unix,
+                                                    P2PP_CLOCK_SKEW_SECONDS,
+                                                    &chain, &reason) == 0) {
+                                                uint8_t cur_pk[32];
+                                                char cur_alg[16];
+                                                if (p2pp_root_chain_current(
+                                                        &chain, now_unix,
+                                                        P2PP_CLOCK_SKEW_SECONDS,
+                                                        cur_pk, cur_alg,
+                                                        NULL, &reason) == 0 &&
+                                                    memcmp(cur_pk, cert.root_pk, 32) == 0 &&
+                                                    strcmp(cur_alg, cert.root_alg) == 0) {
+                                                    cert_ok = 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                } else if (memcmp(cert.root_pk, root->u.string.data, 32) == 0) {
+                                    cert_ok = 1;
+                                }
+                            }
+                            if (cert_ok) {
                                 memcpy(peer->remote_device_pk, pk->u.string.data, 32);
                                 peer->remote_device_pk_valid = 1;
                                 memcpy(peer->remote_pk, root->u.string.data, 32);
@@ -457,8 +501,8 @@ static int handle_message(p2pp_bt_peer_t *peer)
                                 peer->remote_cert_valid = 1;
                                 identity_ok = 1;
                             } else {
-                                P2PP_WARN("peer %d presented invalid device certificate: %s",
-                                          peer->fd, reason ? reason : "parse failure");
+                                P2PP_WARN("peer %d presented invalid device certificate/chain: %s",
+                                          peer->fd, reason ? reason : "verification failure");
                             }
                         } else {
                             /* Legacy peer: transport identity is the person identity. */
@@ -709,20 +753,22 @@ int bt_peer_send_ext_handshake(p2pp_bt_peer_t *peer, size_t metadata_size,
                                int conn_status)
 {
     return bt_peer_send_ext_handshake_ex(peer, metadata_size, identity_pk,
-                                         NULL, NULL, conn_status);
+                                         NULL, NULL, NULL, conn_status);
 }
 
 int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
                                   const uint8_t identity_pk[32],
                                   const uint8_t root_pk[32],
                                   const char *cert_token,
+                                  const char *root_chain_csv,
                                   int conn_status)
 {
-    uint8_t buf[4096];
+    uint8_t buf[8192];
     size_t out_len = 0;
 
     if (p2pp_ext_handshake_encode_ex(buf, sizeof(buf), metadata_size,
                                      identity_pk, root_pk, cert_token,
+                                     root_chain_csv,
                                      "ut_metadata,ut_pex,chat,torrents,outbox",
                                      conn_status,
                                      &out_len) < 0) {

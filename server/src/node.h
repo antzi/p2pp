@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "config.h"
+#include "media.h"
 extern "C" {
 #include "p2pp/daemon.h"
 }
@@ -121,8 +122,10 @@ struct NodeSnapshot {
     bool ok = false;
     std::string error;
     std::string identity_pk_hex;
+    std::string root_pk_hex;
     std::string device_pk_hex;
     std::string device_cert_token;
+    std::vector<std::string> root_chain_tokens;
     bool delegated_device = false;
     std::string profile_name;
     std::string profile_magnet;
@@ -188,6 +191,8 @@ public:
     bool companionControlVerify(const std::string &method, const std::string &path,
                                 const std::string &timestamp, const std::string &nonce,
                                 const std::string &signature, const std::string &body,
+                                const std::string &device_cert_token,
+                                const std::string &root_chain_csv,
                                 std::string &error);
     void companionRecordHeartbeat();
     std::string companionPresenceJson();
@@ -199,6 +204,44 @@ public:
 
     bool companionEnabled() const { return m_cfg.companion_enabled; }
     std::string companionParentPk() const;
+    bool companionAcceptDirectory(const std::string &raw,
+                                  std::string &response_json,
+                                  std::string &error);
+    std::string companionDirectoryStatusJson();
+    bool companionDirectoryRejectsCert(const std::string &cert_token,
+                                       std::string &error);
+
+    /* Phase 7.6 M2: device directory, pairing, renewal, root rotation. */
+    std::string devicesStatusJson();
+    bool deviceDirectoryJson(std::string &directory_json,
+                             std::string &error);
+    bool devicePairStart(std::string &response_json, std::string &error);
+    bool devicePairRequest(const std::string &code,
+                           const std::string &device_pk,
+                           const std::string &name, const std::string &kind,
+                           std::string &response_json, std::string &error);
+    bool devicePairApprove(const std::string &request_id,
+                           std::string &response_json, std::string &error);
+    bool devicePairReject(const std::string &request_id,
+                          std::string &response_json, std::string &error);
+    bool devicePairRequestStatus(const std::string &request_id,
+                                 std::string &response_json,
+                                 std::string &error);
+    bool deviceRenew(const std::string &serial, int expires_days,
+                     std::string &response_json, std::string &error);
+    bool deviceRevoke(const std::string &serial, std::string &response_json,
+                      std::string &error);
+    bool deviceRotate(const std::string &serial,
+                      const std::string &new_device_pk,
+                      std::string &response_json, std::string &error);
+    bool identityRootStatus(std::string &response_json, std::string &error);
+    bool identityAddWitness(const std::string &witness_token,
+                            std::string &response_json, std::string &error);
+    bool identityRotateRoot(const std::string &reason,
+                            std::string &response_json, std::string &error);
+    bool identityBackup(const std::string &passphrase,
+                        std::string &response_json, std::string &error);
+
     std::string mirrorStatusJson();
     bool mirrorUploadMedia(const std::string &infohash, const std::string &name,
                            const std::string &data, std::string &response_fields,
@@ -282,6 +325,37 @@ private:
                         const std::string &dedupe_key);
     void resetCompanionPresence();
 
+    struct PairingSession {
+        std::string id;
+        std::string code;
+        uint64_t created_at = 0;
+        uint64_t expires_at = 0;
+    };
+    struct PairingRequest {
+        std::string id;
+        std::string code;
+        std::string device_pk;
+        std::string name;
+        std::string kind;
+        std::string status; /* pending | approved | rejected */
+        uint64_t created_at = 0;
+        uint64_t expires_at = 0;
+        std::string cert_token;
+        std::string serial;
+        uint64_t cert_expires_at = 0;
+    };
+    std::string deviceDirectoryPath() const;
+    std::string companionDirectoryPath() const;
+    bool refreshIdentityCache(std::string &error);
+    bool initDeviceState(std::string &error);
+    bool rebuildDeviceDirectoryLocked(std::string &error);
+    bool loadCompanionDirectoryLocked(std::string &error);
+    bool companionDirectoryRejectsCertLocked(const std::string &cert_token,
+                                             std::string &error);
+    void clearCompanionDirectoryLocked();
+    void saveRootWitnesses();
+    void loadRootWitnesses();
+
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
     std::thread m_thread;
@@ -299,18 +373,31 @@ private:
     std::vector<MessageItem> m_messages;
     std::vector<ActivityItem> m_activity;
     std::string m_identity_pk_hex;
+    std::string m_root_pk_hex;
     std::string m_device_pk_hex;
     std::string m_device_cert_token;
+    std::vector<std::string> m_root_chain_tokens;
     bool m_delegated_device = false;
+    bool m_has_root_key = false;
     std::unordered_set<std::string> m_requested_media;
     std::map<std::string, PostStatsRecord> m_postStats;
     std::unique_ptr<Companion> m_companion;
+
+    mutable std::mutex m_devices_mutex;
+    DeviceDirectory m_device_directory;
+    bool m_device_directory_loaded = false;
+    std::vector<PairingSession> m_pair_sessions;
+    std::vector<PairingRequest> m_pair_requests;
+    std::vector<std::string> m_root_witnesses;
 
     mutable std::mutex m_mirror_mutex;
     std::map<std::string, MirrorPostRecord> m_mirror_posts;
     std::map<std::string, MirrorMediaRecord> m_mirror_media;
     bool m_mirror_loaded = false;
     uint64_t m_mirror_quota_bytes = 0;
+    mutable std::mutex m_companion_directory_mutex;
+    DeviceDirectory m_companion_directory;
+    bool m_companion_directory_loaded = false;
 
     std::unique_ptr<Mailbox> m_mailbox;
     mutable std::mutex m_presence_mutex;

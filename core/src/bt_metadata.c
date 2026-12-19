@@ -79,7 +79,7 @@ int p2pp_ext_handshake_encode(uint8_t *buf, size_t buf_cap,
                               size_t *out_len)
 {
     return p2pp_ext_handshake_encode_ex(buf, buf_cap, metadata_size,
-                                        identity_pk, NULL, NULL,
+                                        identity_pk, NULL, NULL, NULL,
                                         our_extensions, conn_status, out_len);
 }
 
@@ -88,6 +88,7 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
                                  const uint8_t identity_pk[32],
                                  const uint8_t root_pk[32],
                                  const char *cert_token,
+                                 const char *root_chain_csv,
                                  const char *our_extensions,
                                  int conn_status,
                                  size_t *out_len)
@@ -137,6 +138,9 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
         if (cert_token && cert_token[0])
             bencode_dict_insert(dict, "p2pp_cert",
                                 bencode_new_string(cert_token, strlen(cert_token)));
+        if (root_chain_csv && root_chain_csv[0])
+            bencode_dict_insert(dict, "p2pp_chain",
+                                bencode_new_string(root_chain_csv, strlen(root_chain_csv)));
     }
 
     size_t dict_len;

@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <vector>
 #include <sodium.h>
 
 extern "C" {
@@ -320,16 +321,43 @@ bool verifyPostDescriptorJson(const QJsonObject &obj)
         !checkHexBytes(rootHex, 32, &rootPk) ||
         !checkHexBytes(deviceHex, 32, &devicePk))
         return false;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     p2pp_device_cert_t cert;
     if (p2pp_device_cert_from_token(certToken.toUtf8().constData(), &cert) != 0 ||
-        !p2pp_device_cert_verify(&cert, static_cast<uint64_t>(std::time(nullptr)),
-                                 P2PP_CLOCK_SKEW_SECONDS, nullptr))
+        !p2pp_device_cert_verify(&cert, now, P2PP_CLOCK_SKEW_SECONDS, nullptr))
         return false;
     if (memcmp(cert.root_pk, rootPk.constData(), 32) != 0 ||
-        memcmp(cert.root_pk, authorPk.constData(), 32) != 0 ||
         memcmp(cert.device_pk, devicePk.constData(), 32) != 0 ||
         !p2pp_device_cert_has_capability(&cert, "post"))
         return false;
+    QVector<QByteArray> chainBytes;
+    const QJsonArray chainArr = obj.value(QStringLiteral("root_chain")).toArray();
+    for (const QJsonValue &tv : chainArr)
+        if (tv.isString() && !tv.toString().isEmpty())
+            chainBytes.append(tv.toString().toUtf8());
+    if (chainBytes.isEmpty()) {
+        if (memcmp(cert.root_pk, authorPk.constData(), 32) != 0)
+            return false;
+    } else {
+        std::vector<const char *> ptrs;
+        for (const QByteArray &tb : chainBytes)
+            ptrs.push_back(tb.constData());
+        p2pp_root_chain_t chain;
+        const char *reason = nullptr;
+        if (p2pp_root_chain_from_tokens(
+                reinterpret_cast<const uint8_t *>(authorPk.constData()), 0,
+                ptrs.data(), ptrs.size(), now, P2PP_CLOCK_SKEW_SECONDS,
+                &chain, &reason) != 0)
+            return false;
+        uint8_t curPk[32];
+        char curAlg[16];
+        if (p2pp_root_chain_current(&chain, now, P2PP_CLOCK_SKEW_SECONDS,
+                                    curPk, curAlg, nullptr, &reason) != 0)
+            return false;
+        if (memcmp(curPk, rootPk.constData(), 32) != 0 ||
+            strcmp(curAlg, cert.root_alg) != 0)
+            return false;
+    }
     char certHash[65] = {0};
     if (p2pp_device_cert_token_hash_hex(certToken.toUtf8().constData(), certHash) != 0)
         return false;
@@ -346,22 +374,34 @@ bool verifyPostDescriptorJson(const QJsonObject &obj)
 QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
                                   const QByteArray &payload)
 {
-    if (!d || !p2pp_daemon_is_delegated_device(d))
+    if (!d || !p2pp_daemon_should_sign_v4(d))
         return QByteArray();
+    const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
     const uint8_t *root = p2pp_daemon_get_root_pk(d);
     char certToken[1024] = {0};
-    if (!root ||
+    if (!identity || !root ||
         p2pp_daemon_get_device_cert_token(d, certToken, sizeof(certToken)) != 0)
         return QByteArray();
     const QString author = QString::fromLatin1(
+        QByteArray(reinterpret_cast<const char *>(identity), 32).toHex());
+    const QString rootHex = QString::fromLatin1(
         QByteArray(reinterpret_cast<const char *>(root), 32).toHex());
+    QJsonArray chainArr;
+    const size_t chainCount = p2pp_daemon_root_chain_count(d);
+    for (size_t i = 0; i < chainCount; i++) {
+        char tok[1024] = {0};
+        if (p2pp_daemon_root_chain_token(d, i, tok, sizeof(tok)) == 0)
+            chainArr.append(QString::fromUtf8(tok));
+    }
     const QByteArray kindUtf8 = kind.toUtf8();
+    const QByteArray authorUtf8 = author.toLatin1();
+    const QByteArray rootUtf8 = rootHex.toLatin1();
     const QByteArray certUtf8(certToken);
     char *bytes = nullptr;
     size_t bytesLen = 0;
     if (p2pp_envelope_signing_bytes(
-            kindUtf8.constData(), author.toLatin1().constData(),
-            author.toLatin1().constData(), certUtf8.constData(),
+            kindUtf8.constData(), authorUtf8.constData(),
+            rootUtf8.constData(), certUtf8.constData(),
             reinterpret_cast<const uint8_t *>(payload.constData()),
             static_cast<size_t>(payload.size()), &bytes, &bytesLen) != 0)
         return QByteArray();
@@ -380,7 +420,8 @@ QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
     env.insert(QStringLiteral("peeria_envelope"), 1);
     env.insert(QStringLiteral("kind"), kind);
     env.insert(QStringLiteral("author"), author);
-    env.insert(QStringLiteral("root_pk"), author);
+    env.insert(QStringLiteral("root_pk"), rootHex);
+    env.insert(QStringLiteral("root_chain"), chainArr);
     env.insert(QStringLiteral("device_cert"), QString::fromUtf8(certToken));
     env.insert(QStringLiteral("payload"), QString::fromUtf8(payloadB64));
     env.insert(QStringLiteral("sig_alg"), QStringLiteral("ed25519"));
@@ -419,12 +460,21 @@ int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
     if (p2pp_base64url_decode(payloadB64.toLatin1().constData(),
                               &decoded, &decodedLen) != 0)
         return -1;
+    QVector<QByteArray> chainBytes;
+    const QJsonArray chainArr = obj.value(QStringLiteral("root_chain")).toArray();
+    for (const QJsonValue &tv : chainArr)
+        if (tv.isString() && !tv.toString().isEmpty())
+            chainBytes.append(tv.toString().toUtf8());
+    std::vector<const char *> chainPtrs;
+    for (const QByteArray &tb : chainBytes)
+        chainPtrs.push_back(tb.constData());
     const char *cap = kind == QLatin1String("event") ? "react" :
                       (kind == QLatin1String("profile") ? "profile" : "message");
     const char *reason = nullptr;
-    const bool ok = p2pp_envelope_verify(
+    const bool ok = p2pp_envelope_verify_chain(
         kind.toUtf8().constData(), author.toLatin1().constData(),
         rootHex.toLatin1().constData(), certToken.toUtf8().constData(),
+        chainPtrs.empty() ? nullptr : chainPtrs.data(), chainPtrs.size(),
         decoded, decodedLen, sigAlg.toUtf8().constData(),
         sigHex.toLatin1().constData(), cap,
         static_cast<uint64_t>(std::time(nullptr)), P2PP_CLOCK_SKEW_SECONDS,
@@ -590,6 +640,8 @@ void AppController::onDaemonReady()
     m_identityPkHex = QString::fromLatin1(m_core->identityPkHex());
     m_devicePkHex = QString::fromLatin1(m_core->devicePkHex());
     m_delegatedDevice = m_core->isDelegatedDevice();
+    m_deviceCertDaysLeft = m_core->deviceCertDaysLeft();
+    m_deviceCertSerial = m_core->deviceCertSerial();
     m_profileName = m_core->profileName();
     m_daemonReady = true;
     emit identityPkHexChanged();
@@ -1376,7 +1428,7 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
         const QString id = QString::number(QDateTime::currentMSecsSinceEpoch()) + "-" +
                            QString::number(QRandomGenerator::global()->generate(), 16);
         const qint64 timestamp = QDateTime::currentSecsSinceEpoch();
-        const bool delegated = p2pp_daemon_is_delegated_device(d) != 0;
+        const bool delegated = p2pp_daemon_should_sign_v4(d) != 0;
         QJsonObject post;
         post.insert(QStringLiteral("type"), QStringLiteral("post"));
         post.insert(QStringLiteral("id"), id);
@@ -1401,8 +1453,17 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
                 }, Qt::QueuedConnection);
                 return;
             }
+            const uint8_t *rootPk = p2pp_daemon_get_root_pk(d);
+            if (!rootPk) {
+                QMetaObject::invokeMethod(this, [this]() {
+                    toast(QStringLiteral("Root identity unavailable"));
+                }, Qt::QueuedConnection);
+                return;
+            }
             const QString devHex = QString::fromLatin1(
                 QByteArray(reinterpret_cast<const char *>(devPk), 32).toHex());
+            const QString rootHex = QString::fromLatin1(
+                QByteArray(reinterpret_cast<const char *>(rootPk), 32).toHex());
             const QString certStr = QString::fromUtf8(certToken);
             char certHash[65] = {0};
             if (p2pp_device_cert_token_hash_hex(certToken, certHash) != 0) {
@@ -1411,12 +1472,20 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
                 }, Qt::QueuedConnection);
                 return;
             }
+            QJsonArray chainArr;
+            const size_t chainCount = p2pp_daemon_root_chain_count(d);
+            for (size_t i = 0; i < chainCount; i++) {
+                char tok[1024] = {0};
+                if (p2pp_daemon_root_chain_token(d, i, tok, sizeof(tok)) == 0)
+                    chainArr.append(QString::fromUtf8(tok));
+            }
             post.insert(QStringLiteral("v"), 4);
-            post.insert(QStringLiteral("root_pk"), selfPk);
+            post.insert(QStringLiteral("root_pk"), rootHex);
             post.insert(QStringLiteral("device_pk"), devHex);
             post.insert(QStringLiteral("device_cert"), certStr);
+            post.insert(QStringLiteral("root_chain"), chainArr);
             signing_bytes = buildPostSigningBytesV4(
-                QString::fromLatin1(certHash), selfPk, devHex, id, selfPk,
+                QString::fromLatin1(certHash), rootHex, devHex, id, selfPk,
                 timestamp, body, mediaArr, repostTargetId,
                 repostOriginInfohash, embeddedArr);
         } else {
@@ -1734,7 +1803,7 @@ void AppController::sendProtocolEvent(const QString &peerPkHex, const QJsonObjec
         if (payload.isEmpty())
             return;
         QByteArray wire = payload;
-        if (p2pp_daemon_is_delegated_device(d)) {
+        if (p2pp_daemon_should_sign_v4(d)) {
             wire = makeSignedEnvelopeJson(d, QStringLiteral("event"), payload);
             if (wire.isEmpty())
                 return;
@@ -1771,7 +1840,7 @@ void AppController::broadcastPostStats(const QString &postId)
         if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
             return;
         QByteArray wire = payload;
-        if (p2pp_daemon_is_delegated_device(d)) {
+        if (p2pp_daemon_should_sign_v4(d)) {
             wire = makeSignedEnvelopeJson(d, QStringLiteral("event"), payload);
             if (wire.isEmpty())
                 return;
@@ -2027,7 +2096,7 @@ void AppController::sendMessage(const QString &text)
     const QByteArray utf8 = body.toUtf8();
     m_core->postAction([pk, utf8](p2pp_daemon_t *d) {
         QByteArray wire = utf8;
-        if (p2pp_daemon_is_delegated_device(d)) {
+        if (p2pp_daemon_should_sign_v4(d)) {
             wire = makeSignedEnvelopeJson(d, QStringLiteral("message"), utf8);
             if (wire.isEmpty())
                 return;
@@ -2099,7 +2168,7 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
                                        ? body.toUtf8()
                                        : buildStructuredMessage(body, refs);
         QByteArray wire = payload;
-        if (p2pp_daemon_is_delegated_device(d)) {
+        if (p2pp_daemon_should_sign_v4(d)) {
             wire = makeSignedEnvelopeJson(d, QStringLiteral("message"), payload);
             if (wire.isEmpty()) {
                 QMetaObject::invokeMethod(this, [this]() {

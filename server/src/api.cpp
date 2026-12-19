@@ -440,15 +440,24 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
                       const std::string &companion_json,
                       const std::string &mirror_json,
                       const std::string &presence_json,
-                      const std::string &mailbox_json)
+                      const std::string &mailbox_json,
+                      const std::string &devices_json)
 {
     std::ostringstream out;
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
         << ",\"version\":" << quote(PEERIA_VERSION)
         << ",\"identity_pk\":" << quote(snap.identity_pk_hex)
-        << ",\"root_pk\":" << quote(snap.identity_pk_hex)
+        << ",\"root_pk\":" << quote(snap.root_pk_hex)
         << ",\"device_pk\":" << quote(snap.device_pk_hex)
         << ",\"device_cert\":" << quote(snap.device_cert_token)
+        << ",\"root_chain\":[";
+    bool cfirst = true;
+    for (const std::string &tok : snap.root_chain_tokens) {
+        if (!cfirst) out << ",";
+        cfirst = false;
+        out << quote(tok);
+    }
+    out << "]"
         << ",\"delegated_device\":" << (snap.delegated_device ? "true" : "false")
         << ",\"profile_name\":" << quote(snap.profile_name)
         << ",\"profile_magnet\":" << quote(snap.profile_magnet)
@@ -471,6 +480,7 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
                                                       : presence_json)
         << ",\"mailbox\":" << (mailbox_json.empty() ? "{\"count\":0}"
                                                     : mailbox_json)
+        << ",\"devices\":" << (devices_json.empty() ? "{}" : devices_json)
         << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"posts\":" << postsJson(snap);
@@ -664,7 +674,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                          header("x-peeria-timestamp"),
                                          header("x-peeria-nonce"),
                                          header("x-peeria-signature"),
-                                         req.body, control_error))
+                                         req.body,
+                                         header("x-peeria-device-cert"),
+                                         header("x-peeria-root-chain"),
+                                         control_error))
             return jsonError(401, control_error);
     } else if (!authorized(req, cfg)) {
         return jsonError(401, "unauthorized: provide X-Peeria-Token or ?token=");
@@ -678,7 +691,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                            node.companionStatusJson(),
                                            node.mirrorStatusJson(),
                                            node.companionPresenceJson(),
-                                           node.mailboxStatusJson()));
+                                           node.mailboxStatusJson(),
+                                           node.devicesStatusJson()));
     }
     if (path == "/api/status" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -688,14 +702,45 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                            node.companionStatusJson(),
                                            node.mirrorStatusJson(),
                                            node.companionPresenceJson(),
-                                           node.mailboxStatusJson()));
+                                           node.mailboxStatusJson(),
+                                           node.devicesStatusJson()));
     }
     if (path == "/api/companion/status" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"companion\":" +
                                  node.companionStatusJson() +
                                  ",\"mirror\":" + node.mirrorStatusJson() +
                                  ",\"presence\":" + node.companionPresenceJson() +
-                                 ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
+                                 ",\"mailbox\":" + node.mailboxStatusJson() +
+                                 ",\"directory\":" + node.companionDirectoryStatusJson() +
+                                 "}\n");
+    }
+    if (path == "/api/companion/directory" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"directory\":" +
+                                 node.companionDirectoryStatusJson() + "}\n");
+    }
+    if (path == "/api/devices" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"devices\":" +
+                                 node.devicesStatusJson() + "}\n");
+    }
+    if (path == "/api/devices/directory" && method == "GET") {
+        std::string directory_json, err;
+        if (!node.deviceDirectoryJson(directory_json, err))
+            return jsonError(404, err);
+        return jsonResponse(200, directory_json + "\n");
+    }
+    if (path.rfind("/api/devices/pair/requests/", 0) == 0 && method == "GET") {
+        const std::string request_id = path.substr(
+            std::string("/api/devices/pair/requests/").size());
+        std::string response, err;
+        if (!node.devicePairRequestStatus(request_id, response, err))
+            return jsonError(404, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/root" && method == "GET") {
+        std::string response, err;
+        if (!node.identityRootStatus(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
     }
     if (path == "/api/companion/mirror" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
@@ -893,6 +938,14 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk(fields);
     }
 
+    /* Raw root-signed parent device directory upload (Phase 7.6 M2). */
+    if (path == "/api/companion/directory") {
+        std::string response, err;
+        if (!node.companionAcceptDirectory(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
     Value body;
     std::string parse_error;
     if (!parseJsonBody(req, body, parse_error))
@@ -1015,6 +1068,80 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                  ",\"presence\":" + node.companionPresenceJson() +
                                  ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
     }
+    if (path == "/api/devices/pair/start") {
+        std::string response, err;
+        if (!node.devicePairStart(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/pair/request") {
+        std::string response, err;
+        if (!node.devicePairRequest(
+                body.getString("code", ""), body.getString("device_pk", ""),
+                body.getString("name", ""), body.getString("kind", "desktop"),
+                response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/pair/approve") {
+        std::string response, err;
+        if (!node.devicePairApprove(body.getString("request_id", ""),
+                                    response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/pair/reject") {
+        std::string response, err;
+        if (!node.devicePairReject(body.getString("request_id", ""),
+                                   response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/renew") {
+        std::string response, err;
+        const int days = static_cast<int>(body.getInt("expires_days", 540));
+        if (!node.deviceRenew(lower(body.getString("serial", "")), days,
+                              response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/revoke") {
+        std::string response, err;
+        if (!node.deviceRevoke(lower(body.getString("serial", "")),
+                               response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/devices/rotate") {
+        std::string response, err;
+        if (!node.deviceRotate(lower(body.getString("serial", "")),
+                               lower(body.getString("device_pk", "")),
+                               response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/root/rotate") {
+        std::string response, err;
+        if (!node.identityRotateRoot(body.getString("reason", "planned"),
+                                     response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/root/witness") {
+        std::string response, err;
+        std::string token = body.getString("witness",
+                                           body.getString("token", ""));
+        if (!node.identityAddWitness(token, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/backup") {
+        std::string response, err;
+        if (!node.identityBackup(body.getString("passphrase", ""),
+                                 response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/companion/control/revoke") {
         const std::string selector = body.getString(
             "fingerprint",
@@ -1095,7 +1222,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 payload = buildMessagePayload(text, refs);
             }
             std::string wire = payload;
-            if (p2pp_daemon_is_delegated_device(d)) {
+            if (p2pp_daemon_should_sign_v4(d)) {
                 const uint8_t *root_pk = p2pp_daemon_get_identity_pk(d);
                 char cert_token[1024] = {0};
                 if (!root_pk ||
@@ -1273,10 +1400,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             post.repost_infohash = repost_infohash;
             post.embedded = embedded;
             std::string signing_bytes;
-            if (p2pp_daemon_is_delegated_device(d)) {
+            if (p2pp_daemon_should_sign_v4(d)) {
                 const uint8_t *dev_pk = p2pp_daemon_get_device_pk(d);
+                const uint8_t *root_pk = p2pp_daemon_get_root_pk(d);
                 char cert_token[1024] = {0};
-                if (!dev_pk ||
+                if (!dev_pk || !root_pk ||
                     p2pp_daemon_get_device_cert_token(d, cert_token,
                                                       sizeof(cert_token)) != 0) {
                     created_ok = false;
@@ -1284,8 +1412,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                     return;
                 }
                 post.version = 4;
+                post.root_pk_hex = hexEncode(root_pk, 32);
                 post.device_pk_hex = hexEncode(dev_pk, 32);
                 post.device_cert_token = cert_token;
+                const size_t chain_count = p2pp_daemon_root_chain_count(d);
+                for (size_t i = 0; i < chain_count; i++) {
+                    char tok[1024] = {0};
+                    if (p2pp_daemon_root_chain_token(d, i, tok, sizeof(tok)) == 0)
+                        post.root_chain_tokens.emplace_back(tok);
+                }
                 signing_bytes = postSigningBytesV4(post);
             } else {
                 post.version = 3;

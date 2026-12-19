@@ -149,7 +149,7 @@ def device_key_info(seed: bytes) -> tuple[str, str]:
 
 def make_device_cert(workdir: Path, root_seed: bytes, root_pk: str,
                      device_seed: bytes, name: str, kind: str = "mobile",
-                     capabilities: str = "message,post,profile,react",
+                     capabilities: str = "control,message,post,profile,react",
                      lifetime_days: int = 540,
                      issued_at: int | None = None) -> tuple[str, dict[str, Any]]:
     device_pk, enc_pk = device_key_info(device_seed)
@@ -253,6 +253,57 @@ def verify_ed25519_openssl(public_key_hex: str, message: bytes,
          "-rawin", "-in", str(msg_path), "-sigfile", str(sig_path)],
         capture_output=True, text=True, timeout=20)
     return proc.returncode == 0
+
+
+def _decode_len_fields(buf: bytes, count: int) -> list[bytes]:
+    pos = 0
+    fields: list[bytes] = []
+    for _ in range(count):
+        colon = buf.find(b":", pos)
+        if colon < 0:
+            raise PeerError("invalid canonical field encoding")
+        length = int(buf[pos:colon])
+        start = colon + 1
+        end = start + length
+        if end + 1 > len(buf) or buf[end:end + 1] != b"\n":
+            raise PeerError("invalid canonical field framing")
+        fields.append(buf[start:end])
+        pos = end + 1
+    return fields
+
+
+def make_rotation_witness(rotation_token: str, witness_identity_pk: str,
+                          witness_seed: bytes, issued_at: int,
+                          workdir: Path) -> str:
+    prefix = "peeria-root-rotation-v1."
+    if not rotation_token.startswith(prefix):
+        raise PeerError("invalid rotation token prefix")
+    b64 = rotation_token[len(prefix):]
+    raw = base64.urlsafe_b64decode(b64 + "=" * (-len(b64) % 4))
+    if len(raw) <= 128:
+        raise PeerError("rotation token too short")
+    signing = raw[:-128]
+    header = b"peeria-root-rotation-v1\n"
+    if not signing.startswith(header):
+        raise PeerError("invalid rotation canonical header")
+    fields = _decode_len_fields(signing[len(header):], 11)
+    identity_hex = fields[0].decode()
+    seq = fields[1].decode()
+    prev_alg = fields[2].decode()
+    prev_pk = fields[3].decode()
+    new_alg = fields[4].decode()
+    new_pk = fields[5].decode()
+    chain_hash = hashlib.sha256(signing).hexdigest()
+    witness_fields = [
+        identity_hex, seq, prev_alg, prev_pk, new_alg, new_pk, chain_hash,
+        witness_identity_pk.lower(), "ed25519", witness_identity_pk.lower(),
+        str(int(issued_at)),
+    ]
+    canonical = "peeria-rotation-witness-v1\n" + "".join(
+        f"{len(v.encode('utf-8'))}:{v}\n" for v in witness_fields)
+    sig_hex = sign_grant_with_parent_seed(witness_seed, canonical, workdir)
+    binary = canonical.encode("utf-8") + bytes.fromhex(sig_hex)
+    return "peeria-rotation-witness-v1." + base64.urlsafe_b64encode(binary).decode().rstrip("=")
 
 
 def generate_ssh_key(workdir: Path, name: str = "parent_ed25519") -> tuple[Path, str]:
@@ -367,6 +418,38 @@ def signed_control_request(cluster: Cluster, node: PeerNode, base_url: str,
         "X-Peeria-Timestamp": str(ts),
         "X-Peeria-Nonce": nonce,
         "X-Peeria-Signature": sig,
+    }
+    return node.api("POST", path, body, headers=headers, base_url=base_url), headers, body
+
+
+def signed_control_request_v2(cluster: Cluster, node: PeerNode, base_url: str,
+                              device_seed: bytes, device_cert: str,
+                              root_chain_csv: str, path: str,
+                              body: dict | None = None
+                              ) -> tuple[dict, dict[str, str], dict]:
+    body = body if body is not None else {}
+    raw_body = json.dumps(body).encode("utf-8")
+    ts = int(time.time())
+    nonce = secrets.token_hex(16)
+    digest = hashlib.sha256(raw_body).hexdigest()
+    canonical = (
+        "peeria-companion-control-v2\n"
+        "method=POST\n"
+        f"path={path}\n"
+        f"timestamp={ts}\n"
+        f"nonce={nonce}\n"
+        f"body_sha256={digest}\n"
+        f"device_cert={device_cert.strip()}\n"
+        f"root_chain={root_chain_csv.strip()}\n"
+    )
+    sig = sign_grant_with_parent_seed(device_seed, canonical,
+                                      cluster.root / "control-v2-sign")
+    headers = {
+        "X-Peeria-Timestamp": str(ts),
+        "X-Peeria-Nonce": nonce,
+        "X-Peeria-Signature": sig,
+        "X-Peeria-Device-Cert": device_cert,
+        "X-Peeria-Root-Chain": root_chain_csv,
     }
     return node.api("POST", path, body, headers=headers, base_url=base_url), headers, body
 
@@ -1094,16 +1177,38 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
     check(repost_ih not in comp_torrent_ihs and other_media_ih not in comp_torrent_ihs,
           "unpin all stops seeding mirrored content")
 
-    # Phase 7.6: a delegated parent device (simulated phone) can create v4
-    # content that the companion mirror verifies under the paired parent root.
+    # Phase 7.6: a delegated parent device (simulated phone) linked via the
+    # primary pairing API can create v4 content that the companion mirror
+    # verifies under the paired parent root.
     phone_seed = secrets.token_bytes(32)
-    token, meta = make_device_cert(cluster.root / "mirror-device-cert",
-                                   parent.identity_seed(), parent_pk,
-                                   phone_seed, "Mirror Phone", "mobile",
-                                   "message,post,profile,react", 540)
+    phone_pk, _ = device_key_info(phone_seed)
+    pair_start = parent.post("/api/devices/pair/start", {})
+    pair_req = parent.post("/api/devices/pair/request", {
+        "code": pair_start["code"],
+        "device_pk": phone_pk,
+        "name": "Mirror Phone",
+        "kind": "mobile",
+    })
+    approved = parent.post("/api/devices/pair/approve", {
+        "request_id": pair_req["request_id"],
+    })
+    dev = approved["device"]
+    token = dev["cert"]
+    meta = {
+        "v": 1,
+        "token": token,
+        "root_pk": parent_pk,
+        "device_pk": phone_pk,
+        "kind": dev["kind"],
+        "name": dev["name"],
+        "issued_at": dev["issued_at"],
+        "expires_at": dev["expires_at"],
+        "serial": dev["serial"],
+    }
     phone = cluster.add_node("Mirror-Phone", role="device",
                              extra_args=["--no-lan-discovery"])
     write_device_identity(phone, phone_seed, meta)
+    (phone.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
     phone.start()
     phone_post = phone.create_post(
         text="Phone-signed post for mirror",
@@ -1165,6 +1270,60 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
         raise PeerError("mirror accepted a phone post with tampered certificate")
     except ApiError as exc:
         check(exc.status == 400, "mirror rejects phone post with tampered certificate")
+
+    # Phase 7.6 M2: parent device directory upload, revocation and rollback
+    # protection on the companion node.
+    dir1 = parent.get("/api/devices/directory")
+    check(dir1.get("revision", 0) >= 1 and
+          dir1.get("identity_pk") == parent_pk and
+          any(d.get("device_pk") == phone_pk for d in dir1.get("devices", [])),
+          "parent device directory lists the linked phone certificate")
+    dir_resp = companion.raw_post(
+        "/api/companion/directory", json.dumps(dir1).encode("utf-8"),
+        "application/json")
+    check(dir_resp.get("ok") and
+          dir_resp.get("revision") == dir1["revision"] and
+          dir_resp.get("identity_pk") == parent_pk,
+          "companion accepts root-signed parent device directory")
+    comp_status = companion.get("/api/companion/status")
+    check(comp_status["directory"]["loaded"] is True and
+          comp_status["directory"]["revision"] == dir1["revision"] and
+          comp_status["directory"]["devices"] == len(dir1["devices"]),
+          "companion status reports loaded parent directory revision")
+
+    phone_serial = dev["serial"]
+    revoke_resp = parent.post("/api/devices/revoke", {"serial": phone_serial})
+    check(revoke_resp["device"]["revoked"] is True,
+          "parent revokes linked phone certificate")
+    dir2 = parent.get("/api/devices/directory")
+    check(dir2["revision"] > dir1["revision"] and
+          phone_serial in dir2.get("revoked_serials", []),
+          "updated directory increments revision and lists revoked serial")
+    dir2_resp = companion.raw_post(
+        "/api/companion/directory", json.dumps(dir2).encode("utf-8"),
+        "application/json")
+    check(dir2_resp.get("ok") and dir2_resp.get("revoked") >= 1 and
+          dir2_resp.get("revision") == dir2["revision"],
+          "companion accepts updated directory with revocation")
+    try:
+        companion.raw_post(
+            "/api/companion/directory", json.dumps(dir1).encode("utf-8"),
+            "application/json")
+        raise PeerError("companion accepted a stale device directory rollback")
+    except ApiError as exc:
+        check(exc.status == 400, "companion rejects stale device directory rollback")
+
+    revoked_phone_post = phone.create_post("phone post after revocation")
+    revoked_post_id = revoked_phone_post["post_id"]
+    revoked_desc = (phone.data_dir / "posts" /
+                    f"peeria-post-{revoked_post_id}.json").read_bytes()
+    try:
+        companion.raw_post("/api/companion/mirror/posts", revoked_desc,
+                           "application/json")
+        raise PeerError("mirror accepted a post from a revoked device")
+    except ApiError as exc:
+        check(exc.status == 400 and "revoked" in exc.body,
+              "mirror rejects v4 post signed by revoked parent device certificate")
 
 
 def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
@@ -1241,6 +1400,30 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
     initial_status = companion.get("/api/companion/status")
     check(initial_status["presence"]["online"] is False,
           "parent presence starts offline before heartbeat")
+
+    # Link a delegated parent device and upload the device directory so the
+    # companion can seal per-device mailbox payloads and authorize device
+    # control requests.
+    phone_seed = secrets.token_bytes(32)
+    phone_pk, _ = device_key_info(phone_seed)
+    pair_start = parent.post("/api/devices/pair/start", {})
+    pair_req = parent.post("/api/devices/pair/request", {
+        "code": pair_start["code"],
+        "device_pk": phone_pk,
+        "name": "Mailbox Phone",
+        "kind": "mobile",
+    })
+    phone_dev = parent.post("/api/devices/pair/approve", {
+        "request_id": pair_req["request_id"],
+    })["device"]
+    phone_cert = phone_dev["cert"]
+    phone_serial = phone_dev["serial"]
+    dir1 = parent.get("/api/devices/directory")
+    dir_resp = companion.raw_post(
+        "/api/companion/directory", json.dumps(dir1).encode("utf-8"),
+        "application/json")
+    check(dir_resp.get("ok") and dir_resp.get("identity_pk") == parent_pk,
+          "companion accepts parent device directory for mailbox/control")
 
     # Open SSH reverse tunnel + local forward to the node loopback control API.
     local_control_port = cluster.alloc_tcp_port()
@@ -1324,6 +1507,28 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
               plain.get("sender_pk") == contact_pk and
               plain.get("text") == "secret offline message",
               "parent decrypts sealed mailbox message")
+        dev_payloads = items[0].get("device_payloads", {})
+        check(phone_pk in dev_payloads and parent_pk in dev_payloads,
+              "mailbox item carries per-device sealed payloads from parent directory")
+        phone_seal = ParentSeal(phone_seed)
+        plain_phone = json.loads(phone_seal.open(dev_payloads[phone_pk]))
+        check(plain_phone.get("kind") == "message" and
+              plain_phone.get("text") == "secret offline message",
+              "delegated phone decrypts per-device sealed mailbox payload")
+
+        # Device-signed control request v2 through the SSH local forward.
+        dev_hb, dev_headers, dev_body = signed_control_request_v2(
+            cluster, companion, control_base, phone_seed, phone_cert, "",
+            "/api/companion/control/heartbeat", {"device": "phone"})
+        check(dev_hb.get("ok") is True and
+              dev_hb["presence"]["online"] is True,
+              "linked device cert signs control request v2 through SSH forward")
+        try:
+            companion.api("POST", "/api/companion/control/heartbeat", dev_body,
+                          headers=dev_headers, base_url=control_base)
+            raise PeerError("replayed device control nonce was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "replayed device control request rejected")
         ack_resp, _, _ = signed_control_request(
             cluster, companion, control_base, parent,
             "/api/companion/control/ack", {"ids": [items[0]["id"]]})
@@ -1435,6 +1640,26 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
         signed_control_request(cluster, companion, direct_base, parent,
                                "/api/companion/control/ack",
                                {"ids": [restart_items[0]["id"]]})
+
+        # Revoking the device in the parent directory rejects its control
+        # requests and removes it from future per-device mailbox recipients.
+        parent.post("/api/devices/revoke", {"serial": phone_serial})
+        dir2 = parent.get("/api/devices/directory")
+        check(dir2["revision"] > dir1["revision"] and
+              phone_serial in dir2.get("revoked_serials", []),
+              "parent directory marks linked phone certificate revoked")
+        dir2_resp = companion.raw_post(
+            "/api/companion/directory", json.dumps(dir2).encode("utf-8"),
+            "application/json")
+        check(dir2_resp.get("ok") and dir2_resp.get("revoked") >= 1,
+              "companion accepts updated directory with revoked device")
+        try:
+            signed_control_request_v2(
+                cluster, companion, direct_base, phone_seed, phone_cert, "",
+                "/api/companion/control/heartbeat", {})
+            raise PeerError("revoked device control request was accepted")
+        except ApiError as exc:
+            check(exc.status == 401, "revoked device control request rejected")
 
         # Unpair clears mailbox/presence and rejects further control requests.
         companion.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
@@ -1786,6 +2011,158 @@ def scenario_device(cluster: Cluster) -> None:
     check(exited and code not in (0, None),
           "tampered device certificate fails daemon startup")
     bad.stop(quiet=True)
+
+    # ---- Phase 7.6 M2: pairing API, renewal/revocation, directory, backup,
+    # root rotation, witness acceptance and rotated-root v4 content ----------
+    phone.stop()
+    root.start()
+    root.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+    root.wait_peers(1, timeout=25)
+    contact.wait_peers(1, timeout=25)
+    initial_devices = root.get("/api/devices")["devices"]
+    check(initial_devices["can_manage"] is True and
+          any(d.get("is_primary") and d.get("is_this_device")
+              for d in initial_devices["devices"]),
+          "primary device exposes management directory with itself as primary device")
+    initial_root_state = root.state()
+
+    pair_start = root.post("/api/devices/pair/start", {})
+    check(len(pair_start.get("code", "")) == 8 and
+          pair_start.get("pairing_uri", "").startswith("peeria-pair:") and
+          pair_start.get("identity_pk") == root_pk,
+          "pairing session returns one-time code and pairing URI")
+    dev2_seed = secrets.token_bytes(32)
+    dev2_pk, _ = device_key_info(dev2_seed)
+    pair_req = root.post("/api/devices/pair/request", {
+        "code": pair_start["code"],
+        "device_pk": dev2_pk,
+        "name": "Second Phone",
+        "kind": "mobile",
+    })
+    req_id = pair_req["request_id"]
+    check(pair_req["status"] == "pending", "pairing request awaits primary approval")
+    pending = root.get("/api/devices")["devices"]["pending_requests"]
+    check(any(r["id"] == req_id and r["device_pk"] == dev2_pk for r in pending),
+          "pending pairing request visible to primary")
+    approved = root.post("/api/devices/pair/approve", {"request_id": req_id})
+    dev2_entry = approved["device"]
+    check(approved["status"] == "approved" and
+          dev2_entry["device_pk"] == dev2_pk and
+          dev2_entry["cert"].startswith("peeria-device-cert-v1.") and
+          dev2_entry["serial"],
+          "primary approves pairing and issues root-signed device certificate")
+    req_status = root.get(f"/api/devices/pair/requests/{req_id}")
+    check(req_status["status"] == "approved" and
+          req_status["device"]["cert"] == dev2_entry["cert"],
+          "paired device can fetch approved certificate by request id")
+    dev2_meta = {
+        "v": 1,
+        "token": dev2_entry["cert"],
+        "root_pk": root_pk,
+        "device_pk": dev2_pk,
+        "kind": dev2_entry["kind"],
+        "name": dev2_entry["name"],
+        "issued_at": dev2_entry["issued_at"],
+        "expires_at": dev2_entry["expires_at"],
+        "serial": dev2_entry["serial"],
+    }
+    dev2 = cluster.add_node("Device-Two", role="device",
+                            extra_args=["--no-lan-discovery"])
+    write_device_identity(dev2, dev2_seed, dev2_meta)
+    (dev2.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
+    dev2.start()
+    dev2_state = dev2.state()
+    check(dev2_state["identity_pk"] == root_pk and
+          dev2_state["device_pk"] == dev2_pk and
+          dev2_state["delegated_device"] is True and
+          dev2_state["device_cert"] == dev2_entry["cert"],
+          "approved device starts as delegated node under the parent root")
+    dev2.stop()
+
+    renewed = root.post("/api/devices/renew", {
+        "serial": dev2_entry["serial"], "expires_days": 30})
+    renewed_dev = renewed["device"]
+    check(renewed_dev["serial"] != dev2_entry["serial"] and
+          renewed_dev["expiring_soon"] is True and
+          renewed_dev["expires_at"] <= int(time.time()) + 31 * 86400,
+          "device certificate renewal issues a short-lived expiring certificate")
+    revised_serial = renewed_dev["serial"]
+    revoked = root.post("/api/devices/revoke", {"serial": revised_serial})
+    check(revoked["device"]["revoked"] is True and
+          revoked["device"]["serial"] == revised_serial,
+          "device revocation marks certificate revoked")
+    directory = root.get("/api/devices/directory")
+    check(directory.get("v") == 1 and directory.get("identity_pk") == root_pk and
+          revised_serial in directory.get("revoked_serials", []) and
+          directory.get("revision", 0) >= 2 and directory.get("sig"),
+          "root-signed device directory includes revoked device serial and revision")
+    expect_api_error(root, "POST", "/api/devices/renew",
+                     {"serial": revised_serial}, 400,
+                     "revoked device cannot be renewed")
+
+    backup = root.post("/api/identity/backup", {"passphrase": "test backup passphrase"})
+    check(backup["backup_token"].startswith("peeria-identity-backup-v1.") and
+          backup["identity_pk"] == root_pk and backup["root_pk"] == root_pk and
+          backup["root_chain"] == [],
+          "primary exports passphrase-encrypted root recovery backup")
+
+    rotation = root.post("/api/identity/root/rotate", {"reason": "planned"})
+    new_root_pk = rotation["root_pk"]
+    check(rotation["identity_pk"] == root_pk and
+          new_root_pk != root_pk and
+          new_root_pk != initial_root_state["root_pk"] and
+          len(rotation["root_chain"]) == 1 and
+          rotation["rotation"].startswith("peeria-root-rotation-v1.") and
+          any(d.get("is_primary") for d in rotation["devices"]),
+          "root rotation creates dual-signed rotation chain and reissues primary certificate")
+    rotated_state = root.state()
+    check(rotated_state["identity_pk"] == root_pk and
+          rotated_state["root_pk"] == new_root_pk and
+          len(rotated_state["root_chain"]) == 1 and
+          rotated_state["device_cert"] != initial_root_state["device_cert"],
+          "rotated root state exposes stable identity and new root/device certificate")
+
+    witness = make_rotation_witness(
+        rotation["rotation"], contact_pk, contact.identity_seed(),
+        int(time.time()), cluster.root / "witness-sign")
+    wres = root.post("/api/identity/root/witness", {"witness": witness})
+    check(wres.get("accepted") is True and wres.get("witness_count") == 1 and
+          wres.get("rotation_seq") == 1,
+          "contact witness countersignature accepted for root rotation")
+    bad_witness = witness[:-1] + ("A" if witness[-1] != "A" else "B")
+    expect_api_error(root, "POST", "/api/identity/root/witness",
+                     {"witness": bad_witness}, 400,
+                     "tampered rotation witness rejected")
+
+    root.restart()
+    restarted = root.state()
+    check(restarted["identity_pk"] == root_pk and
+          restarted["root_pk"] == new_root_pk and
+          restarted["root_chain"] == rotated_state["root_chain"],
+          "rotated root chain and keys persist across primary restart")
+    root.connect_contact_addr(contact_pk, "127.0.0.1", contact.listen_port)
+    root.wait_peers(1, timeout=25)
+    contact.wait_peers(1, timeout=25)
+    check(True, "rotated primary reconnects using certificate-chain handshake")
+
+    rotated_post = root.create_post("post after root rotation")
+    rp_id = rotated_post["post_id"]
+    rp_info = contact.wait_post(rp_id, predicate=lambda p: p.get("verified"))
+    check(rp_info["author_pk"] == root_pk and rp_info["verified"] is True,
+          "contact verifies v4 post signed under rotated root chain as same identity")
+    rp_desc = json.loads(
+        (root.data_dir / "posts" / f"peeria-post-{rp_id}.json").read_text(encoding="utf-8"))
+    check(rp_desc.get("v") == 4 and
+          rp_desc.get("author") == root_pk and
+          rp_desc.get("root_pk") == new_root_pk and
+          rp_desc.get("device_pk") == restarted["device_pk"] and
+          len(rp_desc.get("root_chain", [])) == 1 and
+          rp_desc["root_chain"][0] == rotation["rotation"],
+          "rotated-root post descriptor embeds root rotation chain proof")
+    check(verify_ed25519_openssl(
+        restarted["device_pk"], v4_post_signing_bytes(rp_desc),
+        rp_desc["sig"], cluster.root / "rotated-v4-openssl"),
+        "OpenSSL verifies rotated-root v4 post canonical bytes")
 
 
 SCENARIOS = {

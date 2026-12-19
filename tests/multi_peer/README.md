@@ -32,13 +32,19 @@ Scenarios:
   media, protocol-event filtering.
 - `offline` — node stops/restarts cleanly, message queued while a peer is
   offline is delivered after reconnect, posts persist across restart.
-- `device` — Phase 7.6 M1: delegated secondary device (`device.seed` +
+- `device` — Phase 7.6 M1+M2: delegated secondary device (`device.seed` +
   root-signed `device_cert.json`) under the primary root identity; primary v3
   post compatibility; v4 phone post/media verified under the same root author;
   independent OpenSSL verification of v4 canonical bytes; signed reaction and
   message envelopes both directions; restart persistence; tampered device
-  certificate startup rejection. CMake registers this as
-  `test_multi_device_identity` (no `sshd` required).
+  certificate startup rejection. M2 lifecycle on the primary: pairing
+  start/request/approve, paired second device startup, certificate renewal with
+  expiry warning, revocation, root-signed directory contents, encrypted recovery
+  backup export, root-key rotation with reissued primary certificate, contact
+  witness acceptance/tamper rejection, persisted rotation chain across restart,
+  chain-carrying peer handshake reconnect, rotated-root v4 post verification and
+  OpenSSL canonical check. CMake registers this as `test_multi_device_identity`
+  (no `sshd` required).
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
   connecting through the tunnel to fetch post/media and send a reaction,
@@ -53,16 +59,22 @@ Scenarios:
   restriction checks, tampered signature/mismatched media rejection, mirror
   index persistence across restart, selective unpin and unpin-all cleanup
   (CMake registers this as `test_parent_mirror` when OpenSSH is found). Also
-  covers Phase 7.6 v4 parent-device content: a simulated delegated phone post
-  is accepted/verified under the paired parent root, while tampered v4
-  signatures/certificates are rejected.
+  covers Phase 7.6 v4 parent-device content: a simulated delegated phone linked
+  via the pairing API uploads a v4 post accepted/verified under the paired
+  parent root, tampered v4 signatures/certificates are rejected, then the
+  root-signed parent directory is uploaded/status-checked, revocation propagated,
+  stale-directory rollback rejected, and posts signed by the revoked device
+  certificate rejected.
 - `mailbox` — Phase 7.5 M3: signed control API through an SSH local forward,
   heartbeat/presence, replay/stale-timestamp/wrong-identity rejection, E2E
   sealed mailbox envelopes decrypted by the parent seed (ctypes libsodium),
   encrypted message and parent post reaction/stats events, dedupe, quota
   eviction, partial acks, restart persistence, and unpair clearing presence/
   mailbox (CMake registers this as `test_companion_mailbox` when OpenSSH is
-  found).
+  found). M2 additions cover directory-mediated per-device sealed mailbox
+  payloads (decrypted with the delegated phone seed), device-signed control v2
+  through the SSH local forward, replay rejection, and rejection of a revoked
+  device's control request after directory revocation.
 - `hardening` — Phase 7.5 M4: multiple parent device SSH keys under one grant,
   sshd `MaxSessions`/idle config, signed control status with device
   fingerprints, revocation by fingerprint via the signed control API and the

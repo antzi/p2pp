@@ -60,21 +60,12 @@ bool parseHex(const std::string &hex, uint8_t *out, size_t bytes)
     return true;
 }
 
-bool sealToParent(const std::string &parent_pk_hex, const std::string &plaintext,
-                  std::string &out_b64, std::string &error)
+bool sealWithCurvePk(const uint8_t curve_pk[crypto_box_PUBLICKEYBYTES],
+                     const std::string &plaintext, std::string &out_b64,
+                     std::string &error)
 {
     if (sodium_init() < 0) {
         error = "libsodium initialization failed";
-        return false;
-    }
-    uint8_t pk[32];
-    if (!parseHex(parent_pk_hex, pk, sizeof(pk))) {
-        error = "invalid parent public key";
-        return false;
-    }
-    uint8_t curve_pk[crypto_box_PUBLICKEYBYTES];
-    if (crypto_sign_ed25519_pk_to_curve25519(curve_pk, pk) != 0) {
-        error = "cannot convert parent key to X25519";
         return false;
     }
     std::vector<unsigned char> cipher(plaintext.size() + crypto_box_SEALBYTES);
@@ -92,6 +83,37 @@ bool sealToParent(const std::string &parent_pk_hex, const std::string &plaintext
     while (!out_b64.empty() && out_b64.back() == '\0')
         out_b64.pop_back();
     return true;
+}
+
+bool sealToParent(const std::string &parent_pk_hex, const std::string &plaintext,
+                  std::string &out_b64, std::string &error)
+{
+    if (sodium_init() < 0) {
+        error = "libsodium initialization failed";
+        return false;
+    }
+    uint8_t pk[32];
+    if (!parseHex(parent_pk_hex, pk, sizeof(pk))) {
+        error = "invalid parent public key";
+        return false;
+    }
+    uint8_t curve_pk[crypto_box_PUBLICKEYBYTES];
+    if (crypto_sign_ed25519_pk_to_curve25519(curve_pk, pk) != 0) {
+        error = "cannot convert parent key to X25519";
+        return false;
+    }
+    return sealWithCurvePk(curve_pk, plaintext, out_b64, error);
+}
+
+bool sealToEncPk(const std::string &enc_pk_hex, const std::string &plaintext,
+                 std::string &out_b64, std::string &error)
+{
+    uint8_t curve_pk[crypto_box_PUBLICKEYBYTES];
+    if (!parseHex(enc_pk_hex, curve_pk, sizeof(curve_pk))) {
+        error = "invalid device encryption key";
+        return false;
+    }
+    return sealWithCurvePk(curve_pk, plaintext, out_b64, error);
 }
 
 std::string dedupeHash(const std::string &key)
@@ -169,6 +191,12 @@ void Mailbox::ensureLoadedLocked()
         item.expires_at = static_cast<uint64_t>(iv.getInt("expires_at", 0));
         item.dedupe = iv.getString("dedupe", "");
         item.payload_b64 = iv.getString("payload", "");
+        if (const peeria::json::Value *dp = iv.get("device_payloads")) {
+            if (dp->isObject())
+                for (const auto &kv : dp->object)
+                    if (kv.second.isString())
+                        item.device_payloads[kv.first] = kv.second.string;
+        }
         if (item.id.empty() || item.payload_b64.empty())
             continue;
         m_items.push_back(std::move(item));
@@ -206,7 +234,15 @@ bool Mailbox::saveLocked() const
             << ",\"created_at\":" << item.created_at
             << ",\"expires_at\":" << item.expires_at
             << ",\"dedupe\":" << quote(item.dedupe)
-            << ",\"payload\":" << quote(item.payload_b64) << "}";
+            << ",\"payload\":" << quote(item.payload_b64)
+            << ",\"device_payloads\":{";
+        bool dfirst = true;
+        for (const auto &d : item.device_payloads) {
+            if (!dfirst) out << ",";
+            dfirst = false;
+            out << quote(d.first) << ":" << quote(d.second);
+        }
+        out << "}}";
     }
     out << "]}\n";
     return writeAtomic(indexPath(), out.str());
@@ -214,6 +250,14 @@ bool Mailbox::saveLocked() const
 
 bool Mailbox::enqueue(const std::string &parent_pk_hex, const std::string &kind,
                       const std::string &payload, const std::string &dedupe_key,
+                      std::string &error)
+{
+    return enqueue(parent_pk_hex, kind, payload, dedupe_key, {}, error);
+}
+
+bool Mailbox::enqueue(const std::string &parent_pk_hex, const std::string &kind,
+                      const std::string &payload, const std::string &dedupe_key,
+                      const std::vector<MailboxDeviceKey> &device_keys,
                       std::string &error)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -234,6 +278,20 @@ bool Mailbox::enqueue(const std::string &parent_pk_hex, const std::string &kind,
     std::string sealed;
     if (!sealToParent(parent_pk_hex, payload, sealed, error))
         return false;
+    std::map<std::string, std::string> device_payloads;
+    for (const MailboxDeviceKey &dk : device_keys) {
+        if (dk.device_pk_hex.empty() || dk.enc_pk_hex.empty())
+            continue;
+        std::string sealed_dev;
+        std::string dev_error;
+        if (!sealToEncPk(dk.enc_pk_hex, payload, sealed_dev, dev_error)) {
+            P2PP_WARN("mailbox: skipping device recipient %s: %s",
+                      dk.device_pk_hex.substr(0, 12).c_str(),
+                      dev_error.c_str());
+            continue;
+        }
+        device_payloads[dk.device_pk_hex] = std::move(sealed_dev);
+    }
 
     const size_t max_items = static_cast<size_t>(std::max(1, m_cfg.mailbox_max_items));
     while (m_items.size() >= max_items) {
@@ -251,6 +309,7 @@ bool Mailbox::enqueue(const std::string &parent_pk_hex, const std::string &kind,
         static_cast<uint64_t>(std::max(1, m_cfg.mailbox_ttl_hours)) * 3600ULL;
     item.dedupe = dedupe;
     item.payload_b64 = std::move(sealed);
+    item.device_payloads = std::move(device_payloads);
     m_items.push_back(std::move(item));
     if (!saveLocked()) {
         P2PP_WARN("mailbox: failed to persist mailbox index");
@@ -286,7 +345,15 @@ std::string Mailbox::pollJson(size_t limit)
             << ",\"kind\":" << quote(item.kind)
             << ",\"created_at\":" << item.created_at
             << ",\"expires_at\":" << item.expires_at
-            << ",\"payload\":" << quote(item.payload_b64) << "}";
+            << ",\"payload\":" << quote(item.payload_b64)
+            << ",\"device_payloads\":{";
+        bool dfirst = true;
+        for (const auto &d : item.device_payloads) {
+            if (!dfirst) out << ",";
+            dfirst = false;
+            out << quote(d.first) << ":" << quote(d.second);
+        }
+        out << "}}";
     }
     out << "],\"count\":" << n << "}";
     return out.str();
@@ -324,6 +391,8 @@ std::string Mailbox::statusJson()
     uint64_t next_expiry = 0;
     for (const Item &item : m_items) {
         bytes += item.payload_b64.size() + item.id.size() + item.kind.size() + 32;
+        for (const auto &d : item.device_payloads)
+            bytes += d.first.size() + d.second.size();
         if (oldest == 0 || item.created_at < oldest)
             oldest = item.created_at;
         if (next_expiry == 0 || (item.expires_at > 0 && item.expires_at < next_expiry))

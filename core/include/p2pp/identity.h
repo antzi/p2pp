@@ -121,6 +121,13 @@ int p2pp_root_chain_current(const p2pp_root_chain_t *chain, uint64_t now,
                             uint64_t skew_seconds, uint8_t out_root_pk[32],
                             char out_root_alg[16], uint64_t *out_not_after,
                             const char **reason);
+/* Build/verify a chain from rotation tokens starting at identity_pk. */
+int p2pp_root_chain_from_tokens(const uint8_t identity_pk[32],
+                                uint64_t genesis_not_after,
+                                const char *const *tokens, size_t token_count,
+                                uint64_t now, uint64_t skew_seconds,
+                                p2pp_root_chain_t *out_chain,
+                                const char **reason);
 
 /* Rotation witnesses. */
 int p2pp_rotation_witness_create(p2pp_rotation_witness_t *witness,
@@ -154,6 +161,15 @@ int p2pp_envelope_verify(const char *kind, const char *author_hex,
                          const char *required_capability,
                          uint64_t now, uint64_t skew_seconds,
                          const char **reason);
+int p2pp_envelope_verify_chain(const char *kind, const char *author_hex,
+                               const char *root_hex, const char *cert_token,
+                               const char *const *root_chain_tokens,
+                               size_t root_chain_count,
+                               const uint8_t *payload, size_t payload_len,
+                               const char *sig_alg, const char *sig_hex,
+                               const char *required_capability,
+                               uint64_t now, uint64_t skew_seconds,
+                               const char **reason);
 
 #ifdef __cplusplus
 }

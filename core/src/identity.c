@@ -338,7 +338,7 @@ int p2pp_device_cert_make_primary(p2pp_device_cert_t *cert,
              (name && name[0]) ? name : "Primary device");
     snprintf(cert->kind, sizeof(cert->kind), "%s", "primary");
     snprintf(cert->capabilities, sizeof(cert->capabilities), "%s",
-             "endorse,message,post,profile,react,sync");
+             "control,endorse,message,post,profile,react,sync");
     cert->issued_at = now;
     cert->expires_at = now + P2PP_DEVICE_CERT_DEFAULT_LIFETIME;
     uint8_t serial[16];
@@ -833,6 +833,45 @@ int p2pp_root_chain_apply_token(p2pp_root_chain_t *chain, const char *token,
     return p2pp_root_chain_apply(chain, &r, reason);
 }
 
+int p2pp_root_chain_from_tokens(const uint8_t identity_pk[32],
+                                uint64_t genesis_not_after,
+                                const char *const *tokens, size_t token_count,
+                                uint64_t now, uint64_t skew_seconds,
+                                p2pp_root_chain_t *out_chain,
+                                const char **reason)
+{
+    if (!identity_pk || !out_chain) {
+        set_reason(reason, "invalid root chain arguments");
+        return -1;
+    }
+    if (token_count > P2PP_MAX_ROOT_CHAIN) {
+        set_reason(reason, "root rotation chain too long");
+        return -1;
+    }
+    p2pp_root_chain_t chain;
+    p2pp_root_chain_init(&chain, identity_pk, genesis_not_after);
+    for (size_t i = 0; i < token_count; i++) {
+        if (!tokens || !tokens[i]) {
+            set_reason(reason, "missing root chain token");
+            return -1;
+        }
+        p2pp_root_rotation_t rot;
+        if (p2pp_root_rotation_from_token(tokens[i], &rot) != 0) {
+            set_reason(reason, "invalid root chain token");
+            return -1;
+        }
+        if (p2pp_root_chain_apply(&chain, &rot, reason) != 0)
+            return -1;
+    }
+    uint8_t cur_pk[32];
+    char cur_alg[16];
+    if (p2pp_root_chain_current(&chain, now, skew_seconds, cur_pk, cur_alg,
+                                NULL, reason) != 0)
+        return -1;
+    if (out_chain) *out_chain = chain;
+    return 0;
+}
+
 int p2pp_root_chain_current(const p2pp_root_chain_t *chain, uint64_t now,
                             uint64_t skew_seconds, uint8_t out_root_pk[32],
                             char out_root_alg[16], uint64_t *out_not_after,
@@ -1188,6 +1227,22 @@ int p2pp_envelope_verify(const char *kind, const char *author_hex,
                          uint64_t now, uint64_t skew_seconds,
                          const char **reason)
 {
+    return p2pp_envelope_verify_chain(kind, author_hex, root_hex, cert_token,
+                                      NULL, 0, payload, payload_len,
+                                      sig_alg, sig_hex, required_capability,
+                                      now, skew_seconds, reason);
+}
+
+int p2pp_envelope_verify_chain(const char *kind, const char *author_hex,
+                               const char *root_hex, const char *cert_token,
+                               const char *const *root_chain_tokens,
+                               size_t root_chain_count,
+                               const uint8_t *payload, size_t payload_len,
+                               const char *sig_alg, const char *sig_hex,
+                               const char *required_capability,
+                               uint64_t now, uint64_t skew_seconds,
+                               const char **reason)
+{
     if (!kind || !author_hex || !root_hex || !cert_token ||
         !sig_alg || !sig_hex) {
         set_reason(reason, "incomplete signed envelope");
@@ -1214,10 +1269,31 @@ int p2pp_envelope_verify(const char *kind, const char *author_hex,
     }
     if (!p2pp_device_cert_verify(&cert, now, skew_seconds, reason))
         return 0;
-    if (memcmp(cert.root_pk, author_pk, 32) != 0 ||
-        memcmp(cert.root_pk, root_pk, 32) != 0) {
-        set_reason(reason, "device certificate is not bound to the author identity");
+    if (memcmp(cert.root_pk, root_pk, 32) != 0) {
+        set_reason(reason, "device certificate does not match envelope root key");
         return 0;
+    }
+    if (root_chain_count == 0) {
+        if (memcmp(cert.root_pk, author_pk, 32) != 0) {
+            set_reason(reason, "device certificate is not bound to the author identity (missing root rotation chain)");
+            return 0;
+        }
+    } else {
+        p2pp_root_chain_t chain;
+        if (p2pp_root_chain_from_tokens(author_pk, 0, root_chain_tokens,
+                                        root_chain_count, now, skew_seconds,
+                                        &chain, reason) != 0)
+            return 0;
+        uint8_t cur_pk[32];
+        char cur_alg[16];
+        if (p2pp_root_chain_current(&chain, now, skew_seconds, cur_pk, cur_alg,
+                                    NULL, reason) != 0)
+            return 0;
+        if (memcmp(cur_pk, root_pk, 32) != 0 ||
+            strcmp(cur_alg, cert.root_alg) != 0) {
+            set_reason(reason, "root rotation chain does not authorize the device certificate root");
+            return 0;
+        }
     }
     if (required_capability && required_capability[0] &&
         !p2pp_device_cert_has_capability(&cert, required_capability)) {

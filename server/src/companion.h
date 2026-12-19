@@ -49,6 +49,8 @@ public:
     bool verifyControlRequest(const std::string &method, const std::string &path,
                               const std::string &timestamp, const std::string &nonce,
                               const std::string &signature_hex, const std::string &body,
+                              const std::string &device_cert_token,
+                              const std::string &root_chain_csv,
                               std::string &error);
 
 private:

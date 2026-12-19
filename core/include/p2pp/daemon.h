@@ -175,6 +175,29 @@ const uint8_t *p2pp_daemon_get_device_pk(const p2pp_daemon_t *d);
 int p2pp_daemon_get_device_cert_token(const p2pp_daemon_t *d,
                                       char *out, size_t out_len);
 int p2pp_daemon_is_delegated_device(const p2pp_daemon_t *d);
+int p2pp_daemon_has_root_key(const p2pp_daemon_t *d);
+int p2pp_daemon_should_sign_v4(const p2pp_daemon_t *d);
+size_t p2pp_daemon_root_chain_count(const p2pp_daemon_t *d);
+int p2pp_daemon_root_chain_token(const p2pp_daemon_t *d, size_t index,
+                                 char *out, size_t out_len);
+int p2pp_daemon_sign_root(p2pp_daemon_t *d, const unsigned char *msg,
+                          size_t len, unsigned char sig[64]);
+/* Issue a root-signed device certificate (primary/root mode only). */
+int p2pp_daemon_sign_device_cert(p2pp_daemon_t *d,
+                                 const uint8_t device_pk[32],
+                                 const char *name, const char *kind,
+                                 const char *capabilities,
+                                 uint64_t issued_at, uint64_t expires_at,
+                                 char *out_token, size_t out_cap);
+/* Rotate the current root key, persisting root.seed + root_chain.json and
+   reissuing the primary device certificate. Returns the rotation token. */
+int p2pp_daemon_rotate_root(p2pp_daemon_t *d, uint64_t now,
+                            const char *reason,
+                            char *out_rotation_token, size_t out_cap);
+/* Export a passphrase-encrypted recovery backup of the current root seed. */
+int p2pp_daemon_export_identity_backup(const p2pp_daemon_t *d,
+                                       const char *passphrase,
+                                       char *out_token, size_t out_cap);
 
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20]);

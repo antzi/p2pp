@@ -29,6 +29,7 @@
 #include "json.h"
 
 extern "C" {
+#include "p2pp/identity.h"
 #include "p2pp/log.h"
 }
 
@@ -1190,6 +1191,8 @@ bool Companion::verifyControlRequest(const std::string &method,
                                      const std::string &nonce,
                                      const std::string &signature_hex,
                                      const std::string &body,
+                                     const std::string &device_cert_token,
+                                     const std::string &root_chain_csv,
                                      std::string &error)
 {
     std::lock_guard<std::mutex> lock(m_mutex);
@@ -1266,21 +1269,98 @@ bool Companion::verifyControlRequest(const std::string &method,
                        reinterpret_cast<const unsigned char *>(body.data()),
                        body.size());
     const std::string body_hash_hex = hexEncode(body_hash, sizeof(body_hash));
-    std::ostringstream canonical;
-    canonical << "peeria-companion-control-v1\n"
-              << "method=" << method << "\n"
-              << "path=" << path << "\n"
-              << "timestamp=" << ts << "\n"
-              << "nonce=" << nonce << "\n"
-              << "body_sha256=" << body_hash_hex << "\n";
-    const std::string msg = canonical.str();
     uint8_t parent_pk_bin[32];
     parseHexBytes(m_parent_pk_hex, parent_pk_bin, sizeof(parent_pk_bin));
-    if (crypto_sign_verify_detached(
-            sig, reinterpret_cast<const unsigned char *>(msg.data()),
-            msg.size(), parent_pk_bin) != 0) {
-        error = "invalid control request signature";
-        return false;
+    if (!device_cert_token.empty()) {
+        p2pp_device_cert_t cert;
+        const char *reason = nullptr;
+        if (p2pp_device_cert_from_token(device_cert_token.c_str(), &cert) != 0 ||
+            !p2pp_device_cert_verify(&cert, static_cast<uint64_t>(now),
+                                     P2PP_CLOCK_SKEW_SECONDS, &reason)) {
+            error = reason ? reason : "invalid device certificate";
+            return false;
+        }
+        if (!p2pp_device_cert_has_capability(&cert, "control")) {
+            error = "device certificate lacks the control capability";
+            return false;
+        }
+        const std::string chain_csv = trim(root_chain_csv);
+        if (chain_csv.empty()) {
+            if (memcmp(cert.root_pk, parent_pk_bin, 32) != 0) {
+                error = "device certificate is not bound to the paired parent (missing root chain)";
+                return false;
+            }
+        } else {
+            std::vector<const char *> ptrs;
+            std::vector<std::string> token_storage;
+            size_t pos = 0;
+            while (pos <= chain_csv.size() && token_storage.size() < P2PP_MAX_ROOT_CHAIN) {
+                size_t comma = chain_csv.find(',', pos);
+                std::string token = comma == std::string::npos
+                                        ? chain_csv.substr(pos)
+                                        : chain_csv.substr(pos, comma - pos);
+                if (!token.empty()) token_storage.push_back(token);
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            for (const std::string &tok : token_storage)
+                ptrs.push_back(tok.c_str());
+            if (ptrs.empty()) {
+                error = "invalid root chain header";
+                return false;
+            }
+            p2pp_root_chain_t chain;
+            if (p2pp_root_chain_from_tokens(parent_pk_bin, 0, ptrs.data(),
+                                            ptrs.size(),
+                                            static_cast<uint64_t>(now),
+                                            P2PP_CLOCK_SKEW_SECONDS, &chain,
+                                            &reason) != 0) {
+                error = reason ? reason : "invalid control request root chain";
+                return false;
+            }
+            uint8_t cur_pk[32];
+            char cur_alg[16];
+            if (p2pp_root_chain_current(&chain, static_cast<uint64_t>(now),
+                                        P2PP_CLOCK_SKEW_SECONDS, cur_pk,
+                                        cur_alg, nullptr, &reason) != 0 ||
+                memcmp(cur_pk, cert.root_pk, 32) != 0 ||
+                strcmp(cur_alg, cert.root_alg) != 0) {
+                error = reason ? reason
+                               : "root chain does not authorize device certificate";
+                return false;
+            }
+        }
+        std::ostringstream canonical;
+        canonical << "peeria-companion-control-v2\n"
+                  << "method=" << method << "\n"
+                  << "path=" << path << "\n"
+                  << "timestamp=" << ts << "\n"
+                  << "nonce=" << nonce << "\n"
+                  << "body_sha256=" << body_hash_hex << "\n"
+                  << "device_cert=" << trim(device_cert_token) << "\n"
+                  << "root_chain=" << chain_csv << "\n";
+        const std::string msg = canonical.str();
+        if (crypto_sign_verify_detached(
+                sig, reinterpret_cast<const unsigned char *>(msg.data()),
+                msg.size(), cert.device_pk) != 0) {
+            error = "invalid device control request signature";
+            return false;
+        }
+    } else {
+        std::ostringstream canonical;
+        canonical << "peeria-companion-control-v1\n"
+                  << "method=" << method << "\n"
+                  << "path=" << path << "\n"
+                  << "timestamp=" << ts << "\n"
+                  << "nonce=" << nonce << "\n"
+                  << "body_sha256=" << body_hash_hex << "\n";
+        const std::string msg = canonical.str();
+        if (crypto_sign_verify_detached(
+                sig, reinterpret_cast<const unsigned char *>(msg.data()),
+                msg.size(), parent_pk_bin) != 0) {
+            error = "invalid control request signature";
+            return false;
+        }
     }
     /* Bound the replay cache even for an authenticated parent that sends many
        unique requests inside the 10-minute window (evict oldest first). */
