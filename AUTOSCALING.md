@@ -136,6 +136,17 @@ directory; no root/identity seed on rented hosts.
   `scripts/peeria-worker-pool.py` (`--provisioner command` JSON stdin/stdout for
   provision/destroy; reference `tests/multi_peer/mock_local_provisioner.py`,
   validated by `validation_provider_command.py`).
-- Future: implement concrete Docker/Podman/Kubernetes/VPS provider commands
-  producing the same protocol, then add credential management, budgets/audit and
+- Implemented Docker/Podman-compatible provider command
+  (`scripts/provisioner-docker.py`, validated with
+  `tests/multi_peer/validation_provider_docker.py`): one detached container per
+  worker from a configurable Peeria worker image, host data dir mounted at
+  `/data`, mapped HTTP/TCP/UDP ports, `peeria.worker` labels, optional
+  memory/CPU limits, cleanup via `docker rm -f`; configurable publish/advertise
+  hosts for remote hosts. Build a worker image from the repo Dockerfile first
+  (or set `PEERIA_WORKER_IMAGE`). Defaults to Docker `--network host` so workers
+  can bind unique P2P/HTTP ports directly and reach the local primary; use
+  `--network bridge` with explicit publish/advertise host options when network
+  isolation is required (workers then need a reachable controller address).
+- Future: Kubernetes operator/Nomad manifests and VPS API provider commands
+  producing the same protocol, credential management, budgets/audit and
   multi-provider failure-domain tests; keep provider work outside routine CI.

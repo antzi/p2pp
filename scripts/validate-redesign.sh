@@ -38,4 +38,16 @@ python3 "$REPO_ROOT/tests/multi_peer/validation_workers_autoscale.py" \
 echo "== redesign validation: catalog burst scale =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_burst.py" --p2ppd "$P2PPD" --posts 150
 
+if command -v docker >/dev/null 2>&1 && \
+   docker image inspect "${PEERIA_WORKER_IMAGE:-peeria-worker:validation}" >/dev/null 2>&1; then
+    echo "== redesign validation: docker provisioner =="
+    python3 "$REPO_ROOT/tests/multi_peer/validation_provider_docker.py" \
+        --p2ppd "$P2PPD" \
+        --worker-pool-script "$REPO_ROOT/scripts/peeria-worker-pool.py" \
+        --docker-provisioner "$REPO_ROOT/scripts/provisioner-docker.py" \
+        --image "${PEERIA_WORKER_IMAGE:-peeria-worker:validation}"
+else
+    echo "skipping docker provider validation (docker CLI or worker image unavailable; set PEERIA_WORKER_IMAGE)"
+fi
+
 echo "redesign validation: all checks passed"
