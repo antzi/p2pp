@@ -190,7 +190,7 @@ Dialog {
             }
             Text {
                 Layout.fillWidth: true
-                text: "Send this magnet link to your contacts. They can also see it in their Feed if they have you as a contact."
+                text: "This signed collection is shared with your contacts. Media stays available from you and any peers that cache it."
                 color: theme.textMuted
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -218,7 +218,7 @@ Dialog {
             RowLayout {
                 Layout.topMargin: 2
                 AppButton {
-                    text: "Copy magnet link"
+                    text: "Copy collection id"
                     iconName: "copy"
                     variant: "primary"
                     onClicked: app.copyText(root.magnet)

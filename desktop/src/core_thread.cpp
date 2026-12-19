@@ -1,7 +1,13 @@
 #include "core_thread.h"
+#include "catalog_client.h"
+#include "catalog_protocol.h"
+
 #include <QDebug>
+#include <QMetaObject>
 #include <cstring>
 #include <ctime>
+#include <string>
+#include <vector>
 extern "C" {
 #include "p2pp/identity.h"
 }
@@ -73,6 +79,115 @@ void CoreThread::postAction(std::function<void(p2pp_daemon_t *)> action)
     p2pp_daemon_post(m_daemon, actionTrampoline, wrapper);
 }
 
+void CoreThread::postCatalogAction(
+    std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action)
+{
+    postAction([this, action = std::move(action)](p2pp_daemon_t *d) {
+        if (m_catalog && m_catalogReady.load())
+            action(d, *m_catalog);
+    });
+}
+
+void CoreThread::notifyCatalogChanged()
+{
+    QMetaObject::invokeMethod(this, [this]() { emit catalogChanged(); },
+                              Qt::QueuedConnection);
+}
+
+bool CoreThread::initCatalog(p2pp_daemon_t *d)
+{
+    if (!d)
+        return false;
+    namespace cat = peeria::catalog;
+    std::string data_dir = m_config.data_dir;
+    if (data_dir.empty())
+        data_dir = ".";
+    auto catalog = std::make_unique<cat::CatalogClient>(data_dir);
+    std::string err;
+    if (!catalog->open(err)) {
+        emit errorOccurred(QStringLiteral("Catalog: %1").arg(QString::fromStdString(err)));
+        return false;
+    }
+    cat::CatalogIdentity identity;
+    const uint8_t *id_pk = p2pp_daemon_get_identity_pk(d);
+    const uint8_t *root_pk = p2pp_daemon_get_root_pk(d);
+    const uint8_t *device_pk = p2pp_daemon_get_device_pk(d);
+    if (!id_pk || !root_pk || !device_pk)
+        return false;
+    identity.identity_pk = cat::toHex(id_pk, 32);
+    identity.root_pk = cat::toHex(root_pk, 32);
+    identity.device_pk = cat::toHex(device_pk, 32);
+    char cert[1024] = {0};
+    if (p2pp_daemon_get_device_cert_token(d, cert, sizeof(cert)) != 0 || !cert[0])
+        return false;
+    identity.device_cert = cert;
+    const size_t chain_count = p2pp_daemon_root_chain_count(d);
+    for (size_t i = 0; i < chain_count; ++i) {
+        char token[1024] = {0};
+        if (p2pp_daemon_root_chain_token(d, i, token, sizeof(token)) == 0 && token[0])
+            identity.root_chain.push_back(token);
+    }
+    catalog->setIdentity(identity);
+
+    cat::CatalogClientCallbacks cb;
+    cb.sign = [d](const std::string &bytes, std::string &sig_hex) {
+        uint8_t sig[64] = {0};
+        if (p2pp_daemon_sign(
+                d, reinterpret_cast<const unsigned char *>(bytes.data()),
+                bytes.size(), sig) != 0)
+            return false;
+        sig_hex = peeria::catalog::toHex(sig, sizeof(sig));
+        return true;
+    };
+    cb.send_catalog = [d](const std::string &recipient, const std::string &wire) {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(recipient, pk, 32))
+            return -1;
+        return p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+    };
+    cb.send_content = [d](const std::string &recipient, const std::string &wire) {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(recipient, pk, 32))
+            return -1;
+        return p2pp_send_content_message(d, pk, wire.data(), wire.size());
+    };
+    cb.list_contacts = [d]() {
+        std::vector<std::string> out;
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+            for (int i = 0; i < count; ++i)
+                out.push_back(peeria::catalog::toHex(contacts[i].pk, 32));
+        }
+        return out;
+    };
+    cb.peer_endpoint = [d](const std::string &pk_hex) -> std::string {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(pk_hex, pk, 32))
+            return std::string();
+        char host[64] = {0};
+        uint16_t port = 0;
+        if (p2pp_daemon_get_peer_endpoint(d, pk, host, sizeof(host), &port) != 0 ||
+            port == 0)
+            return std::string();
+        return std::string(host) + ":" + std::to_string(port);
+    };
+    cb.connect_contact = [d](const std::string &pk_hex, const std::string &host,
+                             uint16_t port) {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(pk_hex, pk, 32))
+            return false;
+        return p2pp_daemon_connect_contact_addr(d, pk, host.c_str(), port) == 0;
+    };
+    cb.on_block = [this](const std::string &, uint64_t) {
+        notifyCatalogChanged();
+    };
+    catalog->setCallbacks(std::move(cb));
+    m_catalog = std::move(catalog);
+    m_catalogReady.store(true);
+    return true;
+}
+
 void CoreThread::actionTrampoline(void *userdata)
 {
     auto *wrapper = static_cast<ActionWrapper *>(userdata);
@@ -124,6 +239,7 @@ void CoreThread::run()
     if (pname)
         m_profileName = QString::fromUtf8(pname);
 
+    initCatalog(d);
     {
         QMutexLocker lock(&m_mutex);
         m_daemonReady = true;
@@ -139,6 +255,8 @@ void CoreThread::run()
         QMutexLocker lock(&m_mutex);
         m_daemonReady = false;
     }
+    m_catalogReady.store(false);
+    m_catalog.reset();
 
     p2pp_daemon_destroy(d);
     {
@@ -208,6 +326,35 @@ void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
                 QString::fromLatin1(ih.toHex()),
                 QString::fromUtf8(event->u.announced.name),
                 event->u.announced.size);
+        }
+        break;
+    case P2PP_EVENT_CONTACT_ONLINE:
+        if (self->m_catalog && self->m_catalogReady.load()) {
+            const std::string pk =
+                peeria::catalog::toHex(event->u.contact.pk, 32);
+            self->m_catalog->sendHello(pk);
+            self->m_catalog->sendAvailability(pk);
+        }
+        break;
+    case P2PP_EVENT_CATALOG_MESSAGE:
+        if (self->m_catalog && self->m_catalogReady.load() &&
+            event->u.catalog.data && event->u.catalog.len > 0) {
+            const std::string sender =
+                peeria::catalog::toHex(event->u.catalog.sender_pk, 32);
+            const std::string raw(event->u.catalog.data, event->u.catalog.len);
+            self->m_catalog->handleCatalogMessage(
+                sender, raw, static_cast<uint64_t>(std::time(nullptr)));
+            self->notifyCatalogChanged();
+        }
+        break;
+    case P2PP_EVENT_CONTENT_MESSAGE:
+        if (self->m_catalog && self->m_catalogReady.load() &&
+            event->u.content.data && event->u.content.len > 0) {
+            const std::string sender =
+                peeria::catalog::toHex(event->u.content.sender_pk, 32);
+            const std::string raw(event->u.content.data, event->u.content.len);
+            self->m_catalog->handleContentMessage(
+                sender, raw, static_cast<uint64_t>(std::time(nullptr)));
         }
         break;
     case P2PP_EVENT_ERROR:

@@ -21,8 +21,8 @@ Item {
         if (kind === "text") return compact ? 110 : 140;
         return 58;
     }
-    visible: !!(media && (media.infohash || media.name))
-    opacity: (media && media.infohash) ? 1.0 : 0.0
+    visible: !!(media && (media.infohash || media.collection || media.name))
+    opacity: (media && (media.infohash || media.collection || media.name)) ? 1.0 : 0.0
 
     function extLabel() {
         var n = mediaName;
@@ -181,7 +181,15 @@ Item {
                 text: "Download"
                 small: true
                 variant: "primary"
-                onClicked: app.downloadMedia(root.media.infohash, root.media.name, root.senderPk)
+                onClicked: {
+                    if (root.media && root.media.collection) {
+                        app.fetchCatalogMedia(root.media.collection,
+                                              root.media.path || "")
+                    } else {
+                        app.downloadMedia(root.media.infohash, root.media.name,
+                                          root.senderPk)
+                    }
+                }
             }
         }
     }

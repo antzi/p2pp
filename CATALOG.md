@@ -272,6 +272,18 @@ Initial implementation scope remains local processes/systemd/containers.
   `tests/test_catalog_client.cpp` exercises two independent clients
   (signed post + collection sync, Merkle-verified block download and file
   reassembly) so desktop/server can embed the same catalog logic without drift.
+  Desktop integration slice: `CoreThread` now embeds `CatalogClient` on the
+  daemon thread, handles contact-online catalog hello/content availability,
+  catalog/content message events and maintenance/pending sealing;
+  `AppController` maps catalog feed entries/profile names/reactions/reposts into
+  `FeedModel`, publishes posts/attachments/profiles/reactions and shared files
+  as signed catalog entries/collections, resolves media through
+  `collectionFileInfo`/`fetchCollection`, and exposes catalog shared media to
+  the QML attach gallery. `MediaView` fetches by collection/path and the
+  composer attaches existing catalog media/posts. `test_core_thread_catalog`
+  verifies the real daemon thread signing/publish/seal/feed path. Remaining M2
+  work: move Transfers/legacy message media and profile publication fully to
+  collections, then remove descriptor/torrent feed/profile paths.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

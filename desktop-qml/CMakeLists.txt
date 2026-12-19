@@ -22,6 +22,7 @@ target_include_directories(peeria_desktop PRIVATE
 
 target_link_libraries(peeria_desktop
     PRIVATE
+        peeria_catalog
         p2pp_core
         Qt6::Quick
         Qt6::QuickControls2

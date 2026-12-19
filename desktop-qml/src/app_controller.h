@@ -7,6 +7,8 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QVariantList>
+#include <QVariantMap>
 #include "core_thread.h"
 #include "p2pp_compat.h"
 #include "torrent_model.h"
@@ -38,6 +40,7 @@ class AppController : public QObject {
     Q_PROPERTY(int unreadTotal READ unreadTotal NOTIFY unreadTotalChanged)
     Q_PROPERTY(int ownEndorsementCount READ ownEndorsementCount NOTIFY endorsementsChanged)
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
+    Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -68,6 +71,7 @@ public:
     int unreadTotal() const { return m_unreadTotal; }
     int ownEndorsementCount() const { return m_ownEndorsementCount; }
     bool daemonReady() const { return m_daemonReady; }
+    QVariantList sharedMedia() const { return m_sharedMedia; }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
@@ -82,6 +86,7 @@ public:
     Q_INVOKABLE void addDownloadMagnet(const QString &magnet);
     Q_INVOKABLE void downloadMedia(const QString &infohash, const QString &name,
                                    const QString &senderPkHex);
+    Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
     Q_INVOKABLE void removeTorrent(const QString &infohash);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
@@ -120,6 +125,7 @@ signals:
     void unreadTotalChanged();
     void endorsementsChanged();
     void daemonReadyChanged();
+    void sharedMediaChanged();
     void notificationRequested(const QString &title, const QString &body);
     void toastRequested(const QString &message);
     void shareResult(const QString &magnet, const QString &error);
@@ -137,6 +143,7 @@ private slots:
     void onDhtStatsUpdated(int good, int dubious, int cached, int incoming);
     void onErrorOccurred(const QString &error);
     void refreshFeed();
+    void catalogTick();
 
 private:
     struct StoredMessage {
@@ -191,6 +198,9 @@ private:
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
     QTimer *m_feedTimer = nullptr;
+    QTimer *m_catalogTimer = nullptr;
+    QVariantList m_sharedMedia;
+    QHash<QString, QVariantMap> m_catalogMediaRefs;
 
     QHash<QString, QString> m_contactNames;
     QSet<QString> m_pins;

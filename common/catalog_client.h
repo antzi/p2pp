@@ -91,6 +91,7 @@ public:
 
     void setCallbacks(CatalogClientCallbacks callbacks);
     void setIdentity(const CatalogIdentity &identity);
+    const CatalogIdentity &identity() const { return m_identity; }
     bool identityReady() const;
 
     CatalogStore &store() { return *m_store; }

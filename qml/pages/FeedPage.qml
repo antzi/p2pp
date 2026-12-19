@@ -12,6 +12,7 @@ Item {
     property var pendingAttachMedia: []
     property var pendingAttachPosts: []
     property var repostTarget: null
+    readonly property var sharedMediaList: app.sharedMedia
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     signal navigate(int page)
@@ -374,16 +375,16 @@ Item {
                                     font.weight: Font.DemiBold
                                 }
                                 Text {
-                                    visible: torrents.sharedMedia.length > 0
-                                    text: torrents.sharedMedia.length +
-                                          (torrents.sharedMedia.length === 1 ? " item" : " items") +
+                                    visible: root.sharedMediaList.length > 0
+                                    text: root.sharedMediaList.length +
+                                          (root.sharedMediaList.length === 1 ? " item" : " items") +
                                           " · hover for details"
                                     color: theme.textMuted
                                     font.pixelSize: 10
                                 }
                             }
                             Text {
-                                visible: torrents.sharedMedia.length === 0
+                                visible: root.sharedMediaList.length === 0
                                 text: "No shared media yet."
                                 color: theme.textMuted
                                 font.pixelSize: 11
@@ -398,7 +399,7 @@ Item {
                                 spacing: 8
 
                                 Repeater {
-                                    model: torrents.sharedMedia
+                                    model: root.sharedMediaList
                                     delegate: Rectangle {
                                         id: mediaTile
                                         readonly property bool attached: root.mediaAttached(modelData.infohash)
@@ -418,11 +419,12 @@ Item {
                                             size: 96
                                             media: ({
                                                 infohash: modelData.infohash,
+                                                collection: modelData.collection || "",
                                                 name: modelData.name,
                                                 kind: modelData.kind,
                                                 fileUrl: modelData.fileUrl,
                                                 textPreview: modelData.textPreview,
-                                                available: true
+                                                available: !!modelData.available
                                             })
                                         }
 

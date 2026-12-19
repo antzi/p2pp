@@ -23,6 +23,7 @@ target_include_directories(p2pp_desktop PRIVATE src)
 
 target_link_libraries(p2pp_desktop
     PRIVATE
+        peeria_catalog
         p2pp_core
         Qt6::Widgets
 )

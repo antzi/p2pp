@@ -3,13 +3,21 @@
 
 #include <QThread>
 #include <QMutex>
+#include <atomic>
 #include <functional>
+#include <memory>
 #include <QVector>
 #include <QPair>
 #include <QByteArray>
 #include <QString>
 #include "p2pp_compat.h"
 #include "contact_entry.h"
+
+namespace peeria {
+namespace catalog {
+class CatalogClient;
+}
+}
 
 class CoreThread : public QThread {
     Q_OBJECT
@@ -22,6 +30,7 @@ public:
        Never destroys a running QThread (which aborts the process). */
     void stopAndWait();
     bool isDaemonReady() const { return m_daemonReady; }
+    bool isCatalogReady() const { return m_catalogReady.load(); }
     QByteArray identityPkHex() const { return m_identityPkHex; }
     QByteArray devicePkHex() const { return m_devicePkHex; }
     bool isDelegatedDevice() const { return m_delegatedDevice; }
@@ -31,11 +40,15 @@ public:
     QString profileName() const { return m_profileName; }
 
     void postAction(std::function<void(p2pp_daemon_t *)> action);
+    /* Run a catalog operation on the daemon thread. */
+    void postCatalogAction(
+        std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action);
 
     /* Re-emit the contact list (e.g. after editing a contact). */
     void refreshContacts();
 
 signals:
+    void catalogChanged();
     void peerConnected(const QString &peerId);
     void peerDisconnected(const QString &peerId);
     void downloadStarted(const QString &infohash, const QString &name, quint64 total);
@@ -64,6 +77,8 @@ private:
     static void eventCallback(const p2pp_event_t *event, void *userdata);
     static void actionTrampoline(void *userdata);
     void emitContacts();
+    bool initCatalog(p2pp_daemon_t *d);
+    void notifyCatalogChanged();
 
     struct ActionWrapper {
         CoreThread *self;
@@ -81,6 +96,8 @@ private:
     int m_deviceCertDaysLeft = 0;
     QString m_deviceCertSerial;
     QString m_profileName;
+    std::unique_ptr<peeria::catalog::CatalogClient> m_catalog;
+    std::atomic<bool> m_catalogReady{false};
     QMutex m_mutex;
 };
 
