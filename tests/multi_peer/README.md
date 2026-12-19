@@ -54,6 +54,14 @@ Scenarios:
   renewal, and conflicting root-chain fork detection/rejection with persisted
   warning and Web UI fork-banner check. CMake registers this as
   `test_multi_device_sync` (no `sshd` required).
+- `endorse` — Phase 7.6 M4: signed endorsement with multiple claims and
+  graph-relative trusted-contact summary, unendorsed→endorsed warning state,
+  root rotation survival + contact witness co-signing, forwarded untrusted/Sybil
+  endorsement excluded from trusted counts, non-endorser withdrawal rejection,
+  post-rotation withdrawal, delegated device-signed endorsement with embedded
+  certificate/chain proof, device without `endorse` capability rejection, and
+  Web UI endorsement/warning surface. CMake registers this as
+  `test_multi_peer_endorsements` (no `sshd` required).
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
   connecting through the tunnel to fetch post/media and send a reaction,
@@ -85,7 +93,9 @@ Scenarios:
   found). M2 additions cover directory-mediated per-device sealed mailbox
   payloads (decrypted with the delegated phone seed), device-signed control v2
   through the SSH local forward, replay rejection, and rejection of a revoked
-  device's control request after directory revocation.
+  device's control request after directory revocation. M4 adds sealed
+  endorsement relay through the companion mailbox (token encrypted to parent +
+  per-device payloads) and companion-side verification/storage.
 - `hardening` — Phase 7.5 M4: multiple parent device SSH keys under one grant,
   sshd `MaxSessions`/idle config, signed control status with device
   fingerprints, revocation by fingerprint via the signed control API and the

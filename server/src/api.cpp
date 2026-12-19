@@ -324,6 +324,12 @@ std::string contactsJson(const NodeSnapshot &snap)
             << ",\"root_pk\":" << quote(c.root_pk_hex)
             << ",\"directory_revision\":" << c.directory_revision
             << ",\"fork_warning\":" << (c.fork_warning ? "true" : "false")
+            << ",\"endorsement_count\":" << c.endorsement_count
+            << ",\"endorsed_by_me\":" << (c.endorsed_by_me ? "true" : "false")
+            << ",\"endorsement_status\":"
+            << quote(c.endorsed_by_me ? "self" : (c.endorsement_count > 0 ? "contacts" : "none"))
+            << ",\"unendorsed\":"
+            << ((c.endorsement_count == 0 && !c.endorsed_by_me) ? "true" : "false")
             << ",\"auto_download\":" << (c.auto_download ? "true" : "false")
             << ",\"devices\":[";
         bool dfirst = true;
@@ -454,6 +460,105 @@ std::string autoShareJson(const NodeSnapshot &snap)
     return out.str();
 }
 
+std::string endorsementClaimsJson(const EndorsementViewItem &e)
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const EndorsementClaimItem &c : e.claims) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"type\":" << quote(c.type) << ",\"value\":" << quote(c.value) << "}";
+    }
+    out << "]";
+    return out.str();
+}
+
+std::string endorsementViewJson(const EndorsementViewItem &e, bool include_tokens)
+{
+    std::ostringstream out;
+    out << "{\"id\":" << quote(e.id)
+        << ",\"endorser_identity\":" << quote(e.endorser_identity)
+        << ",\"endorser_name\":" << quote(e.endorser_name)
+        << ",\"endorser_root\":" << quote(e.endorser_root)
+        << ",\"subject_identity\":" << quote(e.subject_identity)
+        << ",\"subject_root\":" << quote(e.subject_root)
+        << ",\"subject_chain_seq\":" << e.subject_chain_seq
+        << ",\"issued_at\":" << e.issued_at
+        << ",\"expires_at\":" << e.expires_at
+        << ",\"visibility\":" << quote(e.visibility)
+        << ",\"note\":" << quote(e.note)
+        << ",\"withdrawal_reason\":" << quote(e.withdrawal_reason)
+        << ",\"claims\":" << endorsementClaimsJson(e)
+        << ",\"self\":" << (e.self ? "true" : "false")
+        << ",\"from_contact\":" << (e.from_contact ? "true" : "false")
+        << ",\"trusted\":" << (e.trusted ? "true" : "false")
+        << ",\"withdrawn\":" << (e.withdrawn ? "true" : "false")
+        << ",\"expired\":" << (e.expired ? "true" : "false")
+        << ",\"verified\":" << (e.verified ? "true" : "false")
+        << ",\"relation\":" << quote(e.relation);
+    if (include_tokens) {
+        out << ",\"token\":" << quote(e.token)
+            << ",\"withdrawal_token\":" << quote(e.withdrawal_token);
+    }
+    out << "}";
+    return out.str();
+}
+
+std::string endorsementsArrayJson(const NodeSnapshot &snap,
+                                  const std::string &subject_filter,
+                                  bool include_tokens)
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const EndorsementViewItem &e : snap.endorsements) {
+        if (!subject_filter.empty() && e.subject_identity != subject_filter)
+            continue;
+        if (!first) out << ",";
+        first = false;
+        out << endorsementViewJson(e, include_tokens);
+    }
+    out << "]";
+    return out.str();
+}
+
+std::string endorsementSummaryJson(const NodeSnapshot &snap,
+                                   const std::string &subject_identity)
+{
+    const std::string subject = lower(subject_identity);
+    int trusted_contacts = 0;
+    bool endorsed_by_me = false;
+    bool fork_warning = false;
+    std::ostringstream endorsers;
+    endorsers << "[";
+    bool first = true;
+    for (const EndorsementViewItem &e : snap.endorsements) {
+        if (e.subject_identity != subject) continue;
+        if (e.withdrawn || e.expired) continue;
+        if (e.self) endorsed_by_me = true;
+        if (!e.self && e.from_contact && e.trusted) trusted_contacts++;
+        if (!first) endorsers << ",";
+        first = false;
+        endorsers << "{\"identity\":" << quote(e.endorser_identity)
+                  << ",\"name\":" << quote(e.endorser_name)
+                  << ",\"relation\":" << quote(e.relation)
+                  << ",\"trusted\":" << (e.trusted ? "true" : "false") << "}";
+    }
+    endorsers << "]";
+    for (const ForkWarningItem &fw : snap.fork_warnings)
+        if (fw.identity_pk == subject) fork_warning = true;
+    const bool unendorsed = !endorsed_by_me && trusted_contacts == 0;
+    std::ostringstream out;
+    out << "{\"subject_identity\":" << quote(subject)
+        << ",\"trusted_contacts\":" << trusted_contacts
+        << ",\"endorsed_by_me\":" << (endorsed_by_me ? "true" : "false")
+        << ",\"unendorsed\":" << (unendorsed ? "true" : "false")
+        << ",\"fork_warning\":" << (fork_warning ? "true" : "false")
+        << ",\"endorsers\":" << endorsers.str() << "}";
+    return out.str();
+}
+
 std::string readStateJson(const NodeSnapshot &snap)
 {
     std::ostringstream out;
@@ -535,6 +640,9 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"read_state\":" << readStateJson(snap)
         << ",\"fork_warnings\":" << forkWarningsJson(snap)
+        << ",\"endorsements\":" << endorsementsArrayJson(snap, "", false)
+        << ",\"endorsement_summary\":"
+        << endorsementSummaryJson(snap, snap.identity_pk_hex)
         << ",\"posts\":" << postsJson(snap);
     if (full) {
         out << ",\"messages\":" << messagesJson(snap, 300)
@@ -808,6 +916,39 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!snap.ok) return jsonError(503, snap.error);
         return jsonResponse(200, "{\"ok\":true,\"torrents\":" + torrentsJson(snap) + "}\n");
     }
+    if (path == "/api/endorsements" && method == "GET") {
+        NodeSnapshot snap = node.snapshot();
+        if (!snap.ok)
+            return jsonError(503, snap.error);
+        std::string subject;
+        auto sit = req.query.find("subject");
+        if (sit != req.query.end())
+            subject = lower(sit->second);
+        if (!subject.empty() && !looksLikeHex(subject, 64))
+            return jsonError(400, "subject must be 64 hexadecimal characters");
+        std::ostringstream out;
+        out << "{\"ok\":true,\"endorsements\":"
+            << endorsementsArrayJson(snap, subject, true)
+            << ",\"summary\":"
+            << endorsementSummaryJson(snap, subject.empty() ? snap.identity_pk_hex : subject)
+            << "}\n";
+        return jsonResponse(200, out.str());
+    }
+    if (path.rfind("/api/endorsements/token/", 0) == 0 && method == "GET") {
+        const std::string id = lower(path.substr(std::string("/api/endorsements/token/").size()));
+        NodeSnapshot snap = node.snapshot();
+        if (!snap.ok)
+            return jsonError(503, snap.error);
+        for (const EndorsementViewItem &e : snap.endorsements) {
+            if (e.id == id) {
+                return jsonOk("\"id\":" + quote(e.id) +
+                              ",\"token\":" + quote(e.token) +
+                              ",\"withdrawal_token\":" + quote(e.withdrawal_token));
+            }
+        }
+        return jsonError(404, "endorsement not found");
+    }
+
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
@@ -1003,6 +1144,42 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     std::string parse_error;
     if (!parseJsonBody(req, body, parse_error))
         return jsonError(400, parse_error);
+
+    if (path == "/api/endorsements") {
+        const std::string subject = lower(body.getString(
+            "subject", body.getString("subject_pk", body.getString("pk", ""))));
+        std::vector<std::pair<std::string, std::string>> claims;
+        const Value *arr = body.get("claims");
+        if (arr && arr->isArray()) {
+            for (const Value &item : arr->array) {
+                if (item.isString()) {
+                    claims.emplace_back(item.string, "");
+                } else if (item.isObject()) {
+                    claims.emplace_back(item.getString("type", ""),
+                                        item.getString("value", ""));
+                }
+            }
+        }
+        const int expires_days = static_cast<int>(body.getInt("expires_days", 730));
+        const uint64_t seq = static_cast<uint64_t>(
+            std::max<long long>(0, body.getInt("subject_chain_seq", 0)));
+        std::string response, err;
+        if (!node.createEndorsement(
+                subject, claims, body.getString("note", ""),
+                body.getString("visibility", "public"), expires_days,
+                body.getString("subject_root", ""), seq, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/endorsements/withdraw") {
+        const std::string id = lower(body.getString(
+            "id", body.getString("endorsement_id", "")));
+        std::string response, err;
+        if (!node.withdrawEndorsement(id, body.getString("reason", ""),
+                                      response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
 
     if (path == "/api/contacts") {
         const std::string pk_hex = lower(body.getString("pk", body.getString("public_key")));

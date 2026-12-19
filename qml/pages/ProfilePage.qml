@@ -139,6 +139,15 @@ Item {
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
+                    Text {
+                        Layout.fillWidth: true
+                        text: app.ownEndorsementCount > 0
+                              ? "Endorsed by " + app.ownEndorsementCount + " of your contacts"
+                              : "Not yet endorsed by your contacts — ask a contact to endorse your identity."
+                        color: app.ownEndorsementCount > 0 ? theme.green : theme.amber
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
                 }
             }
 

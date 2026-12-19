@@ -77,6 +77,53 @@ Item {
                                 font.weight: Font.DemiBold
                             }
                             Rectangle {
+                                visible: model.endorsedByMe
+                                width: endorsedLabel.implicitWidth + 16
+                                height: 18
+                                radius: 9
+                                color: theme.accentSoft
+                                Text {
+                                    id: endorsedLabel
+                                    anchors.centerIn: parent
+                                    text: "You endorsed"
+                                    color: theme.accent
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Rectangle {
+                                visible: !model.endorsedByMe && model.endorsementCount > 0
+                                width: trustedEndorsementLabel.implicitWidth + 16
+                                height: 18
+                                radius: 9
+                                color: theme.accentSoft
+                                Text {
+                                    id: trustedEndorsementLabel
+                                    anchors.centerIn: parent
+                                    text: "Endorsed by " + model.endorsementCount + " contact(s)"
+                                    color: theme.accent
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Rectangle {
+                                visible: !model.endorsedByMe && model.endorsementCount === 0
+                                width: unendorsedLabel.implicitWidth + 16
+                                height: 18
+                                radius: 9
+                                color: theme.surfaceAlt
+                                border.width: 1
+                                border.color: theme.amber
+                                Text {
+                                    id: unendorsedLabel
+                                    anchors.centerIn: parent
+                                    text: "Unendorsed"
+                                    color: theme.amber
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                }
+                            }
+                            Rectangle {
                                 visible: model.autoDownload
                                 width: autoLabel.implicitWidth + 16
                                 height: 18
@@ -103,6 +150,13 @@ Item {
                         }
                     }
 
+                    AppButton {
+                        text: "Endorse"
+                        iconName: "check"
+                        small: true
+                        onClicked: endorseDialog.openFor(model.pkHex, model.displayName,
+                                                         model.ownEndorsementId)
+                    }
                     AppButton {
                         text: "Message"
                         iconName: "messages"
@@ -137,6 +191,103 @@ Item {
             iconName: "people"
             title: "No people yet"
             subtitle: "Add a contact by their public key to exchange media and messages with them."
+        }
+    }
+
+    Dialog {
+        id: endorseDialog
+        objectName: "endorseDialog"
+        width: 460
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        padding: 22
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle {
+            color: theme.surface
+            radius: 14
+            border.width: 1
+            border.color: theme.border
+        }
+
+        property string targetPk: ""
+        property string targetName: ""
+        property string ownEndorsementId: ""
+
+        function openFor(pk, name, ownId) {
+            targetPk = pk;
+            targetName = name;
+            ownEndorsementId = ownId || "";
+            nameField.text = "";
+            roleField.text = "";
+            noteField.text = "";
+            open();
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Endorse " + endorseDialog.targetName
+                color: theme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "Signs an identity_verified claim for this stable identity. Claims are shown relative to your contacts' trust graph; only you can withdraw it."
+                color: theme.textMuted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            AppTextField {
+                id: nameField
+                Layout.fillWidth: true
+                placeholderText: "Name claim (optional)"
+                maximumLength: 255
+            }
+            AppTextField {
+                id: roleField
+                Layout.fillWidth: true
+                placeholderText: "Role claim (optional)"
+                maximumLength: 255
+            }
+            AppTextField {
+                id: noteField
+                Layout.fillWidth: true
+                placeholderText: "Note (optional)"
+                maximumLength: 511
+            }
+            RowLayout {
+                Layout.topMargin: 4
+                AppButton {
+                    visible: endorseDialog.ownEndorsementId.length > 0
+                    text: "Withdraw"
+                    variant: "danger"
+                    onClicked: {
+                        app.withdrawEndorsement(endorseDialog.ownEndorsementId);
+                        endorseDialog.close();
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: "Cancel"
+                    variant: "ghost"
+                    onClicked: endorseDialog.close()
+                }
+                AppButton {
+                    text: "Sign endorsement"
+                    iconName: "check"
+                    variant: "primary"
+                    onClicked: {
+                        app.createEndorsement(endorseDialog.targetPk,
+                                              nameField.text,
+                                              roleField.text,
+                                              noteField.text);
+                        endorseDialog.close();
+                    }
+                }
+            }
         }
     }
 

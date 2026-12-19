@@ -27,6 +27,10 @@ add_executable(test_device_identity test_device_identity.c)
 target_link_libraries(test_device_identity PRIVATE p2pp_core sodium)
 add_test(NAME test_device_identity COMMAND test_device_identity)
 
+add_executable(test_endorsement test_endorsement.c)
+target_link_libraries(test_endorsement PRIVATE p2pp_core sodium)
+add_test(NAME test_endorsement COMMAND test_endorsement)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 
@@ -59,6 +63,10 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
                     $<TARGET_FILE:p2ppd> --scenario sync)
         set_tests_properties(test_multi_device_sync PROPERTIES TIMEOUT 180)
+        add_test(NAME test_multi_peer_endorsements
+            COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_multi_peer_test.sh
+                    $<TARGET_FILE:p2ppd> --scenario endorse)
+        set_tests_properties(test_multi_peer_endorsements PROPERTIES TIMEOUT 180)
         find_program(PEERIA_TEST_SSHD sshd PATHS /usr/sbin /usr/local/sbin /sbin)
         find_program(PEERIA_TEST_SSH ssh PATHS /usr/bin /usr/local/bin /bin)
         if(PEERIA_TEST_SSHD AND PEERIA_TEST_SSH)

@@ -642,6 +642,16 @@ std::string Node::buildSyncStateJson()
         std::lock_guard<std::mutex> lock(m_state_mutex);
         stats_copy = m_postStats;
     }
+    std::vector<std::pair<std::string, std::string>> synced_endorsements;
+    {
+        std::lock_guard<std::mutex> elock(m_endorsements_mutex);
+        for (const auto &kv : m_endorsements) {
+            if (kv.second.token.empty() && kv.second.withdrawal_token.empty())
+                continue;
+            synced_endorsements.emplace_back(kv.second.token,
+                                             kv.second.withdrawal_token);
+        }
+    }
     std::vector<std::string> own_posts;
     {
         std::error_code ec;
@@ -747,7 +757,15 @@ std::string Node::buildSyncStateJson()
             << ",\"reshared_by_me\":" << (rec.reshared_by_me ? "true" : "false")
             << "}";
     }
-    out << "},\"own_posts\":[";
+    out << "},\"endorsements\":[";
+    first = true;
+    for (const auto &rec : synced_endorsements) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"token\":" << quote(rec.first)
+            << ",\"withdrawal_token\":" << quote(rec.second) << "}";
+    }
+    out << "],\"own_posts\":[";
     first = true;
     for (const std::string &raw : own_posts) {
         if (!first) out << ",";
@@ -936,6 +954,23 @@ void Node::applySyncStateJson(const std::string &json)
             }
             if (changed)
                 savePostStats();
+        }
+    }
+    if (const Value *endorsements = root.get("endorsements")) {
+        if (endorsements->isArray()) {
+            bool changed = false;
+            std::lock_guard<std::mutex> elock(m_endorsements_mutex);
+            for (const Value &ev : endorsements->array) {
+                if (!ev.isObject()) continue;
+                const std::string tok = ev.getString("token", "");
+                const std::string wd = ev.getString("withdrawal_token", "");
+                if (tok.empty() && wd.empty()) continue;
+                bool c = false;
+                if (applyEndorsementTokenLocked(tok, wd, c) && c)
+                    changed = true;
+            }
+            if (changed)
+                saveEndorsementsLocked();
         }
     }
     if (const Value *posts = root.get("own_posts")) {

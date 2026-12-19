@@ -94,7 +94,7 @@ main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
 .form-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .form-grid { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: center; }
 @media (max-width: 680px) { .form-grid { grid-template-columns: 1fr; } }
-input[type="text"], input[type="password"], input:not([type]) {
+input[type="text"], input[type="password"], input[type="number"], select, input:not([type]) {
   flex: 1; min-width: 140px; background: var(--surface-alt); border: 1px solid var(--border);
   color: var(--text); border-radius: 9px; padding: 9px 12px; font: inherit; outline: none;
 }
@@ -296,6 +296,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 }
 .warning-banner b { color: #ffe3ae; }
 .pill.fork { background: #3a1d1d; color: #ffb4ad; border-color: #662a2a; }
+.pill.warn { background: #2b2212; color: #ffd48a; border-color: #6b5420; }
+.endorse-claims { color: var(--text); font-size: 12px; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -357,6 +359,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           <code class="code" id="profile-magnet"></code>
           <button class="btn small" data-copy="profile-magnet">Copy</button>
         </div>
+        <div class="hint" id="own-endorsement-summary" style="margin-top:10px"></div>
       </div>
 
       <div class="card">
@@ -424,6 +427,29 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     <div class="card">
       <div class="card-title">People</div>
       <div class="list" id="contacts-list"></div>
+    </div>
+    <div class="card">
+      <div class="card-title">Endorsements (web of trust)</div>
+      <div class="hint">Sign claims about a contact's stable identity. Endorsements are evaluated relative to your trusted contacts; you can withdraw your own at any time.</div>
+      <div class="form-row">
+        <select id="endorse-subject" style="min-width:240px"><option value="">Select a contact…</option></select>
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <label class="check"><input type="checkbox" id="endorse-identity-verified" checked> Identity verified</label>
+        <input id="endorse-name" placeholder="Name claim (optional)" maxlength="255">
+        <input id="endorse-role" placeholder="Role claim (optional)" maxlength="255">
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="endorse-custom-type" placeholder="custom.org" maxlength="63">
+        <input id="endorse-custom-value" placeholder="Custom claim value" maxlength="255">
+        <input id="endorse-expires-days" type="number" value="730" min="0" max="3650" style="max-width:110px" title="Expiry in days (0 = never)">
+        <select id="endorse-visibility"><option value="public">Public</option><option value="contacts">Contacts only</option></select>
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="endorse-note" placeholder="Optional note" maxlength="511">
+        <button class="btn primary" data-action="create-endorsement">Sign &amp; publish endorsement</button>
+      </div>
+      <div class="list" id="endorsements-list" style="margin-top:12px"></div>
     </div>
   </section>
 
@@ -754,6 +780,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     badge.className = "pill " + (pub ? "seeding" : "");
     $("profile-magnet").textContent = state.profile_magnet || "";
     $("profile-magnet-wrap").classList.toggle("hidden", !state.profile_magnet);
+    const ownSummary = state.endorsement_summary || {};
+    const ownEndorsed = Number(ownSummary.trusted_contacts || 0);
+    const ownEl = $("own-endorsement-summary");
+    if (ownEl) {
+      ownEl.textContent = ownEndorsed > 0
+        ? "Endorsed by " + ownEndorsed + " of your contacts"
+        : "Not yet endorsed by your contacts";
+    }
 
     const torrents = (state.torrents || []).filter(function (t) {
       return !t.is_profile && !t.is_post;
@@ -836,6 +870,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '<div class="item-sub">' +
             esc(String(devices.length || 1)) + ' device(s)' +
             (c.directory_revision ? ' · directory rev ' + esc(String(c.directory_revision)) : '') +
+          '</div>' +
+          '<div style="margin-top:4px">' +
+            (c.endorsed_by_me
+              ? '<span class="pill seeding">You endorsed</span>'
+              : (Number(c.endorsement_count || 0) > 0
+                ? '<span class="pill seeding">Endorsed by ' + esc(String(c.endorsement_count)) + ' contact(s)</span>'
+                : '<span class="pill warn">Unendorsed</span>')) +
           '</div>' +
         '</div>' +
         '<div class="item-actions">' +
@@ -1518,6 +1559,62 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     body.innerHTML = html;
   }
 
+  function endorsementClaimsText(e) {
+    return (e.claims || []).map(function (c) {
+      return c.value ? (c.type + ": " + c.value) : c.type;
+    }).join(", ");
+  }
+
+  function renderEndorsements() {
+    if (!state) return;
+    const sel = $("endorse-subject");
+    if (sel) {
+      const previous = sel.value;
+      const contacts = state.contacts || [];
+      sel.innerHTML = '<option value="">Select a contact…</option>' +
+        contacts.map(function (c) {
+          return '<option value="' + esc(c.pk) + '">' +
+            esc(c.name || c.pk.substring(0, 12)) + '</option>';
+        }).join("");
+      if (previous && contacts.some(function (c) { return c.pk === previous; }))
+        sel.value = previous;
+    }
+    const el = $("endorsements-list");
+    if (!el) return;
+    const list = state.endorsements || [];
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">No endorsements yet. Select a contact and sign a claim.</div>';
+      return;
+    }
+    el.innerHTML = list.map(function (e) {
+      const active = !e.withdrawn && !e.expired;
+      const status = e.withdrawn ? "Withdrawn" : (e.expired ? "Expired" : "Active");
+      const statusClass = active ? "seeding" : (e.withdrawn ? "warn" : "");
+      const subjectName = peerLabel(e.subject_identity) || e.subject_identity.substring(0, 8);
+      const trustLabel = e.self ? "You" : (e.from_contact ? (e.trusted ? "Trusted contact" : "Contact (fork warning)") : "Other key");
+      return '<div class="item">' +
+        '<div class="item-col">' +
+          '<div class="row-between"><div class="item-title">' +
+            esc(e.endorser_name || e.endorser_identity.substring(0, 8)) + ' → ' + esc(subjectName) +
+            ' <span class="pill ' + statusClass + '">' + esc(status) + '</span></div>' +
+            '<span class="pill">' + esc(trustLabel) + '</span></div>' +
+          '<div class="item-sub mono">' + esc(e.id) + '</div>' +
+          '<div class="endorse-claims">' + esc(endorsementClaimsText(e)) + '</div>' +
+          (e.note ? '<div class="item-sub">' + esc(e.note) + '</div>' : '') +
+          (e.withdrawn && e.withdrawal_reason
+            ? '<div class="item-sub">Withdrawal: ' + esc(e.withdrawal_reason) + '</div>' : '') +
+          '<div class="item-sub">Issued ' + esc(fmtDateTime(e.issued_at)) +
+            (e.expires_at ? ' · expires ' + esc(fmtDateTime(e.expires_at)) : '') +
+            ' · ' + esc(e.visibility || "public") + '</div>' +
+        '</div>' +
+        (e.self && !e.withdrawn
+          ? '<div class="item-actions"><button class="btn small danger" data-action="withdraw-endorsement" data-id="' +
+            esc(e.id) + '">Withdraw</button></div>'
+          : '') +
+        '</div>';
+    }).join("");
+  }
+
   function renderForkWarnings() {
     if (!state) return;
     const el = $("fork-banner");
@@ -1544,6 +1641,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderOverview();
     renderTransfers();
     renderPeople();
+    renderEndorsements();
     renderFeed();
     renderMessages();
     syncSettings();
@@ -1670,6 +1768,50 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       lastMessagesKey = "";
       setTab("messages");
       renderMessages();
+    } else if (action === "create-endorsement") {
+      const subject = ($("endorse-subject") && $("endorse-subject").value || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(subject)) { showToast("Select a contact to endorse", true); return; }
+      const claims = [];
+      if ($("endorse-identity-verified") && $("endorse-identity-verified").checked)
+        claims.push({ type: "identity_verified", value: "" });
+      const nameVal = ($("endorse-name") && $("endorse-name").value || "").trim();
+      if (nameVal) claims.push({ type: "name", value: nameVal });
+      const roleVal = ($("endorse-role") && $("endorse-role").value || "").trim();
+      if (roleVal) claims.push({ type: "role", value: roleVal });
+      const ctype = ($("endorse-custom-type") && $("endorse-custom-type").value || "").trim();
+      const cvalue = ($("endorse-custom-value") && $("endorse-custom-value").value || "").trim();
+      if (ctype || cvalue) {
+        if (!/^custom\.[A-Za-z0-9._-]+$/.test(ctype) || !cvalue) {
+          showToast("Custom claims need type custom.<namespace> and a value", true);
+          return;
+        }
+        claims.push({ type: ctype, value: cvalue });
+      }
+      if (!claims.length) { showToast("Add at least one claim", true); return; }
+      const expires = Number($("endorse-expires-days") && $("endorse-expires-days").value);
+      const body = {
+        subject: subject,
+        claims: claims,
+        note: ($("endorse-note") && $("endorse-note").value || "").trim(),
+        visibility: ($("endorse-visibility") && $("endorse-visibility").value) || "public",
+        expires_days: Number.isFinite(expires) ? Math.max(0, Math.min(3650, Math.round(expires))) : 730
+      };
+      try {
+        await postJson("/api/endorsements", body);
+        showToast("Endorsement signed and published");
+        ["endorse-name", "endorse-role", "endorse-custom-type", "endorse-custom-value", "endorse-note"].forEach(function (id) {
+          if ($(id)) $(id).value = "";
+        });
+        await refresh();
+      } catch (e) { showToast(e.message || "Endorsement failed", true); }
+    } else if (action === "withdraw-endorsement") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id || !confirm("Withdraw this endorsement?")) return;
+      try {
+        await postJson("/api/endorsements/withdraw", { id: id });
+        showToast("Endorsement withdrawn");
+        await refresh();
+      } catch (e) { showToast(e.message || "Withdrawal failed", true); }
     } else if (action === "select-peer") {
       selectedPeer = el.getAttribute("data-pk");
       lastMessagesKey = "";

@@ -143,6 +143,70 @@ char *p2pp_rotation_witness_to_token(const p2pp_rotation_witness_t *witness);
 int p2pp_rotation_witness_from_token(const char *token,
                                      p2pp_rotation_witness_t *out);
 
+/* Cross-person endorsements (web of trust, peeria-endorsement-v1). */
+#define P2PP_ENDORSEMENT_MAX_CLAIMS 16
+
+typedef struct {
+    char type[64];
+    char value[256];
+} p2pp_endorsement_claim_t;
+
+typedef struct {
+    uint8_t endorser_identity[32];
+    char endorser_root_alg[16];
+    uint8_t endorser_root_pk[32];
+    uint8_t subject_identity[32];
+    char subject_root_alg[16];
+    uint8_t subject_root_pk[32];
+    uint64_t subject_chain_seq;
+    uint64_t issued_at;
+    uint64_t expires_at; /* 0 = no expiry */
+    char visibility[16]; /* public | contacts */
+    char note[512];
+    p2pp_endorsement_claim_t claims[P2PP_ENDORSEMENT_MAX_CLAIMS];
+    size_t claim_count;
+    char root_chain_tokens[P2PP_MAX_ROOT_CHAIN][1024];
+    size_t root_chain_count;
+    char cert_token[1024]; /* empty = root-signed; otherwise device cert */
+    char signer_alg[16];
+    uint8_t sig[64];
+    char id[65]; /* content id: sha256 of canonical signing bytes */
+} p2pp_endorsement_t;
+
+typedef struct {
+    char endorsement_id[65];
+    uint8_t endorser_identity[32];
+    char endorser_root_alg[16];
+    uint8_t endorser_root_pk[32];
+    uint8_t subject_identity[32];
+    uint64_t issued_at;
+    char reason[256];
+    char root_chain_tokens[P2PP_MAX_ROOT_CHAIN][1024];
+    size_t root_chain_count;
+    char cert_token[1024];
+    char signer_alg[16];
+    uint8_t sig[64];
+} p2pp_endorsement_withdrawal_t;
+
+int p2pp_endorsement_signing_bytes(const p2pp_endorsement_t *e,
+                                   char **out, size_t *out_len);
+char *p2pp_endorsement_token_with_sig(const p2pp_endorsement_t *e,
+                                      const uint8_t sig[64]);
+int p2pp_endorsement_from_token(const char *token, p2pp_endorsement_t *out);
+int p2pp_endorsement_verify(const char *token, uint64_t now,
+                            uint64_t skew_seconds, p2pp_endorsement_t *out,
+                            const char **reason);
+
+int p2pp_endorsement_withdrawal_signing_bytes(
+    const p2pp_endorsement_withdrawal_t *w, char **out, size_t *out_len);
+char *p2pp_endorsement_withdrawal_token_with_sig(
+    const p2pp_endorsement_withdrawal_t *w, const uint8_t sig[64]);
+int p2pp_endorsement_withdrawal_from_token(
+    const char *token, p2pp_endorsement_withdrawal_t *out);
+int p2pp_endorsement_withdrawal_verify(
+    const char *token, uint64_t now, uint64_t skew_seconds,
+    p2pp_endorsement_withdrawal_t *out, const char **reason);
+
 /* Encrypted root recovery backup (peeria-identity-backup-v1). */
 char *p2pp_identity_backup_export(const uint8_t seed[32],
                                   const char *passphrase);

@@ -198,6 +198,10 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/activity` | — | Recent activity events |
 | POST | `/api/contacts` | `{"pk":"<hex64>","name":"…","auto_download":true}` | Add or update a contact |
 | POST | `/api/contacts/remove` | `{"pk":"<hex64>"}` | Remove a contact |
+| GET | `/api/endorsements` | optional `?subject=<hex64>` | Verified endorsements (with claims/tokens and graph-relative `summary` for the subject) |
+| GET | `/api/endorsements/token/<id>` | — | Raw signed endorsement token (and withdrawal token if withdrawn) by content id |
+| POST | `/api/endorsements` | `{"subject":"<hex64>","claims":[{"type":"identity_verified"},{"type":"name","value":"Alice"},{"type":"role","value":"moderator"},{"type":"custom.x","value":"…"}],"note":"…","visibility":"public","expires_days":730}` | Sign and publish an endorsement (root key on primary, or delegated/rotated device cert with `endorse` capability); notifies subject, contacts and linked devices |
+| POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact auto-download |
 | POST | `/api/posts` | `{"text":"…","media":[{"path":"/shared/photo.jpg","name":"…"}]}` | Create a feed post: each media file is seeded independently, then embedded in a post descriptor |
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and gets seeded independently and embedded in the message |
@@ -538,7 +542,7 @@ Encrypted mailbox:
 - Note: optional UDP/DHT reachability through the node and mobile parent-app
   tunnel reuse remain future extensions (later phases).
 
-### Multi-device identity, linking, routing & sync (Phase 7.6 M1–M3)
+### Multi-device identity, linking, routing, sync & endorsements (Phase 7.6 M1–M4)
 
 `p2ppd` can run as a **primary/root device** or as a **delegated device** sharing
 the same stable `identity_id`:
@@ -619,21 +623,47 @@ the same stable `identity_id`:
   persisted in `<data>/fork_warnings.json`, exposed as `fork_warnings` and
   per-contact `fork_warning` in `/api/state`/`/api/status`/`/api/contacts`, and
   shown as a Web UI warning banner/contact badge.
+- **Cross-person endorsements (M4):** `peeria-endorsement-v1` tokens use
+  content-addressed ids over `peeria-endorsement-sign-v1` canonical bytes with
+  claims (`identity_verified`, `name`, `role`, `custom.*`), note, visibility,
+  optional expiry, subject root/chain snapshot and root-chain proof; signatures
+  may be by the endorser root key or an `endorse`-capable device certificate.
+  Withdrawals use `peeria-endorsement-withdrawal-v1` /
+  `peeria-endorsement-withdrawal-sign-v1` and are accepted only from the same
+  endorser identity. Verified records persist in `<data>/endorsements.json`,
+  distribute as signed `endorsement`/`withdrawal` envelopes (deduplicated
+  forwarding + raw-token fallback + encrypted own-device sync), and companion
+  nodes verify/store relayed items and enqueue non-parent endorsements into the
+  sealed offline mailbox. `/api/state`/`/api/contacts`/`/api/endorsements`
+  expose `endorsement_count`, `endorsed_by_me`, `unendorsed`,
+  `endorsement_summary` (trusted contact count, endorsers, fork warning) and
+  `endorsements`; untrusted/Sybil endorsements are visible but excluded from
+  the trusted contact count, and forked endorsers are not trusted. The Web UI
+  People tab includes the endorsements form/list/withdraw, contact trust
+  badges/unendorsed warnings and overview/Profile own summary; the desktop app
+  includes endorsement storage/sending/receiving, People Endorse/Withdraw
+  dialog + badges and Profile own-endorsement summary.
 - Core identity module (`core/include/p2pp/identity.h`, `core/src/identity.c`)
   provides device certs, root rotation/witness chains, recovery backup
-  export/import, generic envelope canonicalization and chain verification.
-- Tests: `test_device_identity` (C unit) and multi-peer scenarios `device`
+  export/import, generic envelope canonicalization and chain verification,
+  endorsement/withdrawal canonicalization and verification.
+- Tests: `test_device_identity` and `test_endorsement` (C units) and multi-peer scenarios `device`
   (`test_multi_device_identity`: delegated v4 post/media, envelopes, legacy v3,
   pairing/startup/renew/revoke/directory/backup/root rotation/witness/restart/
-  chain handshake/rotated-root post + OpenSSL check), `sync`
-  (`test_multi_device_sync`: encrypted own-device sync of messages/contacts/
+  chain handshake/rotated-root post + OpenSSL check), `endorse`
+  (`test_multi_peer_endorsements`: signed claims, graph-relative trust and
+  unendorsed warnings, rotation survival + witnesses, untrusted/Sybil exclusion,
+  non-endorser withdrawal rejection, rotated-root withdrawal, device-signed
+  endorsement with chain proof, missing `endorse` capability rejection, Web UI
+  surface), `sync` (`test_multi_device_sync`: encrypted own-device sync of messages/contacts/
   profile/read state/own posts/stats, delegated profile envelopes, automatic
   directory+witness exchange, fan-out/dedupe, multi-endpoint reconnect after
   phone restart via cached endpoint + directory renewal, and conflicting
   root-chain fork warning + Web UI banner), `mirror` (directory
   upload/revocation/rollback/revoked-post rejection plus automatic companion
   directory update + rotation witness collection), and `mailbox` (per-device
-  payload decryption and device-signed control v2 accept/replay/revoke).
+  payload decryption, device-signed control v2 accept/replay/revoke, and sealed
+  endorsement mailbox relay).
 
 ## Multi-peer test harness
 

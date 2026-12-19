@@ -36,6 +36,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString currentPeerPk READ currentPeerPk NOTIFY currentPeerChanged)
     Q_PROPERTY(QString currentPeerName READ currentPeerName NOTIFY currentPeerChanged)
     Q_PROPERTY(int unreadTotal READ unreadTotal NOTIFY unreadTotalChanged)
+    Q_PROPERTY(int ownEndorsementCount READ ownEndorsementCount NOTIFY endorsementsChanged)
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
 
 public:
@@ -65,6 +66,7 @@ public:
     QString currentPeerPk() const { return m_currentPeerPk; }
     QString currentPeerName() const { return m_currentPeerName; }
     int unreadTotal() const { return m_unreadTotal; }
+    int ownEndorsementCount() const { return m_ownEndorsementCount; }
     bool daemonReady() const { return m_daemonReady; }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
@@ -87,6 +89,11 @@ public:
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void removeContact(const QString &pkHex);
+    Q_INVOKABLE void createEndorsement(const QString &pkHex,
+                                       const QString &nameClaim,
+                                       const QString &roleClaim,
+                                       const QString &note);
+    Q_INVOKABLE void withdrawEndorsement(const QString &endorsementId);
 
     Q_INVOKABLE void selectConversation(const QString &pkHex);
     Q_INVOKABLE void sendMessage(const QString &text);
@@ -107,6 +114,7 @@ signals:
     void networkStatsChanged();
     void currentPeerChanged();
     void unreadTotalChanged();
+    void endorsementsChanged();
     void daemonReadyChanged();
     void toastRequested(const QString &message);
     void shareResult(const QString &magnet, const QString &error);
@@ -155,6 +163,10 @@ private:
                            const QString &name);
     void loadPostStats();
     void savePostStats() const;
+    void loadEndorsements();
+    void saveEndorsements() const;
+    void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
+    void refreshEndorsementSummary();
     QVariantMap statsMapForPost(const FeedPost &post);
     void fillPostStats(FeedPost &post);
     void sendSeenEventsForPosts(const QVector<FeedPost> &posts);
@@ -178,6 +190,13 @@ private:
     QHash<QString, QVariantMap> m_torrentMedia;
     QSet<QString> m_requestedMedia;
     QHash<QString, PostStatsRecord> m_postStats;
+
+    struct EndorsementRecord {
+        QString token;
+        QString withdrawalToken;
+    };
+    QHash<QString, EndorsementRecord> m_endorsements;
+    int m_ownEndorsementCount = 0;
 
     QString m_dataDir;
     QString m_identityPkHex;

@@ -42,7 +42,9 @@ legacy v3 compatibility, tampered cert rejection and OpenSSL v4 cross-check;
 needs `openssl` + libsodium runtime via ctypes but no `sshd`), `sync` (linked
 devices: encrypted own-device state sync, delegated signed profile updates,
 automatic directory/witness exchange, fan-out/dedupe, multi-endpoint reconnect
-and fork warnings),
+and fork warnings), `endorse` (signed endorsements/withdrawals, claims,
+graph-relative trusted-contact trust, untrusted/Sybil exclusion, rotation
+survival, device-signed endorsement and Web UI surface),
 `companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
 post/media/reaction traffic through the tunnel, no-open-relay restrictions and
 unpair revocation), `mirror` (signed parent-only post/re-share mirroring,

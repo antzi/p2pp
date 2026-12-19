@@ -1125,6 +1125,524 @@ bad:
     return -1;
 }
 
+/* ------------------------------------------------ endorsements (M4) ----- */
+
+static int claim_type_valid(const char *s)
+{
+    size_t len = 0;
+    if (cstr_bounded_len(s, 64, &len) != 0 || len == 0 || len > 63)
+        return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (!(isalnum(c) || c == '.' || c == '_' || c == '-'))
+            return 0;
+    }
+    return 1;
+}
+
+static int note_valid(const char *s, size_t cap)
+{
+    size_t len = 0;
+    if (cstr_bounded_len(s, cap, &len) != 0)
+        return 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20 || c == 0x7f)
+            return 0;
+    }
+    return 1;
+}
+
+static int endorsement_signing_buf(const p2pp_endorsement_t *e, idbuf_t *b)
+{
+    if (!e || !b) return -1;
+    if (e->claim_count > P2PP_ENDORSEMENT_MAX_CLAIMS ||
+        e->root_chain_count > P2PP_MAX_ROOT_CHAIN)
+        return -1;
+    char endorser_hex[65], endorser_root_hex[65];
+    char subject_hex[65], subject_root_hex[65];
+    p2pp_bytes_to_hex(e->endorser_identity, 32, endorser_hex);
+    p2pp_bytes_to_hex(e->endorser_root_pk, 32, endorser_root_hex);
+    p2pp_bytes_to_hex(e->subject_identity, 32, subject_hex);
+    p2pp_bytes_to_hex(e->subject_root_pk, 32, subject_root_hex);
+    if (buf_str(b, "peeria-endorsement-sign-v1\n") != 0 ||
+        buf_field_str(b, endorser_hex) != 0 ||
+        buf_field_str(b, e->endorser_root_alg) != 0 ||
+        buf_field_str(b, endorser_root_hex) != 0 ||
+        buf_field_str(b, subject_hex) != 0 ||
+        buf_field_str(b, e->subject_root_alg) != 0 ||
+        buf_field_str(b, subject_root_hex) != 0 ||
+        buf_field_u64(b, e->subject_chain_seq) != 0 ||
+        buf_field_u64(b, e->issued_at) != 0 ||
+        buf_field_u64(b, e->expires_at) != 0 ||
+        buf_field_str(b, e->visibility) != 0 ||
+        buf_field_str(b, e->note) != 0 ||
+        buf_field_u64(b, (uint64_t)e->claim_count) != 0)
+        return -1;
+    for (size_t i = 0; i < e->claim_count; i++) {
+        if (buf_field_str(b, e->claims[i].type) != 0 ||
+            buf_field_str(b, e->claims[i].value) != 0)
+            return -1;
+    }
+    if (buf_field_u64(b, (uint64_t)e->root_chain_count) != 0)
+        return -1;
+    for (size_t i = 0; i < e->root_chain_count; i++) {
+        if (!e->root_chain_tokens[i][0] ||
+            buf_field_str(b, e->root_chain_tokens[i]) != 0)
+            return -1;
+    }
+    if (buf_field_str(b, e->cert_token) != 0 ||
+        buf_field_str(b, e->signer_alg) != 0)
+        return -1;
+    return 0;
+}
+
+int p2pp_endorsement_signing_bytes(const p2pp_endorsement_t *e,
+                                   char **out, size_t *out_len)
+{
+    if (!e || !out || !out_len) return -1;
+    idbuf_t b = {0};
+    if (endorsement_signing_buf(e, &b) != 0) {
+        buf_free(&b);
+        return -1;
+    }
+    *out = (char *)b.data;
+    *out_len = b.len;
+    return 0;
+}
+
+char *p2pp_endorsement_token_with_sig(const p2pp_endorsement_t *e,
+                                      const uint8_t sig[64])
+{
+    if (!e || !sig) return NULL;
+    idbuf_t b = {0};
+    char *out = NULL;
+    if (endorsement_signing_buf(e, &b) != 0) goto done;
+    size_t total = b.len + 64;
+    uint8_t *bin = malloc(total);
+    if (!bin) goto done;
+    memcpy(bin, b.data, b.len);
+    memcpy(bin + b.len, sig, 64);
+    out = token_encode("endorsement", "peeria-endorsement-v1", bin, total);
+    free(bin);
+done:
+    buf_free(&b);
+    return out;
+}
+
+int p2pp_endorsement_from_token(const char *token, p2pp_endorsement_t *out)
+{
+    if (!token || !out) return -1;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0;
+    if (token_decode(token, "peeria-endorsement-v1", &bin, &bin_len) != 0)
+        return -1;
+    if (bin_len <= 64) {
+        free(bin);
+        return -1;
+    }
+    size_t signing_len = bin_len - 64;
+    const char *header = "peeria-endorsement-sign-v1\n";
+    size_t hlen = strlen(header);
+    if (signing_len < hlen || memcmp(bin, header, hlen) != 0) {
+        free(bin);
+        return -1;
+    }
+    p2pp_endorsement_t e;
+    memset(&e, 0, sizeof(e));
+    size_t pos = hlen;
+    const unsigned char *f = NULL;
+    size_t flen = 0;
+    char endorser_hex[65], endorser_root_hex[65];
+    char subject_hex[65], subject_root_hex[65];
+#define TAKE_END_STR(dst, cap) do { \
+        if (take_field(bin, signing_len, &pos, &f, &flen) != 0 || \
+            field_to_cstr(f, flen, (dst), (cap)) != 0) goto bad; \
+    } while (0)
+    TAKE_END_STR(endorser_hex, sizeof(endorser_hex));
+    TAKE_END_STR(e.endorser_root_alg, sizeof(e.endorser_root_alg));
+    TAKE_END_STR(endorser_root_hex, sizeof(endorser_root_hex));
+    TAKE_END_STR(subject_hex, sizeof(subject_hex));
+    TAKE_END_STR(e.subject_root_alg, sizeof(e.subject_root_alg));
+    TAKE_END_STR(subject_root_hex, sizeof(subject_root_hex));
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &e.subject_chain_seq) != 0) goto bad;
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &e.issued_at) != 0) goto bad;
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &e.expires_at) != 0) goto bad;
+    TAKE_END_STR(e.visibility, sizeof(e.visibility));
+    TAKE_END_STR(e.note, sizeof(e.note));
+    uint64_t claim_count = 0;
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &claim_count) != 0 ||
+        claim_count > P2PP_ENDORSEMENT_MAX_CLAIMS) goto bad;
+    e.claim_count = (size_t)claim_count;
+    for (size_t i = 0; i < e.claim_count; i++) {
+        TAKE_END_STR(e.claims[i].type, sizeof(e.claims[i].type));
+        TAKE_END_STR(e.claims[i].value, sizeof(e.claims[i].value));
+    }
+    uint64_t chain_count = 0;
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &chain_count) != 0 ||
+        chain_count > P2PP_MAX_ROOT_CHAIN) goto bad;
+    e.root_chain_count = (size_t)chain_count;
+    for (size_t i = 0; i < e.root_chain_count; i++) {
+        TAKE_END_STR(e.root_chain_tokens[i], 1024);
+    }
+    TAKE_END_STR(e.cert_token, sizeof(e.cert_token));
+    TAKE_END_STR(e.signer_alg, sizeof(e.signer_alg));
+#undef TAKE_END_STR
+    if (pos != signing_len) goto bad;
+    if (p2pp_hex_to_bytes(endorser_hex, e.endorser_identity, 32) != 0 ||
+        p2pp_hex_to_bytes(endorser_root_hex, e.endorser_root_pk, 32) != 0 ||
+        p2pp_hex_to_bytes(subject_hex, e.subject_identity, 32) != 0 ||
+        p2pp_hex_to_bytes(subject_root_hex, e.subject_root_pk, 32) != 0)
+        goto bad;
+    memcpy(e.sig, bin + signing_len, 64);
+    if (p2pp_sha256_hex(bin, signing_len, e.id) != 0) goto bad;
+    *out = e;
+    free(bin);
+    return 0;
+bad:
+    free(bin);
+    return -1;
+}
+
+static int endorser_authority_verify(const uint8_t identity[32],
+                                     const char *root_alg,
+                                     const uint8_t root_pk[32],
+                                     const char tokens[P2PP_MAX_ROOT_CHAIN][1024],
+                                     size_t chain_count,
+                                     const char *cert_token,
+                                     const char *signer_alg,
+                                     const uint8_t sig[64],
+                                     const unsigned char *bytes, size_t bytes_len,
+                                     uint64_t issued_at, uint64_t skew_seconds,
+                                     const char **reason)
+{
+    if (!p2pp_identity_alg_is_signing(signer_alg) ||
+        !p2pp_identity_alg_is_signing(root_alg)) {
+        set_reason(reason, "unsupported endorsement signer algorithm");
+        return 0;
+    }
+    if (chain_count > P2PP_MAX_ROOT_CHAIN) {
+        set_reason(reason, "endorsement root chain too long");
+        return 0;
+    }
+    const char *ptrs[P2PP_MAX_ROOT_CHAIN];
+    for (size_t i = 0; i < chain_count; i++)
+        ptrs[i] = tokens[i];
+
+    uint8_t authorized_root[32];
+    if (chain_count == 0) {
+        if (memcmp(root_pk, identity, 32) != 0) {
+            set_reason(reason, "endorsement root is not bound to the endorser identity");
+            return 0;
+        }
+        memcpy(authorized_root, root_pk, 32);
+    } else {
+        p2pp_root_chain_t chain;
+        if (p2pp_root_chain_from_tokens(identity, 0, ptrs, chain_count,
+                                        issued_at, skew_seconds, &chain,
+                                        reason) != 0)
+            return 0;
+        uint8_t cur_pk[32];
+        char cur_alg[16];
+        if (p2pp_root_chain_current(&chain, issued_at, skew_seconds,
+                                    cur_pk, cur_alg, NULL, reason) != 0)
+            return 0;
+        if (memcmp(cur_pk, root_pk, 32) != 0 || strcmp(cur_alg, root_alg) != 0) {
+            set_reason(reason, "endorsement root chain does not authorize the signer root");
+            return 0;
+        }
+        memcpy(authorized_root, cur_pk, 32);
+    }
+
+    if (!cert_token || !cert_token[0]) {
+        if (crypto_sign_verify_detached(sig, bytes, bytes_len,
+                                        authorized_root) != 0) {
+            set_reason(reason, "invalid endorsement signature");
+            return 0;
+        }
+        return 1;
+    }
+
+    p2pp_device_cert_t cert;
+    if (p2pp_device_cert_from_token(cert_token, &cert) != 0) {
+        set_reason(reason, "invalid endorsement device certificate");
+        return 0;
+    }
+    if (!p2pp_device_cert_verify(&cert, issued_at, skew_seconds, reason))
+        return 0;
+    if (memcmp(cert.root_pk, root_pk, 32) != 0 ||
+        strcmp(cert.root_alg, root_alg) != 0) {
+        set_reason(reason, "endorsement device certificate root mismatch");
+        return 0;
+    }
+    if (!p2pp_device_cert_has_capability(&cert, "endorse")) {
+        set_reason(reason, "device certificate lacks endorse capability");
+        return 0;
+    }
+    if (crypto_sign_verify_detached(sig, bytes, bytes_len,
+                                    cert.device_pk) != 0) {
+        set_reason(reason, "invalid endorsement device signature");
+        return 0;
+    }
+    return 1;
+}
+
+int p2pp_endorsement_verify(const char *token, uint64_t now,
+                            uint64_t skew_seconds, p2pp_endorsement_t *out,
+                            const char **reason)
+{
+    if (!token) {
+        set_reason(reason, "missing endorsement token");
+        return 0;
+    }
+    p2pp_endorsement_t e;
+    if (p2pp_endorsement_from_token(token, &e) != 0) {
+        set_reason(reason, "invalid endorsement token");
+        return 0;
+    }
+    if (memcmp(e.endorser_identity, e.subject_identity, 32) == 0) {
+        set_reason(reason, "self-endorsement is not allowed");
+        return 0;
+    }
+    if (e.issued_at == 0) {
+        set_reason(reason, "invalid endorsement timestamp");
+        return 0;
+    }
+    if (now + skew_seconds < e.issued_at) {
+        set_reason(reason, "endorsement issued in the future");
+        return 0;
+    }
+    if (e.expires_at != 0) {
+        if (e.expires_at <= e.issued_at) {
+            set_reason(reason, "invalid endorsement expiry");
+            return 0;
+        }
+        if (now > e.expires_at + skew_seconds) {
+            set_reason(reason, "endorsement expired");
+            return 0;
+        }
+    }
+    if (strcmp(e.visibility, "public") != 0 &&
+        strcmp(e.visibility, "contacts") != 0) {
+        set_reason(reason, "invalid endorsement visibility");
+        return 0;
+    }
+    if (!p2pp_identity_alg_is_signing(e.subject_root_alg)) {
+        set_reason(reason, "invalid endorsement subject root algorithm");
+        return 0;
+    }
+    if (!note_valid(e.note, sizeof(e.note))) {
+        set_reason(reason, "invalid endorsement note");
+        return 0;
+    }
+    if (e.claim_count == 0) {
+        set_reason(reason, "endorsement requires at least one claim");
+        return 0;
+    }
+    for (size_t i = 0; i < e.claim_count; i++) {
+        if (!claim_type_valid(e.claims[i].type) ||
+            !note_valid(e.claims[i].value, sizeof(e.claims[i].value))) {
+            set_reason(reason, "invalid endorsement claim");
+            return 0;
+        }
+    }
+    char *bytes = NULL;
+    size_t bytes_len = 0;
+    if (p2pp_endorsement_signing_bytes(&e, &bytes, &bytes_len) != 0) {
+        set_reason(reason, "failed to encode endorsement");
+        return 0;
+    }
+    char hash[65];
+    if (p2pp_sha256_hex(bytes, bytes_len, hash) != 0 ||
+        strcmp(hash, e.id) != 0) {
+        set_reason(reason, "endorsement content id mismatch");
+        free(bytes);
+        return 0;
+    }
+    int ok = endorser_authority_verify(
+        e.endorser_identity, e.endorser_root_alg, e.endorser_root_pk,
+        e.root_chain_tokens, e.root_chain_count, e.cert_token,
+        e.signer_alg, e.sig, (const unsigned char *)bytes, bytes_len,
+        e.issued_at, skew_seconds, reason);
+    free(bytes);
+    if (!ok) return 0;
+    if (out) *out = e;
+    return 1;
+}
+
+/* Withdrawal records. */
+
+static int withdrawal_signing_buf(const p2pp_endorsement_withdrawal_t *w,
+                                  idbuf_t *b)
+{
+    if (!w || !b) return -1;
+    if (w->root_chain_count > P2PP_MAX_ROOT_CHAIN) return -1;
+    char endorser_hex[65], root_hex[65], subject_hex[65];
+    p2pp_bytes_to_hex(w->endorser_identity, 32, endorser_hex);
+    p2pp_bytes_to_hex(w->endorser_root_pk, 32, root_hex);
+    p2pp_bytes_to_hex(w->subject_identity, 32, subject_hex);
+    if (buf_str(b, "peeria-endorsement-withdrawal-sign-v1\n") != 0 ||
+        buf_field_str(b, w->endorsement_id) != 0 ||
+        buf_field_str(b, endorser_hex) != 0 ||
+        buf_field_str(b, w->endorser_root_alg) != 0 ||
+        buf_field_str(b, root_hex) != 0 ||
+        buf_field_str(b, subject_hex) != 0 ||
+        buf_field_u64(b, w->issued_at) != 0 ||
+        buf_field_str(b, w->reason) != 0 ||
+        buf_field_u64(b, (uint64_t)w->root_chain_count) != 0)
+        return -1;
+    for (size_t i = 0; i < w->root_chain_count; i++) {
+        if (!w->root_chain_tokens[i][0] ||
+            buf_field_str(b, w->root_chain_tokens[i]) != 0)
+            return -1;
+    }
+    if (buf_field_str(b, w->cert_token) != 0 ||
+        buf_field_str(b, w->signer_alg) != 0)
+        return -1;
+    return 0;
+}
+
+int p2pp_endorsement_withdrawal_signing_bytes(
+    const p2pp_endorsement_withdrawal_t *w, char **out, size_t *out_len)
+{
+    if (!w || !out || !out_len) return -1;
+    idbuf_t b = {0};
+    if (withdrawal_signing_buf(w, &b) != 0) {
+        buf_free(&b);
+        return -1;
+    }
+    *out = (char *)b.data;
+    *out_len = b.len;
+    return 0;
+}
+
+char *p2pp_endorsement_withdrawal_token_with_sig(
+    const p2pp_endorsement_withdrawal_t *w, const uint8_t sig[64])
+{
+    if (!w || !sig) return NULL;
+    idbuf_t b = {0};
+    char *out = NULL;
+    if (withdrawal_signing_buf(w, &b) != 0) goto done;
+    size_t total = b.len + 64;
+    uint8_t *bin = malloc(total);
+    if (!bin) goto done;
+    memcpy(bin, b.data, b.len);
+    memcpy(bin + b.len, sig, 64);
+    out = token_encode("endorsement-withdrawal",
+                       "peeria-endorsement-withdrawal-v1", bin, total);
+    free(bin);
+done:
+    buf_free(&b);
+    return out;
+}
+
+int p2pp_endorsement_withdrawal_from_token(
+    const char *token, p2pp_endorsement_withdrawal_t *out)
+{
+    if (!token || !out) return -1;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0;
+    if (token_decode(token, "peeria-endorsement-withdrawal-v1",
+                     &bin, &bin_len) != 0)
+        return -1;
+    if (bin_len <= 64) {
+        free(bin);
+        return -1;
+    }
+    size_t signing_len = bin_len - 64;
+    const char *header = "peeria-endorsement-withdrawal-sign-v1\n";
+    size_t hlen = strlen(header);
+    if (signing_len < hlen || memcmp(bin, header, hlen) != 0) {
+        free(bin);
+        return -1;
+    }
+    p2pp_endorsement_withdrawal_t w;
+    memset(&w, 0, sizeof(w));
+    size_t pos = hlen;
+    const unsigned char *f = NULL;
+    size_t flen = 0;
+    char endorser_hex[65], root_hex[65], subject_hex[65];
+#define TAKE_WD_STR(dst, cap) do { \
+        if (take_field(bin, signing_len, &pos, &f, &flen) != 0 || \
+            field_to_cstr(f, flen, (dst), (cap)) != 0) goto bad; \
+    } while (0)
+    TAKE_WD_STR(w.endorsement_id, sizeof(w.endorsement_id));
+    TAKE_WD_STR(endorser_hex, sizeof(endorser_hex));
+    TAKE_WD_STR(w.endorser_root_alg, sizeof(w.endorser_root_alg));
+    TAKE_WD_STR(root_hex, sizeof(root_hex));
+    TAKE_WD_STR(subject_hex, sizeof(subject_hex));
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &w.issued_at) != 0) goto bad;
+    TAKE_WD_STR(w.reason, sizeof(w.reason));
+    uint64_t chain_count = 0;
+    if (take_field(bin, signing_len, &pos, &f, &flen) != 0 ||
+        parse_u64_field(f, flen, &chain_count) != 0 ||
+        chain_count > P2PP_MAX_ROOT_CHAIN) goto bad;
+    w.root_chain_count = (size_t)chain_count;
+    for (size_t i = 0; i < w.root_chain_count; i++)
+        TAKE_WD_STR(w.root_chain_tokens[i], 1024);
+    TAKE_WD_STR(w.cert_token, sizeof(w.cert_token));
+    TAKE_WD_STR(w.signer_alg, sizeof(w.signer_alg));
+#undef TAKE_WD_STR
+    if (pos != signing_len) goto bad;
+    if (strlen(w.endorsement_id) != 64 ||
+        !is_hex_str_len(w.endorsement_id, 64)) goto bad;
+    if (p2pp_hex_to_bytes(endorser_hex, w.endorser_identity, 32) != 0 ||
+        p2pp_hex_to_bytes(root_hex, w.endorser_root_pk, 32) != 0 ||
+        p2pp_hex_to_bytes(subject_hex, w.subject_identity, 32) != 0)
+        goto bad;
+    memcpy(w.sig, bin + signing_len, 64);
+    *out = w;
+    free(bin);
+    return 0;
+bad:
+    free(bin);
+    return -1;
+}
+
+int p2pp_endorsement_withdrawal_verify(
+    const char *token, uint64_t now, uint64_t skew_seconds,
+    p2pp_endorsement_withdrawal_t *out, const char **reason)
+{
+    if (!token) {
+        set_reason(reason, "missing endorsement withdrawal token");
+        return 0;
+    }
+    p2pp_endorsement_withdrawal_t w;
+    if (p2pp_endorsement_withdrawal_from_token(token, &w) != 0) {
+        set_reason(reason, "invalid endorsement withdrawal token");
+        return 0;
+    }
+    if (w.issued_at == 0 || now + skew_seconds < w.issued_at) {
+        set_reason(reason, "invalid endorsement withdrawal timestamp");
+        return 0;
+    }
+    if (!note_valid(w.reason, sizeof(w.reason))) {
+        set_reason(reason, "invalid endorsement withdrawal reason");
+        return 0;
+    }
+    char *bytes = NULL;
+    size_t bytes_len = 0;
+    if (p2pp_endorsement_withdrawal_signing_bytes(&w, &bytes, &bytes_len) != 0) {
+        set_reason(reason, "failed to encode endorsement withdrawal");
+        return 0;
+    }
+    int ok = endorser_authority_verify(
+        w.endorser_identity, w.endorser_root_alg, w.endorser_root_pk,
+        w.root_chain_tokens, w.root_chain_count, w.cert_token,
+        w.signer_alg, w.sig, (const unsigned char *)bytes, bytes_len,
+        w.issued_at, skew_seconds, reason);
+    free(bytes);
+    if (!ok) return 0;
+    if (out) *out = w;
+    return 1;
+}
+
 /* ------------------------------------------------------- backup export --- */
 
 char *p2pp_identity_backup_export(const uint8_t seed[32],

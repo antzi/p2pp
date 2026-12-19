@@ -1793,6 +1793,9 @@ void Node::onEvent(const p2pp_event_t *event)
                 cap = "sync";
             else if (parsed_env.kind == "witness")
                 cap = "control";
+            else if (parsed_env.kind == "endorsement" ||
+                     parsed_env.kind == "withdrawal")
+                cap = "endorse";
             SignedEnvelope env;
             std::string verify_error;
             if (!verifySignedEnvelopeJson(raw, parsed_env.kind, cap, env,
@@ -1828,8 +1831,20 @@ void Node::onEvent(const p2pp_event_t *event)
                 handleProfileEnvelope(sender, body);
                 break;
             }
+            if (env.kind == "endorsement" || env.kind == "withdrawal") {
+                handleEndorsementEnvelope(env.kind, body, true);
+                break;
+            }
             if (env.kind != "message")
                 break;
+        }
+        if (raw.rfind("peeria-endorsement-v1.", 0) == 0) {
+            handleEndorsementEnvelope("endorsement", raw, true);
+            break;
+        }
+        if (raw.rfind("peeria-endorsement-withdrawal-v1.", 0) == 0) {
+            handleEndorsementEnvelope("withdrawal", raw, true);
+            break;
         }
         if (handlePostEvent(sender, body))
             break;
@@ -2212,6 +2227,7 @@ NodeSnapshot Node::snapshot()
         for (const auto &kv : m_fork_warnings)
             s.fork_warnings.push_back(kv.second);
     }
+    fillEndorsementSnapshot(s);
     std::lock_guard<std::mutex> lock(m_state_mutex);
     s.dht_good = m_dht_good;
     s.dht_dubious = m_dht_dubious;

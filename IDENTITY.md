@@ -1,7 +1,6 @@
 # Peeria Multi-Device Identity, Key Rotation & Endorsements
 
-> Status: **Phase 7.6 in progress — Milestones 1–3 implemented; Milestone 4
-> planned.**
+> Status: **Phase 7.6 complete — Milestones 1–4 implemented.**
 > M1 delivered algorithm-agile certificate/rotation/witness/backup primitives,
 > delegated device mode, v4 posts/envelopes and legacy compatibility. M2 added
 > one-time-code device linking and management (`p2ppd` API + Web UI +
@@ -13,7 +12,9 @@
 > automatic directory/witness exchange, multi-endpoint device resolution and
 > fan-out/dedupe, encrypted own-device state sync, device-signed profile
 > updates, automatic companion directory updates + rotation witnesses and
-> fork warnings in the Web UI. Cross-person endorsements remain Milestone 4.
+> fork warnings in the Web UI. M4 adds signed cross-person endorsements and
+> withdrawals, distribution/forwarding via P2P and companion mailbox relay,
+> graph-relative trust summaries/warnings and desktop/Web endorsement UI.
 
 This document defines how one person can use Peeria on multiple devices (desktop,
 mobile, tablet) under a single identity, how keys expire and rotate like a
@@ -378,6 +379,24 @@ signature=<endorser root or device cert with endorse capability>
   `identity_id`, while forks/compromises surface through conflicting witnesses
   and require re-verification.
 
+**Implementation (M4):** tokens use `peeria-endorsement-v1.` /
+`peeria-endorsement-withdrawal-v1.` prefixes over `peeria-endorsement-sign-v1`
+canonical bytes (content id = SHA-256 of signing bytes). The signer may be the
+endorser's root key (with `root_chain` proof for rotated roots) or a device
+certificate carrying the `endorse` capability, with chain verification at
+issuance time. Server nodes store verified tokens in `endorsements.json`,
+expose `/api/endorsements` (with graph-relative summary), and distribute signed
+`endorsement` / `withdrawal` envelopes to contacts, the subject, linked devices
+with deduplicated forwarding. Companion nodes verify/store relayed endorsements
+and seal non-parent endorsements into the offline mailbox for the parent.
+`/api/state` exposes per-contact endorsement counts, whether you endorsed the
+subject, `unendorsed`/fork warnings and an own-identity `endorsement_summary`;
+the Web UI adds the People “Endorsements (web of trust)” signing/withdrawal
+form, per-contact trust badges and an overview summary, while the desktop
+People/Profile pages add an endorsement dialog, contact badges and own summary.
+Verified non-contact/Sybil endorsements are visible but excluded from
+`trusted_contacts`, and forked endorsers are not counted as trusted.
+
 ## 8. Milestones (Phase 7.6)
 
 ### M1 — Identity core + v4 protocol ✅ COMPLETE
@@ -566,13 +585,57 @@ and `tests/multi_peer/run.py`:
   warning output. `mirror` additionally verifies automatic companion directory
   upload and companion rotation witness collection.
 
-### M4 — Cross-person endorsements
+### M4 — Cross-person endorsements ✅ COMPLETE
 
-- `peeria-endorsement-v1` and withdrawal records, store/verification/distribution.
-- P2P contacts, companion relay/mailbox, identity/profile references.
-- Desktop/Web UI to endorse/verify people, show "endorsed by N of your
-  contacts", warnings for unendorsed/conflicting identities.
-- Optional rotation witness co-signing from contacts/endorsers.
+Implemented in `core/include/p2pp/identity.h`, `core/src/identity.c`,
+`server/src/endorsements.cpp`, `server/src/api.cpp`, `server/src/node.cpp`,
+`server/src/sync.cpp`, `server/web/index.html`,
+`desktop-qml/src/app_controller.{h,cpp}`, `desktop-qml/src/contact_model.{h,cpp}`,
+`qml/pages/PeoplePage.qml` and `qml/pages/ProfilePage.qml`:
+
+- **Formats / verification:** algorithm-tagged `peeria-endorsement-v1` and
+  `peeria-endorsement-withdrawal-v1` tokens (`peeria-endorsement-sign-v1` /
+  `peeria-endorsement-withdrawal-sign-v1` canonical inputs), content-addressed
+  endorsement `id`, `endorser_identity` + root chain snapshot, `subject_identity`
+  + current root/chain seq snapshot, claims (`identity_verified`, `name`,
+  `role`, `custom.*`), `issued_at`, optional `expires_at`, `visibility`
+  (`public`/`contacts`), note, and either root-key or `endorse`-capable device
+  certificate signatures with chain proof. Self-endorsement, future/expired
+  records, malformed claims, missing capability and tampered signatures are
+  rejected.
+- **Store / distribution:** server persists verified records in
+  `endorsements.json`; APIs `GET /api/endorsements[?subject=…]`,
+  `GET /api/endorsements/token/<id>`, `POST /api/endorsements` (claims, note,
+  visibility, expiry) and `POST /api/endorsements/withdraw` (endorser-only).
+  Signed `endorsement` / `withdrawal` envelopes (capability `endorse`) are sent
+  to contacts, the subject and linked devices, deduplicated and forwarded across
+  contacts; raw bearer tokens are accepted for compatibility; own-device state
+  sync includes endorsement records. Companion nodes verify/store endorsements
+  and relay non-parent endorsements/withdrawals as sealed offline mailbox items
+  for the parent.
+- **Graph-relative trust + UI:** trust counts only active endorsements from
+  direct non-forked contacts (or your own); untrusted/Sybil endorsements are
+  shown with `from_contact=false`/`trusted=false` but do not inflate the count.
+  `/api/state`, `/api/contacts` and `/api/endorsements` expose
+  `endorsement_count`, `endorsed_by_me`, `unendorsed`, `endorsement_summary`
+  and fork warnings. Web UI adds the People “Endorsements (web of trust)” form
+  and list/withdraw actions, contact badges/“Unendorsed” warning and overview
+  own summary; desktop People adds an Endorse/Withdraw dialog and badges, and
+  Profile shows “Endorsed by N of your contacts” (or a warning).
+- **Rotation synergy:** signed endorsements survive legitimate root rotation
+  because they bind to `identity_id` with issuance-time chain validation;
+  withdrawals/device endorsements carry the rotated chain; existing automatic
+  contact rotation witnessing (`peeria-rotation-witness-v1`) provides
+  co-signing from contacts/endorsers.
+- **Tests:** new C unit `test_endorsement` (root/device signatures, claims,
+  content-id determinism, tamper/expiry/future/self checks, missing `endorse`
+  capability rejection, withdrawals) and multi-peer `endorse` scenario /
+  `test_multi_peer_endorsements` (claims propagation, graph-relative trusted
+  count, unendorsed→endorsed transition, root rotation survival + witness
+  co-signing, untrusted forwarded endorsement does not count, non-endorser
+  withdrawal rejection, post-rotation withdrawal, device-signed endorsement
+  with chain proof, missing-capability device rejection, Web UI surface);
+  `mailbox` additionally covers sealed endorsement relay via companion mailbox.
 
 ### Phase 9 — Mobile integration
 

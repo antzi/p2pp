@@ -274,6 +274,108 @@ bool checkHexBytes(const QString &hex, int bytes, QByteArray *out)
     return true;
 }
 
+struct DesktopSignerFields {
+    char rootAlg[16];
+    uint8_t rootPk[32];
+    char chainTokens[P2PP_MAX_ROOT_CHAIN][1024];
+    size_t chainCount = 0;
+    char certToken[1024];
+    char signerAlg[16];
+    bool deviceSigned = false;
+};
+
+bool fillDesktopSigner(p2pp_daemon_t *d, DesktopSignerFields &sf, QString &error)
+{
+    if (!d) {
+        error = QStringLiteral("daemon unavailable");
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const bool hasRoot = p2pp_daemon_has_root_key(d) != 0;
+    const bool delegated = p2pp_daemon_is_delegated_device(d) != 0;
+    if (!hasRoot || delegated) {
+        char cert[1024] = {0};
+        if (p2pp_daemon_get_device_cert_token(d, cert, sizeof(cert)) != 0) {
+            error = QStringLiteral("device certificate unavailable");
+            return false;
+        }
+        p2pp_device_cert_t parsed;
+        const char *reason = nullptr;
+        if (p2pp_device_cert_from_token(cert, &parsed) != 0 ||
+            !p2pp_device_cert_verify(&parsed, now, P2PP_CLOCK_SKEW_SECONDS, &reason)) {
+            error = reason ? QString::fromUtf8(reason)
+                           : QStringLiteral("invalid device certificate");
+            return false;
+        }
+        if (!p2pp_device_cert_has_capability(&parsed, "endorse")) {
+            error = QStringLiteral("device certificate lacks endorse capability");
+            return false;
+        }
+        std::snprintf(sf.rootAlg, sizeof(sf.rootAlg), "%s", parsed.root_alg);
+        std::memcpy(sf.rootPk, parsed.root_pk, 32);
+        std::snprintf(sf.certToken, sizeof(sf.certToken), "%s", cert);
+        std::snprintf(sf.signerAlg, sizeof(sf.signerAlg), "%s", P2PP_ALG_ED25519);
+        sf.deviceSigned = true;
+    } else {
+        const uint8_t *rootPk = p2pp_daemon_get_root_pk(d);
+        if (!rootPk) {
+            error = QStringLiteral("root key unavailable");
+            return false;
+        }
+        std::snprintf(sf.rootAlg, sizeof(sf.rootAlg), "%s", P2PP_ALG_ED25519);
+        std::memcpy(sf.rootPk, rootPk, 32);
+        sf.certToken[0] = '\0';
+        std::snprintf(sf.signerAlg, sizeof(sf.signerAlg), "%s", P2PP_ALG_ED25519);
+        sf.deviceSigned = false;
+    }
+    const size_t chain = p2pp_daemon_root_chain_count(d);
+    for (size_t i = 0; i < chain && i < P2PP_MAX_ROOT_CHAIN; i++) {
+        if (p2pp_daemon_root_chain_token(d, i, sf.chainTokens[sf.chainCount],
+                                         sizeof(sf.chainTokens[sf.chainCount])) == 0)
+            sf.chainCount++;
+    }
+    return true;
+}
+
+QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
+                                  const QByteArray &payload);
+
+void broadcastDesktopEnvelope(p2pp_daemon_t *d, const char *kind,
+                              const QByteArray &payload,
+                              const QString &subjectPkHex)
+{
+    if (!d)
+        return;
+    const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
+    if (!identity)
+        return;
+    const QString selfPk = QString::fromLatin1(
+        QByteArray(reinterpret_cast<const char *>(identity), 32).toHex());
+    QByteArray wire = makeSignedEnvelopeJson(d, QString::fromUtf8(kind), payload);
+    if (wire.isEmpty())
+        wire = payload;
+    p2pp_contact_t contacts[128];
+    int count = 0;
+    if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+        count = 0;
+    QSet<QString> targets;
+    for (int i = 0; i < count; ++i) {
+        targets.insert(QString::fromLatin1(QByteArray(
+            reinterpret_cast<const char *>(contacts[i].pk), 32).toHex()));
+    }
+    const QString subject = subjectPkHex.trimmed().toLower();
+    if (checkHexBytes(subject, 32, nullptr))
+        targets.insert(subject);
+    targets.insert(selfPk);
+    for (const QString &pkHex : targets) {
+        QByteArray pk = QByteArray::fromHex(pkHex.toLatin1());
+        if (pk.size() != 32)
+            continue;
+        p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
+                          wire.constData(), static_cast<size_t>(wire.size()));
+    }
+}
+
 bool verifyPostDescriptorJson(const QJsonObject &obj)
 {
     if (sodium_init() < 0)
@@ -477,6 +579,9 @@ int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
         cap = "sync";
     else if (kind == QLatin1String("witness"))
         cap = "control";
+    else if (kind == QLatin1String("endorsement") ||
+             kind == QLatin1String("withdrawal"))
+        cap = "endorse";
     const char *reason = nullptr;
     const bool ok = p2pp_envelope_verify_chain(
         kind.toUtf8().constData(), author.toLatin1().constData(),
@@ -623,6 +728,7 @@ AppController::AppController(QObject *parent)
     connect(m_feedTimer, &QTimer::timeout, this, &AppController::refreshFeed);
 
     loadPostStats();
+    loadEndorsements();
     m_core->start();
 }
 
@@ -654,6 +760,7 @@ void AppController::onDaemonReady()
     emit identityPkHexChanged();
     emit profileNameChanged();
     emit daemonReadyChanged();
+    refreshEndorsementSummary();
 
     m_core->postAction([this](p2pp_daemon_t *d) {
         char magnet[512] = {0};
@@ -696,6 +803,7 @@ void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
     m_contacts->setContacts(list);
     for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it)
         m_contacts->setUnread(it.key(), it.value());
+    refreshEndorsementSummary();
 
     if (!m_currentPeerPk.isEmpty()) {
         const QString newName = cleanDisplayName(m_currentPeerPk, m_contactNames.value(m_currentPeerPk));
@@ -750,6 +858,15 @@ void AppController::requestMediaFetch(const QString &senderPkHex, const QString 
 
 void AppController::onMessageReceived(const QByteArray &senderPk, const QString &msg)
 {
+    Q_UNUSED(senderPk);
+    if (msg.startsWith(QStringLiteral("peeria-endorsement-v1."))) {
+        applyEndorsementToken(msg, QString());
+        return;
+    }
+    if (msg.startsWith(QStringLiteral("peeria-endorsement-withdrawal-v1."))) {
+        applyEndorsementToken(QString(), msg);
+        return;
+    }
     const QString transportPeer = QString::fromLatin1(senderPk.toHex());
     QString peer = transportPeer;
     QString body = msg;
@@ -765,6 +882,14 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         peer = author;
         if (kind == QLatin1String("event")) {
             handlePostProtocolEvent(peer, payload);
+            return;
+        }
+        if (kind == QLatin1String("endorsement")) {
+            applyEndorsementToken(payload, QString());
+            return;
+        }
+        if (kind == QLatin1String("withdrawal")) {
+            applyEndorsementToken(QString(), payload);
             return;
         }
         if (kind == QLatin1String("profile")) {
@@ -2081,6 +2206,320 @@ void AppController::removeContact(const QString &pkHex)
     if (m_currentPeerPk == key)
         selectConversation(QString());
     toast(QStringLiteral("Contact removed"));
+}
+
+void AppController::loadEndorsements()
+{
+    QFile f(m_dataDir + QStringLiteral("/endorsements.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
+    if (!doc.isObject())
+        return;
+    const QJsonArray arr = doc.object().value(QStringLiteral("endorsements")).toArray();
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    for (const QJsonValue &v : arr) {
+        if (!v.isObject())
+            continue;
+        const QString token = v.toObject().value(QStringLiteral("token")).toString();
+        const QString withdrawal =
+            v.toObject().value(QStringLiteral("withdrawal_token")).toString();
+        if (token.isEmpty() && withdrawal.isEmpty())
+            continue;
+        p2pp_endorsement_t e;
+        const char *reason = nullptr;
+        if (!token.isEmpty()) {
+            if (!p2pp_endorsement_verify(token.toUtf8().constData(), now,
+                                         P2PP_CLOCK_SKEW_SECONDS, &e, &reason))
+                continue;
+            EndorsementRecord &rec = m_endorsements[QString::fromLatin1(e.id)];
+            rec.token = token;
+            if (!withdrawal.isEmpty()) {
+                p2pp_endorsement_withdrawal_t w;
+                if (p2pp_endorsement_withdrawal_verify(
+                        withdrawal.toUtf8().constData(), now,
+                        P2PP_CLOCK_SKEW_SECONDS, &w, &reason) &&
+                    QString::fromLatin1(w.endorsement_id) ==
+                        QString::fromLatin1(e.id) &&
+                    std::memcmp(e.endorser_identity, w.endorser_identity, 32) == 0 &&
+                    std::memcmp(e.subject_identity, w.subject_identity, 32) == 0)
+                    rec.withdrawalToken = withdrawal;
+            }
+        }
+    }
+    refreshEndorsementSummary();
+}
+
+void AppController::saveEndorsements() const
+{
+    QJsonArray arr;
+    for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
+        QJsonObject o;
+        o.insert(QStringLiteral("token"), it.value().token);
+        o.insert(QStringLiteral("withdrawal_token"), it.value().withdrawalToken);
+        arr.append(o);
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("endorsements"), arr);
+    QFile f(m_dataDir + QStringLiteral("/endorsements.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+}
+
+void AppController::applyEndorsementToken(const QString &token,
+                                          const QString &withdrawalToken)
+{
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const char *reason = nullptr;
+    if (!token.isEmpty()) {
+        p2pp_endorsement_t e;
+        if (!p2pp_endorsement_verify(token.toUtf8().constData(), now,
+                                     P2PP_CLOCK_SKEW_SECONDS, &e, &reason))
+            return;
+        const QString id = QString::fromLatin1(e.id);
+        m_endorsements[id].token = token;
+    }
+    if (!withdrawalToken.isEmpty()) {
+        p2pp_endorsement_withdrawal_t w;
+        if (!p2pp_endorsement_withdrawal_verify(
+                withdrawalToken.toUtf8().constData(), now,
+                P2PP_CLOCK_SKEW_SECONDS, &w, &reason))
+            return;
+        const QString id = QString::fromLatin1(w.endorsement_id);
+        EndorsementRecord &rec = m_endorsements[id];
+        if (!rec.token.isEmpty()) {
+            p2pp_endorsement_t e;
+            if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &e) != 0 ||
+                std::memcmp(e.endorser_identity, w.endorser_identity, 32) != 0 ||
+                std::memcmp(e.subject_identity, w.subject_identity, 32) != 0)
+                return;
+        }
+        rec.withdrawalToken = withdrawalToken;
+    }
+    saveEndorsements();
+    refreshEndorsementSummary();
+    emit endorsementsChanged();
+}
+
+void AppController::refreshEndorsementSummary()
+{
+    const QString own = lowerStr(m_identityPkHex);
+    QHash<QString, int> contactCounts;
+    QHash<QString, bool> selfEndorsed;
+    QHash<QString, QString> ownIds;
+    int ownReceived = 0;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
+        const EndorsementRecord &rec = it.value();
+        if (rec.token.isEmpty())
+            continue;
+        p2pp_endorsement_t e;
+        if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &e) != 0)
+            continue;
+        bool withdrawn = false;
+        if (!rec.withdrawalToken.isEmpty()) {
+            p2pp_endorsement_withdrawal_t w;
+            if (p2pp_endorsement_withdrawal_from_token(
+                    rec.withdrawalToken.toUtf8().constData(), &w) == 0 &&
+                QString::fromLatin1(w.endorsement_id) == it.key() &&
+                std::memcmp(e.endorser_identity, w.endorser_identity, 32) == 0 &&
+                std::memcmp(e.subject_identity, w.subject_identity, 32) == 0)
+                withdrawn = true;
+        }
+        const bool expired = e.expires_at != 0 &&
+            now > e.expires_at + P2PP_CLOCK_SKEW_SECONDS;
+        if (withdrawn || expired)
+            continue;
+        const QString subject = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(e.subject_identity), 32).toHex());
+        const QString endorser = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(e.endorser_identity), 32).toHex());
+        if (endorser == own && !subject.isEmpty()) {
+            selfEndorsed[subject] = true;
+            ownIds[subject] = it.key();
+        } else if (m_contactNames.contains(endorser)) {
+            contactCounts[subject] = contactCounts.value(subject) + 1;
+            if (subject == own)
+                ownReceived++;
+        }
+    }
+    for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd(); ++it) {
+        const QString pk = lowerStr(it.key());
+        m_contacts->setEndorsement(pk, contactCounts.value(pk, 0),
+                                   selfEndorsed.value(pk, false),
+                                   ownIds.value(pk, QString()));
+    }
+    if (m_ownEndorsementCount != ownReceived) {
+        m_ownEndorsementCount = ownReceived;
+    }
+}
+
+void AppController::createEndorsement(const QString &pkHex,
+                                      const QString &nameClaim,
+                                      const QString &roleClaim,
+                                      const QString &note)
+{
+    const QString subject = lowerStr(pkHex.trimmed());
+    if (!checkHexBytes(subject, 32, nullptr)) {
+        toast(QStringLiteral("Invalid contact key"));
+        return;
+    }
+    const QString nm = nameClaim.trimmed();
+    const QString role = roleClaim.trimmed();
+    const QString noteText = note.trimmed().left(511);
+    const QString selfPk = lowerStr(m_identityPkHex);
+    m_core->postAction([this, subject, nm, role, noteText, selfPk](p2pp_daemon_t *d) {
+        const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
+        if (!identity)
+            return;
+        const QString own = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(identity), 32).toHex());
+        if (own == subject)
+            return;
+        DesktopSignerFields sf;
+        QString err;
+        if (!fillDesktopSigner(d, sf, err)) {
+            QMetaObject::invokeMethod(this, [this, err]() {
+                toast(QStringLiteral("Endorsement failed: ") + err);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        p2pp_endorsement_t e;
+        std::memset(&e, 0, sizeof(e));
+        std::memcpy(e.endorser_identity, identity, 32);
+        std::snprintf(e.endorser_root_alg, sizeof(e.endorser_root_alg), "%s", sf.rootAlg);
+        std::memcpy(e.endorser_root_pk, sf.rootPk, 32);
+        const QByteArray subjectBytes = QByteArray::fromHex(subject.toLatin1());
+        const QByteArray ownBytes = QByteArray::fromHex(own.toLatin1());
+        std::memcpy(e.subject_identity, subjectBytes.constData(), 32);
+        std::snprintf(e.subject_root_alg, sizeof(e.subject_root_alg), "%s",
+                      P2PP_ALG_ED25519);
+        std::memcpy(e.subject_root_pk, subjectBytes.constData(), 32);
+        e.subject_chain_seq = 0;
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        e.issued_at = now;
+        e.expires_at = now + 730ULL * 86400ULL;
+        std::snprintf(e.visibility, sizeof(e.visibility), "%s", "public");
+        std::snprintf(e.note, sizeof(e.note), "%s", noteText.toUtf8().constData());
+        size_t ci = 0;
+        std::snprintf(e.claims[ci].type, sizeof(e.claims[ci].type), "%s",
+                      "identity_verified");
+        ci++;
+        if (!nm.isEmpty()) {
+            std::snprintf(e.claims[ci].type, sizeof(e.claims[ci].type), "%s", "name");
+            std::snprintf(e.claims[ci].value, sizeof(e.claims[ci].value), "%s",
+                          nm.toUtf8().constData());
+            ci++;
+        }
+        if (!role.isEmpty()) {
+            std::snprintf(e.claims[ci].type, sizeof(e.claims[ci].type), "%s", "role");
+            std::snprintf(e.claims[ci].value, sizeof(e.claims[ci].value), "%s",
+                          role.toUtf8().constData());
+            ci++;
+        }
+        e.claim_count = ci;
+        e.root_chain_count = sf.chainCount;
+        for (size_t i = 0; i < sf.chainCount; i++)
+            std::memcpy(e.root_chain_tokens[i], sf.chainTokens[i], 1024);
+        std::snprintf(e.cert_token, sizeof(e.cert_token), "%s", sf.certToken);
+        std::snprintf(e.signer_alg, sizeof(e.signer_alg), "%s", sf.signerAlg);
+        char *bytes = nullptr;
+        size_t bytesLen = 0;
+        if (p2pp_endorsement_signing_bytes(&e, &bytes, &bytesLen) != 0)
+            return;
+        uint8_t sig[64];
+        const int rc = sf.deviceSigned
+            ? p2pp_daemon_sign(d, reinterpret_cast<const unsigned char *>(bytes),
+                               bytesLen, sig)
+            : p2pp_daemon_sign_root(d, reinterpret_cast<const unsigned char *>(bytes),
+                                    bytesLen, sig);
+        std::free(bytes);
+        if (rc != 0)
+            return;
+        char *tok = p2pp_endorsement_token_with_sig(&e, sig);
+        if (!tok)
+            return;
+        const QString token = QString::fromUtf8(tok);
+        std::free(tok);
+        const QByteArray payload = token.toUtf8();
+        broadcastDesktopEnvelope(d, "endorsement", payload, subject);
+        QMetaObject::invokeMethod(this, [this, token]() {
+            applyEndorsementToken(token, QString());
+            toast(QStringLiteral("Endorsement signed and published"));
+        }, Qt::QueuedConnection);
+        Q_UNUSED(ownBytes);
+    });
+}
+
+void AppController::withdrawEndorsement(const QString &endorsementId)
+{
+    const QString id = lowerStr(endorsementId.trimmed());
+    const EndorsementRecord rec = m_endorsements.value(id);
+    if (rec.token.isEmpty()) {
+        toast(QStringLiteral("Endorsement not found"));
+        return;
+    }
+    p2pp_endorsement_t target;
+    if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &target) != 0)
+        return;
+    const QByteArray targetBytes(rec.token.toUtf8());
+    const QString subject = QString::fromLatin1(
+        QByteArray(reinterpret_cast<const char *>(target.subject_identity), 32).toHex());
+    m_core->postAction([this, id, targetBytes, subject](p2pp_daemon_t *d) {
+        const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
+        p2pp_endorsement_t e;
+        if (!identity ||
+            p2pp_endorsement_from_token(targetBytes.constData(), &e) != 0 ||
+            std::memcmp(e.endorser_identity, identity, 32) != 0)
+            return;
+        DesktopSignerFields sf;
+        QString err;
+        if (!fillDesktopSigner(d, sf, err)) {
+            QMetaObject::invokeMethod(this, [this, err]() {
+                toast(QStringLiteral("Withdrawal failed: ") + err);
+            }, Qt::QueuedConnection);
+            return;
+        }
+        p2pp_endorsement_withdrawal_t w;
+        std::memset(&w, 0, sizeof(w));
+        std::snprintf(w.endorsement_id, sizeof(w.endorsement_id), "%s",
+                      id.toUtf8().constData());
+        std::memcpy(w.endorser_identity, identity, 32);
+        std::snprintf(w.endorser_root_alg, sizeof(w.endorser_root_alg), "%s", sf.rootAlg);
+        std::memcpy(w.endorser_root_pk, sf.rootPk, 32);
+        std::memcpy(w.subject_identity, e.subject_identity, 32);
+        w.issued_at = static_cast<uint64_t>(std::time(nullptr));
+        std::snprintf(w.reason, sizeof(w.reason), "%s", "withdrawn");
+        w.root_chain_count = sf.chainCount;
+        for (size_t i = 0; i < sf.chainCount; i++)
+            std::memcpy(w.root_chain_tokens[i], sf.chainTokens[i], 1024);
+        std::snprintf(w.cert_token, sizeof(w.cert_token), "%s", sf.certToken);
+        std::snprintf(w.signer_alg, sizeof(w.signer_alg), "%s", sf.signerAlg);
+        char *bytes = nullptr;
+        size_t bytesLen = 0;
+        if (p2pp_endorsement_withdrawal_signing_bytes(&w, &bytes, &bytesLen) != 0)
+            return;
+        uint8_t sig[64];
+        const int rc = sf.deviceSigned
+            ? p2pp_daemon_sign(d, reinterpret_cast<const unsigned char *>(bytes),
+                               bytesLen, sig)
+            : p2pp_daemon_sign_root(d, reinterpret_cast<const unsigned char *>(bytes),
+                                    bytesLen, sig);
+        std::free(bytes);
+        if (rc != 0)
+            return;
+        char *tok = p2pp_endorsement_withdrawal_token_with_sig(&w, sig);
+        if (!tok)
+            return;
+        const QString token = QString::fromUtf8(tok);
+        std::free(tok);
+        broadcastDesktopEnvelope(d, "withdrawal", token.toUtf8(), subject);
+        QMetaObject::invokeMethod(this, [this, token]() {
+            applyEndorsementToken(QString(), token);
+            toast(QStringLiteral("Endorsement withdrawn"));
+        }, Qt::QueuedConnection);
+    });
 }
 
 void AppController::selectConversation(const QString &pkHex)

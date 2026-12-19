@@ -316,6 +316,7 @@ bool Node::initDeviceState(std::string &error)
     if (!refreshIdentityCache(error))
         return false;
     loadContactDirectories();
+    loadEndorsements();
     std::lock_guard<std::mutex> lock(m_devices_mutex);
     loadRootWitnesses();
     const std::string raw = readTextFile(deviceDirectoryPath());

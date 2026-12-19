@@ -61,7 +61,39 @@ struct ContactItem {
     std::string root_pk_hex;
     uint64_t directory_revision = 0;
     bool fork_warning = false;
+    int endorsement_count = 0;
+    bool endorsed_by_me = false;
     std::vector<ContactDeviceItem> devices;
+};
+
+struct EndorsementClaimItem {
+    std::string type;
+    std::string value;
+};
+
+struct EndorsementViewItem {
+    std::string id;
+    std::string token;
+    std::string withdrawal_token;
+    std::string endorser_identity;
+    std::string endorser_name;
+    std::string endorser_root;
+    std::string subject_identity;
+    std::string subject_root;
+    uint64_t subject_chain_seq = 0;
+    uint64_t issued_at = 0;
+    uint64_t expires_at = 0;
+    std::string visibility;
+    std::string note;
+    std::string withdrawal_reason;
+    std::vector<EndorsementClaimItem> claims;
+    bool self = false;
+    bool from_contact = false;
+    bool trusted = false;
+    bool withdrawn = false;
+    bool expired = false;
+    bool verified = false;
+    std::string relation; /* self | contact | other */
 };
 
 struct ForkWarningItem {
@@ -173,6 +205,7 @@ struct NodeSnapshot {
     std::vector<ActivityItem> activity;
     std::map<std::string, uint64_t> read_state;
     std::vector<ForkWarningItem> fork_warnings;
+    std::vector<EndorsementViewItem> endorsements;
 };
 
 /* Headless Peeria Node: owns the C core daemon on a worker thread and
@@ -276,6 +309,19 @@ public:
                           std::string &response_fields, std::string &error);
     bool mirrorUnpin(const std::string &post_id, const std::string &infohash,
                      bool all, std::string &error);
+
+    /* Phase 7.6 M4: cross-person endorsements (web of trust). */
+    bool createEndorsement(const std::string &subject_hex,
+                           const std::vector<std::pair<std::string, std::string>> &claims,
+                           const std::string &note,
+                           const std::string &visibility,
+                           int expires_days,
+                           const std::string &subject_root_hex,
+                           uint64_t subject_chain_seq,
+                           std::string &response_json, std::string &error);
+    bool withdrawEndorsement(const std::string &endorsement_id,
+                             const std::string &reason,
+                             std::string &response_json, std::string &error);
 
     /* Phase 7.6 M3: own-device sync, read state and profile envelopes. */
     void syncOwnDevices();
@@ -421,6 +467,20 @@ private:
     void saveReadState();
     bool handleProfileEnvelope(const std::string &author_hex,
                                const std::string &payload);
+    bool handleEndorsementEnvelope(const std::string &kind,
+                                   const std::string &payload,
+                                   bool from_daemon_thread);
+    void loadEndorsements();
+    void saveEndorsementsLocked();
+    void sendEndorsementEnvelope(const std::string &kind,
+                                 const std::string &payload,
+                                 const std::string &subject_hex,
+                                 const std::string &exclude_pk,
+                                 bool daemon_thread);
+    void fillEndorsementSnapshot(NodeSnapshot &s) const;
+    bool applyEndorsementTokenLocked(const std::string &token,
+                                     const std::string &withdrawal_token,
+                                     bool &changed);
     bool contactDirectoryMetaFor(const std::string &identity_hex,
                                  std::string &root_pk_hex,
                                  uint64_t &revision, bool &fork) const;
@@ -472,6 +532,14 @@ private:
     std::map<std::string, std::vector<std::string>> m_sync_chunks;
     std::map<std::string, std::string> m_contact_profile_names;
     bool m_profile_signed = false;
+
+    struct StoredEndorsementRecord {
+        std::string token;
+        std::string withdrawal_token;
+        uint64_t received_at = 0;
+    };
+    mutable std::mutex m_endorsements_mutex;
+    std::map<std::string, StoredEndorsementRecord> m_endorsements;
 
     mutable std::mutex m_mirror_mutex;
     std::map<std::string, MirrorPostRecord> m_mirror_posts;

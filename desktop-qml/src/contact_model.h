@@ -21,6 +21,9 @@ public:
         AutoDownloadRole,
         UnreadRole,
         LastMessageRole,
+        EndorsementCountRole,
+        EndorsedByMeRole,
+        OwnEndorsementIdRole,
     };
 
     explicit ContactModel(QObject *parent = nullptr);
@@ -35,6 +38,8 @@ public:
     void setUnread(const QString &pkHex, int unread);
     void clearUnread(const QString &pkHex);
     void setLastMessage(const QString &pkHex, const QString &text);
+    void setEndorsement(const QString &pkHex, int count, bool endorsedByMe,
+                        const QString &ownEndorsementId);
     bool containsPk(const QString &pkHex) const;
 
 signals:
@@ -47,6 +52,9 @@ private:
         bool autoDownload = false;
         int unread = 0;
         QString lastMessage;
+        int endorsementCount = 0;
+        bool endorsedByMe = false;
+        QString ownEndorsementId;
     };
 
     int rowFor(const QString &pkHex) const;

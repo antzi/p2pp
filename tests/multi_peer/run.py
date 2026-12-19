@@ -1564,6 +1564,40 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
         check(ack_resp.get("acked") == 1 and ack_resp["mailbox"]["count"] == 0,
               "mailbox ack removes delivered item")
 
+        # Contact endorsement relayed through the companion mailbox, sealed to
+        # the parent (and its linked device) without exposing the token.
+        contact_endorse = contact.post("/api/endorsements", {
+            "subject": parent_pk,
+            "claims": [{"type": "role", "value": "node-operator"}],
+            "note": "relay test",
+        })
+        contact_endorsement_id = contact_endorse["endorsement"]["id"]
+        contact_token = contact_endorse["token"]
+        contact.send_message(companion.identity_pk(), contact_token)
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 1,
+                   timeout=25, description="endorsement enqueued in companion mailbox")
+        end_poll, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/poll", {"limit": 50})
+        end_items = end_poll["mailbox"]["items"]
+        check(len(end_items) == 1 and end_items[0]["kind"] == "endorsement" and
+              contact_token not in json.dumps(end_poll),
+              "companion relays sealed endorsement mailbox item")
+        end_plain = json.loads(seal.open(end_items[0]["payload"]))
+        check(end_plain.get("kind") == "endorsement" and
+              end_plain.get("token") == contact_token,
+              "parent decrypts relayed endorsement token from mailbox")
+        companion_end = companion.get(f"/api/endorsements?subject={parent_pk}")
+        check(any(e.get("id") == contact_endorsement_id and
+                  e.get("endorser_identity") == contact_pk
+                  for e in companion_end["endorsements"]),
+              "companion verifies and stores relayed endorsement")
+        end_ack, _, _ = signed_control_request(
+            cluster, companion, control_base, parent,
+            "/api/companion/control/ack", {"ids": [end_items[0]["id"]]})
+        check(end_ack.get("acked") == 1 and end_ack["mailbox"]["count"] == 0,
+              "endorsement mailbox item acknowledged")
+
         # Parent-authored post event is queued (and deduplicated), with stats.
         parent_post = parent.create_post("mailbox test post")
         parent_post_id = parent_post["post_id"]
@@ -2423,12 +2457,249 @@ def scenario_sync(cluster: Cluster) -> None:
     check("fork-banner" in ui_html and "Fork warning" in ui_html,
           "Web UI exposes identity fork warning surface")
 
+def scenario_endorse(cluster: Cluster) -> None:
+    print("[scenario: endorse] signed endorsements, graph-relative trust, withdrawal, rotation, device-signed endorsements",
+          flush=True)
+    alice = cluster.add_node("Endorse-Alice", role="subject",
+                             extra_args=["--no-lan-discovery"])
+    bob = cluster.add_node("Endorse-Bob", role="endorser",
+                           extra_args=["--no-lan-discovery"])
+    carol = cluster.add_node("Endorse-Carol", role="viewer",
+                             extra_args=["--no-lan-discovery"])
+    mallory = cluster.add_node("Endorse-Mallory", role="other",
+                               extra_args=["--no-lan-discovery"])
+    for node in (alice, bob, carol, mallory):
+        node.start()
+    alice_pk = alice.identity_pk()
+    bob_pk = bob.identity_pk()
+    carol_pk = carol.identity_pk()
+    mallory_pk = mallory.identity_pk()
+
+    # Contacts and connections: Carol trusts Bob and Alice; Mallory is a
+    # stranger whose endorsement reaches Carol only by forwarding through Alice.
+    bob.add_contact(alice_pk, "Alice")
+    bob.add_contact(carol_pk, "Carol")
+    alice.add_contact(bob_pk, "Bob")
+    alice.add_contact(carol_pk, "Carol")
+    carol.add_contact(bob_pk, "Bob")
+    carol.add_contact(alice_pk, "Alice")
+    mallory.add_contact(alice_pk, "Alice")
+    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    bob.connect_contact_addr(carol_pk, "127.0.0.1", carol.listen_port)
+    alice.connect_contact_addr(carol_pk, "127.0.0.1", carol.listen_port)
+    mallory.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    bob.wait_peers(2, timeout=30)
+    carol.wait_peers(2, timeout=30)
+    alice.wait_peers(2, timeout=30)
+    mallory.wait_peers(1, timeout=30)
+
+    # Before endorsements Carol flags Alice as unendorsed.
+    initial = carol.get(f"/api/endorsements?subject={alice_pk}")
+    check(initial["summary"]["trusted_contacts"] == 0 and
+          initial["summary"]["unendorsed"] is True,
+          "viewer sees subject as unendorsed before any trusted endorsement")
+    alice_contact = next(c for c in carol.get("/api/contacts")["contacts"]
+                         if c["pk"] == alice_pk)
+    check(alice_contact.get("unendorsed") is True and
+          alice_contact.get("endorsement_count") == 0,
+          "contact list exposes unendorsed warning state")
+
+    # Bob signs a public endorsement with multiple claims.
+    endorsed = bob.post("/api/endorsements", {
+        "subject": alice_pk,
+        "claims": [
+            {"type": "identity_verified"},
+            {"type": "name", "value": "Alice"},
+            {"type": "role", "value": "moderator"},
+            {"type": "custom.community", "value": "member"},
+        ],
+        "note": "Verified in person",
+        "visibility": "public",
+        "expires_days": 730,
+    })
+    endorsement_id = endorsed["endorsement"]["id"]
+    check(endorsed["ok"] is True and len(endorsement_id) == 64 and
+          endorsed["token"].startswith("peeria-endorsement-v1.") and
+          len(endorsed["endorsement"]["claims"]) == 4,
+          "endorser signs content-addressed endorsement with claims")
+
+    def has_endorsement(node: PeerNode, eid: str):
+        st = node.state()
+        for e in st.get("endorsements", []):
+            if e.get("id") == eid:
+                return e
+        return None
+    sent_on_alice = wait_until(lambda: has_endorsement(alice, endorsement_id),
+                               timeout=30, description="subject receives endorsement")
+    check(sent_on_alice["withdrawn"] is False and
+          sent_on_alice["verified"] is True and
+          sent_on_alice["endorser_identity"] == bob_pk and
+          sent_on_alice["subject_identity"] == alice_pk and
+          any(c["type"] == "name" and c["value"] == "Alice"
+              for c in sent_on_alice["claims"]),
+          "subject receives verified endorsement with claims")
+    wait_until(lambda: has_endorsement(carol, endorsement_id),
+               timeout=30, description="contact receives forwarded endorsement")
+    carol_view = carol.get(f"/api/endorsements?subject={alice_pk}")
+    check(carol_view["summary"]["trusted_contacts"] == 1 and
+          carol_view["summary"]["unendorsed"] is False and
+          carol_view["summary"]["endorsers"] and
+          carol_view["summary"]["endorsers"][0]["identity"] == bob_pk and
+          carol_view["summary"]["endorsers"][0]["relation"] == "contact",
+          "viewer shows endorsed by 1 of my contacts relative to trusted graph")
+    alice_state = alice.state()
+    check(alice_state["endorsement_summary"]["trusted_contacts"] == 1,
+          "subject profile summary shows endorsement from a trusted contact")
+    alice_contact = next(c for c in carol.get("/api/contacts")["contacts"]
+                         if c["pk"] == alice_pk)
+    check(alice_contact.get("endorsement_count") == 1 and
+          alice_contact.get("unendorsed") is False,
+          "contact list updates endorsement count and clears unendorsed state")
+
+    # Root rotation preserves the endorsement and contacts co-sign the rotation.
+    rotation = bob.post("/api/identity/root/rotate", {"reason": "planned"})
+    bob_root = rotation["root_pk"]
+    check(bob_root != bob_pk, "endorser rotates root key")
+    wait_until(lambda: bob.get("/api/identity/root").get("witnesses"),
+               timeout=30, description="contacts co-sign endorser root rotation")
+    check(has_endorsement(carol, endorsement_id) is not None and
+          has_endorsement(carol, endorsement_id)["withdrawn"] is False,
+          "endorsement survives endorser root rotation on identity_id")
+
+    # A non-contact / Sybil endorsement is forwarded and visible, but does not
+    # increase the viewer's trusted-contact count.
+    other = mallory.post("/api/endorsements", {
+        "subject": alice_pk,
+        "claims": [{"type": "role", "value": "unverified-peer"}],
+        "note": "from an untrusted key",
+    })
+    other_id = other["endorsement"]["id"]
+    def carol_has_other():
+        for e in carol.state().get("endorsements", []):
+            if e.get("id") == other_id:
+                return e
+        return None
+    forwarded = wait_until(carol_has_other, timeout=30,
+                           description="untrusted endorsement forwarded via contacts")
+    check(forwarded["endorser_identity"] == mallory_pk and
+          forwarded["from_contact"] is False and
+          forwarded["trusted"] is False,
+          "forwarded endorsement from non-contact is marked untrusted")
+    carol_view = carol.get(f"/api/endorsements?subject={alice_pk}")
+    check(carol_view["summary"]["trusted_contacts"] == 1,
+          "untrusted/Sybil endorsements do not inflate trusted-contact count")
+
+    expect_api_error(carol, "POST", "/api/endorsements/withdraw",
+                     {"id": endorsement_id}, 400,
+                     "non-endorser cannot withdraw another person's endorsement")
+
+    # Bob withdraws after root rotation: withdrawal carries the new root chain.
+    withdrawn = bob.post("/api/endorsements/withdraw", {
+        "id": endorsement_id, "reason": "changed my mind",
+    })
+    check(withdrawn["ok"] is True and withdrawn["withdrawn"] is True and
+          withdrawn["withdrawal_token"].startswith(
+              "peeria-endorsement-withdrawal-v1."),
+          "endorser signs withdrawal under rotated root chain")
+    for node in (alice, carol):
+        wait_until(lambda n=node: (lambda e: e and e.get("withdrawn"))(
+            has_endorsement(n, endorsement_id)), timeout=30,
+            description=f"{node.name} applies endorsement withdrawal")
+    carol_view = carol.get(f"/api/endorsements?subject={alice_pk}")
+    check(carol_view["summary"]["trusted_contacts"] == 0 and
+          carol_view["summary"]["unendorsed"] is True,
+          "withdrawn endorsement removes trusted-contact support and warns unendorsed")
+
+    # Delegated device of Bob (post-rotation cert + chain) signs an endorsement
+    # with its "endorse" capability; Alice verifies it under Bob's identity.
+    phone_seed = secrets.token_bytes(32)
+    phone_pk, _ = device_key_info(phone_seed)
+    pair_start = bob.post("/api/devices/pair/start", {})
+    pair_req = bob.post("/api/devices/pair/request", {
+        "code": pair_start["code"],
+        "device_pk": phone_pk,
+        "name": "Bob Endorsement Phone",
+        "kind": "mobile",
+    })
+    approved = bob.post("/api/devices/pair/approve", {
+        "request_id": pair_req["request_id"],
+    })
+    dev = approved["device"]
+    phone_meta = {
+        "v": 1, "token": dev["cert"], "root_pk": approved.get("root_pk", bob_root),
+        "device_pk": phone_pk, "kind": dev["kind"], "name": dev["name"],
+        "issued_at": dev["issued_at"], "expires_at": dev["expires_at"],
+        "serial": dev["serial"],
+    }
+    phone = cluster.add_node("Endorse-Phone", role="device",
+                             extra_args=["--no-lan-discovery"])
+    write_device_identity(phone, phone_seed, phone_meta)
+    (phone.data_dir / "root_chain.json").write_text(
+        json.dumps(approved.get("root_chain", [])) + "\n", encoding="utf-8")
+    phone.start()
+    phone_state = phone.state()
+    check(phone_state["identity_pk"] == bob_pk and
+          phone_state["delegated_device"] is True and
+          phone_state["root_pk"] == bob_root,
+          "delegated endorser device loads post-rotation certificate and chain")
+    phone.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    phone.wait_peers(1, timeout=30)
+    phone_endorsed = phone.post("/api/endorsements", {
+        "subject": alice_pk,
+        "claims": [{"type": "role", "value": "linked-device"}],
+        "note": "signed on Bob's phone",
+    })
+    phone_endorsement_id = phone_endorsed["endorsement"]["id"]
+    check(phone_endorsed["ok"] is True and
+          phone_endorsement_id != endorsement_id,
+          "delegated device creates device-signed endorsement")
+    phone_token = phone_endorsed["token"]
+    padded = phone_token.split(".", 1)[1]
+    raw = base64.urlsafe_b64decode(padded + "=" * (-len(padded) % 4))
+    check(b"peeria-device-cert-v1." in raw,
+          "delegated endorsement token embeds device certificate proof")
+    phone_on_alice = wait_until(
+        lambda: has_endorsement(alice, phone_endorsement_id), timeout=30,
+        description="subject verifies device-signed endorsement")
+    check(phone_on_alice["endorser_identity"] == bob_pk and
+          phone_on_alice["verified"] is True and
+          phone_on_alice["withdrawn"] is False,
+          "subject accepts device-signed endorsement under stable identity")
+    alice_view = alice.get(f"/api/endorsements?subject={alice_pk}")
+    check(alice_view["summary"]["trusted_contacts"] >= 1,
+          "device-signed endorsement restores trusted support")
+
+    # A device certificate without the endorse capability cannot sign.
+    no_end_seed = secrets.token_bytes(32)
+    no_end_pk, _ = device_key_info(no_end_seed)
+    no_end_token, no_end_meta = make_device_cert(
+        cluster.root / "no-endorse-cert", bob.identity_seed(), bob_pk,
+        no_end_seed, "Bob limited device", "desktop",
+        "message,post,profile,react", 540)
+    no_end = cluster.add_node("Endorse-NoCap", role="device",
+                              extra_args=["--no-lan-discovery"])
+    write_device_identity(no_end, no_end_seed, no_end_meta)
+    (no_end.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
+    no_end.start()
+    expect_api_error(no_end, "POST", "/api/endorsements", {
+        "subject": alice_pk,
+        "claims": [{"type": "identity_verified"}],
+    }, 400, "device certificate without endorse capability rejected")
+
+    ui_html = urllib.request.urlopen(carol.base_url + "/", timeout=5).read().decode("utf-8")
+    check("Endorsements (web of trust)" in ui_html and
+          "Sign &amp; publish endorsement" in ui_html and
+          "Unendorsed" in ui_html,
+          "Web UI exposes endorsement signing, withdrawal and trust warnings")
+
+
 SCENARIOS = {
     "smoke": scenario_smoke,
     "social": scenario_social,
     "offline": scenario_offline,
     "device": scenario_device,
     "sync": scenario_sync,
+    "endorse": scenario_endorse,
     "companion": scenario_companion,
     "mirror": scenario_mirror,
     "mailbox": scenario_mailbox,
