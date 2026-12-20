@@ -138,7 +138,8 @@ if "tar -xzf -" in cmd:
         sys.exit(1)
     sys.exit(0)
 
-if cmd.startswith("rm -rf -- /tmp/peeria-byo-"):
+if cmd.startswith("rm -rf -- /tmp/peeria-byo-") or \
+   cmd.startswith("sudo -n rm -rf -- /tmp/peeria-byo-"):
     sys.exit(0)
 
 if cmd.startswith("sudo -S -p '' bash -c "):
@@ -323,10 +324,17 @@ def main() -> int:
               "password is supplied via transient SSH_ASKPASS, never argv")
         check(any(r.get("tar_files") and
                   "scripts/install-peeria-node.sh" in r["tar_files"] and
-                  "peeria-node.deb" in r["tar_files"] for r in records),
-              "scripts and local Node .deb are uploaded before install")
-        check(any(c.startswith("rm -rf -- /tmp/peeria-byo-") for c in commands),
-              "remote temporary upload directory is cleaned up")
+                  "peeria-node.deb" in r["tar_files"] and
+                  "/tmp/peeria-byo-deploy-" in r["command"] for r in records),
+              "scripts and local Node .deb upload to a fresh deploy temp dir")
+        check(any(("/tmp/peeria-byo-bootstrap-" in c and
+                   (c.startswith("rm -rf -- ") or
+                    c.startswith("sudo -n rm -rf -- "))) for c in commands),
+              "root-owned bootstrap temp dir is removed using the hardened key login")
+        check(any(c.startswith("sudo -n rm -rf -- /tmp/peeria-byo-deploy-") or
+                  c.startswith("rm -rf -- /tmp/peeria-byo-deploy-")
+                  for c in commands),
+              "remote deploy temp dir is cleaned up")
         check(not list(tmp.glob("byo_vm_ed25519*")) or
               (tmp / "app_byo_key").exists(),
               "dedicated app SSH key is created for password bootstrap")

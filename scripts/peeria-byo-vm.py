@@ -674,6 +674,28 @@ def cleanup_remote(session: SSHSession | None, user: str, auth: str,
         pass
 
 
+def cleanup_remote_privileged(session: SSHSession | None, user: str,
+                              auth: str, key_path: Path | None,
+                              remote_dir: str) -> None:
+    """Best-effort cleanup of a directory created by the bootstrap account.
+
+    After hardening, root/password SSH is disabled, so cleanup must run with
+    the new key login (root directly or deploy via NOPASSWD sudo).
+    """
+    if not session or not remote_dir:
+        return
+    command = "rm -rf -- " + shlex.quote(remote_dir)
+    try:
+        if user == "root":
+            session.run(command, user=user, auth=auth, key_path=key_path,
+                        timeout=15)
+        else:
+            session.run("sudo -n " + command, user=user, auth=auth,
+                        key_path=key_path, timeout=15)
+    except Exception:
+        pass
+
+
 def bootstrap_password_access(session: SSHSession, request: dict,
                               probe: dict, remote_dir: str,
                               username: str, password: str,
@@ -730,12 +752,12 @@ def bootstrap_password_access(session: SSHSession, request: dict,
             proc = verify.run("sudo -n true", user=target_user, auth="key",
                               key_path=app_key_path, timeout=30)
         check_proc(proc, "verifying key-only login")
+        # Remove bootstrap files uploaded with the initial credentials using
+        # the newly verified key login (root/password SSH may now be disabled).
+        cleanup_remote_privileged(verify, target_user, "key", app_key_path,
+                                  remote_dir)
     finally:
         verify.close()
-    # The bootstrap files were uploaded with the initial credentials. Remove
-    # them before returning so the deploy phase always creates a fresh temp dir
-    # owned by the target key user.
-    cleanup_remote(session, username, "password", None, remote_dir)
     return target_user, app_key_path, harden
 
 
@@ -784,9 +806,10 @@ def bootstrap_key_access(session: SSHSession, request: dict, probe: dict,
             proc = verify.run("sudo -n true", user=target_user, auth="key",
                               key_path=key_path, timeout=30)
         check_proc(proc, "verifying hardened key login")
+        cleanup_remote_privileged(verify, target_user, "key", key_path,
+                                  remote_dir)
     finally:
         verify.close()
-    cleanup_remote(session, username, "key", key_path, remote_dir)
     return target_user, key_path, True
 
 
@@ -1013,11 +1036,18 @@ def main() -> int:
 
         progress("connecting", f"Connecting to {username}@{host}:{port}")
         session = SSHSession(host, port, password=password if auth == "password" else "")
-        remote_dir = f"/tmp/peeria-byo-{secrets.token_hex(6)}"
+        token = secrets.token_hex(6)
+        # Bootstrap runs with the initial account (possibly root/password) and
+        # is removed via the new key login. Deployment uses a separate temp dir
+        # owned by the final admin key user, avoiding leftover root-owned dirs
+        # after SSH hardening disables the initial login.
+        bootstrap_dir = f"/tmp/peeria-byo-bootstrap-{token}"
+        remote_dir = f"/tmp/peeria-byo-deploy-{token}"
         cleanup_session = session
         cleanup_user = username
         cleanup_auth = auth
         cleanup_key = key_path
+        target_ready = False
         remote_uploaded = False
         try:
             if auth == "password":
@@ -1047,12 +1077,12 @@ def main() -> int:
                     Path.home() / ".peeria" / "byo_vm_ed25519")
                 app_key_path, app_pubkey = ensure_key_pair(expand_path(app_key))
                 target_user, target_key, hardened = bootstrap_password_access(
-                    session, request, probe, remote_dir, username, password,
+                    session, request, probe, bootstrap_dir, username, password,
                     app_key_path, app_pubkey)
                 remote_uploaded = True
             else:
                 target_user, target_key, hardened = bootstrap_key_access(
-                    session, request, probe, remote_dir, username, key_path)
+                    session, request, probe, bootstrap_dir, username, key_path)
                 if target_user != username or target_key != key_path or hardened:
                     remote_uploaded = True
             target_auth = "key"
@@ -1061,12 +1091,15 @@ def main() -> int:
             cleanup_user = target_user
             cleanup_auth = target_auth
             cleanup_key = target_key
+            target_ready = True
             request = dict(request)
             request["_hardened"] = hardened
             if remote_uploaded:
                 # The bootstrap temp dir was created with the initial session.
-                # Cleanup can use the target key session (same /tmp path).
-                cleanup_session = deploy_session
+                # Best-effort cleanup with the target key login.
+                cleanup_remote_privileged(deploy_session, target_user,
+                                          target_auth, target_key,
+                                          bootstrap_dir)
             if role == "primary":
                 result = deploy_primary(
                     deploy_session, target_user, target_auth, target_key,
@@ -1082,6 +1115,13 @@ def main() -> int:
         finally:
             cleanup_remote(cleanup_session, cleanup_user, cleanup_auth,
                            cleanup_key, remote_dir)
+            if target_ready:
+                cleanup_remote_privileged(cleanup_session, cleanup_user,
+                                          cleanup_auth, cleanup_key,
+                                          bootstrap_dir)
+            else:
+                cleanup_remote(cleanup_session, cleanup_user, cleanup_auth,
+                               cleanup_key, bootstrap_dir)
             if cleanup_session is not session:
                 cleanup_session.close()
             session.close()
