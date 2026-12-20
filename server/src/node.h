@@ -268,6 +268,7 @@ public:
                       bool recursive, std::string &error);
 
     std::string companionStatusJson();
+    std::string companionDhtAssistJson() const;
     bool companionPairStart(std::string &response_json, std::string &error);
     bool companionCompletePairing(const peeria::json::Value &body,
                                   std::string &error);
@@ -392,6 +393,8 @@ private:
         peeria::catalog::CatalogSyncMessage &message);
     void runMirrorMaintenance();
     void runBackupAllMaintenance();
+    void assistCompanionDht();
+    void maybeConnectParentTunnel();
     void loadMirrorUnpinned();
     void saveMirrorUnpinnedLocked() const;
     void loadContactAutoDownloadPrefs();
@@ -629,6 +632,19 @@ private:
     mutable std::mutex m_presence_mutex;
     uint64_t m_parent_last_seen = 0;
     uint64_t m_parent_last_heartbeat = 0;
+
+    /* Optional node-assisted DHT reachability (companion announces parent). */
+    mutable std::mutex m_dht_assist_mutex;
+    uint64_t m_dht_assist_last = 0;
+    uint64_t m_dht_assist_count = 0;
+    std::vector<std::string> m_dht_assist_targets;
+    std::string m_dht_assist_error;
+
+    /* Optional mobile/delegated tunnel reuse (connect to primary via paired
+       companion reverse tunnel). */
+    std::atomic<uint64_t> m_parent_tunnel_last_attempt{0};
+    std::atomic<uint64_t> m_parent_tunnel_attempts{0};
+    std::atomic<uint64_t> m_parent_tunnel_last_connected{0};
 };
 
 #endif

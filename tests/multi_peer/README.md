@@ -68,6 +68,8 @@ Scenarios:
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
   connecting through the tunnel to sync a catalog post, fetch its collection
+  (also verifies node-assisted DHT endpoint announcement and delegated/mobile
+  tunnel reuse via `--parent-tunnel`)
   media and send a signed reaction entry, no-open-relay negative tests (rogue
   key, extra port, shell denied), and unpair terminating the active tunnel. Requires `sshd`/`openssh-server`,
   `ssh-keygen`, `ssh` and `openssl`; pass `--sshd-bin PATH` if `sshd` is not in

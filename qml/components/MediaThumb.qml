@@ -1,19 +1,21 @@
 import QtQuick
 import QtQuick.Layouts
-import QtMultimedia
 
 /*
  * Compact media preview used in pickers and attachment chips.
- * Renders an image thumbnail, the first frame of a video, a text snippet or
- * a recognisable kind badge, so shared items are identifiable at a glance.
+ * Image files render directly, videos use a cached poster frame extracted by
+ * the C++ VideoPosterCache (so large videos never spawn a decoder per tile),
+ * text shows a snippet and other items get a recognisable kind badge.
  */
 Rectangle {
     id: root
     property var media: ({})
     property int size: 56
+    property string posterUrl: ""
 
     readonly property string kind: (media && media.kind) ? media.kind : "file"
     readonly property string fileUrl: (media && media.fileUrl) ? media.fileUrl : ""
+    readonly property string filePath: (media && media.filePath) ? media.filePath : ""
     readonly property string textPreview: (media && media.textPreview) ? media.textPreview : ""
     readonly property string mediaName: (media && media.name) ? media.name : ""
     readonly property bool available: {
@@ -24,6 +26,12 @@ Rectangle {
         return fileUrl.length > 0;
     }
     readonly property bool hasMedia: !!(media && (media.infohash || media.name || fileUrl))
+    readonly property bool imageShown: kind === "image" && available && fileUrl.length > 0
+    readonly property bool videoPosterShown: kind === "video" && available && posterUrl.length > 0
+    readonly property bool textShown: kind === "text" && available
+
+    Accessible.role: Accessible.Graphic
+    Accessible.name: mediaName.length > 0 ? mediaName : kind
 
     function extLabel() {
         var n = mediaName;
@@ -42,6 +50,27 @@ Rectangle {
         return extLabel();
     }
 
+    function refreshPoster() {
+        if (kind === "video" && available && fileUrl.length > 0 && typeof app !== "undefined")
+            posterUrl = app.videoPosterUrl(fileUrl) || "";
+        else
+            posterUrl = "";
+    }
+
+    Component.onCompleted: refreshPoster()
+    onKindChanged: refreshPoster()
+    onFileUrlChanged: refreshPoster()
+    onAvailableChanged: refreshPoster()
+
+    Connections {
+        target: typeof app !== "undefined" ? app : null
+        function onVideoPosterReady(source, url) {
+            if (root.kind === "video" && url.length > 0 &&
+                (source === root.fileUrl || source === root.filePath))
+                root.posterUrl = url;
+        }
+    }
+
     width: size
     height: size
     radius: 8
@@ -53,7 +82,7 @@ Rectangle {
 
     /* Image thumbnail */
     Image {
-        visible: root.kind === "image" && root.available && root.fileUrl.length > 0
+        visible: root.imageShown
         anchors.fill: parent
         source: visible ? root.fileUrl : ""
         fillMode: Image.PreserveAspectCrop
@@ -62,32 +91,20 @@ Rectangle {
         sourceSize: Qt.size(Math.ceil(root.size * 2), Math.ceil(root.size * 2))
     }
 
-    /* Video first-frame preview */
-    MediaPlayer {
-        id: videoPlayer
-        source: (root.kind === "video" && root.available && root.fileUrl.length > 0)
-                    ? root.fileUrl : ""
-        autoPlay: false
-        videoOutput: videoOut
-        onMediaStatusChanged: {
-            if (mediaStatus === MediaPlayer.LoadedMedia && root.kind === "video" &&
-                root.available && root.fileUrl.length > 0) {
-                play();
-                pause();
-            }
-        }
-    }
-
-    VideoOutput {
-        id: videoOut
-        visible: root.kind === "video" && root.available && root.fileUrl.length > 0
+    /* Cached video poster frame (generated once, small JPEG) */
+    Image {
+        visible: root.videoPosterShown
         anchors.fill: parent
-        fillMode: VideoOutput.PreserveAspectCrop
+        source: visible ? root.posterUrl : ""
+        fillMode: Image.PreserveAspectCrop
+        asynchronous: true
+        cache: false
+        sourceSize: Qt.size(Math.ceil(root.size * 2), Math.ceil(root.size * 2))
     }
 
     /* Text file preview */
     Rectangle {
-        visible: root.kind === "text" && root.available
+        visible: root.textShown
         anchors.fill: parent
         color: theme.bg
 
@@ -108,14 +125,11 @@ Rectangle {
         }
     }
 
-    /* Audio / generic file / fetching badges */
+    /* Audio / generic file / video-while-poster-pending badges */
     Rectangle {
-        visible: !(root.kind === "image" && root.available && root.fileUrl.length > 0) &&
-                 !(root.kind === "video" && root.available && root.fileUrl.length > 0) &&
-                 !(root.kind === "text" && root.available)
+        visible: !root.imageShown && !root.videoPosterShown && !root.textShown
         anchors.fill: parent
-        color: root.kind === "video" ? "#0B1220"
-             : (root.kind === "audio" ? theme.surfaceAlt : theme.surfaceAlt)
+        color: root.kind === "video" ? "#0B1220" : theme.surfaceAlt
 
         ColumnLayout {
             anchors.centerIn: parent
@@ -132,7 +146,8 @@ Rectangle {
             Text {
                 visible: root.kind === "audio" || root.kind === "video"
                 Layout.alignment: Qt.AlignHCenter
-                text: root.kind === "audio" ? "AUDIO" : "VIDEO"
+                text: root.kind === "audio" ? "AUDIO"
+                      : (root.available ? "VIDEO" : "···")
                 color: theme.textMuted
                 font.pixelSize: 6
                 font.weight: Font.DemiBold
@@ -140,9 +155,9 @@ Rectangle {
         }
     }
 
-    /* Play badge on video thumbnails */
+    /* Play badge on video poster thumbnails */
     Rectangle {
-        visible: root.kind === "video" && root.available && root.fileUrl.length > 0
+        visible: root.videoPosterShown
         anchors.centerIn: parent
         width: Math.round(root.size * 0.42)
         height: width

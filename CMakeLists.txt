@@ -24,14 +24,14 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(tests)
 
     if(NOT P2PP_NO_DESKTOP AND P2PP_QML_UI)
-        find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml Widgets)
+        find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml Widgets Multimedia)
         if(TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND
-           TARGET Qt6::Qml AND TARGET Qt6::Widgets)
+           TARGET Qt6::Qml AND TARGET Qt6::Widgets AND TARGET Qt6::Multimedia)
             add_subdirectory(desktop-qml)
         else()
             message(WARNING
                 "Qt6 Quick/QuickControls2 not found - the Peeria QML desktop app is skipped.\n"
-                "On Debian/Ubuntu install: sudo apt install qt6-base-dev qt6-declarative-dev "
+                "On Debian/Ubuntu install: sudo apt install qt6-base-dev qt6-declarative-dev qt6-multimedia-dev "
                 "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
                 "qml6-module-qtquick-layouts qml6-module-qtquick-window "
                 "qml6-module-qtquick-templates libqt6svg6")
@@ -39,6 +39,9 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
         if(TARGET peeria_desktop)
             install(FILES desktop-qml/peeria.desktop DESTINATION share/applications)
             install(FILES desktop-qml/peeria.svg DESTINATION share/icons/hicolor/scalable/apps)
+            if(EXISTS "${CMAKE_SOURCE_DIR}/packaging/flatpak/org.peeria.Peeria.metainfo.xml")
+                install(FILES packaging/flatpak/org.peeria.Peeria.metainfo.xml DESTINATION share/metainfo)
+            endif()
         endif()
     endif()
 endif()

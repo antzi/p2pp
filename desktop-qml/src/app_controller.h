@@ -18,6 +18,7 @@
 
 class QTimer;
 class QJsonObject;
+class VideoPosterCache;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -88,6 +89,7 @@ public:
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
+    Q_INVOKABLE QString videoPosterUrl(const QString &source);
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -128,6 +130,7 @@ signals:
     void shareResult(const QString &collectionId, const QString &error);
     void postShared();
     void conversationReset();
+    void videoPosterReady(const QString &source, const QString &url);
 
 private slots:
     void onDaemonReady();
@@ -166,6 +169,7 @@ private:
     FeedModel *m_feed = nullptr;
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
+    VideoPosterCache *m_posters = nullptr;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QVariantList m_sharedMedia;

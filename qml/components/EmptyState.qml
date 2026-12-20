@@ -9,6 +9,9 @@ Item {
     implicitHeight: col.implicitHeight
     implicitWidth: col.implicitWidth
 
+    Accessible.role: Accessible.Grouping
+    Accessible.name: title + (subtitle.length > 0 ? ". " + subtitle : "")
+
     ColumnLayout {
         id: col
         anchors.centerIn: parent

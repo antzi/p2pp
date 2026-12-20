@@ -12,6 +12,10 @@ Rectangle {
     border.width: 1
     border.color: theme.border
 
+    Accessible.role: Accessible.AlertMessage
+    Accessible.name: message
+    Accessible.focusable: false
+
     Text {
         id: toastText
         anchors.centerIn: parent

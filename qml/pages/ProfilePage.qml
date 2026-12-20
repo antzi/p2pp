@@ -5,6 +5,7 @@ import "../components"
 
 Item {
     id: root
+    objectName: "profilePage"
 
     PageHeader {
         id: header
@@ -102,6 +103,7 @@ Item {
                             readOnly: true
                             mono: true
                             text: app.identityPkHex
+                            accessibleName: "Public key"
                         }
                         AppButton {
                             text: "Copy"
@@ -123,6 +125,7 @@ Item {
                             readOnly: true
                             mono: true
                             text: app.devicePkHex
+                            accessibleName: "Device key"
                         }
                         AppButton {
                             text: "Copy"
@@ -193,6 +196,7 @@ Item {
                             id: nameField
                             Layout.fillWidth: true
                             placeholderText: "How contacts see you"
+                            accessibleName: "Display name"
                             maximumLength: 255
                             text: app.profileName
                             onAccepted: app.updateProfileName(text)
@@ -270,6 +274,8 @@ Item {
                                 Layout.fillWidth: true
                                 readOnly: true
                                 selectByMouse: true
+                                Accessible.role: Accessible.EditableText
+                                Accessible.name: "Profile entry id"
                                 text: app.profileEntryId
                                 color: theme.text
                                 font.family: "monospace"

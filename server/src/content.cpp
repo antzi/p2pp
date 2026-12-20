@@ -627,10 +627,13 @@ void Node::contentMaintenanceLoop()
                 addActivity("error", "Profile republish failed: " + profile_error);
         }
         flushPendingCatalog();
-        if (m_cfg.companion_enabled)
+        if (m_cfg.companion_enabled) {
             runMirrorMaintenance();
-        else if (backupAll())
+            assistCompanionDht();
+        } else if (backupAll()) {
             runBackupAllMaintenance();
+        }
+        maybeConnectParentTunnel();
     }
 }
 

@@ -380,9 +380,178 @@ void Node::stop()
 
 std::string Node::companionStatusJson()
 {
-    if (!m_companion)
-        return std::string("{\"enabled\":false,\"paired\":false}");
-    return m_companion->statusJson();
+    std::string base = m_companion
+        ? m_companion->statusJson()
+        : std::string("{\"enabled\":false,\"paired\":false}");
+    if (!base.empty() && base.back() == '}') {
+        base.pop_back();
+        base += ",\"dht_assist\":" + companionDhtAssistJson() + "}";
+    }
+    return base;
+}
+
+std::string Node::companionDhtAssistJson() const
+{
+    const bool paired = !companionParentPk().empty();
+    const bool capability = paired && m_companion &&
+                            m_companion->hasCapability("tunnel");
+    const bool active = m_cfg.companion_enabled && m_cfg.dht_assist &&
+                        capability;
+    uint64_t last = 0;
+    uint64_t count = 0;
+    std::vector<std::string> targets;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(m_dht_assist_mutex);
+        last = m_dht_assist_last;
+        count = m_dht_assist_count;
+        targets = m_dht_assist_targets;
+        error = m_dht_assist_error;
+    }
+    std::ostringstream out;
+    out << "{\"enabled\":" << (m_cfg.dht_assist ? "true" : "false")
+        << ",\"active\":" << (active ? "true" : "false")
+        << ",\"paired\":" << (paired ? "true" : "false")
+        << ",\"port\":" << m_cfg.tunnel_port
+        << ",\"host\":" << peeria::json::quote(m_cfg.public_host)
+        << ",\"interval_seconds\":120"
+        << ",\"last_announce_at\":" << last
+        << ",\"count\":" << count
+        << ",\"targets\":[";
+    for (size_t i = 0; i < targets.size(); ++i) {
+        if (i) out << ",";
+        out << peeria::json::quote(targets[i]);
+    }
+    out << "],\"error\":" << peeria::json::quote(error) << "}";
+    return out.str();
+}
+
+void Node::assistCompanionDht()
+{
+    if (!m_cfg.companion_enabled || !m_cfg.dht_assist || !m_companion)
+        return;
+    const std::string parent = companionParentPk();
+    if (parent.empty() || !m_companion->hasCapability("tunnel"))
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    std::vector<std::string> previous;
+    uint64_t last = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_dht_assist_mutex);
+        last = m_dht_assist_last;
+        previous = m_dht_assist_targets;
+    }
+    constexpr uint64_t kIntervalSeconds = 120;
+    if (last > 0 && now < last + kIntervalSeconds)
+        return;
+
+    std::vector<std::string> targets;
+    targets.push_back(lower(parent));
+    {
+        std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
+        std::string ignored;
+        if (!m_companion_directory_loaded)
+            loadCompanionDirectoryLocked(ignored);
+        if (m_companion_directory_loaded) {
+            for (const DeviceDirectoryEntry &e : m_companion_directory.devices) {
+                if (e.revoked)
+                    continue;
+                std::string pk = lower(e.device_pk);
+                p2pp_device_cert_t cert;
+                if (!e.cert_token.empty() &&
+                    p2pp_device_cert_from_token(e.cert_token.c_str(), &cert) == 0) {
+                    pk = toHex(cert.device_pk, 32);
+                }
+                if (!looksLikeHex(pk, 64))
+                    continue;
+                if (std::find(targets.begin(), targets.end(), pk) == targets.end())
+                    targets.push_back(pk);
+            }
+        }
+    }
+
+    int announced = 0;
+    std::string error;
+    const bool ok = callSync([&](p2pp_daemon_t *d) {
+        for (const std::string &pk_hex : targets) {
+            std::string raw;
+            if (pk_hex.size() != 64 || !fromHexString(pk_hex, raw) ||
+                raw.size() != 32)
+                continue;
+            uint8_t pk[32];
+            std::memcpy(pk, raw.data(), 32);
+            if (p2pp_daemon_announce_endpoint(d, pk,
+                                              static_cast<uint16_t>(m_cfg.tunnel_port)) == 0)
+                announced++;
+        }
+    }, 10000);
+    if (!ok)
+        error = "daemon unavailable";
+    else if (announced == 0)
+        error = "no DHT announce scheduled";
+    {
+        std::lock_guard<std::mutex> lock(m_dht_assist_mutex);
+        m_dht_assist_last = now;
+        m_dht_assist_count++;
+        m_dht_assist_targets = targets;
+        m_dht_assist_error = error;
+    }
+    if (announced > 0 && targets != previous) {
+        addActivity("companion",
+                    "DHT assist: announced parent tunnel endpoint " +
+                        m_cfg.public_host + ":" +
+                        std::to_string(m_cfg.tunnel_port));
+    }
+}
+
+void Node::maybeConnectParentTunnel()
+{
+    if (m_cfg.parent_tunnel.empty())
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const uint64_t last = m_parent_tunnel_last_attempt.load();
+    if (last > 0 && now < last + 15)
+        return;
+    m_parent_tunnel_last_attempt.store(now);
+
+    const std::string &endpoint = m_cfg.parent_tunnel;
+    const size_t colon = endpoint.rfind(':');
+    if (colon == std::string::npos || colon == 0 ||
+        colon + 1 >= endpoint.size())
+        return;
+    const std::string host = endpoint.substr(0, colon);
+    const unsigned long port =
+        std::strtoul(endpoint.substr(colon + 1).c_str(), nullptr, 10);
+    if (port == 0 || port > 65535)
+        return;
+
+    bool connected = false;
+    bool scheduled = false;
+    const bool ok = callSync([&](p2pp_daemon_t *d) {
+        const uint8_t *self = p2pp_daemon_get_identity_pk(d);
+        if (!self)
+            return;
+        if (p2pp_daemon_has_peer_identity(d, self)) {
+            connected = true;
+            return;
+        }
+        if (p2pp_daemon_connect_contact_addr(
+                d, self, host.c_str(), static_cast<uint16_t>(port)) == 0)
+            scheduled = true;
+    }, 10000);
+    if (!ok)
+        return;
+    if (connected) {
+        m_parent_tunnel_last_connected.store(now);
+        return;
+    }
+    if (scheduled) {
+        const uint64_t n = ++m_parent_tunnel_attempts;
+        if (n == 1)
+            addActivity("companion",
+                        "Reusing companion tunnel endpoint " + endpoint +
+                            " to reach primary device");
+    }
 }
 
 std::string Node::companionParentPk() const
@@ -418,6 +587,13 @@ bool Node::companionCompletePairing(const peeria::json::Value &body,
             std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
             clearCompanionDirectoryLocked();
         }
+        {
+            std::lock_guard<std::mutex> lock(m_dht_assist_mutex);
+            m_dht_assist_last = 0;
+            m_dht_assist_count = 0;
+            m_dht_assist_targets.clear();
+            m_dht_assist_error.clear();
+        }
     }
     return ok;
 }
@@ -437,6 +613,13 @@ bool Node::companionUnpair(std::string &error)
         {
             std::lock_guard<std::mutex> lock(m_companion_directory_mutex);
             clearCompanionDirectoryLocked();
+        }
+        {
+            std::lock_guard<std::mutex> lock(m_dht_assist_mutex);
+            m_dht_assist_last = 0;
+            m_dht_assist_count = 0;
+            m_dht_assist_targets.clear();
+            m_dht_assist_error.clear();
         }
     }
     return ok;

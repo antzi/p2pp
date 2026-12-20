@@ -149,6 +149,10 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.unix_socket = value;
     } else if (key == "cache_quota_mb") {
         if (!parseInt(value, cfg.cache_quota_mb)) { error = "invalid cache_quota_mb"; return false; }
+    } else if (key == "dht_assist") {
+        if (!parseBool(value, cfg.dht_assist)) { error = "invalid dht_assist"; return false; }
+    } else if (key == "parent_tunnel") {
+        cfg.parent_tunnel = value;
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -288,6 +292,10 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
         cfg.unix_socket = v;
     }
     if (!envInt("PEERIA_CACHE_QUOTA_MB", cfg.cache_quota_mb, error)) return false;
+    if (!envBool("PEERIA_DHT_ASSIST", cfg.dht_assist, error)) return false;
+    if (const char *v = std::getenv("PEERIA_PARENT_TUNNEL")) {
+        cfg.parent_tunnel = v;
+    }
     return true;
 }
 
@@ -420,6 +428,14 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.companion_enabled = true;
             continue;
         }
+        if (arg == "--dht-assist") {
+            cfg.dht_assist = true;
+            continue;
+        }
+        if (arg == "--no-dht-assist") {
+            cfg.dht_assist = false;
+            continue;
+        }
         if (arg == "--no-companion") {
             cfg.companion_enabled = false;
             continue;
@@ -489,6 +505,11 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
         }
         if (requireValue(argc, argv, i, arg, "cache-quota-mb", value, missing)) {
             if (missing || !parseInt(value, cfg.cache_quota_mb)) { error = "invalid --cache-quota-mb"; return false; }
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "parent-tunnel", value, missing)) {
+            if (missing) { error = "--parent-tunnel requires a value"; return false; }
+            cfg.parent_tunnel = value;
             continue;
         }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
@@ -563,6 +584,18 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
     if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
     if (cfg.cache_quota_mb < 0) { error = "cache quota must not be negative"; return false; }
+    if (cfg.parent_tunnel.size() >= 256) { error = "parent_tunnel is too long"; return false; }
+    if (!cfg.parent_tunnel.empty()) {
+        const size_t colon = cfg.parent_tunnel.rfind(':');
+        int port = 0;
+        if (colon == std::string::npos || colon == 0 ||
+            colon + 1 >= cfg.parent_tunnel.size() ||
+            !parseInt(cfg.parent_tunnel.substr(colon + 1), port) ||
+            port < 1 || port > 65535) {
+            error = "parent_tunnel must be HOST:PORT";
+            return false;
+        }
+    }
     if (cfg.unix_socket.size() >= 104) { error = "unix socket path too long"; return false; }
     if (cfg.mailbox_ttl_hours < 1) { error = "mailbox TTL must be at least 1 hour"; return false; }
     if (cfg.mailbox_max_items < 1) { error = "mailbox max items must be at least 1"; return false; }
@@ -616,6 +649,8 @@ void printServerUsage(const char *prog)
         "  --companion-api-token T API token for the paired companion node (if required)\n"
         "  --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)\n"
         "  --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)\n"
+        "  --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)\n"
+        "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -627,6 +662,6 @@ void printServerUsage(const char *prog)
         "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
-        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB).\n",
+        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_PARENT_TUNNEL).\n",
         prog);
 }

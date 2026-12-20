@@ -33,11 +33,15 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/bin" \
          "$STAGE/usr/share/applications" \
          "$STAGE/usr/share/icons/hicolor/scalable/apps" \
+         "$STAGE/usr/share/metainfo" \
          "$STAGE/usr/share/doc/peeria"
 
 install -m 0755 "$BIN" "$STAGE/usr/bin/peeria_desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$STAGE/usr/share/applications/peeria.desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/peeria.svg"
+[ -f "$REPO_ROOT/packaging/flatpak/org.peeria.Peeria.metainfo.xml" ] && \
+    install -m 0644 "$REPO_ROOT/packaging/flatpak/org.peeria.Peeria.metainfo.xml" \
+        "$STAGE/usr/share/metainfo/org.peeria.Peeria.metainfo.xml"
 [ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/peeria/README.md"
 [ -f "$REPO_ROOT/BRANDING.md" ] && install -m 0644 "$REPO_ROOT/BRANDING.md" "$STAGE/usr/share/doc/peeria/BRANDING.md"
 [ -f "$REPO_ROOT/LICENSE" ] && install -m 0644 "$REPO_ROOT/LICENSE" "$STAGE/usr/share/doc/peeria/copyright"

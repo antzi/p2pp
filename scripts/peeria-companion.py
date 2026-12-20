@@ -5,6 +5,7 @@ Examples:
     peeria-companion.py pair --node-url http://vm.example:8787 --token "$TOKEN"
     peeria-companion.py status --node-url http://vm.example:8787 --token "$TOKEN"
     peeria-companion.py tunnel --local-port 6881 --control-port 18787
+    peeria-companion.py tunnel --reuse --local-port 6881 --control-port 18787
     peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
     peeria-companion.py mailbox --node-url http://127.0.0.1:18787 --ack
     peeria-companion.py devices --node-url http://127.0.0.1:18787
@@ -27,6 +28,7 @@ import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,48 @@ def home_dir() -> Path:
 
 def default_profile_path() -> Path:
     return home_dir() / ".peeria" / "companion.json"
+
+
+def default_tunnel_state_path() -> Path:
+    return home_dir() / ".peeria" / "companion-tunnel.json"
+
+
+def port_open(host: str, port: int) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def read_tunnel_state(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def write_tunnel_state(path: Path, state: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def remove_tunnel_state(path: Path, pid: int) -> None:
+    state = read_tunnel_state(path)
+    if state.get("pid") == pid:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 
 def api_call(base_url: str, token: str, method: str, path: str,
@@ -394,6 +438,11 @@ def cmd_pair(args: argparse.Namespace) -> int:
     print(f"  Tunnel  : {profile['tunnel_host']}:{profile['tunnel_port']} -> local P2P port")
     print("Open the tunnel with:")
     print(f"  {Path(sys.argv[0]).name} tunnel --profile {profile_path} --local-port 6881")
+    print("Reuse it from another tunnel helper call without a second SSH session:")
+    print(f"  {Path(sys.argv[0]).name} tunnel --reuse --profile {profile_path} --local-port 6881")
+    print("Reuse the parent tunnel endpoint from a delegated/mobile node:")
+    print(f"  p2ppd --data-dir ~/.peeria-device --parent-tunnel "
+          f"{profile['tunnel_host']}:{profile['tunnel_port']}")
     return 0
 
 
@@ -565,6 +614,22 @@ def cmd_tunnel(args: argparse.Namespace) -> int:
     key_path = Path(key).expanduser()
     if not key_path.exists():
         die(f"SSH private key not found: {key_path}")
+    tunnel_host = args.tunnel_host or profile.get("tunnel_host", host)
+    state_path = Path(args.state_file).expanduser()
+    state_key = f"{user}@{host}:{ssh_port}|{tunnel_host}:{tunnel_port}|{args.local_port}|{args.control_port}"
+    if args.reuse:
+        existing = read_tunnel_state(state_path)
+        pid = int(existing.get("pid") or 0)
+        alive = False
+        if pid > 0:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+        if existing.get("state_key") == state_key and alive:
+            print(f"Reusing active companion tunnel (pid {pid}) for {tunnel_host}:{tunnel_port}")
+            return 0
     ssh = require_tool("ssh")
     cmd = [
         ssh, "-N", "-T",
@@ -589,10 +654,31 @@ def cmd_tunnel(args: argparse.Namespace) -> int:
     cmd += [f"{user}@{host}"]
     print("Running:", " ".join(cmd[:-1] + [cmd[-1]]))
     sys.stdout.flush()
+    proc = None
     try:
-        return subprocess.call(cmd)
+        proc = subprocess.Popen(cmd)
+        write_tunnel_state(state_path, {
+            "pid": proc.pid,
+            "state_key": state_key,
+            "tunnel_host": tunnel_host,
+            "tunnel_port": tunnel_port,
+            "local_port": args.local_port,
+            "control_port": args.control_port,
+            "started_at": int(time.time()),
+        })
+        return proc.wait()
     except KeyboardInterrupt:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
         return 130
+    finally:
+        if proc is not None:
+            remove_tunnel_state(state_path, proc.pid)
 
 
 def main() -> int:
@@ -637,6 +723,12 @@ def main() -> int:
                    help="also open a local SSH forward for the signed control API")
     t.add_argument("--control-target-port", type=int, default=0)
     t.add_argument("--control-target-host", default="")
+    t.add_argument("--tunnel-host", default="",
+                   help="public tunnel host from pairing profile (for reuse checks)")
+    t.add_argument("--reuse", action="store_true",
+                   help="reuse an already running tunnel for the same profile/ports")
+    t.add_argument("--state-file", default=str(default_tunnel_state_path()),
+                   help="tunnel state file used by --reuse")
     t.set_defaults(func=cmd_tunnel)
 
     h = sub.add_parser("heartbeat", parents=[common],

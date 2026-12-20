@@ -46,7 +46,7 @@ sudo apt install -y \
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) |
 | `qt6-base-dev` | Qt 6 base/Widgets modules used by the Quick/QML desktop build |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
-| `qml6-module-qtmultimedia` | inline video/audio playback in the desktop feed and messages |
+| `qt6-multimedia-dev` + `qml6-module-qtmultimedia` | inline video/audio playback and cached video poster thumbnails in the desktop feed and messages |
 | `libqt6svg6` | SVG icon rendering for the QML UI (on releases that split the image plugin, also `qt6-svg-plugins`) |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; container deployment and worker validation |
@@ -86,8 +86,8 @@ cmake -S . -B build \
 ```
 
 > If the Peeria QML app is skipped with `Qt6 Quick/QuickControls2 not found`,
-> install `qt6-base-dev`, `qt6-declarative-dev` and the `qml6-module-qtquick-*`
-> packages above (or pass `-DP2PP_QML_UI=OFF`). Pass `-DP2PP_NO_DESKTOP=ON` to
+> install `qt6-base-dev`, `qt6-declarative-dev`, `qt6-multimedia-dev` and the
+> `qml6-module-qtquick-*` packages above (or pass `-DP2PP_QML_UI=OFF`). Pass `-DP2PP_NO_DESKTOP=ON` to
 > build the core and tests without any GUI.
 
 | Binary | Purpose |
@@ -135,6 +135,10 @@ Installs to the prefix configured at configure time (default `/usr/local`).
 ```bash
 # desktop .deb + portable tarball
 ./scripts/package-peeria-desktop.sh build dist
+
+# optional desktop formats (recipes)
+./scripts/package-peeria-appimage.sh build dist   # needs linuxdeploy + Qt plugin or appimagetool
+./scripts/package-peeria-flatpak.sh --bundle dist/org.peeria.Peeria.flatpak  # needs flatpak-builder + org.kde.Sdk//6.8
 # server .deb + tarball
 ./scripts/package-peeria-node.sh build dist
 ```

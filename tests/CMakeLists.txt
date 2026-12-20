@@ -1,3 +1,10 @@
+find_program(PEERIA_TEST_PYTHON3_ANY python3)
+if(PEERIA_TEST_PYTHON3_ANY)
+    add_test(NAME test_phase6_ux_packaging
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_phase6_ux_packaging.py)
+    set_tests_properties(test_phase6_ux_packaging PROPERTIES TIMEOUT 30)
+endif()
+
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
 add_test(NAME test_bencode COMMAND test_bencode)
@@ -131,7 +138,7 @@ if(TARGET p2ppd)
 endif()
 
 if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
-    find_package(Qt6 QUIET COMPONENTS Core)
+    find_package(Qt6 QUIET COMPONENTS Core Gui Multimedia)
     if(TARGET Qt6::Core)
         add_executable(test_peeria_models
             test_peeria_models.cpp
@@ -169,5 +176,26 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
             Qt6::Core peeria_catalog p2pp_core pthread)
         add_test(NAME test_core_thread_catalog COMMAND test_core_thread_catalog)
         set_tests_properties(test_core_thread_catalog PROPERTIES TIMEOUT 60)
+
+        if(TARGET Qt6::Gui AND TARGET Qt6::Multimedia)
+            add_executable(test_video_poster
+                test_video_poster.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/video_poster.cpp
+            )
+            set_target_properties(test_video_poster PROPERTIES
+                AUTOMOC ON
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+            )
+            target_include_directories(test_video_poster PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
+            )
+            target_link_libraries(test_video_poster PRIVATE
+                Qt6::Core Qt6::Gui Qt6::Multimedia)
+            add_test(NAME test_video_poster COMMAND test_video_poster)
+            set_tests_properties(test_video_poster PROPERTIES
+                TIMEOUT 60
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
     endif()
 endif()

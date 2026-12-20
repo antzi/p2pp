@@ -13,6 +13,9 @@ Item {
     readonly property bool available: media ? !!media.available : false
     readonly property string mediaName: media && media.name ? media.name : ""
 
+    Accessible.role: Accessible.Grouping
+    Accessible.name: mediaName.length > 0 ? mediaName : kind
+
     implicitWidth: 320
     implicitHeight: {
         if (kind === "image") return compact ? 170 : 240;
@@ -59,6 +62,32 @@ Item {
         border.width: 1
         border.color: theme.border
         clip: true
+        activeFocusOnTab: root.imageClickable
+        Accessible.role: Accessible.Button
+        Accessible.name: "Open image " + (root.mediaName.length > 0 ? root.mediaName : "")
+        Accessible.description: "Open full-screen image viewer"
+        Accessible.focusable: root.imageClickable
+        Accessible.focused: activeFocus
+
+        Keys.onPressed: function(event) {
+            if (root.imageClickable &&
+                (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                 event.key === Qt.Key_Space)) {
+                root.openImage(root.media.fileUrl, root.media.name);
+                event.accepted = true;
+            }
+        }
+
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 1
+            radius: 9
+            color: "transparent"
+            border.width: 2
+            border.color: theme.accent
+            visible: parent.activeFocus
+            z: 10
+        }
 
         Image {
             anchors.fill: parent
@@ -82,6 +111,9 @@ Item {
         anchors.fill: parent
         source: root.available ? (root.media.fileUrl || "") : ""
         name: root.mediaName
+        accessibleName: "Video: " + root.mediaName
+        posterUrl: root.available && root.media.fileUrl && typeof app !== "undefined"
+                    ? (app.videoPosterUrl(root.media.fileUrl) || "") : ""
     }
 
     /* Audio preview */
@@ -90,6 +122,7 @@ Item {
         anchors.fill: parent
         source: root.available ? (root.media.fileUrl || "") : ""
         name: root.mediaName
+        accessibleName: "Audio: " + root.mediaName
     }
 
     /* Embedded text preview */

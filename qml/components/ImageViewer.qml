@@ -14,6 +14,23 @@ Dialog {
     property string imageSource: ""
     property string imageName: ""
     property real zoom: 1.0
+    title: "Image viewer"
+
+    Shortcut {
+        sequence: "+"
+        enabled: root.visible
+        onActivated: root.zoom = Math.min(6.0, root.zoom * 1.25)
+    }
+    Shortcut {
+        sequence: "-"
+        enabled: root.visible
+        onActivated: root.zoom = Math.max(0.25, root.zoom / 1.25)
+    }
+    Shortcut {
+        sequence: "0"
+        enabled: root.visible
+        onActivated: root.zoom = 1.0
+    }
 
     function show(src, name) {
         imageSource = src;
@@ -32,6 +49,8 @@ Dialog {
 
     contentItem: ColumnLayout {
         spacing: 0
+        Accessible.role: Accessible.Dialog
+        Accessible.name: "Image viewer" + (root.imageName.length > 0 ? ": " + root.imageName : "")
 
         RowLayout {
             Layout.fillWidth: true
@@ -48,21 +67,25 @@ Dialog {
             }
             AppButton {
                 text: "−"
+                accessibleName: "Zoom out"
                 small: true
                 onClicked: root.zoom = Math.max(0.25, root.zoom / 1.25)
             }
             AppButton {
                 text: Math.round(root.zoom * 100) + "%"
+                accessibleName: "Reset zoom to 100 percent"
                 small: true
                 onClicked: root.zoom = 1.0
             }
             AppButton {
                 text: "+"
+                accessibleName: "Zoom in"
                 small: true
                 onClicked: root.zoom = Math.min(6.0, root.zoom * 1.25)
             }
             AppButton {
                 text: "Close"
+                accessibleName: "Close image viewer"
                 small: true
                 variant: "ghost"
                 onClicked: root.close()
@@ -93,6 +116,8 @@ Dialog {
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true
                     cache: false
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: root.imageName.length > 0 ? root.imageName : "Image"
 
                     TapHandler {
                         onTapped: root.zoom = root.zoom === 1.0 ? 2.0 : 1.0

@@ -5,9 +5,15 @@ import "../components"
 
 Item {
     id: root
+    objectName: "searchPage"
     signal activate(int page, string pk)
     property var results: []
     property string lastQuery: ""
+
+    function focusSearch() {
+        searchField.forceActiveFocus();
+        searchField.selectAll();
+    }
 
     function runSearch() {
         var q = searchField.text.trim();
@@ -50,6 +56,8 @@ Item {
             id: searchField
             Layout.fillWidth: true
             placeholderText: "Search your people, feed, messages and transfers…"
+            accessibleName: "Search"
+            accessibleDescription: "Find people, posts, messages and collections. Press Ctrl+F to focus."
             onTextEdited: root.runSearch()
             onAccepted: root.runSearch()
         }
@@ -69,6 +77,8 @@ Item {
             clip: true
             spacing: 8
             model: root.results
+            Accessible.role: Accessible.List
+            Accessible.name: "Search results"
 
             delegate: Rectangle {
                 width: resultList.width

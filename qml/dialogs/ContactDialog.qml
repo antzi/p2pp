@@ -51,6 +51,8 @@ Dialog {
             color: theme.text
             font.pixelSize: 18
             font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
         }
         Text {
             Layout.fillWidth: true
@@ -69,6 +71,7 @@ Dialog {
             mono: true
             readOnly: root.mode === "edit"
             placeholderText: "64 hex characters"
+            accessibleName: "Public key"
             maximumLength: 64
             onTextChanged: root.errorText = ""
         }
@@ -78,6 +81,7 @@ Dialog {
             id: nameField
             Layout.fillWidth: true
             placeholderText: "Display name (optional)"
+            accessibleName: "Display name"
             maximumLength: 255
         }
 
@@ -86,6 +90,7 @@ Dialog {
             spacing: 10
             Toggle {
                 checked: root.autoDownload
+                accessibleName: "Auto-download files shared by this contact"
                 onToggled: function(value) { root.autoDownload = value; }
             }
             Text {

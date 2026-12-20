@@ -44,6 +44,8 @@ Item {
             clip: true
             spacing: 10
             model: contacts
+            Accessible.role: Accessible.List
+            Accessible.name: "Contacts"
 
             delegate: Rectangle {
                 width: list.width
@@ -232,6 +234,8 @@ Item {
                 color: theme.text
                 font.pixelSize: 18
                 font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
             Text {
                 Layout.fillWidth: true
@@ -244,18 +248,21 @@ Item {
                 id: nameField
                 Layout.fillWidth: true
                 placeholderText: "Name claim (optional)"
+                accessibleName: "Name claim"
                 maximumLength: 255
             }
             AppTextField {
                 id: roleField
                 Layout.fillWidth: true
                 placeholderText: "Role claim (optional)"
+                accessibleName: "Role claim"
                 maximumLength: 255
             }
             AppTextField {
                 id: noteField
                 Layout.fillWidth: true
                 placeholderText: "Note (optional)"
+                accessibleName: "Endorsement note"
                 maximumLength: 511
             }
             RowLayout {
@@ -323,6 +330,8 @@ Item {
                 color: theme.text
                 font.pixelSize: 18
                 font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
             }
             Text {
                 Layout.fillWidth: true

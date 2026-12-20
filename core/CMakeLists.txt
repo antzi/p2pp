@@ -38,6 +38,10 @@ target_include_directories(p2pp_core
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+find_path(MINIUPNPC_INCLUDE_DIR NAMES miniupnpc/miniupnpc.h REQUIRED)
+find_library(MINIUPNPC_LIBRARY NAMES miniupnpc REQUIRED)
+target_include_directories(p2pp_core PRIVATE ${MINIUPNPC_INCLUDE_DIR})
+
 target_link_libraries(p2pp_core
     PUBLIC
         sqlite3_lib
@@ -45,7 +49,7 @@ target_link_libraries(p2pp_core
     PRIVATE
         ${CMAKE_DL_LIBS}
         m
-        miniupnpc
+        ${MINIUPNPC_LIBRARY}
         OpenSSL::Crypto
 )
 

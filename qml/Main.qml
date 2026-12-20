@@ -27,8 +27,33 @@ ApplicationWindow {
     ]
 
     function goToPage(index) {
+        if (index < 0 || index > 6)
+            return;
         window.currentPage = index;
     }
+
+    function focusSearch() {
+        window.goToPage(6);
+        searchPage.focusSearch();
+    }
+
+    function focusComposer() {
+        window.goToPage(0);
+        feedPage.focusComposer();
+    }
+
+    Shortcut { sequence: "Ctrl+1"; onActivated: window.goToPage(0) }
+    Shortcut { sequence: "Ctrl+2"; onActivated: window.goToPage(1) }
+    Shortcut { sequence: "Ctrl+3"; onActivated: window.goToPage(2) }
+    Shortcut { sequence: "Ctrl+4"; onActivated: window.goToPage(3) }
+    Shortcut { sequence: "Ctrl+5"; onActivated: window.goToPage(4) }
+    Shortcut { sequence: "Ctrl+6"; onActivated: window.goToPage(5) }
+    Shortcut { sequence: "Ctrl+7"; onActivated: window.goToPage(6) }
+    Shortcut { sequence: "Ctrl+,"; onActivated: window.goToPage(5) }
+    Shortcut { sequence: "Ctrl+F"; onActivated: window.focusSearch() }
+    Shortcut { sequence: "Ctrl+K"; onActivated: window.focusSearch() }
+    Shortcut { sequence: "Ctrl+N"; onActivated: window.focusComposer() }
+    Shortcut { sequence: "Ctrl+Q"; onActivated: Qt.quit() }
 
     Item {
         anchors.fill: parent
@@ -168,15 +193,18 @@ ApplicationWindow {
                 Layout.fillHeight: true
 
                 FeedPage {
+                    id: feedPage
                     anchors.fill: parent
                     visible: window.currentPage === 0
                     onNavigate: function(page) { window.goToPage(page); }
                 }
                 MessagesPage {
+                    id: messagesPage
                     anchors.fill: parent
                     visible: window.currentPage === 1
                 }
                 PeoplePage {
+                    id: peoplePage
                     anchors.fill: parent
                     visible: window.currentPage === 2
                     onMessageRequested: function(pkHex) {
@@ -185,18 +213,22 @@ ApplicationWindow {
                     }
                 }
                 TransfersPage {
+                    id: transfersPage
                     anchors.fill: parent
                     visible: window.currentPage === 3
                 }
                 ProfilePage {
+                    id: profilePage
                     anchors.fill: parent
                     visible: window.currentPage === 4
                 }
                 SettingsPage {
+                    id: settingsPage
                     anchors.fill: parent
                     visible: window.currentPage === 5
                 }
                 SearchPage {
+                    id: searchPage
                     anchors.fill: parent
                     visible: window.currentPage === 6
                     onActivate: function(page, pk) {

@@ -6,12 +6,41 @@ Rectangle {
     id: root
     property string source: ""
     property string name: ""
+    property string accessibleName: ""
     implicitHeight: 58
     implicitWidth: 300
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Grouping
+    Accessible.name: accessibleName.length > 0 ? accessibleName
+                    : (name.length > 0 ? "Audio: " + name : "Audio player")
+    Accessible.description: "Press Space to play or pause"
+    Accessible.focusable: true
+    Accessible.focused: activeFocus
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Space) {
+            if (player.playbackState === MediaPlayer.PlayingState)
+                player.pause();
+            else
+                player.play();
+            event.accepted = true;
+        }
+    }
+
     radius: 10
     color: theme.surfaceAlt
     border.width: 1
     border.color: theme.border
+
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -1
+        radius: 11
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+        z: 10
+    }
 
     AudioOutput {
         id: audioOut

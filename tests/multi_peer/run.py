@@ -735,6 +735,59 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
             timeout=30, description="reaction entry through SSH tunnel")
         check(True, "signed reaction entry travels back through the tunnel")
 
+        # Optional node-assisted UDP/DHT reachability: the companion node
+        # announces the parent's tunnel endpoint in the DHT on its behalf.
+        wait_until(
+            lambda: (lambda c: c.get("dht_assist", {}).get("last_announce_at", 0) > 0
+                     and parent_pk in c.get("dht_assist", {}).get("targets", []))(
+                companion.companion_status()),
+            timeout=15, description="companion performs node-assisted DHT announce")
+        assist = companion.companion_status()["dht_assist"]
+        check(assist["enabled"] is True and assist["active"] is True and
+              int(assist["port"]) == tunnel_port and
+              parent_pk in assist["targets"] and assist["count"] >= 1,
+              "companion DHT assist advertises parent identity/tunnel port")
+        check(parent_pk in assist["targets"] and
+              all(len(t) == 64 for t in assist["targets"]),
+              "DHT assist targets are bounded to parent identity and active devices")
+
+        # Optional mobile parent-app tunnel reuse: a delegated phone connects
+        # to the primary through the parent's existing reverse tunnel instead
+        # of opening a second SSH tunnel.
+        phone_seed = secrets.token_bytes(32)
+        phone_pk, _ = device_key_info(phone_seed)
+        phone_pair = parent.post("/api/devices/pair/start", {})
+        phone_req = parent.post("/api/devices/pair/request", {
+            "code": phone_pair["code"],
+            "device_pk": phone_pk,
+            "name": "Tunnel Phone",
+            "kind": "mobile",
+        })
+        phone_dev = parent.post("/api/devices/pair/approve", {
+            "request_id": phone_req["request_id"],
+        })["device"]
+        phone_meta = {
+            "v": 1, "token": phone_dev["cert"], "root_pk": parent_pk,
+            "device_pk": phone_pk, "kind": phone_dev["kind"],
+            "name": phone_dev["name"], "issued_at": phone_dev["issued_at"],
+            "expires_at": phone_dev["expires_at"],
+            "serial": phone_dev["serial"],
+        }
+        phone = cluster.add_node(
+            "Tunnel-Phone", role="mobile",
+            extra_args=["--no-lan-discovery",
+                        "--parent-tunnel", f"127.0.0.1:{tunnel_port}"])
+        write_device_identity(phone, phone_seed, phone_meta)
+        (phone.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
+        phone.start()
+        wait_until(lambda: int(phone.state()["network"]["peers"]) >= 1,
+                   timeout=30,
+                   description="delegated phone reuses parent tunnel endpoint")
+        check(True, "delegated phone auto-connects to primary through the reverse tunnel")
+        phone_post = parent.create_post("Post synced through reused parent tunnel")
+        phone.wait_post(phone_post["post_id"], timeout=35)
+        check(True, "delegated phone syncs catalog feed over the reused parent tunnel")
+
         # Pairing revocation closes the tunnel and blocks new sessions.
         companion.post("/api/companion/unpair", {})
         unpaired = companion.companion_status()

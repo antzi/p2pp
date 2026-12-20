@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.peeria.Peeria</id>
+  <name>Peeria</name>
+  <summary>Your people. Your media. Your network — nobody else's.</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <description>
+    <p>
+      Peeria is a free, independent, censorship-resistant peer-to-peer social
+      network, media-sharing and messaging application. There is no central
+      service provider, no account server and no gatekeeper: identity is based
+      on Ed25519 keys, and content is found and exchanged directly between
+      peers using the BitTorrent DHT, local discovery and relayed connections.
+    </p>
+    <p>
+      The desktop app includes a signed catalog feed with batched posts,
+      reactions and re-shares, multi-file Merkle-verified media collections
+      with inline image/video/audio previews and cached video posters, private
+      messaging, contacts, cross-person endorsements, catalog collection pins,
+      and an optional paired companion node for always-on backup and NAT
+      traversal.
+    </p>
+  </description>
+  <developer_name>Peeria contributors</developer_name>
+  <url type="homepage">https://github.com/antzi/p2pp</url>
+  <launchable type="desktop-id">org.peeria.Peeria.desktop</launchable>
+  <provides>
+    <binary>peeria_desktop</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>FileTransfer</category>
+    <category>Chat</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-01-01"/>
+  </releases>
+</component>

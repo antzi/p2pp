@@ -2,6 +2,7 @@
 #include "peeria_util.h"
 #include "catalog_client.h"
 #include "catalog_protocol.h"
+#include "video_poster.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -518,6 +519,9 @@ AppController::AppController(QObject *parent)
     std::snprintf(cfg.log_file, sizeof(cfg.log_file), "%s", logPath.constData());
 
     m_core = new CoreThread(&cfg, this);
+    m_posters = new VideoPosterCache(this);
+    connect(m_posters, &VideoPosterCache::posterReady, this,
+            &AppController::videoPosterReady);
 
     connect(m_core, &CoreThread::daemonReady, this, &AppController::onDaemonReady);
     connect(m_core, &CoreThread::contactsLoaded, this, &AppController::onContactsLoaded);
@@ -1213,6 +1217,11 @@ void AppController::refreshFeed()
                 rebuildConversation();
             }, Qt::QueuedConnection);
     });
+}
+
+QString AppController::videoPosterUrl(const QString &source)
+{
+    return m_posters ? m_posters->posterUrl(source) : QString();
 }
 
 QVariantMap AppController::localMediaPreview(const QString &path, const QString &name) const

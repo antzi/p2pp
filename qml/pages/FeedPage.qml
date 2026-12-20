@@ -29,6 +29,20 @@ Item {
         if (!attachPanelOpen)
             endGalleryHover();
     }
+    onVisibleChanged: {
+        if (!visible)
+            endGalleryHover();
+    }
+
+    function focusComposer() {
+        postText.forceActiveFocus();
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Return"
+        enabled: root.visible
+        onActivated: root.submitPost()
+    }
 
     function startGalleryHover(item, tile) {
         galleryHoverItem = item;
@@ -253,6 +267,9 @@ Item {
                 rightPadding: 12
                 topPadding: 10
                 bottomPadding: 10
+                Accessible.role: Accessible.EditableText
+                Accessible.name: "Post text"
+                Accessible.description: "Write a post. Press Ctrl+Return to publish."
                 background: Rectangle {
                     radius: 10
                     color: theme.surfaceAlt
@@ -412,7 +429,42 @@ Item {
                                         border.color: mediaTile.attached ? theme.accent
                                                      : (mediaTile.hovered ? theme.accentHover : theme.border)
                                         clip: true
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: (modelData.name || "media") + ", " +
+                                                         root.kindLabel(modelData.kind) +
+                                                         (mediaTile.attached ? ", attached" : "")
+                                        Accessible.description: mediaTile.attached
+                                                               ? "Activate to detach from post"
+                                                               : "Activate to attach to post"
+                                        Accessible.focusable: true
+                                        Accessible.focused: activeFocus
                                         Behavior on border.color { ColorAnimation { duration: 80 } }
+
+                                        Keys.onPressed: function(event) {
+                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                                                event.key === Qt.Key_Space) {
+                                                if (mediaTile.attached) {
+                                                    root.removeAttachMediaByIh(modelData.infohash);
+                                                } else {
+                                                    root.addAttachMedia(modelData.infohash, modelData.name,
+                                                                        modelData.kind, modelData.sizeText,
+                                                                        modelData.textPreview, modelData.fileUrl);
+                                                }
+                                                event.accepted = true;
+                                            }
+                                        }
+
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            anchors.margins: 1
+                                            radius: 9
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: theme.accent
+                                            visible: mediaTile.activeFocus
+                                            z: 20
+                                        }
 
                                         MediaThumb {
                                             anchors.centerIn: parent
@@ -485,6 +537,7 @@ Item {
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
+                                                mediaTile.forceActiveFocus();
                                                 if (mediaTile.attached) {
                                                     root.removeAttachMediaByIh(modelData.infohash);
                                                 } else {
@@ -739,26 +792,14 @@ Item {
                                 textFormat: Text.PlainText
                             }
                         }
-                        Rectangle {
-                            Layout.preferredWidth: 22
-                            Layout.preferredHeight: 22
-                            radius: 11
-                            color: localRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
-                            Text {
-                                anchors.centerIn: parent
-                                text: "✕"
-                                color: theme.textMuted
-                                font.pixelSize: 11
-                            }
-                            MouseArea {
-                                id: localRemoveMouse
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    root.attachedPath = "";
-                                    root.attachedName = "";
-                                }
+                        AppButton {
+                            iconName: "close"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Remove attached media"
+                            onClicked: {
+                                root.attachedPath = "";
+                                root.attachedName = "";
                             }
                         }
                     }
@@ -820,24 +861,12 @@ Item {
                                     textFormat: Text.PlainText
                                 }
                             }
-                            Rectangle {
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
-                                radius: 11
-                                color: mediaRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "✕"
-                                    color: theme.textMuted
-                                    font.pixelSize: 11
-                                }
-                                MouseArea {
-                                    id: mediaRemoveMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.removeAttachMedia(index)
-                                }
+                            AppButton {
+                                iconName: "close"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Remove attached media"
+                                onClicked: root.removeAttachMedia(index)
                             }
                         }
                     }
@@ -921,24 +950,12 @@ Item {
                                     elide: Text.ElideRight
                                 }
                             }
-                            Rectangle {
-                                Layout.preferredWidth: 22
-                                Layout.preferredHeight: 22
-                                radius: 11
-                                color: postRemoveMouse.containsMouse ? theme.surfaceHover : "transparent"
-                                Text {
-                                    anchors.centerIn: parent
-                                    text: "✕"
-                                    color: theme.textMuted
-                                    font.pixelSize: 11
-                                }
-                                MouseArea {
-                                    id: postRemoveMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: root.removeAttachPost(index)
-                                }
+                            AppButton {
+                                iconName: "close"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Remove attached post"
+                                onClicked: root.removeAttachPost(index)
                             }
                         }
                     }
@@ -972,6 +989,8 @@ Item {
             clip: true
             spacing: 14
             model: feed
+            Accessible.role: Accessible.List
+            Accessible.name: "Feed posts"
 
             delegate: Rectangle {
                 id: postCard

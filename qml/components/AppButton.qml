@@ -7,11 +7,30 @@ Item {
     property string iconName: ""
     property string variant: "secondary" // primary | secondary | ghost | danger
     property bool small: false
+    property string accessibleName: ""
+    property string accessibleDescription: ""
     signal clicked()
 
     implicitHeight: small ? 32 : 38
     implicitWidth: contentRow.implicitWidth + (small ? 20 : 28)
     opacity: enabled ? 1.0 : 0.45
+    activeFocusOnTab: true
+
+    Accessible.role: Accessible.Button
+    Accessible.name: accessibleName.length > 0 ? accessibleName : (text.length > 0 ? text : iconName)
+    Accessible.description: accessibleDescription
+    Accessible.focusable: true
+    Accessible.focused: activeFocus
+
+    Keys.onPressed: function(event) {
+        if (!root.enabled)
+            return;
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+            event.key === Qt.Key_Space) {
+            root.clicked();
+            event.accepted = true;
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -51,12 +70,25 @@ Item {
         }
     }
 
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: 8
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+    }
+
     MouseArea {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
         enabled: root.enabled
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+        onClicked: {
+            root.forceActiveFocus();
+            root.clicked();
+        }
     }
 }

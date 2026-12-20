@@ -133,6 +133,8 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --log-level LEVEL       trace, debug, info, warn, error, fatal
 --token TOKEN           Require this API token for /api/* requests
 --advertise-addrs LIST  Comma-separated public host:port list for the BEP-46 identity record
+--dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)
+--parent-tunnel HOST:PORT  Reuse a paired companion reverse tunnel to reach the primary device (delegated/mobile nodes)
 --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery
 --companion             Enable managed OpenSSH companion gateway for the parent user
 --ssh-bind ADDR         Companion SSH listen address (default: 127.0.0.1)
@@ -162,6 +164,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
+`PEERIA_CACHE_QUOTA_MB`, `PEERIA_DHT_ASSIST`, `PEERIA_PARENT_TUNNEL`,
 `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
 `PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`.
 
@@ -399,6 +402,23 @@ Security model:
   contacts that resolve the BEP-46 record connect to the tunneled TCP endpoint.
   One tunnel port is allocated per node; multiple parent devices can share it
   for failover and use their own SSH control local forward concurrently.
+- **Node-assisted DHT reachability:** in companion mode the node also announces
+  the parent's safe identity hash (and active device keys from the signed parent
+  directory) on the DHT from its own public UDP/DHT socket, advertising the
+  node's public IP with the `--tunnel-port` TCP port. Contacts that discover the
+  parent via DHT therefore reach the tunnel endpoint even though the parent is
+  behind NAT and cannot receive inbound UDP. This is enabled by default in
+  companion mode (`--dht-assist`), can be disabled with `--no-dht-assist` or
+  `PEERIA_DHT_ASSIST=0`, and is reported in `/api/companion/status` under
+  `companion.dht_assist` (targets, count, last announce timestamp).
+- **Mobile/delegated parent tunnel reuse:** a delegated secondary device can
+  reuse the parent's existing reverse tunnel instead of opening its own SSH
+  session. Start the delegated/mobile `p2ppd` with
+  `--parent-tunnel HOST:tunnel_port` (or `PEERIA_PARENT_TUNNEL`); it connects to
+  its primary device automatically through the tunnel's TCP endpoint and retries
+  when disconnected. `scripts/peeria-companion.py tunnel --reuse` reuses an
+  active local tunnel helper session for the same profile/ports, and `pair`
+  prints the matching `--parent-tunnel` hint.
 
 ### Quick setup
 
@@ -585,8 +605,8 @@ Encrypted mailbox:
   `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`,
   `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS` and
   `PEERIA_MIRROR_QUOTA_MB`.
-- Note: optional UDP/DHT reachability through the node and mobile parent-app
-  tunnel reuse remain future extensions (later phases).
+- DHT assist and mobile parent-app tunnel reuse are implemented (see above);
+  the `companion` multi-peer scenario validates both.
 
 ### Multi-device identity, linking, routing, sync & endorsements (Phase 7.6 M1–M4)
 

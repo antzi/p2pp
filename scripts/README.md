@@ -6,7 +6,9 @@ This folder contains installation, deployment and release tooling for Peeria
 ```
 scripts/
 ├── install-peeria-node.sh      One-command VM/server installer (uses sudo)
-├── package-peeria-desktop.sh   Build Linux .deb for the Qt 6 Quick/QML desktop app
+├── package-peeria-desktop.sh   Build Linux .deb + portable .tar.gz for the Qt 6 Quick/QML desktop app
+├── package-peeria-appimage.sh  Build a portable AppImage recipe/stage for the desktop app
+├── package-peeria-flatpak.sh   Build a Flatpak bundle from packaging/flatpak/org.peeria.Peeria.yaml
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
@@ -78,6 +80,13 @@ scripts/peeria-companion.py pair \
 
 # After starting the parent Peeria app/node on local port 6881:
 scripts/peeria-companion.py tunnel --local-port 6881 --control-port 18787
+
+# Reuse the already-running tunnel helper (e.g. from another parent/mobile
+# launcher) instead of opening a second SSH session:
+scripts/peeria-companion.py tunnel --reuse --local-port 6881 --control-port 18787
+
+# A delegated/mobile node reuses the parent's tunnel endpoint directly:
+p2ppd --data-dir ~/.peeria-device --parent-tunnel node.example.com:16881
 
 # Primary node can push its device directory to the paired companion
 # automatically (and collect companion rotation witnesses):
@@ -234,7 +243,9 @@ for the remaining platforms are planned for their respective phases.
 
 | Target platform | Distribution format | Status |
 |---|---|---|
-| Linux desktop (Ubuntu/Debian) | `.deb` (`peeria_<version>_<arch>.deb`) | Built by `scripts/package-peeria-desktop.sh` / CI |
+| Linux desktop (Ubuntu/Debian) | `.deb` (`peeria_<version>_<arch>.deb`), `.tar.gz` | Built by `scripts/package-peeria-desktop.sh` / CI |
+| Linux desktop (portable) | AppImage (`peeria_<version>_<arch>.AppImage`) | Recipe: `scripts/package-peeria-appimage.sh` (linuxdeploy/appimagetool; `--stage-only` works without tooling) |
+| Linux desktop (sandboxed) | Flatpak bundle (`org.peeria.Peeria`) | Recipe: `packaging/flatpak/org.peeria.Peeria.yaml`, `scripts/package-peeria-flatpak.sh` (org.kde.Sdk//6.8) |
 | Linux headless server (Peeria Node) | `.deb` (`peeria-node_<version>_<arch>.deb`), `.tar.gz` (`peeria-node_<version>_linux_<arch>.tar.gz`), Docker image `antzi/peeria-node` | Built by `scripts/package-peeria-node.sh` + Docker publish |
 | Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
 | macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |
@@ -276,6 +287,9 @@ GitHub repository secrets required for Docker Hub publishing:
 # also create/update GitHub release and upload ./dist/* (gh auth required)
 ./scripts/release.sh 0.1.0 --upload
 
+# also build optional AppImage / Flatpak desktop artifacts (tooling required)
+./scripts/release.sh 0.1.0 --appimage --flatpak
+
 # server-only artifacts (no Qt required)
 ./scripts/release.sh 0.1.0 --skip-desktop
 ```
@@ -286,6 +300,11 @@ GitHub repository secrets required for Docker Hub publishing:
 # Desktop app (Ubuntu/Debian with Qt 6 QML runtime packages from the .deb Depends)
 sudo apt install ./dist/peeria_0.1.0_amd64.deb
 # Or use the portable desktop tarball (peeria_0.1.0_linux_x86_64.tar.gz)
+
+# AppImage / Flatpak recipes (optional tooling)
+./scripts/package-peeria-appimage.sh build dist
+./scripts/package-peeria-appimage.sh build dist --stage-only  # AppDir without tooling
+./scripts/package-peeria-flatpak.sh --bundle dist/org.peeria.Peeria.flatpak
 
 # Headless server as a systemd service
 sudo apt install ./dist/peeria-node_0.1.0_amd64.deb

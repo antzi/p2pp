@@ -36,6 +36,8 @@ Item {
             clip: true
             spacing: 10
             model: torrents
+            Accessible.role: Accessible.List
+            Accessible.name: "Catalog collections"
 
             delegate: Rectangle {
                 width: transfersList.width

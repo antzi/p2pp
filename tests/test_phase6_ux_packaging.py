@@ -1,0 +1,130 @@
+#!/usr/bin/env python3
+"""Static checks for Phase 6 polish: shortcuts, accessibility, video posters,
+and AppImage/Flatpak packaging recipes (redesign-independent, no Qt runtime)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def main() -> int:
+    main_qml = read("qml/Main.qml")
+    for seq in ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5",
+                "Ctrl+6", "Ctrl+7", "Ctrl+," , "Ctrl+F", "Ctrl+K",
+                "Ctrl+N", "Ctrl+Q"]:
+        check(f'sequence: "{seq}"' in main_qml, f"Main.qml defines shortcut {seq}")
+    check("function focusSearch()" in main_qml and
+          "function focusComposer()" in main_qml,
+          "Main.qml routes shortcuts to page focus helpers")
+    for page_id in ["feedPage", "messagesPage", "peoplePage", "transfersPage",
+                    "profilePage", "settingsPage", "searchPage"]:
+        check(page_id in main_qml, f"Main.qml names {page_id} for shortcut routing")
+
+    for rel, role, focusable in [
+        ("qml/components/AppButton.qml", "Accessible.Button", "activeFocusOnTab: true"),
+        ("qml/components/NavItem.qml", "Accessible.PageTab", "activeFocusOnTab: true"),
+        ("qml/components/Toggle.qml", "Accessible.CheckBox", "activeFocusOnTab: true"),
+        ("qml/components/AppTextField.qml", "Accessible.EditableText", "Accessible.focusable: true"),
+    ]:
+        text = read(rel)
+        check(role in text, f"{rel} exposes accessible role {role}")
+        check("Accessible.name:" in text, f"{rel} exposes an accessible name")
+        check(focusable in text, f"{rel} is keyboard focusable")
+        check("Keys.onPressed" in text or "TextField" in rel,
+              f"{rel} supports keyboard activation")
+
+    for rel in ["qml/components/MediaView.qml", "qml/components/VideoPlayer.qml",
+                "qml/components/AudioPlayer.qml", "qml/components/ImageViewer.qml",
+                "qml/components/PageHeader.qml", "qml/components/MediaThumb.qml",
+                "qml/components/Toast.qml", "qml/components/EmptyState.qml",
+                "qml/components/Avatar.qml", "qml/pages/SearchPage.qml",
+                "qml/pages/MessagesPage.qml", "qml/pages/SettingsPage.qml",
+                "qml/pages/ProfilePage.qml", "qml/dialogs/ContactDialog.qml",
+                "qml/dialogs/ShareDialog.qml"]:
+        check("Accessible." in read(rel), f"{rel} exposes accessibility metadata")
+
+    feed = read("qml/pages/FeedPage.qml")
+    check("Accessible.name: \"Post text\"" in feed and
+          "activeFocusOnTab: true" in feed and "Keys.onPressed" in feed,
+          "Feed composer and gallery tiles are keyboard/accessibility enabled")
+    check("function focusComposer()" in feed, "FeedPage exposes focusComposer()")
+    search = read("qml/pages/SearchPage.qml")
+    check("function focusSearch()" in search, "SearchPage exposes focusSearch()")
+    messages = read("qml/pages/MessagesPage.qml")
+    check('sequence: "Ctrl+Return"' in messages and
+          "Accessible.role: Accessible.ListItem" in messages,
+          "Messages supports Ctrl+Return send and accessible conversation rows")
+    settings = read("qml/pages/SettingsPage.qml")
+    check("Keyboard shortcuts" in settings and "Ctrl+N" in settings and
+          "Ctrl+F or Ctrl+K" in settings,
+          "Settings documents keyboard shortcuts")
+    video_player = read("qml/components/VideoPlayer.qml")
+    check("Qt.Key_Left" in video_player and "Qt.Key_Right" in video_player and
+          "Qt.Key_Space" in video_player,
+          "VideoPlayer supports keyboard play/pause and seeking")
+    viewer = read("qml/components/ImageViewer.qml")
+    check('sequence: "+"' in viewer and 'sequence: "-"' in viewer,
+          "ImageViewer supports keyboard zoom")
+
+    # Large-video poster thumbnails: QML renders cached poster images and no
+    # longer creates a MediaPlayer per thumbnail; C++ poster cache exists.
+    thumb = read("qml/components/MediaThumb.qml")
+    check("MediaPlayer" not in thumb and "VideoOutput" not in thumb,
+          "MediaThumb does not create per-tile video decoders")
+    check("videoPosterUrl" in thumb and "posterUrl" in thumb,
+          "MediaThumb uses cached C++ poster URLs")
+    poster_cpp = read("desktop-qml/src/video_poster.cpp")
+    poster_h = read("desktop-qml/src/video_poster.h")
+    check("QCryptographicHash::Sha256" in poster_cpp and
+          "QMediaPlayer" in poster_cpp and "QProcess" in poster_cpp,
+          "VideoPosterCache extracts frames asynchronously with ffmpeg fallback")
+    check("m_maxConcurrent = 2" in poster_h and "pruneCache" in poster_h,
+          "VideoPosterCache bounds concurrency and prunes old posters")
+    controller = read("desktop-qml/src/app_controller.cpp")
+    check("VideoPosterCache" in controller and "videoPosterReady" in controller,
+          "AppController exposes poster cache to QML")
+    desktop_cmake = read("desktop-qml/CMakeLists.txt")
+    check("video_poster.cpp" in desktop_cmake and "Qt6::Multimedia" in desktop_cmake,
+          "desktop build links the poster cache and Qt Multimedia")
+
+    # Packaging recipes.
+    appimage = ROOT / "scripts/package-peeria-appimage.sh"
+    flatpak_sh = ROOT / "scripts/package-peeria-flatpak.sh"
+    manifest = ROOT / "packaging/flatpak/org.peeria.Peeria.yaml"
+    metainfo = ROOT / "packaging/flatpak/org.peeria.Peeria.metainfo.xml"
+    desktop = ROOT / "packaging/flatpak/org.peeria.Peeria.desktop"
+    for path in (appimage, flatpak_sh, manifest, metainfo, desktop):
+        check(path.is_file(), f"packaging file exists: {path.relative_to(ROOT)}")
+    check("--stage-only" in appimage.read_text() and
+          "linuxdeploy" in appimage.read_text() and
+          "appimagetool" in appimage.read_text(),
+          "AppImage recipe supports staging and linuxdeploy/appimagetool")
+    subprocess.run(["bash", "-n", str(appimage)], check=True)
+    subprocess.run(["bash", "-n", str(flatpak_sh)], check=True)
+    manifest_text = manifest.read_text()
+    check("app-id: org.peeria.Peeria" in manifest_text and
+          "runtime: org.kde.Platform" in manifest_text and
+          "name: libsodium" in manifest_text and "name: miniupnpc" in manifest_text,
+          "Flatpak manifest defines app id, KDE runtime and bundled dependencies")
+    subprocess.run(["bash", str(flatpak_sh), "--validate-only"], check=True,
+                   capture_output=True)
+    print("test_phase6_ux_packaging: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,4 @@
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml Widgets)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Qml Widgets Multimedia)
 
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
@@ -13,6 +13,7 @@ add_executable(peeria_desktop
     src/conversation_model.cpp
     src/theme.h
     src/core_thread.cpp
+    src/video_poster.cpp
 )
 
 target_include_directories(peeria_desktop PRIVATE
@@ -28,6 +29,7 @@ target_link_libraries(peeria_desktop
         Qt6::Qml
         Qt6::Gui
         Qt6::Widgets
+        Qt6::Multimedia
 )
 
 file(GLOB_RECURSE PEERIA_QML_FILES CONFIGURE_DEPENDS

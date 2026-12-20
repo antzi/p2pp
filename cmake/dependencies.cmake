@@ -26,14 +26,26 @@ if(UNIX)
     endif()
 endif()
 
-# libsodium via FetchContent
-FetchContent_Declare(Sodium
-    GIT_REPOSITORY https://github.com/robinlinden/libsodium-cmake.git
-    GIT_TAG        cfebfd3da486d5a86c644c8b47067e5411c7599c
-)
-set(SODIUM_DISABLE_TESTS ON CACHE BOOL "" FORCE)
-set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(Sodium)
+# libsodium: prefer a system package when requested (distro/Flatpak builds),
+# otherwise fetch the pinned CMake wrapper.
+option(P2PP_USE_SYSTEM_SODIUM "Link against system libsodium instead of FetchContent" OFF)
+if(P2PP_USE_SYSTEM_SODIUM)
+    find_path(SODIUM_INCLUDE_DIR NAMES sodium.h REQUIRED)
+    find_library(SODIUM_LIBRARY NAMES sodium REQUIRED)
+    add_library(sodium UNKNOWN IMPORTED)
+    set_target_properties(sodium PROPERTIES
+        IMPORTED_LOCATION "${SODIUM_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${SODIUM_INCLUDE_DIR}"
+    )
+else()
+    FetchContent_Declare(Sodium
+        GIT_REPOSITORY https://github.com/robinlinden/libsodium-cmake.git
+        GIT_TAG        cfebfd3da486d5a86c644c8b47067e5411c7599c
+    )
+    set(SODIUM_DISABLE_TESTS ON CACHE BOOL "" FORCE)
+    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
+    FetchContent_MakeAvailable(Sodium)
+endif()
 
 # OpenSSL (SHA-1 for BitTorrent protocol compatibility)
 find_package(OpenSSL REQUIRED)

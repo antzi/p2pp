@@ -6,8 +6,49 @@ Item {
     id: root
     property string source: ""
     property string name: ""
+    property string posterUrl: ""
+    property string accessibleName: ""
     implicitHeight: 210
     implicitWidth: 320
+    activeFocusOnTab: true
+
+    Accessible.role: Accessible.Grouping
+    Accessible.name: accessibleName.length > 0 ? accessibleName
+                    : (name.length > 0 ? "Video: " + name : "Video player")
+    Accessible.description: "Press Space to play or pause, Left and Right to seek, Up and Down to change volume"
+    Accessible.focusable: true
+    Accessible.focused: activeFocus
+
+    Keys.onPressed: function(event) {
+        var step = 5000;
+        if (event.key === Qt.Key_Space) {
+            if (player.playbackState === MediaPlayer.PlayingState)
+                player.pause();
+            else
+                player.play();
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Left) {
+            player.setPosition(Math.max(0, Math.floor(player.position) - step));
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Right) {
+            player.setPosition(Math.min(player.duration > 0 ? Math.floor(player.duration)
+                                                            : Math.floor(player.position) + step,
+                                        Math.floor(player.position) + step));
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Up) {
+            audioOut.volume = Math.min(1.0, audioOut.volume + 0.05);
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Down) {
+            audioOut.volume = Math.max(0.0, audioOut.volume - 0.05);
+            event.accepted = true;
+        } else if (event.key === Qt.Key_Home) {
+            player.setPosition(0);
+            event.accepted = true;
+        } else if (event.key === Qt.Key_End && player.duration > 0) {
+            player.setPosition(Math.floor(player.duration) - 1);
+            event.accepted = true;
+        }
+    }
 
     AudioOutput {
         id: audioOut
@@ -29,6 +70,17 @@ Item {
         border.width: 1
         border.color: theme.border
         clip: true
+
+        Image {
+            visible: root.posterUrl.length > 0 &&
+                     player.playbackState !== MediaPlayer.PlayingState
+            anchors.fill: parent
+            anchors.bottomMargin: 34
+            source: visible ? root.posterUrl : ""
+            fillMode: Image.PreserveAspectFit
+            asynchronous: true
+            cache: false
+        }
 
         VideoOutput {
             id: videoOut
@@ -53,10 +105,18 @@ Item {
                 color: theme.text
                 font.pixelSize: 22
             }
+            Accessible.role: Accessible.Button
+            Accessible.name: player.playbackState === MediaPlayer.PlayingState ? "Pause video" : "Play video"
             MouseArea {
                 anchors.fill: parent
                 cursorShape: Qt.PointingHandCursor
-                onClicked: player.play()
+                onClicked: {
+                    root.forceActiveFocus();
+                    if (player.playbackState === MediaPlayer.PlayingState)
+                        player.pause();
+                    else
+                        player.play();
+                }
             }
         }
 
@@ -82,10 +142,13 @@ Item {
                         color: theme.text
                         font.pixelSize: 12
                     }
+                    Accessible.role: Accessible.Button
+                    Accessible.name: player.playbackState === MediaPlayer.PlayingState ? "Pause video" : "Play video"
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            root.forceActiveFocus();
                             if (player.playbackState === MediaPlayer.PlayingState)
                                 player.pause();
                             else
@@ -110,10 +173,13 @@ Item {
                             color: theme.accent
                         }
                     }
+                    Accessible.role: Accessible.Slider
+                    Accessible.name: "Video position"
                     MouseArea {
                         anchors.fill: parent
                         cursorShape: Qt.PointingHandCursor
                         onClicked: {
+                            root.forceActiveFocus();
                             if (player.duration > 0)
                                 player.position = (mouseX / width) * player.duration;
                         }
@@ -135,5 +201,15 @@ Item {
                 }
             }
         }
+    }
+
+    Rectangle {
+        anchors.fill: parent
+        radius: 10
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+        z: 10
     }
 }

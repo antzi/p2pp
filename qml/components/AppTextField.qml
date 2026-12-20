@@ -4,6 +4,14 @@ import QtQuick.Controls
 TextField {
     id: root
     property bool mono: false
+    property string accessibleName: ""
+    property string accessibleDescription: ""
+
+    Accessible.role: Accessible.EditableText
+    Accessible.name: accessibleName.length > 0 ? accessibleName : placeholderText
+    Accessible.description: accessibleDescription
+    Accessible.focusable: true
+    Accessible.focused: activeFocus
 
     color: theme.text
     placeholderTextColor: theme.textMuted

@@ -1,0 +1,59 @@
+# Flatpak manifest for the Peeria Qt 6 Quick/QML desktop app.
+# Build with: scripts/package-peeria-flatpak.sh
+app-id: org.peeria.Peeria
+runtime: org.kde.Platform
+runtime-version: "6.8"
+sdk: org.kde.Sdk
+command: peeria_desktop
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=home
+  - --filesystem=xdg-cache/peeria:create
+  - --socket=pulseaudio
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.kde.StatusNotifierWatcher
+modules:
+  - name: libsodium
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=${FLATPAK_DEST} --disable-static
+      - make -j${FLATPAK_BUILDER_N_JOBS}
+      - make install
+    sources:
+      - type: archive
+        url: https://download.libsodium.org/libsodium/releases/libsodium-1.0.20.tar.gz
+        sha256: ebb65ef6ca439333c2bb41a0c1990587288da07f6c7fd07cb3a18cc18d30ce19
+  - name: miniupnpc
+    buildsystem: simple
+    build-commands:
+      - cd miniupnpc && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST}
+        -DUPNPC_BUILD_TESTS=OFF -DUPNPC_BUILD_SAMPLE=OFF -DUPNPC_BUILD_STATIC=OFF
+      - cd miniupnpc && cmake --build build -j${FLATPAK_BUILDER_N_JOBS}
+      - cd miniupnpc && cmake --install build
+    sources:
+      - type: archive
+        url: https://github.com/miniupnp/miniupnp/archive/refs/tags/miniupnpc_2_3_3.tar.gz
+        sha256: 8cf2c833b3e76fc4893ff29c2a376e3394962449e5970e373c0a91421724d222
+  - name: peeria
+    buildsystem: simple
+    build-commands:
+      - cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        -DCMAKE_INSTALL_PREFIX=${FLATPAK_DEST}
+        -DCMAKE_PREFIX_PATH=${FLATPAK_DEST}
+        -DP2PP_USE_SYSTEM_SODIUM=ON
+        -DP2PP_SERVER=OFF
+        -DP2PP_NO_DESKTOP=OFF
+        -DP2PP_QML_UI=ON
+      - cmake --build build --target peeria_desktop -j${FLATPAK_BUILDER_N_JOBS}
+      - install -Dm755 build/desktop-qml/peeria_desktop ${FLATPAK_DEST}/bin/peeria_desktop
+      - install -Dm644 packaging/flatpak/org.peeria.Peeria.desktop ${FLATPAK_DEST}/share/applications/org.peeria.Peeria.desktop
+      - install -Dm644 desktop-qml/peeria.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/org.peeria.Peeria.svg
+      - install -Dm644 packaging/flatpak/org.peeria.Peeria.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.peeria.Peeria.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..

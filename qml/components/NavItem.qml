@@ -8,7 +8,24 @@ Item {
     property bool active: false
     property int badge: 0
     property bool compact: false
+    property string accessibleDescription: ""
     signal clicked()
+
+    activeFocusOnTab: true
+
+    Accessible.role: Accessible.PageTab
+    Accessible.name: label + (badge > 0 ? (", " + (badge > 99 ? "99+" : badge) + " unread") : "")
+    Accessible.description: accessibleDescription
+    Accessible.focusable: true
+    Accessible.focused: activeFocus
+
+    Keys.onPressed: function(event) {
+        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+            event.key === Qt.Key_Space) {
+            root.clicked();
+            event.accepted = true;
+        }
+    }
 
     Rectangle {
         anchors.fill: parent
@@ -103,11 +120,24 @@ Item {
         }
     }
 
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: 8
+        color: "transparent"
+        border.width: 2
+        border.color: theme.accent
+        visible: root.activeFocus
+    }
+
     MouseArea {
         id: mouse
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.clicked()
+        onClicked: {
+            root.forceActiveFocus();
+            root.clicked();
+        }
     }
 }

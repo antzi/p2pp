@@ -11,6 +11,8 @@ Item {
     property real size: 20
     implicitWidth: size
     implicitHeight: size
+    Accessible.role: Accessible.Graphic
+    Accessible.name: name
 
     readonly property var iconPaths: ({
         "peeria": '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="2.2" fill="#FFFFFF" stroke="none"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/>',

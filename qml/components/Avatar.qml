@@ -8,6 +8,8 @@ Rectangle {
     implicitWidth: size
     implicitHeight: size
     radius: size / 2
+    Accessible.role: Accessible.Graphic
+    Accessible.name: (name && name.trim().length > 0) ? name : (pk.length > 0 ? pk : "Avatar")
     color: {
         var palette = ["#1F4E4A", "#2A3F63", "#4A3560", "#5A3E2B", "#274A2F", "#4B2E3B"];
         var s = (root.name && root.name.trim().length > 0) ? root.name.trim() : (root.pk || "?");

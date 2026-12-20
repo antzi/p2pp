@@ -4442,6 +4442,34 @@ int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
     return p2pp_connect_peer(d, ip, port, ih);
 }
 
+int p2pp_daemon_announce_endpoint(p2pp_daemon_t *d, const uint8_t pk[32],
+                                  uint16_t port)
+{
+    if (!d || !pk || port == 0)
+        return -1;
+    uint8_t ih[20];
+    identity_hash(pk, ih);
+    P2PP_INFO("DHT assist: announcing %02x%02x%02x%02x... at TCP port %u",
+              pk[0], pk[1], pk[2], pk[3], (unsigned)port);
+    if (dht_search(ih, (int)port, AF_INET, dht_event_callback, d) < 0)
+        return -1;
+    return 0;
+}
+
+int p2pp_daemon_has_peer_identity(const p2pp_daemon_t *d,
+                                  const uint8_t identity_pk[32])
+{
+    if (!d || !identity_pk)
+        return 0;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        const p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && peer->remote_pk_valid &&
+            memcmp(peer->remote_pk, identity_pk, 32) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 int p2pp_daemon_sign(p2pp_daemon_t *d, const unsigned char *msg, size_t len,
                      unsigned char sig[64])
 {

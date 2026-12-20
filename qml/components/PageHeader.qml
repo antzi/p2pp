@@ -18,12 +18,16 @@ Item {
             color: theme.text
             font.pixelSize: 24
             font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            Accessible.name: root.title
         }
         Text {
             visible: root.subtitle.length > 0
             text: root.subtitle
             color: theme.textMuted
             font.pixelSize: 13
+            Accessible.role: Accessible.StaticText
+            Accessible.name: root.subtitle
         }
     }
 

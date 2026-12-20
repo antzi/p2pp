@@ -83,6 +83,8 @@ Dialog {
             color: theme.text
             font.pixelSize: 18
             font.weight: Font.Bold
+            Accessible.role: Accessible.Heading
+            Accessible.name: text
         }
         Text {
             Layout.fillWidth: true
@@ -131,6 +133,7 @@ Dialog {
                 id: nameField
                 Layout.fillWidth: true
                 placeholderText: "Name shown to contacts"
+                accessibleName: "Display name"
                 maximumLength: 255
             }
 
@@ -208,6 +211,8 @@ Dialog {
                     anchors.margins: 12
                     readOnly: true
                     selectByMouse: true
+                    Accessible.role: Accessible.EditableText
+                    Accessible.name: "Collection id"
                     text: root.collectionId
                     color: theme.text
                     font.family: "monospace"

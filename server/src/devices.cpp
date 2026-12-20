@@ -1292,6 +1292,10 @@ bool Node::companionAcceptDirectory(const std::string &raw,
     m_companion_directory = std::move(dir);
     m_companion_directory_loaded = true;
     m_companion_witness_token.clear();
+    {
+        std::lock_guard<std::mutex> assist_lock(m_dht_assist_mutex);
+        m_dht_assist_last = 0;
+    }
     const std::string witness_path =
         m_cfg.data_dir + "/companion/parent_witness.json";
     if (!m_companion_directory.root_chain_tokens.empty()) {

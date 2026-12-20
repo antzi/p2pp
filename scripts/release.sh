@@ -9,6 +9,8 @@
 #   --build-dir DIR   Build directory (default: ./build-release)
 #   --dist-dir DIR    Output directory (default: ./dist)
 #   --skip-desktop    Only build Peeria Node artifacts
+#   --appimage        Also build the desktop AppImage (requires linuxdeploy/qt plugin or appimagetool)
+#   --flatpak         Also build the desktop Flatpak bundle (requires flatpak-builder + org.kde.Sdk//6.8)
 #   --docker          Also build/tag/push the Docker image
 #   --upload          Create/update the GitHub Release v<VERSION> and upload assets (requires gh)
 #   --tag             Tag/push logic is not performed here; create/push git tag yourself first
@@ -31,6 +33,8 @@ VERSION=""
 BUILD_DIR="$REPO_ROOT/build-release"
 DIST_DIR="$REPO_ROOT/dist"
 SKIP_DESKTOP=0
+DO_APPIMAGE=0
+DO_FLATPAK=0
 DO_DOCKER=0
 DO_UPLOAD=0
 
@@ -41,6 +45,8 @@ while [ $# -gt 0 ]; do
         --dist-dir) DIST_DIR="${2:?--dist-dir requires a value}"; shift 2 ;;
         --dist-dir=*) DIST_DIR="${1#*=}"; shift ;;
         --skip-desktop) SKIP_DESKTOP=1; shift ;;
+        --appimage) DO_APPIMAGE=1; shift ;;
+        --flatpak) DO_FLATPAK=1; shift ;;
         --docker) DO_DOCKER=1; shift ;;
         --upload) DO_UPLOAD=1; shift ;;
         -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
@@ -76,8 +82,15 @@ cmake --build "$BUILD_DIR" --target p2ppd -j"$(nproc 2>/dev/null || echo 2)"
 if [ "$SKIP_DESKTOP" -eq 0 ]; then
     if cmake --build "$BUILD_DIR" --target peeria_desktop -j"$(nproc 2>/dev/null || echo 2)"; then
         "$REPO_ROOT/scripts/package-peeria-desktop.sh" "$BUILD_DIR" "$DIST_DIR"
+        if [ "$DO_APPIMAGE" -eq 1 ]; then
+            "$REPO_ROOT/scripts/package-peeria-appimage.sh" "$BUILD_DIR" "$DIST_DIR"
+        fi
+        if [ "$DO_FLATPAK" -eq 1 ]; then
+            "$REPO_ROOT/scripts/package-peeria-flatpak.sh" \
+                --bundle "$DIST_DIR/org.peeria.Peeria.flatpak"
+        fi
     else
-        echo "Warning: peeria_desktop target was not built (Qt 6 Quick/QML toolchain may be missing); skipping desktop .deb." >&2
+        echo "Warning: peeria_desktop target was not built (Qt 6 Quick/QML toolchain may be missing); skipping desktop packages." >&2
     fi
 fi
 

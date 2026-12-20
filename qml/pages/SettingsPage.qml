@@ -6,6 +6,7 @@ import "../components"
 
 Item {
     id: root
+    objectName: "settingsPage"
 
     property bool draftEnabled: false
     property string draftFolder: ""
@@ -94,6 +95,7 @@ Item {
                         spacing: 10
                         Toggle {
                             checked: root.draftEnabled
+                            accessibleName: "Share files from a folder"
                             onToggled: function(value) {
                                 root.draftEnabled = value;
                                 root.dirty = true;
@@ -116,6 +118,7 @@ Item {
                             Layout.fillWidth: true
                             enabled: root.draftEnabled
                             placeholderText: "/home/you/Shared"
+                            accessibleName: "Auto-share folder path"
                             onTextEdited: {
                                 root.draftFolder = text;
                                 root.dirty = true;
@@ -134,6 +137,7 @@ Item {
                         Toggle {
                             checked: root.draftRecursive
                             enabled: root.draftEnabled
+                            accessibleName: "Include files from sub-folders"
                             onToggled: function(value) {
                                 root.draftRecursive = value;
                                 root.dirty = true;
@@ -233,6 +237,72 @@ Item {
                             color: theme.text
                             font.pixelSize: 11
                             font.family: "monospace"
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: shortcutsCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: shortcutsCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 8
+
+                    Text {
+                        text: "Keyboard shortcuts"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Use Tab and Shift+Tab to move through controls, Enter or Space to activate buttons and toggles, and Escape to close dialogs."
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                    Repeater {
+                        model: [
+                            { keys: "Ctrl+1 … Ctrl+7", action: "Switch between Feed, Messages, People, Transfers, Profile, Settings and Search" },
+                            { keys: "Ctrl+N", action: "Open Feed and focus the new post editor" },
+                            { keys: "Ctrl+F or Ctrl+K", action: "Focus search" },
+                            { keys: "Ctrl+,", action: "Open Settings" },
+                            { keys: "Ctrl+Return", action: "Publish the current post or send the current message" },
+                            { keys: "Space / arrows", action: "Play, pause and seek a focused video player; activate focused controls" }
+                        ]
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+                            Text {
+                                Layout.preferredWidth: 150
+                                text: modelData.keys
+                                color: theme.accent
+                                font.family: "monospace"
+                                font.pixelSize: 11
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: modelData.keys
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.action
+                                color: theme.textMuted
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: modelData.action
+                            }
                         }
                     }
                 }

@@ -5,8 +5,20 @@ import "../components"
 
 Item {
     id: root
+    objectName: "messagesPage"
     property string attachedPath: ""
     property string attachedName: ""
+
+    function focusMessageInput() {
+        msgInput.forceActiveFocus();
+    }
+
+    Shortcut {
+        sequence: "Ctrl+Return"
+        enabled: root.visible && app.currentPeerPk.length > 0 &&
+                 (msgInput.text.trim().length > 0 || root.attachedPath.length > 0)
+        onActivated: root.sendCurrent()
+    }
 
     function urlToPath(u) {
         var s = u.toString();
@@ -72,14 +84,43 @@ Item {
                 clip: true
                 spacing: 4
                 model: contacts
+                Accessible.role: Accessible.List
+                Accessible.name: "Conversations"
 
                 delegate: Rectangle {
                     width: contactList.width
                     height: 62
                     radius: 9
+                    activeFocusOnTab: true
+                    Accessible.role: Accessible.ListItem
+                    Accessible.name: model.displayName +
+                                      (model.unread > 0 ? ", " + model.unread + " unread" : "")
+                    Accessible.description: model.lastMessage.length > 0
+                                            ? model.lastMessage : model.shortId
+                    Accessible.focusable: true
+                    Accessible.focused: activeFocus
                     color: app.currentPeerPk === model.pkHex ? theme.accentSoft
                            : (rowMouse.containsMouse ? theme.surfaceAlt : "transparent")
                     Behavior on color { ColorAnimation { duration: 100 } }
+
+                    Keys.onPressed: function(event) {
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                            event.key === Qt.Key_Space) {
+                            app.selectConversation(model.pkHex);
+                            event.accepted = true;
+                        }
+                    }
+
+                    Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 1
+                        radius: 8
+                        color: "transparent"
+                        border.width: 2
+                        border.color: theme.accent
+                        visible: parent.activeFocus
+                        z: 10
+                    }
 
                     RowLayout {
                         anchors.fill: parent
@@ -132,7 +173,10 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: app.selectConversation(model.pkHex)
+                        onClicked: {
+                            parent.forceActiveFocus();
+                            app.selectConversation(model.pkHex);
+                        }
                     }
                 }
             }
@@ -231,6 +275,8 @@ Item {
                         clip: true
                         spacing: 6
                         model: conversation
+                        Accessible.role: Accessible.List
+                        Accessible.name: "Messages"
                         onCountChanged: if (count > 0) Qt.callLater(positionViewAtEnd)
 
                         delegate: Item {
@@ -352,6 +398,8 @@ Item {
                                 id: msgInput
                                 Layout.fillWidth: true
                                 placeholderText: "Write a message…"
+                                accessibleName: "Message text"
+                                accessibleDescription: "Write a message. Press Enter or Ctrl+Return to send."
                                 onAccepted: root.sendCurrent()
                             }
                             AppButton {
@@ -394,15 +442,42 @@ Item {
                                         font.pixelSize: 12
                                         font.weight: Font.DemiBold
                                     }
-                                    Text {
-                                        text: "✕"
-                                        color: theme.textMuted
-                                        font.pixelSize: 12
+                                    Item {
+                                        width: 22
+                                        height: 22
+                                        activeFocusOnTab: true
+                                        Accessible.role: Accessible.Button
+                                        Accessible.name: "Remove attachment"
+                                        Accessible.focusable: true
+                                        Accessible.focused: activeFocus
+                                        Keys.onPressed: function(event) {
+                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                                                event.key === Qt.Key_Space) {
+                                                root.attachedPath = "";
+                                                root.attachedName = "";
+                                                event.accepted = true;
+                                            }
+                                        }
+                                        Rectangle {
+                                            anchors.fill: parent
+                                            radius: 11
+                                            color: "transparent"
+                                            border.width: 2
+                                            border.color: theme.accent
+                                            visible: parent.activeFocus
+                                        }
+                                        Text {
+                                            anchors.centerIn: parent
+                                            text: "✕"
+                                            color: theme.textMuted
+                                            font.pixelSize: 12
+                                        }
                                         MouseArea {
                                             anchors.fill: parent
                                             anchors.margins: -4
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
+                                                parent.forceActiveFocus();
                                                 root.attachedPath = "";
                                                 root.attachedName = "";
                                             }

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Peeria
+GenericName=Peer-to-peer social network
+Comment=Your people. Your media. Your network — nobody else's.
+Exec=peeria_desktop
+Icon=org.peeria.Peeria
+Terminal=false
+Categories=Network;FileTransfer;Chat;Social;
+Keywords=p2p;peer;chat;share;media;
+StartupWMClass=peeria_desktop
+X-GNOME-UsesNotifications=true

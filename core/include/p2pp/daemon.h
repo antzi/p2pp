@@ -254,6 +254,15 @@ int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
 
 int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
                                      const char *host, uint16_t port);
+/* Node-assisted DHT reachability: announce through this daemon's DHT
+   socket that identity `pk` is reachable at TCP port `port` from this
+   node's public IP (for example a companion node forwarding a parent's
+   reverse SSH tunnel).  Returns 0 when the announcement was scheduled. */
+int p2pp_daemon_announce_endpoint(p2pp_daemon_t *d, const uint8_t pk[32],
+                                  uint16_t port);
+/* Returns 1 if any connected peer authenticates as `identity_pk`. */
+int p2pp_daemon_has_peer_identity(const p2pp_daemon_t *d,
+                                  const uint8_t identity_pk[32]);
 /* Resolve/connect one device of a contact identity (cached endpoint or
    BEP-46 device record keyed by device_pk). */
 int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
