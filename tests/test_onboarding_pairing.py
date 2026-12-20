@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -84,14 +85,24 @@ class Node:
                 self.proc.wait(timeout=5)
         self.proc = None
 
-    def get(self, path):
-        req = urllib.request.Request(self.base + path,
-                                     headers={"X-Peeria-Token": self.token})
+    def req(self, method, path, body=None):
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        headers = {"X-Peeria-Token": self.token}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(self.base + path, data=data,
+                                     method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=10) as r:
                 return r.status, json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read().decode() or "{}")
+
+    def get(self, path):
+        return self.req("GET", path)
+
+    def post(self, path, body=None):
+        return self.req("POST", path, body if body is not None else {})
 
 
 def main() -> int:
@@ -137,6 +148,23 @@ def main() -> int:
               linked.get("is_primary") is False,
               "server directory records the newly linked delegated device")
 
+        # Create state on the primary before the new device connects: contact,
+        # message/read state and a pinned collection must be restored to the
+        # newly paired device via encrypted own-device sync.
+        peer_pk = secrets.token_hex(32)
+        status, _ = server.post("/api/contacts",
+                                {"pk": peer_pk, "name": "Restored Contact"})
+        check(status == 200, "primary stores contact for device restore")
+        status, _ = server.post("/api/messages",
+                                {"peer": peer_pk, "text": "restored history message"})
+        check(status == 200, "primary stores message history for device restore")
+        status, _ = server.post("/api/messages/read", {"peer": peer_pk})
+        check(status == 200, "primary stores conversation read state")
+        status, _ = server.post("/api/profile", {
+            "name": "Restored Profile", "publish": False,
+        })
+        check(status == 200, "primary sets profile name for device restore")
+
         delegated = Node(p2ppd, device_dir, "delegated-device-token")
         delegated.start()
         status, delegated_state = delegated.get("/api/state")
@@ -147,6 +175,38 @@ def main() -> int:
               delegated_state.get("device_pk") != delegated_state.get("identity_pk") and
               delegated_state.get("device_cert"),
               "delegated app device shares the server's identity with its own device key/cert")
+        # Connect the new device to the primary (same identity) and verify the
+        # encrypted state restore arrives.
+        status, _ = delegated.post("/api/peers/connect", {
+            "pk": server_state.get("identity_pk"),
+            "host": "127.0.0.1", "port": server.tcp,
+        })
+        deadline = time.time() + 30
+        restored = False
+        last_debug = None
+        while time.time() < deadline:
+            _, st = delegated.get("/api/state")
+            _, contacts = delegated.get("/api/contacts")
+            _, pstate = server.get("/api/state")
+            last_debug = {"d_peers": st.get("network", {}).get("peers"),
+                          "p_peers": pstate.get("network", {}).get("peers"),
+                          "messages": [m.get("text") for m in st.get("messages",[])],
+                          "contacts": contacts.get("contacts", []),
+                          "read_state": st.get("read_state", {}),
+                          "profile_name": st.get("profile_name")}
+            if (int(st.get("network", {}).get("peers", 0)) >= 1 and
+                    any(m.get("text") == "restored history message"
+                        for m in st.get("messages", [])) and
+                    any(c.get("pk") == peer_pk and c.get("name") == "Restored Contact"
+                        for c in contacts.get("contacts", [])) and
+                    int(st.get("read_state", {}).get(peer_pk, 0)) > 0 and
+                    st.get("profile_name") == "Restored Profile"):
+                restored = True
+                break
+            time.sleep(0.2)
+        check(restored,
+              "new delegated device restores profile, contacts, messages and read state "
+              + ("" if restored else str(last_debug)))
         status, server_after = server.get("/api/devices")
         check(server_after.get("devices", {}).get("can_manage") is True and
               server_after.get("devices", {}).get("identity_pk") ==

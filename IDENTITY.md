@@ -622,10 +622,14 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   server on a user VM through the BYO SSH helper (password hardens first,
   transient password never persisted), then automatically links this app as a
   delegated device of the newly created server identity. Existing installs with
-  an identity seed remain device-held without interruption.
+  an identity seed remain device-held without interruption. A freshly linked
+  delegated device that connects to its primary restores profile, contacts,
+  message history and conversation read state through encrypted own-device
+  sync (covered by `test_onboarding_pairing`).
 
-**Still next:** remote-primary data/repository client mode and per-device UI
-sync beyond delegated identity/controller pairing, device-to-device seamless restore and
+**Still next:** remote-primary data/repository client mode and automatic
+primary endpoint connection for delegated app devices, per-device catalog/feed
+sync beyond profile/contacts/messages/pins, device-to-device seamless restore and
 recovery shares among trusted own devices, automatic detection/triggering of
 emergency rotation (currently owner-initiated through the API/helper), full
 own-device state restoration beyond identity/device directory, cross-threat-
