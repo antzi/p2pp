@@ -110,7 +110,20 @@ Security rules: provider credentials stay in the primary controller; cloud-init
 receives only a one-time/bounded join token; worker process runs unprivileged
 with per-worker data dirs/cache quota; worker certificates are restricted
 (serve-content/catalog) or independent identities authorized by the signed
-directory; no root/identity seed on rented hosts.
+directory; no root/identity seed on rented hosts. VPS provider cloud-init also
+performs preparatory host hardening before the worker starts: it creates a
+regular sudo user (`deploy` by default, locked password with NOPASSWD sudo),
+installs resolved provider SSH public keys (`--ssh-keys`) and/or local
+`--deploy-public-key-file` keys for that user, writes
+`/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`,
+`PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+`AllowUsers deploy`), and validates/reloads sshd (`sshd -t`). This runs before
+the node package install/worker launch in the same cloud-init and is enabled by
+default for generated Hetzner/DigitalOcean user-data; use `--deploy-user`,
+`--no-hardening`, or a custom `--user-data-file` (passed through verbatim) as
+needed. For an existing manually created VPS,
+`scripts/harden-peeria-vps.sh --user deploy --ssh-key-file <pubkey>` applies the
+same drop-in and only then should deployment proceed.
 
 ## Phased integration recommendation
 
@@ -163,6 +176,18 @@ directory; no root/identity seed on rented hosts.
   destroy via `DELETE /servers/{id}`; validated end-to-end against an
   authenticated mock API that launches local workers
   (`tests/multi_peer/validation_provider_hetzner.py`).
+- Implemented preparatory VPS SSH hardening for auto-provisioned VPS workers:
+  Hetzner and DigitalOcean generated cloud-init now creates a regular key-only
+  sudo deployment user, installs provider `--ssh-keys` public keys (resolved
+  through the provider API) and optional local `--deploy-public-key-file`
+  keys, writes a highest-precedence `00-peeria-hardening.conf` sshd drop-in
+  disabling root/password authentication, and validates/reloads sshd before
+  worker bootstrap (`--deploy-user`, `--no-hardening` opt-out; custom
+  `--user-data-file` remains verbatim). Shared renderer
+  `scripts/peeria_vps_hardening.py` plus standalone existing-VPS bootstrap
+  `scripts/harden-peeria-vps.sh` are included and unit-tested by
+  `test_vps_hardening`; provider mock validations assert the hardened
+  cloud-config and provider-key resolution.
 - Implemented provider operations hardening in `scripts/peeria-worker-pool.py`:
   `--provisioner-env-file` injects KEY=VALUE credentials into the provider
   command environment only (never argv or logs), `--audit-log` writes JSON-lines

@@ -19,6 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import Cluster, PeerError, wait_until  # noqa: E402
 
 
+TEST_SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl peeria-provider@example"
+
+
 def check(condition, message):
     if not condition:
         raise PeerError(f"check failed: {message}")
@@ -125,6 +128,25 @@ def main() -> int:
             parts = self.path.split("?")[0].strip("/").split("/")
             if parts and parts[0] == "v1":
                 parts = parts[1:]
+            if parts == ["ssh_keys"]:
+                self._json(200, {"ssh_keys": [{
+                    "id": 7,
+                    "name": "peeria-test",
+                    "fingerprint": "aa:bb:cc",
+                    "public_key": TEST_SSH_PUBLIC_KEY,
+                }]})
+                return
+            if len(parts) == 2 and parts[0] == "ssh_keys" and parts[1].isdigit():
+                if parts[1] == "7":
+                    self._json(200, {"ssh_key": {
+                        "id": 7,
+                        "name": "peeria-test",
+                        "fingerprint": "aa:bb:cc",
+                        "public_key": TEST_SSH_PUBLIC_KEY,
+                    }})
+                else:
+                    self._json(404, {"error": {"message": "not found"}})
+                return
             if len(parts) == 2 and parts[0] == "servers" and parts[1].isdigit():
                 sid = int(parts[1])
                 with lock:
@@ -206,6 +228,7 @@ def main() -> int:
             f"{sys.executable} {Path(args.hetzner_provisioner).resolve()} "
             f"--api-base http://127.0.0.1:{api_port}/v1 "
             f"--server-type cx22 --image ubuntu-24.04 --location fsn1 "
+            f"--ssh-keys 7 --deploy-user deploy "
             f"--node-deb-url http://example.invalid/peeria-node.deb "
             f"--poll-interval 0.05 --create-timeout 10 "
             f"--advertise-host 127.0.0.1 --controller-http-host 127.0.0.1")
@@ -244,6 +267,15 @@ def main() -> int:
                       req.get("labels", {}).get("peeria.worker") == "true"
                       for req in created_requests),
                   "Hetzner provisioning request carries cloud-init worker bootstrap and labels")
+            check(all("00-peeria-hardening.conf" in req.get("user_data", "") and
+                      "PermitRootLogin no" in req.get("user_data", "") and
+                      "PasswordAuthentication no" in req.get("user_data", "") and
+                      "ssh_pwauth: false" in req.get("user_data", "") and
+                      "AllowUsers deploy" in req.get("user_data", "") and
+                      TEST_SSH_PUBLIC_KEY in req.get("user_data", "") and
+                      req.get("ssh_keys") == [7]
+                      for req in created_requests),
+                  "Hetzner provisioning injects key-only sudo-user SSH hardening and resolves provider SSH keys")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "Hetzner workers enrolled in primary directory")

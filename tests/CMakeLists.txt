@@ -3,6 +3,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_phase6_ux_packaging
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_phase6_ux_packaging.py)
     set_tests_properties(test_phase6_ux_packaging PROPERTIES TIMEOUT 30)
+    add_test(NAME test_vps_hardening
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_vps_hardening.py)
+    set_tests_properties(test_vps_hardening PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)

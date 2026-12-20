@@ -3,10 +3,13 @@
 
 Implements the JSON stdin/stdout command provisioner protocol using the Hetzner
 Cloud API. Credentials are read from HCLOUD_TOKEN (never passed on the command
-line or logged). By default cloud-init installs a Peeria Node .deb from
---node-deb-url and starts a worker service; use --user-data-file for a custom
-bootstrap (placeholders __WORKER_ID__, __HTTP_PORT__, __LISTEN_PORT__,
-__DHT_PORT__, __NAME__ are substituted).
+line or logged). By default cloud-init performs preparatory VPS hardening
+(regular key-only sudo deploy user, no root/password SSH; opt out with
+--no-hardening), installs a Peeria Node .deb from --node-deb-url and starts a
+worker service; use --user-data-file for a custom bootstrap (placeholders
+__WORKER_ID__, __HTTP_PORT__, __LISTEN_PORT__, __DHT_PORT__, __NAME__ are
+substituted; custom user-data is passed through verbatim, so include hardening
+there yourself when needed).
 
 Example:
   HCLOUD_TOKEN=... scripts/peeria-worker-pool.py \
@@ -28,6 +31,13 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+
+from peeria_vps_hardening import (
+    SSHD_RELOAD_COMMAND,
+    load_public_key_files,
+    merge_public_keys,
+    render_cloud_init_hardening,
+)
 
 
 def api_call(base: str, token: str, method: str, path: str,
@@ -56,18 +66,61 @@ def api_call(base: str, token: str, method: str, path: str,
     return status, parsed
 
 
+def fetch_provider_public_keys(args, token: str) -> list[str]:
+    refs = [x.strip() for x in args.ssh_keys.split(",") if x.strip()]
+    if not refs:
+        return []
+    _, data = api_call(args.api_base, token, "GET", "/ssh_keys?per_page=50")
+    keys = data.get("ssh_keys") if isinstance(data, dict) else []
+    by_id: dict[str, dict] = {}
+    by_name: dict[str, dict] = {}
+    for item in keys or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("id") is not None:
+            by_id[str(item.get("id"))] = item
+        if item.get("name"):
+            by_name[str(item.get("name"))] = item
+    result: list[str] = []
+    for ref in refs:
+        key = by_id.get(ref) or by_name.get(ref)
+        if key is None and ref.isdigit():
+            try:
+                _, one = api_call(args.api_base, token, "GET", f"/ssh_keys/{ref}")
+                key = one.get("ssh_key") if isinstance(one, dict) else None
+            except RuntimeError:
+                key = None
+        if not key:
+            raise RuntimeError(f"Hetzner SSH key not found: {ref}")
+        pub = str(key.get("public_key") or "").strip()
+        if not pub:
+            raise RuntimeError(f"Hetzner SSH key has no public_key: {ref}")
+        result.append(pub)
+    return merge_public_keys(result)
+
+
 def render_user_data(args, spec: dict, worker_id: str, http_port: int,
-                     listen_port: int, dht_port: int, name: str) -> str:
-    if args.user_data_file:
-        text = open(args.user_data_file, encoding="utf-8").read()
+                     listen_port: int, dht_port: int, name: str,
+                     public_keys: list[str] | None = None) -> str:
+    user_data_file = getattr(args, "user_data_file", "")
+    if user_data_file:
+        with open(user_data_file, encoding="utf-8") as f:
+            text = f.read()
     elif args.node_deb_url:
-        text = f"""#cloud-config
-package_update: true
-runcmd:
-  - curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(args.node_deb_url)}
-  - apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)
-  - systemd-run --unit=peeria-worker --collect {shlex.quote(args.remote_p2ppd)} --data-dir /var/lib/peeria-worker --listen-port {listen_port} --dht-port {dht_port} --http-bind 0.0.0.0 --http-port {http_port} --name {shlex.quote(name)} --log-level info --no-upnp --no-lan-discovery
-"""
+        harden = not getattr(args, "no_hardening", False)
+        parts = ["#cloud-config\n"]
+        if harden:
+            parts.append(render_cloud_init_hardening(
+                getattr(args, "deploy_user", "deploy"), public_keys or []))
+        parts.append("package_update: true\nruncmd:\n")
+        if harden:
+            parts.append("  - " + json.dumps(SSHD_RELOAD_COMMAND) + "\n")
+        parts.append(
+            f"  - curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(args.node_deb_url)}\n"
+            f"  - apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)\n"
+            f"  - systemd-run --unit=peeria-worker --collect {shlex.quote(args.remote_p2ppd)} --data-dir /var/lib/peeria-worker --listen-port {listen_port} --dht-port {dht_port} --http-bind 0.0.0.0 --http-port {http_port} --name {shlex.quote(name)} --log-level info --no-upnp --no-lan-discovery\n"
+        )
+        text = "".join(parts)
     else:
         raise RuntimeError("provide --node-deb-url or --user-data-file")
     replacements = {
@@ -89,11 +142,16 @@ def provision(args, spec: dict, token: str) -> dict:
     http_port = int(spec["http_port"])
     name = str(spec.get("name", f"Peeria Worker {worker_id}"))
     server_name = args.name_prefix + worker_id + "-" + uuid.uuid4().hex[:8]
-    user_data = render_user_data(args, spec, worker_id, http_port,
-                                 listen_port, dht_port, name)
+    public_keys: list[str] = []
     ssh_keys = []
     for item in [x.strip() for x in args.ssh_keys.split(",") if x.strip()]:
         ssh_keys.append(int(item) if item.isdigit() else item)
+    if not getattr(args, "no_hardening", False) and not getattr(args, "user_data_file", ""):
+        provider_keys = fetch_provider_public_keys(args, token)
+        repo_keys = load_public_key_files(getattr(args, "deploy_public_key_file", []))
+        public_keys = merge_public_keys(provider_keys, repo_keys)
+    user_data = render_user_data(args, spec, worker_id, http_port,
+                                 listen_port, dht_port, name, public_keys)
     payload = {
         "name": server_name,
         "server_type": args.server_type,
@@ -177,7 +235,14 @@ def main() -> int:
     parser.add_argument("--image", default="ubuntu-24.04")
     parser.add_argument("--location", default="")
     parser.add_argument("--ssh-keys", default="",
-                        help="comma-separated Hetzner SSH key ids/names")
+                        help="comma-separated Hetzner SSH key ids/names (their "
+                             "public keys are resolved for the hardened deploy user)")
+    parser.add_argument("--deploy-user", default="deploy",
+                        help="regular sudo user created by preparatory hardening (default: deploy)")
+    parser.add_argument("--deploy-public-key-file", action="append", default=[],
+                        help="local SSH public key file to authorize for the deploy user (repeatable)")
+    parser.add_argument("--no-hardening", action="store_true",
+                        help="do not inject the preparatory user/SSH hardening cloud-config")
     parser.add_argument("--node-deb-url", default="")
     parser.add_argument("--remote-p2ppd", default="/usr/bin/p2ppd")
     parser.add_argument("--user-data-file", default="")

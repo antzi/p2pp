@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+#
+# One-time preparatory hardening for an already-running Linux VPS (Ubuntu/Debian).
+#
+# Creates a regular sudo user, authorizes SSH public keys for it, and restricts
+# sshd to key-only login for that user (no root login, no password login).
+# Run as root (or with sudo) from your existing session, then verify the new
+# login in a second terminal BEFORE closing that session.
+#
+# Usage:
+#   sudo ./scripts/harden-peeria-vps.sh --user deploy \
+#       --ssh-key-file /root/.ssh/authorized_keys
+#
+# If --ssh-key-file is omitted, /root/.ssh/authorized_keys is used when it
+# exists and contains at least one supported public key.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+DROPIN="/etc/ssh/sshd_config.d/00-peeria-hardening.conf"
+DEPLOY_USER=""
+SSH_KEY_FILES=()
+
+usage() {
+    cat <<'EOF'
+Peeria VPS preparatory hardening
+
+Usage:
+  sudo ./scripts/harden-peeria-vps.sh --user NAME --ssh-key-file PATH [--ssh-key-file PATH ...]
+
+Options:
+  --user NAME          Regular sudo user to create/allow (default: deploy)
+  --ssh-key-file PATH  SSH public key file to authorize for that user (repeatable;
+                       default: /root/.ssh/authorized_keys when present)
+  -h, --help           Show this help
+
+This script never terminates your current session. Verify key login and sudo
+in another terminal before closing it. Existing sshd drop-ins are not edited;
+this writes /etc/ssh/sshd_config.d/00-peeria-hardening.conf so its settings
+take precedence over Ubuntu cloud-init drop-ins.
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --user) DEPLOY_USER="${2:?--user requires a value}"; shift 2 ;;
+        --user=*) DEPLOY_USER="${1#*=}"; shift ;;
+        --ssh-key-file) SSH_KEY_FILES+=("${2:?--ssh-key-file requires a value}"); shift 2 ;;
+        --ssh-key-file=*) SSH_KEY_FILES+=("${1#*=}"); shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$DEPLOY_USER" ]; then
+    DEPLOY_USER="deploy"
+fi
+
+[ "$(id -u)" -eq 0 ] || { echo "Error: run as root (or with sudo)." >&2; exit 1; }
+
+if ! [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    echo "Error: invalid deploy user name: $DEPLOY_USER" >&2
+    exit 2
+fi
+case "$DEPLOY_USER" in
+    root|daemon|bin|sys|sync|games|man|lp|mail|news|uucp|proxy|www-data|backup|list|irc|nobody)
+        echo "Error: refusing reserved system user name: $DEPLOY_USER" >&2
+        exit 2 ;;
+esac
+
+if [ "${#SSH_KEY_FILES[@]}" -eq 0 ] && [ -s /root/.ssh/authorized_keys ]; then
+    SSH_KEY_FILES=("/root/.ssh/authorized_keys")
+fi
+if [ "${#SSH_KEY_FILES[@]}" -eq 0 ]; then
+    echo "Error: no SSH public key supplied. Pass --ssh-key-file PATH (for example your local ~/.ssh/peeria_vps.pub)." >&2
+    exit 2
+fi
+
+SUDO_GROUP="sudo"
+if ! getent group sudo >/dev/null 2>&1; then
+    if getent group wheel >/dev/null 2>&1; then
+        SUDO_GROUP="wheel"
+    else
+        groupadd "$SUDO_GROUP"
+    fi
+fi
+
+if ! id "$DEPLOY_USER" >/dev/null 2>&1; then
+    useradd --create-home --shell /bin/bash --groups "$SUDO_GROUP" "$DEPLOY_USER"
+else
+    usermod -aG "$SUDO_GROUP" "$DEPLOY_USER"
+fi
+DEPLOY_HOME="$(getent passwd "$DEPLOY_USER" | cut -d: -f6)"
+install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$DEPLOY_HOME/.ssh"
+AUTH_TMP="$(mktemp)"
+trap 'rm -f "$AUTH_TMP" "${DROPIN_TMP:-}"' EXIT
+: > "$AUTH_TMP"
+for key_file in "${SSH_KEY_FILES[@]}"; do
+    if [ ! -r "$key_file" ]; then
+        echo "Error: cannot read SSH public key file: $key_file" >&2
+        exit 2
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [ -n "$line" ] || continue
+        case "$line" in \#*) continue ;; esac
+        case "$line" in
+            ssh-ed25519\ *|ssh-rsa\ *|ecdsa-sha2-nistp256\ *|ecdsa-sha2-nistp384\ *|ecdsa-sha2-nistp521\ *|sk-ssh-ed25519@openssh.com\ *|sk-ecdsa-sha2-nistp256@openssh.com\ *)
+                grep -Fqx -- "$line" "$AUTH_TMP" || printf '%s\n' "$line" >> "$AUTH_TMP" ;;
+            *) echo "Error: unsupported SSH public key line in $key_file" >&2; exit 2 ;;
+        esac
+    done < "$key_file"
+done
+if [ ! -s "$AUTH_TMP" ]; then
+    echo "Error: no usable SSH public keys found." >&2
+    exit 2
+fi
+install -m 600 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$AUTH_TMP" "$DEPLOY_HOME/.ssh/authorized_keys"
+
+# Key-only login means the user has no password; grant sudo non-interactively
+# (the SSH key is the authentication factor). Allow operators to tighten this
+# later by adding a password and removing this drop-in.
+SUDOERS_DROPIN="/etc/sudoers.d/90-peeria-${DEPLOY_USER}"
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$DEPLOY_USER" > "$SUDOERS_DROPIN"
+chmod 440 "$SUDOERS_DROPIN"
+if command -v visudo >/dev/null 2>&1; then
+    visudo -cf "$SUDOERS_DROPIN" >/dev/null
+fi
+
+install -d -m 755 /etc/ssh/sshd_config.d
+DROPIN_TMP="$(mktemp)"
+cat > "$DROPIN_TMP" <<EOF
+# Managed by Peeria VPS preparatory hardening.
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitEmptyPasswords no
+PubkeyAuthentication yes
+UsePAM yes
+AllowUsers ${DEPLOY_USER}
+EOF
+install -m 644 -o root -g root "$DROPIN_TMP" "$DROPIN"
+if command -v sshd >/dev/null 2>&1; then
+    if ! sshd -t; then
+        echo "Error: sshd configuration test failed; removing new drop-in and exiting." >&2
+        rm -f "$DROPIN"
+        exit 1
+    fi
+    EFFECTIVE="$(sshd -T 2>/dev/null || true)"
+    if ! printf '%s\n' "$EFFECTIVE" | grep -qi '^permitrootlogin no$' || \
+       ! printf '%s\n' "$EFFECTIVE" | grep -qi '^passwordauthentication no$'; then
+        echo "Error: sshd does not include /etc/ssh/sshd_config.d/*.conf; refusing to claim hardening." >&2
+        echo "Add 'Include /etc/ssh/sshd_config.d/*.conf' to /etc/ssh/sshd_config and re-run." >&2
+        rm -f "$DROPIN"
+        exit 1
+    fi
+fi
+if command -v systemctl >/dev/null 2>&1; then
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+fi
+
+echo "Hardened SSH for user '${DEPLOY_USER}'."
+echo "  authorized_keys: ${DEPLOY_HOME}/.ssh/authorized_keys"
+echo "  sshd drop-in  : ${DROPIN}"
+echo "Verify in a NEW terminal before closing this session:"
+echo "  ssh -i <your-private-key> ${DEPLOY_USER}@<vps-ip>"
+echo "  sudo whoami"
+echo "Then confirm root/password login is refused:"
+echo "  ssh root@<vps-ip>"
+echo "  ssh -o PubkeyAuthentication=no -o PreferredAuthentications=password ${DEPLOY_USER}@<vps-ip>"

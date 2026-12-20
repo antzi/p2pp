@@ -19,6 +19,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import Cluster, PeerError, wait_until  # noqa: E402
 
 
+TEST_SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl peeria-provider@example"
+
+
 def check(condition, message):
     if not condition:
         raise PeerError(f"check failed: {message}")
@@ -160,6 +163,14 @@ def main() -> int:
             if not self._authorized():
                 return
             path = self.path.split("?")[0]
+            if path == "/v2/account/keys":
+                self._json(200, {"ssh_keys": [{
+                    "id": 9,
+                    "fingerprint": "aa:bb:cc",
+                    "name": "peeria-test",
+                    "public_key": TEST_SSH_PUBLIC_KEY,
+                }], "links": {}, "meta": {"total": 1}})
+                return
             if path.startswith("/v2/droplets/"):
                 tail = path[len("/v2/droplets/"):]
                 if tail.isdigit():
@@ -242,6 +253,7 @@ def main() -> int:
             f"{sys.executable} {Path(args.digitalocean_provisioner).resolve()} "
             f"--api-base http://127.0.0.1:{api_port}/v2 "
             f"--region nyc3 --size s-1vcpu-1gb --image ubuntu-24-04-x64 "
+            f"--ssh-keys 9 --deploy-user deploy "
             f"--node-deb-url http://example.invalid/peeria-node.deb "
             f"--poll-interval 0.05 --create-timeout 10 "
             f"--advertise-host 127.0.0.1 --controller-http-host 127.0.0.1")
@@ -284,6 +296,15 @@ def main() -> int:
                       "peeria-worker" in (req.get("tags") or [])
                       for req in created_requests),
                   "DigitalOcean requests carry cloud-init bootstrap, tags and region/size/image")
+            check(all("00-peeria-hardening.conf" in req.get("user_data", "") and
+                      "PermitRootLogin no" in req.get("user_data", "") and
+                      "PasswordAuthentication no" in req.get("user_data", "") and
+                      "ssh_pwauth: false" in req.get("user_data", "") and
+                      "AllowUsers deploy" in req.get("user_data", "") and
+                      TEST_SSH_PUBLIC_KEY in req.get("user_data", "") and
+                      req.get("ssh_keys") == [9]
+                      for req in created_requests),
+                  "DigitalOcean provisioning injects key-only sudo-user SSH hardening and resolves provider SSH keys")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "DigitalOcean workers enrolled in primary directory")
