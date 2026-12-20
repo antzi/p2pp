@@ -456,6 +456,24 @@ workers through `/api/workers/byo`. Expert mode exposes the full controller,
 deployment overrides, raw endpoints/ports/paths, storage/network stats and
 recent logs.
 
+**Identity anchoring and recovery (design):** installing a server creates a
+Peeria Node identity for the node's functional role; choosing between a
+**My devices — device-held identity** and **A dedicated server — server-held
+identity** anchor is a separate app onboarding decision (see
+[IDENTITY.md](../IDENTITY.md) §8). "Primary" describes node functionality, not
+the identity-anchor option. In the target model the app links as a delegated
+device of the same `identity_id` instead of creating a second identity. All
+server-held data is ultimately to be encrypted at rest by Peeria itself rather
+than relying on VPS provider disk encryption or VM isolation; full at-rest/E2E
+content encryption is planned together with future E2E privacy work, while
+identity/controller critical state and encrypted backups must be restorable
+from a backup server in another threat domain and/or connected devices. Loss
+of the only server falls back to device-held mode under the same identity; any
+lost/seized device or server triggers immediate emergency root/device/encryption
+key rotation (revocation, reissued device certificates, updated directory and
+witnesses, rotated tokens and re-wrapped backups) to counter store-and-decrypt
+attacks.
+
 ### Quick test with curl
 
 ```sh

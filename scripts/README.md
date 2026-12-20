@@ -444,6 +444,15 @@ primary controller adopts the installed service via authenticated
 state; `remove` detaches without deleting the user-owned VM). Expert mode
 exposes mode/instance/ports/hardening/package overrides, while Normal mode asks
 only for VM address, SSH username, access and role.
+Identity anchoring is separate from server installation and controller tokens:
+the planned first-run choice is **My devices — device-held identity** versus
+**A dedicated server — server-held identity**, with the app joining the chosen
+identity as a delegated device rather than silently creating another identity
+("primary" names a node's functional role, not the anchor). See
+[../IDENTITY.md](../IDENTITY.md) §8 for the loss/seizure recovery, immediate
+emergency key rotation (anti store-and-decrypt), separate-threat-domain backup,
+device-held fallback on server loss and self-managed server at-rest/E2E
+encryption design direction.
 
 ## Primary-node child-worker controller (parent-app API)
 

@@ -67,25 +67,36 @@ migration.
 | Companion node | A delegated service device (separate node identity) authorized by the parent/root grant for `mirror`, `mailbox` and `tunnel`; it never receives the root key. |
 | Witness | A contact or peer that countersigns a root rotation after verifying it, helping distribute and protect the rotation chain against forks/rollbacks. |
 | Endorsement | A signed claim by one identity about another stable `identity_id` (e.g. verified identity, display name, role/authority). |
+| Identity anchor | Where the root identity/key authority lives: **device-held** ("My devices") or **server-held** ("A dedicated server"). This is separate from node functionality roles such as primary/controller or worker; see Section 8. |
+| Device-held identity | Root identity held on one of the user's devices; additional devices are delegated devices of the same identity. Multiple devices are supported without a dedicated server. |
+| Server-held identity | Root identity held on a dedicated always-on Peeria Node server; desktop/mobile apps are delegated devices connected to it. "Server" is location-neutral (VPS, NAS, home lab, office, etc.) and "primary" describes node functionality, not the anchor choice. |
 
-Root key custody (decided):
+Root key custody depends on the **identity anchor** (Section 8):
 
-- The root/admin key lives on the **primary device** in OS secure storage where
-  available (Keychain / Android Keystore / Secret Service; permission-0600 file
-  fallback on Linux), protected by encrypted recovery backup.
-- The long-term target is a **separate primary device key** as well, so the root
-  key is only used for certificates, rotations and witnesses. Existing installs
-  map `identity.seed` to both the root key and the legacy primary device key
-  (`device_pk == root_pk`, self-signed certificate) so contacts, BEP-46 records
-  and v3 content keep working. Once v4 is deployed, the primary can rotate to a
-  separate device key without changing `identity_id`.
+- **Device-held:** the root/admin key lives on one of the user's devices in OS
+  secure storage where available (Keychain / Android Keystore / Secret Service;
+  permission-0600 file fallback on Linux), protected by encrypted recovery
+  backup and, in the target design, recovery shares/replicas on other trusted
+  devices so loss or seizure of one device does not strand the identity.
+- **Server-held:** the root/admin key lives on the dedicated always-on Peeria
+  Node server. Desktop/mobile devices hold only delegated device keys and
+  certificates. Critical identity/controller data must be restorable from an
+  encrypted backup in a separate threat domain and/or from the connected
+  devices; losing the server must fall back to device-held operation with the
+  same `identity_id` (Section 8).
+- The long-term target is a **separate identity-holding primary device key** as
+  well, so the root key is only used for certificates, rotations and witnesses.
+  Existing installs map `identity.seed` to both the root key and the legacy
+  primary device key (`device_pk == root_pk`, self-signed certificate) so
+  contacts, BEP-46 records and v3 content keep working. Once v4 is deployed, the
+  primary can rotate to a separate device key without changing `identity_id`.
 - Secondary devices hold only `device.seed` + `device_cert.json` (and never
   `identity.seed`).
 - Recovery backup: passphrase-encrypted root backup
   (`peeria-identity-backup-v1`, libsodium `crypto_pwhash` + `crypto_secretbox`),
-  restorable on a new primary. Normal planned root rotation requires the old root
-  key; if the root key itself may be compromised, recovery rotates to a new
-  identity (and witnesses help detect conflicting chains).
+  restorable on a new primary/device. Normal planned root rotation requires the
+  old root key; if the root key itself may be compromised, recovery rotates to a
+  new identity (and witnesses help detect conflicting chains).
 
 ### Key and signature agility
 
@@ -245,9 +256,13 @@ signature=<witness signature>
   previously witnessed chain is rejected.
 - Witnesses also make algorithm migrations safer: they preserve evidence of the
   intended successor even if an old algorithm is later broken.
-- Optional future strengthening (not chosen now): a pre-authorized offline
-  recovery key or threshold admin devices for emergency rotation when the root
-  key is lost/compromised.
+- Recovery direction (Section 8): combine the encrypted root backup with
+  pre-authorized recovery shares/threshold among trusted devices (device-held
+  anchor) or encrypted backups in a separate threat domain plus connected
+  devices (server-held anchor), so loss/seizure of a single device or the only
+  server does not strand the identity. If the root key may be compromised,
+  recovery still favors rotating to a new root/identity with witness-detected
+  chains over silently trusting a single recovered key.
 
 ## 5. Device directory, contacts and routing (Milestone 3)
 
@@ -397,7 +412,171 @@ People/Profile pages add an endorsement dialog, contact badges and own summary.
 Verified non-contact/Sybil endorsements are visible but excluded from
 `trusted_contacts`, and forked endorsers are not counted as trusted.
 
-## 8. Milestones (Phase 7.6)
+## 8. Identity anchoring, loss recovery and at-rest protection (design direction)
+
+This section records the next product/engineering direction. It is **not yet
+implemented** unless explicitly noted; the existing primitives are device certs,
+revocation/renewal, root rotation/witnesses, encrypted recovery backup,
+own-device encrypted state sync, companion relay/mailbox and the multi-device
+test scenarios.
+
+### 8.1 Identity anchor modes (orthogonal to Normal/Expert UI mode)
+
+The first-run question is about identity, not UI density or server location:
+
+> **What should your identity be linked to?**
+>
+> - **My devices — Device-held identity** (`identity_anchor=devices`)
+>   The root identity lives on one of your devices; other devices are linked as
+>   delegated devices of the same identity. No dedicated server is required.
+> - **A dedicated server — Server-held identity** (`identity_anchor=server`)
+>   The root identity lives on an always-on Peeria Node server; your desktop and
+>   mobile apps link to it as delegated devices. "Server" may be a VPS, NAS,
+>   home-lab machine or office host. **"Primary" describes node functionality
+>   (controller/coordinator role), not the identity-anchor option.**
+
+The choice UI should show concise pros/cons and long-term implications (cost,
+offline availability, multi-device sync, recovery, trust/encryption, worker
+controller) so the user chooses a strategy for the future, not only for the
+current device. Normal/Expert remain persisted UI-complexity preferences and
+must not be conflated with the identity anchor.
+
+Rules:
+
+- There is **one `identity_id` per person**; deploying a server from an app that
+  already has an identity must not silently create a second unrelated identity
+  in the app. Headless server installation (`install-peeria-node.sh`, cloud-init
+  or SSH automation) is independent of the app and creates/operates server node
+  roles; app onboarding either joins an existing primary as a delegated device
+  or performs an explicit identity migration. A standalone device can later move
+  its identity to a server (encrypted backup/state transfer + re-enrollment as
+  device); the reverse move is also explicit. Neither is an automatic new
+  identity.
+- In server-held mode, the server may hold the root identity and run the
+  primary/controller role; in device-held mode one device holds the root
+  identity and is the implicit local primary, while any server is optional
+  (companion/relay/backup/worker infrastructure) and does not receive root
+  authority unless the user explicitly migrates the anchor.
+
+### 8.2 Recovery requirements
+
+**Device-held identity — single-device loss or seizure:**
+
+- Losing, seizing or wiping any one device must not stop the remaining devices
+  from operating under the same identity. Remaining devices continue signing
+  content/events/messages with their device certificates, syncing state and
+  communicating with contacts (subject to their own connectivity/relay).
+- The lost device is treated as untrusted: revoke its device certificate in the
+  root-signed device directory; rotate the device key and, if root compromise is
+  possible, rotate the root and publish the new chain/witnesses.
+- Full identity and state for a replacement device must be easily restorable
+  from the other device(s): contacts, profile, conversations/read state, own
+  content/catalog state, pins, endorsements, device directory and root chain.
+  Root authority must remain recoverable from other trusted devices (encrypted
+  recovery shares/threshold or encrypted backup) without depending on the lost
+  device. Device-to-device transfer should work over P2P/LAN/companion relay,
+  not only through a central service.
+- This must remain workable at border/device-seizure scenarios: minimize
+  plaintext long-term secrets on mobile devices, support remote revocation,
+  avoid requiring credentials/data from the seized device for recovery, and
+  make the loss of the root-holding device recoverable from the remaining
+  devices' encrypted recovery state.
+
+**Server-held identity — server loss, destruction, seizure or provider outage:**
+
+- If the only dedicated server is lost, the user's network must **fall back to
+  device-held mode** with the same `identity_id`: connected desktop/mobile
+  devices continue operating using their delegated certificates and promote an
+  authorized device to hold/restore root authority once recovery material is
+  unlocked. The fallback must be coordinated through the device directory,
+  root chain/witnesses and rotation sequence so it does not create a split-brain
+  fork; a replacement server can later rejoin/resync or remain a secondary
+  server.
+- Identity-critical operational data must be restorable easily from **a backup
+  server in another threat domain** (different provider/network/admin domain)
+  and/or from the connected devices. At minimum: root key/encrypted identity
+  backup, root chain/rotation witnesses, device directory/certificates/
+  revocations, contacts/profile, own feed/posts/collections manifests, mailbox/
+  outbox, catalog/controller state and node configuration needed to resume
+  network operation. Large content blobs may be re-fetched/re-seeded from peers
+  and workers after metadata recovery.
+- Backup copies must be authenticated and encrypted so a backup server or
+  intermediary cannot read secrets or impersonate the identity; recovery
+  material is unlockable with user-held passphrases/device approvals. Backups in
+  a separate threat domain are a design requirement so losing one VPS/provider
+  does not lose both the primary and its only backup.
+
+### 8.3 Immediate key rotation on device or server loss (anti store-and-decrypt)
+
+Any lost, stolen, seized, wiped or suspected-compromised device or server is
+treated as adversary-controlled. Loss initiates an **immediate emergency key
+rotation**, not waiting for the normal renewal/rotation schedule:
+
+- Revoke the lost device or server certificate in the root-signed device
+  directory and publish a new revision; reject the old certificate/directory
+  revision and notify contacts, companions and backup targets.
+- Rotate the affected device keys **and the root generation immediately**
+  (early `peeria-root-rotation-v1`, dual-signed by old and new root), reissue
+  certificates for all remaining devices under the new root, distribute the new
+  directory/chain through P2P/companion channels, and require witnesses for the
+  emergency rotation. If the root key was on the lost device/server, unlock the
+  pre-authorized recovery shares/encrypted backup held by remaining trusted
+  devices or a separate-threat-domain backup and perform the rotation there;
+  if continuity/recovery material is unavailable or compromise is suspected,
+  warn contacts and treat the old root as untrusted rather than accepting a
+  forged successor.
+- Rotate operational credentials and encryption material affected by the loss:
+  server/controller API tokens, companion grants and device SSH keys,
+  transport/session keys, and the future server at-rest/E2E epoch keys. Old
+  tokens, grants, sessions and keys are invalidated; remaining devices and the
+  replacement server/device receive fresh material. Critical state and backups
+  are re-wrapped or re-encrypted under the new keys and the backup server in the
+  separate threat domain is updated.
+- **Device-held:** the remaining devices coordinate the emergency rotation and
+  continue operating; a replacement device receives a fresh device certificate
+  and restored state from them/recovery backup. A lost device must never be able
+  to sign new operations or decrypt future data.
+- **Server-held:** connected devices detect the server loss, start the
+  device-held fallback and coordinate emergency root/encryption-key rotation
+  with the backup server/devices; the old server cannot sign new operations or
+  decrypt future data, and a replacement server is restored only under the new
+  keys.
+- **Store-and-decrypt defense:** the key hierarchy for future server at-rest
+  and E2E content encryption must use epoch/ratcheted keys with forward secrecy
+  and support immediate rekeying, so ciphertext produced after a loss cannot be
+  decrypted with keys recovered later from the seized device/server. Already
+  captured old ciphertext cannot be retroactively protected if its old keys are
+  also captured, so old keys must be retired/erased where possible, long-lived
+  plaintext key retention minimized, recovery keys separated from data keys,
+  and encrypted backups re-wrapped immediately after any loss.
+
+### 8.4 Encryption at rest (server-held mode)
+
+- All server-held data must eventually be **encrypted at rest by Peeria
+  itself**, including root/device keys, state databases, logs, catalogs,
+  messages and cached content. Do not rely solely on the VPS provider's disk
+  encryption or virtual-machine isolation: providers may not offer it and
+  virtualization exploits can bypass it.
+- Full content secrecy and end-to-end encryption are not the primary goals yet;
+  full server at-rest encryption should be designed and implemented together
+  with future E2E encryption/key management. Until then, identity/controller
+  recovery material and backups must already be encrypted with user-held
+  secrets and separated across threat domains; server compromise must not
+  silently yield an unrecoverable or impersonable identity.
+
+### 8.5 Implementation status / next work
+
+Not yet implemented: first-run identity-anchor onboarding and same-identity
+device pairing, device-to-device seamless recovery and root recovery shares,
+automatic immediate emergency rotation on loss/seizure, cross-threat-domain
+encrypted backup server replication, server-loss fallback to device-held mode,
+automatic server restore flow, and self-managed at-rest encryption/E2E. The
+current desktop BYO `Servers` flow still installs a fresh server-held node and
+stores its controller URL/token; it should be reorganized so server deployment
+remains an independent headless operation and app onboarding links the app as a
+device of the chosen identity rather than introducing a second identity.
+
+## 9. Milestones (Phase 7.6)
 
 ### M1 — Identity core + v4 protocol ✅ COMPLETE
 > **Phase 7.8 update:** The clean-slate catalog redesign retired the legacy

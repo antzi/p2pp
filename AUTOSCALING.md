@@ -227,39 +227,73 @@ command (or the built-in `local` provider).
   root/from the current session; hardening merges existing authorized keys and
   `AllowUsers` entries rather than replacing them. Verify key login, then
   enroll/start the worker; apps never collect or store root passwords.
-- **BYO VM onboarding (primary product path):** because provider pricing and
-  traffic policies vary, the default server deployment path is user-selected
-  BYO VM: the app wizard asks only VM IP/host, SSH username and access method
-  (SSH key or optional one-time password bootstrap), while provider-created
-  VPS/cloud-init provisioners remain expert automation backends. The app uses
-  SSH to verify host identity/OS/arch, run the read-only preflight against
-  existing Peeria nodes/ports/resources, perform safe preparatory hardening or
-  reuse an existing admin user/key, install the appropriate role/mode (first
-  primary native systemd; secondary primary/child worker container-first with
-  native fallback), configure API tokens, health-check and register the node,
-  and optionally update/drain/cleanup. Keys/tokens live in OS keychain/secure
-  storage; passwords are used only transiently for initial key bootstrap and
-  are never persisted or logged. **Implemented in the desktop app:** the
-  `Servers` wizard (`qml/pages/DeployPage.qml` + `desktop-qml/src/byo_vm_client.cpp`)
-  invokes `scripts/peeria-byo-vm.py` over SSH (`probe`/`plan`/`deploy` JSON
-  lines protocol): it validates host/user/access, probes OS/arch/sudo/existing
-  Peeria resources, bootstraps a dedicated app key and runs hardening first for
-  password access (transient `SSH_ASKPASS`/`sudo -S`, never argv/disk/logs),
-  uploads scripts/local `.deb` (or package URL), installs a primary or hardened
+- **BYO VM/server onboarding (primary product path):** because provider pricing
+  and traffic policies vary, the default server deployment path is user-selected
+  BYO VM: server installation scripts run locally on the VM, over SSH or via
+  cloud-init/automation and are independent of any app eventually running there.
+  The app wizard asks only VM IP/host, SSH username and access method (SSH key
+  or optional one-time password bootstrap), while provider-created
+  VPS/cloud-init provisioners remain expert automation backends. Via SSH it
+  verifies host OS/arch, runs the read-only preflight against existing Peeria
+  nodes/ports/resources, performs safe preparatory hardening or reuses an
+  existing admin user/key, selects the functional node role/mode (primary/
+  controller node native first; secondary primary or child worker
+  container-first with native fallback), configures API tokens, health-checks
+  and registers the node, and optionally updates/drains/cleans up. Keys/tokens
+  live in OS keychain/secure storage; passwords are used only transiently for
+  initial key bootstrap and are never persisted or logged. **Implemented in the
+  desktop app:** the `Servers` wizard (`qml/pages/DeployPage.qml` +
+  `desktop-qml/src/byo_vm_client.cpp`) invokes `scripts/peeria-byo-vm.py` over
+  SSH (`probe`/`plan`/`deploy` JSON lines protocol): it validates host/user/
+  access, probes OS/arch/sudo/existing Peeria resources, bootstraps a dedicated
+  app key and runs hardening first for password access (transient
+  `SSH_ASKPASS`/`sudo -S`, never argv/disk/logs), uploads scripts/local `.deb`
+  (or package URL), installs a functional primary/controller node or hardened
   child worker with per-worker env-file token, checks health and returns
-  sanitized details; the app saves a new primary in `controller.json` and
-  registers worker deployments through the authenticated primary controller
-  `POST /api/workers/byo` adoption job. BYO-vm removal detaches/unregisters the
-  worker without deleting the user-owned VM.
+  sanitized details; the app saves a controller connection in
+  `controller.json` and registers worker deployments through the authenticated
+  controller `POST /api/workers/byo` adoption job. BYO-vm removal
+  detaches/unregisters the worker without deleting the user-owned VM. Server
+  installation creates a node with an identity; binding the app to that server
+  as the user's **server-held identity** (and avoiding a second app identity)
+  is part of the identity-anchor onboarding direction below, not a side effect
+  of controller token storage.
+- **Identity anchoring and infrastructure modes (design; see
+  [IDENTITY.md](IDENTITY.md) §8):** the first-run identity question is **"What
+  should your identity be linked to?"** with two choices independent of the
+  Normal/Expert UI mode: **My devices — device-held identity** (root identity
+  on one of the user's devices; multiple devices supported without a dedicated
+  server; optional servers are companions/relays/backups/workers without root
+  authority unless migrated) and **A dedicated server — server-held identity**
+  (root identity, data and controller on an always-on Peeria Node; desktop/
+  mobile apps pair as delegated devices). "Primary" describes node
+  functionality only. Loss/seizure recovery is a design requirement: losing any
+  device in device-held mode must let remaining devices continue and restore
+  identity/full state to a replacement from them/recovery backup; losing the
+  only server in server-held mode must fall back to device-held mode under the
+  same `identity_id`, with identity-critical operational data restorable from a
+  backup server in another threat domain and/or connected devices. Any loss
+  triggers **immediate emergency key rotation** (device/root rotation, reissue
+  remaining certs, directory/contact/companion updates, token/session/backup
+  key rotation) to prevent store-and-decrypt attacks; future at-rest/E2E
+  encryption uses epoch/ratcheted keys with forward secrecy and rekeying. All
+  server-held data is ultimately encrypted at rest by Peeria itself (not relying
+  on VPS provider disk encryption or VM isolation); full at-rest/E2E content
+  encryption is deferred together with E2E privacy work, while
+  identity/controller recovery material and backups must be encrypted and kept
+  in separate threat domains now. The current desktop BYO flow remains a
+  server-node deployment/controller client until identity-anchor onboarding and
+  same-identity device pairing are implemented.
 - **App interface modes:** shared desktop/mobile QML is branched into
   **Normal** (essential feed/messages/contacts/media/transfers, simple BYO-VM
   deploy wizard, basic settings) and **Expert** (all advanced/admin UI:
   catalog/content diagnostics, raw endpoints/ports/paths, provider commands and
   env-file credentials, controller URL/token, worker instances/jobs/assignments
   /audit, network/storage stats, logs/events, hardening/SSH and deployment
-  overrides). The mode is a persisted per-device preference; Normal mode hides
-  complexity and accidental destructive controls while the API retains full
-  capabilities. **Implemented:** persisted per-device `expertMode` in
+  overrides). The mode is a persisted per-device preference, orthogonal to the
+  device-held/server-held identity anchor; Normal mode hides complexity and
+  accidental destructive controls while the API retains full capabilities.
+  **Implemented:** persisted per-device `expertMode` in
   `<data-dir>/app_preferences.json` (`Ctrl+Shift+E` or Settings → Interface
   mode), Normal/Expert navigation (Child nodes hidden in Normal; Servers BYO
   wizard remains), Expert deployment overrides and diagnostics/network/storage
