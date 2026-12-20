@@ -190,8 +190,11 @@ On an Ubuntu/Debian VM, from a checkout of this repository run:
 
 ```bash
 # New VM reached as root with a password: harden the VPS first.
-sudo ./scripts/install-peeria-node.sh --harden-ssh \
+# Run directly when logged in as root (no sudo):
+./scripts/install-peeria-node.sh --harden-ssh \
   --deploy-user deploy --ssh-key-file /root/your_key.pub
+# From an existing non-root sudo user, prefix with sudo instead:
+#   sudo ./scripts/install-peeria-node.sh --harden-ssh ...
 # Existing server already using a sudo user/key: install directly.
 ./scripts/install-peeria-node.sh
 ```

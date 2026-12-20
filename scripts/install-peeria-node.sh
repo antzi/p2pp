@@ -16,7 +16,8 @@
 # step, before apt/dependencies/container setup. See scripts/harden-peeria-vps.sh
 # and scripts/README.md.
 #
-# Run as a normal user with sudo available, or as root.
+# Run directly as root when logged in as root (without sudo), or as a normal
+# user with sudo available (sudo is invoked conditionally when needed).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,6 +68,9 @@ usage() {
 Peeria Node installer
 
 Usage: $0 [options]
+
+Run directly as root when logged in as root (do not prefix with sudo), or as a
+normal user with sudo available (for example: sudo $0 ...).
 
 Options:
   --dir DIR            Installation directory (default: /opt/peeria-node)

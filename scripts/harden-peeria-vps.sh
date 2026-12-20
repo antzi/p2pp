@@ -7,8 +7,8 @@
 # Run as root (or with sudo) from your existing session, then verify the new
 # login in a second terminal BEFORE closing that session.
 #
-# Usage:
-#   sudo ./scripts/harden-peeria-vps.sh --user deploy \
+# Usage (run directly as root, or prefix with sudo if already a sudo user):
+#   ./scripts/harden-peeria-vps.sh --user deploy \
 #       --ssh-key-file /root/.ssh/authorized_keys
 #
 # If --ssh-key-file is omitted, /root/.ssh/authorized_keys is used when it
@@ -25,7 +25,12 @@ usage() {
 Peeria VPS preparatory hardening
 
 Usage:
-  sudo ./scripts/harden-peeria-vps.sh --user NAME --ssh-key-file PATH [--ssh-key-file PATH ...]
+  ./scripts/harden-peeria-vps.sh --user NAME --ssh-key-file PATH [--ssh-key-file PATH ...]
+  (if you are not already root, prefix the command with sudo)
+
+Run this as root (for example when your initial VPS login is root over SSH)
+or via sudo from an existing admin account. Do not prefix with sudo when you
+are already root; sudo is not required or invoked internally.
 
 Options:
   --user NAME          Regular sudo user to create/allow (default: deploy)

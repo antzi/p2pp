@@ -166,10 +166,18 @@ container are touched:
 git clone https://github.com/antzi/p2pp.git   # or copy your checkout to the server
 cd p2pp
 chmod +x scripts/install-peeria-node.sh
-sudo ./scripts/install-peeria-node.sh --harden-ssh \
+# Already logged in as root (the usual fresh-VPS case): run WITHOUT sudo:
+./scripts/install-peeria-node.sh --harden-ssh \
   --deploy-user deploy \
   --ssh-key-file /root/peeria_vps.pub
+# If instead you are an existing sudo-capable user, prefix with sudo:
+#   sudo ./scripts/install-peeria-node.sh --harden-ssh ...
 ```
+
+Both scripts detect `id -u == 0` and run privileged operations directly when
+started as root (they do not call `sudo`, so root works even on minimal images
+without sudo installed); `sudo` is only used automatically when a non-root user
+runs them. Do not write `sudo` in front when you are already root.
 
 `--harden-ssh` invokes `scripts/harden-peeria-vps.sh` as the first installation
 step. It creates the regular sudo user (`deploy` by default, with
@@ -196,7 +204,10 @@ You can also run the hardening helper standalone first, then continue as the new
 user:
 
 ```sh
-sudo ./scripts/harden-peeria-vps.sh --user deploy --ssh-key-file /root/peeria_vps.pub
+# As root (no sudo):
+./scripts/harden-peeria-vps.sh --user deploy --ssh-key-file /root/peeria_vps.pub
+# From an existing non-root sudo user instead:
+#   sudo ./scripts/harden-peeria-vps.sh --user deploy --ssh-key-file /root/peeria_vps.pub
 # verify key login in a second terminal, then:
 ssh deploy@VPS_IP
 ./scripts/install-peeria-node.sh
@@ -253,7 +264,8 @@ run `harden-peeria-vps.sh` first).
 ./scripts/install-peeria-node.sh --no-firewall --no-backup-all
 
 # first step on a fresh root/password VM: harden user/SSH before installing
-sudo ./scripts/install-peeria-node.sh --harden-ssh \
+# (omit sudo when already logged in as root; use sudo only from a non-root user)
+./scripts/install-peeria-node.sh --harden-ssh \
   --deploy-user deploy --ssh-key-file /root/peeria_vps.pub
 
 # enable the companion SSH gateway (parent tunnel + signed control channel)

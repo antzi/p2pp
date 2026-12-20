@@ -141,6 +141,71 @@ same drop-in and only then should deployment proceed.
    credential rotation, audit logs, image signing/update channel, and
    redesign-only resilience validation across independent providers.
 
+## Parent-app initiated deployment and child-node management (planned control plane)
+
+Today `scripts/peeria-worker-pool.py` is an external supervisor started from a
+workstation/controller. It can provision through the provider command protocol
+(including cloud-init VPS hardening) and manage local workers, but it is not
+suitable to embed directly in a desktop or mobile app: mobile platforms cannot
+fork arbitrary provider scripts, apps can be suspended or closed, provider
+credentials must not live in the UI layer, and the current CLI supervisor
+destroys all workers in its `finally` block when the process exits.
+
+To let the running parent app initiate deployment and manage child nodes, keep
+apps as **thin authenticated clients** and put orchestration in a persistent
+controller owned by the parent identity:
+
+- **Controller location:** run the worker-pool/state machine as a persistent
+  service in the primary Peeria Node (or an embedded controller in the desktop
+  parent app with the same API, with mobile talking to the primary/companion
+  over the existing authenticated control/tunnel path). Provider credentials
+  stay on that controller in private files/keychain and are never sent to QML
+  or mobile clients, placed in argv, or written to audit logs.
+- **Desired-state model:** persist provider profiles (without secrets),
+  desired/min/max worker counts, budgets, instance records, assignments and
+  drain state in the controller data directory. Reconcile after parent-app
+  restarts; closing the UI must not destroy child nodes. Destroy only on an
+  explicit drain/remove request, pool shutdown policy, or TTL/budget guard.
+- **Control API (primary node, authenticated with the existing API token and
+  ideally scoped local/mobile admin tokens):**
+  - `GET /api/workers/instances` — managed instances with provider, state
+    (`provisioning`, `ready`, `enrolled`, `draining`, `failed`), endpoints,
+    placement/failure domain, assigned collections, last error and audit ref.
+  - `POST /api/workers/deploy` — `{provider, count, name_prefix, region, ...}`
+    starts an asynchronous deployment job (optionally `dry_run`), reusing the
+    provider command protocol and cloud-init hardening; returns a job id.
+  - `POST /api/workers/scale` — desired/min/max/count and
+    `collections_per_worker`; uses the existing autoscale-plan policy.
+  - `POST /api/workers/instances/<id>/drain` and `/remove` — drain assignments
+    then destroy via the originating provisioner.
+  - `GET /api/workers/jobs/<id>` and `GET /api/workers/audit` — progress,
+    errors and sanitized lifecycle/budget events.
+  - `GET /api/workers/providers` — configured provider capabilities and
+    credential **names**/readiness (never secret values); provider secrets are
+    configured on the controller via environment files/keychain.
+- **Existing/new VPS onboarding:** provider-created VPS workers get the
+  preparatory cloud-init hardening automatically (key-only sudo deploy user,
+  root/password SSH disabled, sshd validated). For an existing VPS or BYOC
+  server, the app generates a one-time bootstrap command/cloud-init referencing
+  `scripts/harden-peeria-vps.sh` (or `install-peeria-node.sh --harden-ssh`);
+  the operator runs it while logged in as root, verifies key login, and only
+  then continues worker enrollment. Apps must not collect or store root
+  passwords; SSH access uses keys already authorized for the deploy user.
+- **Desktop/mobile UI:** add a shared QML **Child nodes** page (desktop Settings
+  or navigation, mobile tab) with instance list/status/failure domains,
+  deploy wizard (provider, region, count, key, budget cap, dry run), scale
+  controls, drain/remove, provider readiness and job/audit log. Desktop can
+  talk to an embedded/local controller endpoint; mobile uses the primary node
+  API through the authenticated companion tunnel/control channel. Keep all
+  destructive actions explicitly confirmed and show cost/budget caps and
+  hardening status for each node.
+- **Implementation phases:** (1) move the supervisor state machine into a
+  persistent controller service with the control API and durable desired
+  state, keeping `peeria-worker-pool.py` as the CLI/test reference; (2) wire
+  the desktop QML child-nodes page to that API through `AppController` and a
+  local controller client; (3) add the Web UI/mobile views over the same API
+  and authenticated remote access.
+
 ## Current status
 
 - Implemented: local worker auto-deployment/auto-scaling, signed independent
