@@ -227,6 +227,28 @@ command (or the built-in `local` provider).
   root/from the current session; hardening merges existing authorized keys and
   `AllowUsers` entries rather than replacing them. Verify key login, then
   enroll/start the worker; apps never collect or store root passwords.
+- **BYO VM onboarding (primary product path):** because provider pricing and
+  traffic policies vary, the default server deployment path is user-selected
+  BYO VM: the app wizard asks only VM IP/host, SSH username and access method
+  (SSH key or optional one-time password bootstrap), while provider-created
+  VPS/cloud-init provisioners remain expert automation backends. The app uses
+  SSH to verify host identity/OS/arch, run the read-only preflight against
+  existing Peeria nodes/ports/resources, perform safe preparatory hardening or
+  reuse an existing admin user/key, install the appropriate role/mode (first
+  primary native systemd; secondary primary/child worker container-first with
+  native fallback), configure API tokens, health-check and register the node,
+  and optionally update/drain/cleanup. Keys/tokens live in OS keychain/secure
+  storage; passwords are used only transiently for initial key bootstrap and
+  are never persisted or logged.
+- **App interface modes:** shared desktop/mobile QML is branched into
+  **Normal** (essential feed/messages/contacts/media/transfers, simple BYO-VM
+  deploy wizard, basic settings) and **Expert** (all advanced/admin UI:
+  catalog/content diagnostics, raw endpoints/ports/paths, provider commands and
+  env-file credentials, controller URL/token, worker instances/jobs/assignments
+  /audit, network/storage stats, logs/events, hardening/SSH and deployment
+  overrides). The mode is a persisted per-device preference; Normal mode hides
+  complexity and accidental destructive controls while the API retains full
+  capabilities.
 - **Server deployment policy:** first primary on a target host is native
   systemd (minimal, no Docker daemon); secondary primaries and container-capable
   worker hosts are container-first with unique names/volumes/ports; fresh
