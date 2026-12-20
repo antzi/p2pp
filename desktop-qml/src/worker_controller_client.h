@@ -77,13 +77,15 @@ private:
     void loadConfig();
     void saveConfig() const;
     void setStatus(const QString &message);
-    void beginRequest();
-    void endRequest();
+    void beginRequest(bool background = false);
+    void endRequest(bool background = false);
     void request(const QString &method, const QString &path,
                  const QJsonObject &body,
-                 std::function<void(bool, const QJsonObject &, const QString &)> done);
+                 std::function<void(bool, const QJsonObject &, const QString &)> done,
+                 bool background = false);
+    void refreshInternal(bool background);
     void handleJobResponse(const QJsonObject &obj);
-    void refreshInstancesOnly();
+    void refreshInstancesOnly(bool background = false);
     void applyInstances(const QJsonObject &obj);
     void applyJob(const QJsonObject &job);
 

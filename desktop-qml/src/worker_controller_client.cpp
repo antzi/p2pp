@@ -23,7 +23,7 @@ WorkerControllerClient::WorkerControllerClient(const QString &dataDir,
     m_timer->setInterval(3000);
     connect(m_timer, &QTimer::timeout, this, [this]() {
         if (!m_url.isEmpty())
-            refresh();
+            refreshInternal(true);
     });
     m_timer->start();
 }
@@ -107,14 +107,18 @@ void WorkerControllerClient::setStatus(const QString &message)
     emit statusChanged();
 }
 
-void WorkerControllerClient::beginRequest()
+void WorkerControllerClient::beginRequest(bool background)
 {
+    if (background)
+        return;
     if (m_busy++ == 0)
         emit busyChanged();
 }
 
-void WorkerControllerClient::endRequest()
+void WorkerControllerClient::endRequest(bool background)
 {
+    if (background)
+        return;
     if (m_busy > 0)
         --m_busy;
     if (m_busy == 0)
@@ -123,7 +127,8 @@ void WorkerControllerClient::endRequest()
 
 void WorkerControllerClient::request(
     const QString &method, const QString &path, const QJsonObject &body,
-    std::function<void(bool, const QJsonObject &, const QString &)> done)
+    std::function<void(bool, const QJsonObject &, const QString &)> done,
+    bool background)
 {
     if (m_url.isEmpty()) {
         done(false, QJsonObject(), QStringLiteral("Controller URL is not configured"));
@@ -133,7 +138,16 @@ void WorkerControllerClient::request(
     QString basePath = url.path();
     while (basePath.endsWith(QLatin1Char('/')))
         basePath.chop(1);
-    url.setPath(basePath + path);
+    QString requestPath = path;
+    QString requestQuery;
+    const int queryPos = requestPath.indexOf(QLatin1Char('?'));
+    if (queryPos >= 0) {
+        requestQuery = requestPath.mid(queryPos + 1);
+        requestPath = requestPath.left(queryPos);
+    }
+    url.setPath(basePath + requestPath);
+    if (!requestQuery.isEmpty())
+        url.setQuery(requestQuery, QUrl::StrictMode);
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader,
                   QStringLiteral("application/json"));
@@ -145,10 +159,10 @@ void WorkerControllerClient::request(
     if (method != QLatin1String("GET"))
         payload = QJsonDocument(body).toJson(QJsonDocument::Compact);
     QNetworkReply *reply = m_nam->sendCustomRequest(req, method.toUtf8(), payload);
-    beginRequest();
+    beginRequest(background);
     connect(reply, &QNetworkReply::finished, this,
-            [this, reply, done]() {
-        endRequest();
+            [this, reply, done, background]() {
+        endRequest(background);
         reply->deleteLater();
         const int httpStatus = reply->attribute(
             QNetworkRequest::HttpStatusCodeAttribute).toInt();
@@ -216,14 +230,21 @@ void WorkerControllerClient::handleJobResponse(const QJsonObject &obj)
 
 void WorkerControllerClient::refresh()
 {
+    refreshInternal(false);
+}
+
+void WorkerControllerClient::refreshInternal(bool background)
+{
     if (m_url.isEmpty()) {
         setStatus(QStringLiteral("Set a primary node controller URL first"));
         return;
     }
     request(QStringLiteral("GET"), QStringLiteral("/api/workers/providers"),
-            QJsonObject(), [this](bool ok, const QJsonObject &obj, const QString &err) {
+            QJsonObject(), [this, background](bool ok, const QJsonObject &obj,
+                                              const QString &err) {
         if (!ok) {
-            setStatus(QStringLiteral("Controller unavailable: %1").arg(err));
+            if (!background)
+                setStatus(QStringLiteral("Controller unavailable: %1").arg(err));
             return;
         }
         m_providers = obj.value(QStringLiteral("providers")).toArray().toVariantList();
@@ -231,15 +252,15 @@ void WorkerControllerClient::refresh()
         m_primaryPort = obj.value(QStringLiteral("primary_port")).toInt();
         m_dailyProvisionLimit = obj.value(QStringLiteral("daily_provision_limit")).toInt();
         emit providersChanged();
-    });
-    refreshInstancesOnly();
+    }, background);
+    refreshInstancesOnly(background);
     if (!m_lastJobId.isEmpty()) {
         const QString jobId = m_lastJobId;
         request(QStringLiteral("GET"),
                 QStringLiteral("/api/workers/jobs/") +
                     QString::fromLatin1(QUrl::toPercentEncoding(jobId)),
-                QJsonObject(), [this, jobId](bool ok, const QJsonObject &obj,
-                                             const QString &) {
+                QJsonObject(), [this, jobId, background](bool ok, const QJsonObject &obj,
+                                                         const QString &) {
             if (!ok)
                 return;
             const QJsonObject job = obj.value(QStringLiteral("job")).toObject();
@@ -252,24 +273,27 @@ void WorkerControllerClient::refresh()
                 (newStatus == QLatin1String("completed") ||
                  newStatus == QLatin1String("failed"))) {
                 setStatus(QStringLiteral("Job %1 %2").arg(jobId, newStatus));
-                refreshInstancesOnly();
+                refreshInstancesOnly(background);
                 loadAudit();
             }
-        });
+        }, background);
     }
 }
 
-void WorkerControllerClient::refreshInstancesOnly()
+void WorkerControllerClient::refreshInstancesOnly(bool background)
 {
     request(QStringLiteral("GET"), QStringLiteral("/api/workers/instances"),
-            QJsonObject(), [this](bool ok, const QJsonObject &obj, const QString &err) {
+            QJsonObject(), [this, background](bool ok, const QJsonObject &obj,
+                                              const QString &err) {
         if (!ok) {
-            setStatus(QStringLiteral("Controller unavailable: %1").arg(err));
+            if (!background)
+                setStatus(QStringLiteral("Controller unavailable: %1").arg(err));
             return;
         }
         applyInstances(obj);
-        setStatus(QStringLiteral("Connected to primary node controller"));
-    });
+        if (!background)
+            setStatus(QStringLiteral("Connected to primary node controller"));
+    }, background);
 }
 
 void WorkerControllerClient::loadAudit()
