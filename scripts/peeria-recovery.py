@@ -6,6 +6,8 @@ Examples:
         --node-url http://127.0.0.1:8787 --output backup.json
     PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py share-backup \
         --node-url http://127.0.0.1:8787 --peer <trusted-contact-hex64>
+    peeria-recovery.py fetch-shared --node-url http://backup-holder:8787 \
+        --owner <owner-hex64> --output recovered-bundle.json
     peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
         --owner <owner-hex64> --bundle-id <id> --reason peer-device-lost
     peeria-recovery.py emergency-rotate --node-url http://127.0.0.1:8787 \
@@ -337,6 +339,48 @@ def cmd_share_backup(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fetch_shared(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    res = api_call(args.node_url, token, "GET", "/api/identity/backup/received")
+    backups = res.get("backups", [])
+    owner = str(args.owner or "").lower()
+    bundle_id = str(args.bundle_id or "").lower()
+    matches = []
+    for row in backups:
+        if not isinstance(row, dict):
+            continue
+        if owner and str(row.get("owner_identity", "")).lower() != owner:
+            continue
+        if bundle_id and str(row.get("bundle_id", "")).lower() != bundle_id:
+            continue
+        bundle = row.get("bundle")
+        if isinstance(bundle, dict) and bundle:
+            matches.append((int(row.get("received_at", 0)), row, bundle))
+    if not matches:
+        die("no matching encrypted recovery backup found on this holder")
+    matches.sort(key=lambda item: item[0], reverse=True)
+    _, row, bundle = matches[0]
+    if args.output == "-":
+        print(json.dumps(bundle, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "bundle_id": bundle.get("bundle_id"),
+            "owner_identity": row.get("owner_identity"),
+            "from_peer": row.get("from_peer"),
+            "root_seq": bundle.get("root_seq"),
+            "output": str(out),
+        }))
+    return 0
+
+
 def cmd_notify_compromise(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
     body = {"owner": args.owner, "reason": args.reason}
@@ -392,6 +436,13 @@ def main() -> int:
     p = sub.add_parser("share-backup", parents=[common])
     p.add_argument("--peer", required=True)
     p.set_defaults(func=cmd_share_backup)
+
+    p = sub.add_parser("fetch-shared", parents=[common])
+    p.add_argument("--owner", default="",
+                   help="owner identity id to select (optional if bundle id given)")
+    p.add_argument("--bundle-id", default="")
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_fetch_shared)
 
     p = sub.add_parser("notify-compromise", parents=[common])
     p.add_argument("--owner", required=True)

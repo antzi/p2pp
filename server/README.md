@@ -463,7 +463,11 @@ logged), runs preparatory hardening first for password access, installs a
 primary node or hardened worker with per-worker env-file token, and registers
 workers through `/api/workers/byo`. Expert mode exposes the full controller,
 deployment overrides, raw endpoints/ports/paths, storage/network stats and
-recent logs.
+recent logs. The embedded Web UI **Devices & identity** card exposes signed
+recovery-bundle export/download, encrypted backup sharing with selected trusted
+contacts, trusted-holder lists and backup compromise alerts with Acknowledge /
+Rotate now controls, plus a per-device **Lost/seized** action that performs
+immediate revocation + root rotation.
 
 **Identity anchoring and recovery (design):** installing a server creates a
 Peeria Node identity for the node's functional role; choosing between a

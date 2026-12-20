@@ -239,6 +239,8 @@ def main() -> int:
     controller_cpp = read("desktop-qml/src/worker_controller_client.cpp")
     server_api = read("server/src/api.cpp")
     server_controller = read("server/src/worker_controller.cpp")
+    server_web = read("server/web/index.html")
+    recovery_script = read("scripts/peeria-recovery.py")
     cmake = read("desktop-qml/CMakeLists.txt")
     check("expertMode" in app_h and "setExpertMode" in app_cpp and
           "app_preferences.json" in app_cpp and "onExpertModeChanged" in main_qml and
@@ -282,6 +284,17 @@ def main() -> int:
           "processByoJob" in server_controller and "byo-vm" in server_controller and
           "byo_vm_detached" in server_controller,
           "server controller exposes BYO-VM adoption and detach-only removal")
+    check("identity/recovery/export" in server_api and
+          "identity/recovery/verify" in server_api and
+          "devices/emergency-rotate" in server_api and
+          "identity/backup/share" in server_api and
+          "identity/backup/notify-compromise" in server_api and
+          "fetch-shared" in recovery_script and "restore-bundle" in recovery_script and
+          "device-emergency-rotate" in server_web and
+          "backup-alert-rotate" in server_web and
+          "Export signed recovery bundle" in server_web and
+          "Backup compromise alerts" in server_web,
+          "recovery/rotation APIs, helper commands and Web UI controls are wired")
 
     # CLI helper tests against a fake remote SSH endpoint.
     with tempfile.TemporaryDirectory() as td:

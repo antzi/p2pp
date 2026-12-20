@@ -471,6 +471,10 @@ peeria-recovery.py verify-bundle --bundle backup.json
 PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py share-backup \
   --node-url http://127.0.0.1:8787 --peer <trusted-contact-hex64>
 
+# Retrieve the latest encrypted bundle ciphertext from a trusted holder
+peeria-recovery.py fetch-shared --node-url http://backup-holder:8787 \
+  --owner <owner-hex64> --output recovered-bundle.json
+
 # Backup holder reports a lost/compromised holder device (signed alert to owner)
 peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
   --owner <owner-hex64> --bundle-id <id> --reason device-seized
@@ -494,7 +498,13 @@ dir keeps the same `identity_id`/root key (including after rotation).
 Trusted-peer sharing stores only ciphertext; if a holder's device is lost or
 compromised the holder notifies the owner, who treats it like a lost own device
 and runs the emergency revocation/rotation procedure immediately so the old
-encrypted backup/root cannot be used against the rotated identity.
+encrypted backup/root cannot be used against the rotated identity. The server
+Web UI **Devices & identity** card exposes the same operations: signed recovery
+bundle export/download, trusted-contact sharing picker, backup-holder alerts
+with Acknowledge/Rotate now controls, and a per-device **Lost/seized** button
+for immediate revocation + root rotation. `fetch-shared` lets the owner pull
+stored ciphertext from a holder after losing the primary, then `restore-bundle`
+into a replacement data directory.
 
 ## Primary-node child-worker controller (parent-app API)
 

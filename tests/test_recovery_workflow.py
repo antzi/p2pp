@@ -159,6 +159,7 @@ def main() -> int:
     peer = Node(p2ppd, root / "peer", "peer-token")
     restored = Node(p2ppd, root / "restored", "restored-token")
     restored2 = Node(p2ppd, root / "restored2", "restored2-token")
+    restored_holder = Node(p2ppd, root / "restored-holder", "restored-holder-token")
     try:
         owner.start()
         peer.start()
@@ -289,6 +290,22 @@ def main() -> int:
                             passphrase=passphrase)
         check(proc.returncode == 0 and json.loads(proc.stdout).get("valid") is True,
               "shared encrypted bundle can be verified/decrypted only with passphrase")
+        fetched_bundle_path = root / "fetched-from-holder.json"
+        proc = run_recovery(["fetch-shared", "--node-url", peer.base,
+                             "--owner", owner_pk,
+                             "--output", str(fetched_bundle_path)],
+                            token=peer.token)
+        check(proc.returncode == 0 and
+              json.loads(proc.stdout).get("bundle_id") == shared_bundle_id,
+              "owner can retrieve encrypted backup ciphertext from trusted holder")
+        proc = run_recovery(["restore-bundle", "--bundle", str(fetched_bundle_path),
+                             "--data-dir", str(restored_holder.data_dir)],
+                            passphrase=passphrase)
+        check(proc.returncode == 0, "fetched holder backup restores offline")
+        restored_holder.start()
+        check(restored_holder.state()["identity_pk"] == owner_pk and
+              restored_holder.state()["root_pk"] == old_root,
+              "restored primary from holder backup keeps owner identity and root")
 
         # Peer reports loss/compromise of its device; owner gets a signed alert.
         status, notified = peer.post("/api/identity/backup/notify-compromise", {
@@ -390,7 +407,7 @@ def main() -> int:
         print("test_recovery_workflow: all checks passed")
         return 0
     finally:
-        for node in (restored2, restored, peer, owner):
+        for node in (restored_holder, restored2, restored, peer, owner):
             node.stop()
 
 

@@ -558,6 +558,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <button class="btn small" data-action="device-backup">Export recovery backup</button>
       </div>
       <pre class="embedded-text hidden" id="device-backup-output" style="margin-top:8px"></pre>
+      <div class="form-row" style="margin-top:8px" id="device-recovery-row">
+        <select id="device-backup-peer" style="max-width:260px" aria-label="Trusted backup holder contact"></select>
+        <button class="btn small" data-action="device-backup-share">Share encrypted backup</button>
+        <button class="btn small" data-action="device-recovery-export">Export signed recovery bundle</button>
+        <button class="btn small" data-action="device-alerts-refresh">Refresh alerts</button>
+      </div>
+      <pre class="embedded-text hidden" id="device-recovery-output" style="margin-top:8px"></pre>
+      <div id="device-recovery-info" class="small" style="margin-top:8px"></div>
     </div>
 
     <div class="card">
@@ -1535,9 +1543,23 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const body = $("devices-body");
     const admin = $("device-admin-actions");
     const backupRow = $("device-backup-row");
+    const recoveryRow = $("device-recovery-row");
     const canManage = !!d.can_manage;
     admin.classList.toggle("hidden", !canManage);
     backupRow.classList.toggle("hidden", !canManage);
+    if (recoveryRow) recoveryRow.classList.toggle("hidden", !canManage);
+    const peerSel = $("device-backup-peer");
+    if (peerSel) {
+      const contacts = state.contacts || [];
+      const prev = peerSel.value;
+      peerSel.innerHTML = '<option value="">Trusted contact for backup…</option>' +
+        contacts.map(function (c) {
+          return '<option value="' + esc(c.pk) + '">' +
+            esc(c.name || c.pk.substring(0, 12)) + '</option>';
+        }).join("");
+      if (prev && contacts.some(function (c) { return c.pk === prev; }))
+        peerSel.value = prev;
+    }
     let html = "";
     html += '<div class="kv"><span>Stable identity</span><b class="mono" style="font-size:11px">' +
       esc(d.identity_pk || state.identity_pk || "") + '</b></div>';
@@ -1594,7 +1616,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           (canManage && !dev.is_primary && !revoked
             ? '<span style="display:flex;gap:6px">' +
               '<button class="btn small" data-action="device-renew" data-serial="' + esc(serial) + '">Renew</button>' +
-              '<button class="btn small danger" data-action="device-revoke" data-serial="' + esc(serial) + '">Revoke</button></span>'
+              '<button class="btn small danger" data-action="device-revoke" data-serial="' + esc(serial) + '">Revoke</button>' +
+              '<button class="btn small danger" data-action="device-emergency-rotate" data-serial="' + esc(serial) + '">Lost/seized</button></span>'
             : '') +
           '</div>';
       });
@@ -1694,6 +1717,65 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderProfileCatalogState();
   }
 
+  let recoveryInfo = { alerts: [], shares: [] };
+
+  function renderRecoveryInfo() {
+    const box = $("device-recovery-info");
+    if (!box || !state) return;
+    const canManage = !!(state.devices && state.devices.can_manage);
+    if (!canManage) { box.innerHTML = ""; return; }
+    let html = "";
+    const alerts = recoveryInfo.alerts || [];
+    html += '<div style="margin-top:4px"><b>Backup compromise alerts</b> (' +
+      esc(String(recoveryInfo.unacknowledged || 0)) + ' unacknowledged)</div>';
+    if (!alerts.length) {
+      html += '<div class="hint">No backup-holder compromise alerts.</div>';
+    } else {
+      alerts.forEach(function (a) {
+        html += '<div class="row-between" style="gap:8px;margin-top:4px">' +
+          '<span>' + esc(a.peer_pk || '').slice(0, 12) + '… · ' +
+          esc(a.reason || '') + ' · ' + (a.acknowledged ? 'acknowledged' : 'ACTIVE') +
+          '</span><span style="display:flex;gap:6px">' +
+          '<button class="btn small danger" data-action="backup-alert-rotate">Rotate now</button>' +
+          '<button class="btn small" data-action="backup-alert-ack" data-alert-id="' +
+          esc(a.id || '') + '">Ack</button></span></div>';
+      });
+    }
+    const shares = recoveryInfo.shares || [];
+    html += '<div style="margin-top:6px"><b>Trusted backup holders</b> (' + esc(String(shares.length)) + ')</div>';
+    if (!shares.length) {
+      html += '<div class="hint">No encrypted recovery backup has been shared with a trusted contact yet.</div>';
+    } else {
+      shares.forEach(function (s) {
+        html += '<div class="hint mono" style="font-size:10px">' +
+          esc(String(s.peer_pk || '').slice(0, 16)) + '… · bundle ' +
+          esc(String(s.bundle_id || '').slice(0, 12)) + '… · root seq ' +
+          esc(String(s.root_seq || 0)) + '</div>';
+      });
+    }
+    box.innerHTML = html;
+  }
+
+  async function refreshRecoveryInfo() {
+    if (!state || !state.devices || !state.devices.can_manage) {
+      recoveryInfo = { alerts: [], shares: [], unacknowledged: 0 };
+      renderRecoveryInfo();
+      return;
+    }
+    try {
+      const [alerts, shares] = await Promise.all([
+        apiFetch("/api/identity/backup/alerts"),
+        apiFetch("/api/identity/backup/shares")
+      ]);
+      recoveryInfo = {
+        alerts: alerts.alerts || [],
+        unacknowledged: alerts.unacknowledged || 0,
+        shares: shares.shares || []
+      };
+      renderRecoveryInfo();
+    } catch (e) { /* non-fatal: devices view remains usable */ }
+  }
+
   async function refresh() {
     if (refreshing) return;
     refreshing = true;
@@ -1702,6 +1784,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       state = data;
       renderAll();
       refreshCatalog();
+      refreshRecoveryInfo();
     } catch (e) {
       if (String(e.message) !== "unauthorized") {
         $("net-label").textContent = "Offline";
@@ -2039,6 +2122,79 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Device certificate revoked");
         await refresh();
       } catch (e) { showToast(e.message || "Revoke failed", true); }
+    } else if (action === "device-emergency-rotate") {
+      const serial = el.getAttribute("data-serial") || "";
+      if (!serial) return;
+      if (!confirm("Report this device lost/seized? It will be revoked immediately and the root key rotated, reissuing certificates for remaining devices.")) return;
+      try {
+        await postJson("/api/devices/emergency-rotate",
+                       { serial: serial, reason: "lost-or-seized-device" });
+        showToast("Device revoked and root key rotated immediately");
+        await refresh();
+      } catch (e) { showToast(e.message || "Emergency rotation failed", true); }
+    } else if (action === "device-backup-share") {
+      const pass = $("device-backup-pass").value;
+      const peer = $("device-backup-peer").value;
+      if (!pass) { showToast("Enter a backup passphrase first", true); return; }
+      if (!peer) { showToast("Select a trusted contact", true); return; }
+      try {
+        const res = await postJson("/api/identity/backup/share",
+                                   { peer: peer, passphrase: pass });
+        const out = $("device-recovery-output");
+        out.textContent = "Encrypted recovery bundle shared with trusted holder\n" +
+          "Holder: " + (res.shared_with || peer) + "\n" +
+          "Bundle: " + (res.bundle_id || "") + "\n" +
+          "Root seq: " + (res.root_seq || 0) + "\n" +
+          "The holder stores ciphertext only; it cannot decrypt it without the passphrase.";
+        out.classList.remove("hidden");
+        $("device-backup-pass").value = "";
+        showToast("Encrypted backup shared with trusted contact");
+        await refresh();
+      } catch (e) { showToast(e.message || "Backup share failed", true); }
+    } else if (action === "device-recovery-export") {
+      const pass = $("device-backup-pass").value;
+      if (!pass) { showToast("Enter a backup passphrase first", true); return; }
+      try {
+        const res = await postJson("/api/identity/recovery/export",
+                                   { passphrase: pass });
+        const bundle = res.bundle || {};
+        const out = $("device-recovery-output");
+        const jsonText = JSON.stringify(bundle, null, 2);
+        out.textContent = jsonText;
+        out.classList.remove("hidden");
+        $("device-backup-pass").value = "";
+        try {
+          const blob = new Blob([jsonText + "\n"], { type: "application/json" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = "peeria-recovery-" + String(bundle.bundle_id || "bundle").slice(0, 12) + ".json";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          URL.revokeObjectURL(url);
+        } catch (downloadError) { /* output remains visible for manual copy */ }
+        showToast("Signed recovery bundle exported");
+      } catch (e) { showToast(e.message || "Recovery export failed", true); }
+    } else if (action === "device-alerts-refresh") {
+      await refreshRecoveryInfo();
+      showToast("Backup alerts refreshed");
+    } else if (action === "backup-alert-ack") {
+      const alertId = el.getAttribute("data-alert-id") || "";
+      if (!alertId) return;
+      try {
+        await postJson("/api/identity/backup/alerts/ack", { id: alertId });
+        showToast("Backup alert acknowledged");
+        await refreshRecoveryInfo();
+      } catch (e) { showToast(e.message || "Acknowledge failed", true); }
+    } else if (action === "backup-alert-rotate") {
+      if (!confirm("Rotate the root key immediately after a trusted backup holder reported a lost/compromised device?")) return;
+      try {
+        await postJson("/api/devices/emergency-rotate",
+                       { reason: "backup-holder-compromised" });
+        showToast("Root key rotated immediately after backup compromise alert");
+        await refresh();
+      } catch (e) { showToast(e.message || "Emergency rotation failed", true); }
     } else if (action === "device-root-rotate") {
       if (!confirm("Rotate the root key? Device certificates will be reissued for active devices and a new root rotation record will be published.")) return;
       try {
