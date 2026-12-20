@@ -995,6 +995,92 @@ void Node::runMirrorMaintenance()
     }
 }
 
+void Node::runBackupAllMaintenance()
+{
+    if (!backupAll() || m_cfg.companion_enabled || !m_catalog ||
+        !m_catalog_sync || !m_running.load() || m_finished.load())
+        return;
+    std::vector<std::string> contact_pks;
+    bool synced = callSync([&](p2pp_daemon_t *d) {
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+            return;
+        for (int i = 0; i < count; ++i) {
+            const std::string pk = cat::toHex(contacts[i].pk, 32);
+            if (contactAutoDownload(pk))
+                contact_pks.push_back(pk);
+        }
+    }, 10000);
+    if (!synced || contact_pks.empty())
+        return;
+    std::vector<std::string> ids;
+    std::set<std::string> seen;
+    std::string error;
+    for (const std::string &pk : contact_pks) {
+        cat::FeedCursor before;
+        cat::FeedCursor next;
+        std::vector<cat::FeedEntry> entries;
+        if (!m_catalog->pageFeed({pk}, 200, before, entries, next, error))
+            continue;
+        for (const cat::FeedEntry &entry : entries) {
+            for (const cat::FeedMediaRef &media : entry.media) {
+                if (seen.insert(media.collection).second)
+                    ids.push_back(media.collection);
+            }
+        }
+    }
+    if (ids.empty())
+        return;
+    uint64_t quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        quota = m_cache_quota_bytes;
+    }
+    uint64_t projected = 0;
+    uint64_t pinned_count = 0;
+    if (!catalogCacheStats(projected, pinned_count, error))
+        projected = 0;
+    for (const std::string &id : ids) {
+        cat::CollectionManifest manifest;
+        if (!m_catalog->getCollection(id, manifest, error) ||
+            manifest.block_size == 0 || manifest.total_size == 0)
+            continue;
+        bool have_hashes = false;
+        if (!m_catalog->hasCollectionBlockHashes(id, have_hashes, error) ||
+            !have_hashes)
+            continue;
+        const uint64_t block_count =
+            (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+        uint64_t present = 0;
+        if (!m_catalog->countPresentBlocks(id, present, error))
+            continue;
+        if (block_count > 0 && present >= block_count)
+            continue;
+        if (quota > 0 && projected + manifest.total_size > quota)
+            continue;
+        bool in_flight = false;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            for (const auto &kv : m_pending_blocks) {
+                if (kv.second.collection == id) {
+                    in_flight = true;
+                    break;
+                }
+            }
+        }
+        if (in_flight)
+            continue;
+        std::string response;
+        if (fetchCatalogCollectionContent(id, {}, response, error)) {
+            projected += manifest.total_size;
+        } else {
+            P2PP_DEBUG("catalog backup-all: fetch %s pending: %s",
+                       id.substr(0, 12).c_str(), error.c_str());
+        }
+    }
+}
+
 std::string Node::mirrorStatusJson()
 {
     const std::string parent = lower(companionParentPk());

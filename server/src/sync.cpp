@@ -712,8 +712,7 @@ void Node::applySyncStateJson(const std::string &json)
                 const bool auto_dl = cv.getBool("auto_download", false) &&
                                      !m_cfg.companion_enabled;
                 p2pp_daemon_add_contact(m_daemon, pk_bytes, name.c_str());
-                p2pp_daemon_set_contact_auto_download(m_daemon, pk_bytes,
-                                                      auto_dl ? 1 : 0);
+                setContactAutoDownload(pk, auto_dl);
                 const std::string cprof = sanitizeProfileName(
                     cv.getString("profile_name", ""));
                 if (!cprof.empty()) {

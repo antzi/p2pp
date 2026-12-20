@@ -330,7 +330,13 @@ Initial implementation scope remains local processes/systemd/containers.
   /api/companion/mirror/unpin` evicts collections and persists exclusions.
   Server/Web UI dead legacy feed/mirror code and validation tests were migrated
   to catalog equivalents (`test_node_api`, multi-peer `social`/`offline`/
-  `companion`/`mirror`/`mailbox`/`device`/`sync` scenarios).
+  `companion`/`mirror`/`mailbox`/`device`/`sync` scenarios). Server `backup-all`
+  and per-contact `auto_download` now drive catalog auto-fetch/caching of
+  collections referenced by selected contacts' feed entries (bounded by
+  `cache_quota_mb`), persisted in `contact_auto_download.json`, with legacy
+  core contact auto-download disabled at server startup; the desktop
+  `AppController` no longer carries legacy post-descriptor signing/verification,
+  post-stats files or `peeria_event` post protocol handling.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

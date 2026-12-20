@@ -136,7 +136,7 @@ Priority: optional
 Homepage: https://github.com/antzi/p2pp
 Description: Peeria Node — headless peer-to-peer backup and media server.
  Runs the Peeria core without a GUI, with a JSON HTTP API and embedded Web UI,
- auto-share folder seeding, backup-all mirroring of contacts' media, persistent
+ auto-share folder seeding, catalog backup-all auto-fetch caching of contacts' collections, persistent
  message log, and Docker/VM deployment support.
 EOF
 chmod 0644 "$STAGE/DEBIAN/control"

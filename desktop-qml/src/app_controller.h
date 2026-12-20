@@ -125,7 +125,7 @@ signals:
     void sharedMediaChanged();
     void notificationRequested(const QString &title, const QString &body);
     void toastRequested(const QString &message);
-    void shareResult(const QString &magnet, const QString &error);
+    void shareResult(const QString &collectionId, const QString &error);
     void postShared();
     void conversationReset();
 
@@ -149,26 +149,8 @@ private:
         bool outgoing = false;
     };
 
-    struct PostStatsRecord {
-        QString authorPk;
-        QString infohash;
-        QSet<QString> seen;
-        QHash<QString, QString> reactions; /* pk -> emoji */
-        QSet<QString> reshares;
-        int remoteSeen = 0;
-        int remoteReacted = 0;
-        int remoteReshares = 0;
-        QHash<QString, int> remoteReactions;
-        bool hasRemote = false;
-        QString myReaction;
-        bool seenSent = false;
-        bool resharedByMe = false;
-    };
-
     void rebuildConversation();
     void updateUnreadTotal();
-    void loadPostStats();
-    void savePostStats() const;
     void loadAutoShare();
     void saveAutoShare() const;
     void scanAutoShareFolder();
@@ -176,13 +158,6 @@ private:
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
     void refreshEndorsementSummary();
-    QVariantMap statsMapForPost(const FeedPost &post);
-    void fillPostStats(FeedPost &post);
-    void sendSeenEventsForPosts(const QVector<FeedPost> &posts);
-    bool handlePostProtocolEvent(const QString &senderPkHex, const QString &raw);
-    void sendProtocolEvent(const QString &peerPkHex, const QJsonObject &event);
-    void broadcastPostStats(const QString &postId);
-    void refreshPostStatsInModel(const QString &postId);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
 
@@ -200,7 +175,6 @@ private:
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_messageMediaInfo;
-    QHash<QString, PostStatsRecord> m_postStats;
 
     struct EndorsementRecord {
         QString token;

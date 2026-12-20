@@ -89,9 +89,9 @@ Open `http://<vm-ip>:8787/` (or use an SSH tunnel
 If an API token is configured, the Web UI prompts for it on first load.
 
 Data lives in the `peeria-data` volume (`/data` in the container):
-`identity.seed`, `state.db`, `profile_name`, `profile.dat`, `autoshare.conf`,
-`messages.log`, `peeria.log` and `backup_all`. Mount `/shared` with the files
-you want the node to seed.
+`identity.seed`, `state.db`, `catalog.db`, `autoshare.json`,
+`contact_auto_download.json`, `messages.log`, `peeria.log` and `backup_all`.
+Mount `/shared` with the files you want the node to seed.
 
 ### Docker image defaults
 
@@ -127,7 +127,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --name NAME             Profile display name
 --auto-share DIR        Publish and seed every file in DIR as catalog content
 --recursive             Include sub-folders for --auto-share
---backup-all            Auto-download everything shared by contacts
+--backup-all            Auto-fetch and cache catalog collections shared by contacts
 --publish-profile       Publish the profile on startup
 --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)
 --log-level LEVEL       trace, debug, info, warn, error, fatal
@@ -192,7 +192,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
-| GET | `/api/contacts` | — | Contacts with auto-download flags |
+| GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |
 | GET | `/api/files` | — | Files available in the auto-share folder (for message attachments) |
 | GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`reaction`/`profile`) with cursor pagination and author feed heads |
 | GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
@@ -210,7 +210,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/endorsements/token/<id>` | — | Raw signed endorsement token (and withdrawal token if withdrawn) by content id |
 | POST | `/api/endorsements` | `{"subject":"<hex64>","claims":[{"type":"identity_verified"},{"type":"name","value":"Alice"},{"type":"role","value":"moderator"},{"type":"custom.x","value":"…"}],"note":"…","visibility":"public","expires_days":730}` | Sign and publish an endorsement (root key on primary, or delegated/rotated device cert with `endorse` capability); notifies subject, contacts and linked devices |
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
-| POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact auto-download |
+| POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact catalog collection auto-fetch |
 | POST | `/api/catalog/posts` | `{"text":"…","media":[{"collection":"<64 hex>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}],"repost_of":"<entry id>"}` | Queue a signed catalog post/repost entry (sealed into a feed segment within ~1s) |
 | POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false}` | Queue a signed catalog reaction entry in the author feed |
 | POST | `/api/catalog/profile` | `{"name":"…"}` | Queue a signed catalog profile entry |
@@ -222,7 +222,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
-| POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}` or `{"cache_quota_mb":1024}` | Update auto-share folder, backup mode or cache quota (applies prune when quota > 0) |
+| POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}` or `{"cache_quota_mb":1024}` | Update auto-share folder, catalog auto-fetch backup mode or cache quota (applies prune when quota > 0) |
 | POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`), `{"pk":"…","device_pk":"<hex64>"}`, or `{"pk":"…","endpoints":["host:port",…]}` | Explicitly connect to a contact/device at known endpoint(s) (LAN, forwarded/tunnel address, or cached/BEP-46 device resolution) |
 | GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
@@ -279,6 +279,14 @@ data.
   (`{"peeria_message":1,"text":"…","media":[…]}`); recipients request missing
   collection manifests/block indices via catalog sync and fetch verified blocks
   on demand.
+- **Catalog backup-all / contact auto-fetch:** `--backup-all` / `backup_all`
+  and per-contact `auto_download` no longer toggle legacy core torrent
+  auto-download. They drive the catalog maintenance loop instead: collections
+  referenced by selected contacts' catalog feed entries are automatically
+  fetched (verified blocks) and cached, respecting `cache_quota_mb` when set;
+  enabling backup-all turns auto-fetch on for all current contacts and new
+  contacts inherit it. `backup_all` and per-contact preferences persist across
+  restarts (`backup_all`, `contact_auto_download.json`).
 - Legacy post descriptors, per-post torrents, `/api/posts`, `/api/posts/react`,
   `/api/feed` and `/api/media/<infohash>` are retired (no coexistence path).
 

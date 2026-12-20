@@ -259,8 +259,11 @@ public:
                                  int max_workers, std::string &response_json,
                                  std::string &error);
 
-    bool backupAll();
+    bool backupAll() const;
     bool setBackupAll(bool enabled);
+    void setContactAutoDownload(const std::string &pk_hex, bool enabled);
+    void removeContactAutoDownload(const std::string &pk_hex);
+    bool contactAutoDownload(const std::string &pk_hex) const;
     bool setAutoShare(bool enabled, const std::string &folder,
                       bool recursive, std::string &error);
 
@@ -388,8 +391,11 @@ private:
         const std::string &sender_pk_hex,
         peeria::catalog::CatalogSyncMessage &message);
     void runMirrorMaintenance();
+    void runBackupAllMaintenance();
     void loadMirrorUnpinned();
     void saveMirrorUnpinnedLocked() const;
+    void loadContactAutoDownloadPrefs();
+    void saveContactAutoDownloadPrefsLocked() const;
     void enqueueMailbox(const std::string &kind, const std::string &payload,
                         const std::string &dedupe_key);
     void resetCompanionPresence();
@@ -512,6 +518,8 @@ private:
     int m_dht_cached = 0;
     int m_dht_incoming = 0;
     bool m_backup_all = false;
+    mutable std::mutex m_contact_prefs_mutex;
+    std::map<std::string, bool> m_contact_auto_download;
     std::vector<MessageItem> m_messages;
     std::vector<ActivityItem> m_activity;
     std::string m_identity_pk_hex;

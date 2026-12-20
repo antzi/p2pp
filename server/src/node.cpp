@@ -160,6 +160,7 @@ bool Node::start(std::string &error)
     }
 
     loadMessages();
+    loadContactAutoDownloadPrefs();
 
     m_catalog = std::make_unique<peeria::catalog::CatalogStore>(
         m_cfg.data_dir + "/catalog.db");
@@ -260,24 +261,13 @@ bool Node::start(std::string &error)
                catalog collections + feed posts instead. */
             p2pp_daemon_set_auto_share(d, 0, "", 0);
         }
-        if (m_cfg.companion_enabled) {
-            /* Companion nodes mirror only signed posts from their paired
-               parent: disable general auto-share/backup-all/auto-download. */
-            p2pp_contact_t contacts[128];
-            int count = 0;
-            if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-                for (int i = 0; i < count; ++i)
-                    p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 0);
-            }
-        } else {
-            if (m_cfg.backup_all) {
-                p2pp_contact_t contacts[128];
-                int count = 0;
-                if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-                    for (int i = 0; i < count; ++i)
-                        p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 1);
-                }
-            }
+        /* Retire legacy core torrent auto-download: contacts' auto-fetch
+           preference now drives catalog collection caching instead. */
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
+            for (int i = 0; i < count; ++i)
+                p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, 0);
         }
         startup_ok = true;
     }, 30000);
@@ -1051,7 +1041,7 @@ NodeSnapshot Node::snapshot()
                 ContactItem c;
                 c.pk_hex = toHex(contacts[i].pk, 32);
                 c.name = contacts[i].name;
-                c.auto_download = contacts[i].auto_download != 0;
+                c.auto_download = contactAutoDownload(c.pk_hex);
                 c.devices = contactDevicesFor(c.pk_hex);
                 contactDirectoryMetaFor(c.pk_hex, c.root_pk_hex,
                                         c.directory_revision, c.fork_warning);
@@ -1544,7 +1534,71 @@ bool Node::setAutoShare(bool enabled, const std::string &folder,
     return true;
 }
 
-bool Node::backupAll()
+void Node::loadContactAutoDownloadPrefs()
+{
+    std::string raw = readTextFileLimited(
+        m_cfg.data_dir + "/contact_auto_download.json", 256 * 1024);
+    peeria::json::Value root;
+    std::lock_guard<std::mutex> lock(m_contact_prefs_mutex);
+    m_contact_auto_download.clear();
+    if (!peeria::json::parse(raw, root) || !root.isObject())
+        return;
+    for (const auto &kv : root.object) {
+        const std::string pk = lower(kv.first);
+        if (!looksLikeHex(pk, 64) || !kv.second.isBool())
+            continue;
+        m_contact_auto_download[pk] = kv.second.boolean;
+    }
+}
+
+void Node::saveContactAutoDownloadPrefsLocked() const
+{
+    std::ostringstream out;
+    out << "{";
+    bool first = true;
+    for (const auto &kv : m_contact_auto_download) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(kv.first) << ":"
+            << (kv.second ? "true" : "false");
+    }
+    out << "}\n";
+    std::ofstream f(m_cfg.data_dir + "/contact_auto_download.json",
+                    std::ios::binary | std::ios::trunc);
+    if (f)
+        f << out.str();
+}
+
+bool Node::contactAutoDownload(const std::string &pk_hex) const
+{
+    const bool backup_default = backupAll();
+    const std::string pk = lower(pk_hex);
+    std::lock_guard<std::mutex> lock(m_contact_prefs_mutex);
+    auto it = m_contact_auto_download.find(pk);
+    if (it != m_contact_auto_download.end())
+        return it->second;
+    return backup_default;
+}
+
+void Node::setContactAutoDownload(const std::string &pk_hex, bool enabled)
+{
+    const std::string pk = lower(pk_hex);
+    if (!looksLikeHex(pk, 64))
+        return;
+    std::lock_guard<std::mutex> lock(m_contact_prefs_mutex);
+    m_contact_auto_download[pk] = enabled;
+    saveContactAutoDownloadPrefsLocked();
+}
+
+void Node::removeContactAutoDownload(const std::string &pk_hex)
+{
+    const std::string pk = lower(pk_hex);
+    std::lock_guard<std::mutex> lock(m_contact_prefs_mutex);
+    if (m_contact_auto_download.erase(pk) > 0)
+        saveContactAutoDownloadPrefsLocked();
+}
+
+bool Node::backupAll() const
 {
     std::lock_guard<std::mutex> lock(m_state_mutex);
     return m_backup_all;
@@ -1552,12 +1606,13 @@ bool Node::backupAll()
 
 bool Node::setBackupAll(bool enabled)
 {
+    std::vector<std::string> contact_pks;
     bool ok = callSync([&](p2pp_daemon_t *d) {
         p2pp_contact_t contacts[128];
         int count = 0;
         if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
             for (int i = 0; i < count; ++i)
-                p2pp_daemon_set_contact_auto_download(d, contacts[i].pk, enabled ? 1 : 0);
+                contact_pks.push_back(toHex(contacts[i].pk, 32));
         }
     }, 30000);
     if (!ok)
@@ -1566,6 +1621,12 @@ bool Node::setBackupAll(bool enabled)
     {
         std::lock_guard<std::mutex> lock(m_state_mutex);
         m_backup_all = enabled;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_contact_prefs_mutex);
+        for (const std::string &pk : contact_pks)
+            m_contact_auto_download[pk] = enabled;
+        saveContactAutoDownloadPrefsLocked();
     }
     std::ofstream f(m_cfg.data_dir + "/backup_all", std::ios::trunc);
     if (f)

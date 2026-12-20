@@ -827,6 +827,10 @@ def scenario_social(cluster: Cluster) -> None:
     contact_b.wait_peers(1, timeout=45)
     print("  ok: 5-node cluster with 4-node contact graph connected", flush=True)
 
+    # Contact-A enables catalog backup-all mode: collections referenced by
+    # parent feed entries are auto-fetched without an explicit /fetch call.
+    contact_a.post("/api/settings", {"backup_all": True})
+
     # Parent publishes an image post to its contacts; observer has no contacts.
     created = parent.create_post(
         text="Parent photo post",
@@ -855,6 +859,15 @@ def scenario_social(cluster: Cluster) -> None:
     companion.wait_collection_complete(collection_id, timeout=40)
     check(companion.collection_file_bytes(collection_id, media_path) == photo_bytes,
           "companion fetched verified collection blocks and serves post media")
+
+    contact_a_state = contact_a.state()
+    check(contact_a_state.get("backup_all") is True and
+          any(c.get("pk") == parent.identity_pk() and c.get("auto_download")
+              for c in contact_a_state.get("contacts", [])),
+          "backup-all maps to per-contact catalog auto-fetch flags")
+    contact_a.wait_collection_complete(collection_id, timeout=40)
+    check(contact_a.collection_file_bytes(collection_id, media_path) == photo_bytes,
+          "backup-all contact auto-fetched verified catalog collection")
 
     # Catalog reactions are signed feed entries in the reactor's feed.
     contact_a.react(post_id, "❤️")

@@ -397,7 +397,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <input id="contact-name" maxlength="255" placeholder="Name (optional)">
         <button class="btn primary" data-action="add-contact">Add person</button>
       </div>
-      <label class="check"><input type="checkbox" id="contact-auto"> Auto-download files shared by this contact</label>
+      <label class="check"><input type="checkbox" id="contact-auto"> Auto-fetch catalog collections from this contact</label>
     </div>
     <div class="card">
       <div class="card-title">People</div>
@@ -497,11 +497,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">Backup mode</div>
-      <div class="hint">Automatically download and seed everything shared by your contacts, turning this node into a persistent mirror of your network.</div>
+      <div class="hint">Automatically fetch and cache verified catalog collections shared by your contacts, turning this node into a persistent mirror of your network.</div>
       <div class="row-between">
         <div>
-          <b>Mirror all contact shares</b>
-          <div class="muted small">Enabling sets auto-download on all current contacts; new contacts inherit it.</div>
+          <b>Auto-fetch contact collections</b>
+          <div class="muted small">Enabling turns on auto-fetch for all current contacts; new contacts inherit it.</div>
         </div>
         <button class="btn" id="backup-toggle-btn" data-action="toggle-backup">Off</button>
       </div>
@@ -509,7 +509,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">Cache &amp; pins</div>
-      <div class="hint">Pin important transfers so automatic cache pruning never removes them. Cached-media quota applies to old unpinned downloaded items (own shares, posts and profiles are never pruned).</div>
+      <div class="hint">Pin important collections so automatic cache pruning never removes them. Cached-media quota applies to old unpinned downloaded collections (authored collections are never pruned).</div>
       <div id="cache-body" class="muted small"></div>
       <div class="form-row" style="margin-top:10px">
         <input id="cache-quota" type="number" min="0" max="1048576" step="1" placeholder="0 = unlimited" style="max-width:150px">
@@ -973,7 +973,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
               ? ' <span class="muted small">· ' + esc(c.profile_name) + '</span>' : '') +
             (c.fork_warning ? ' <span class="pill fork">Fork warning</span>' : '') + '</div>' +
           '<span class="pill ' + (c.auto_download ? "seeding" : "") + '">' +
-            (c.auto_download ? "Auto-download" : "Manual") + '</span></div>' +
+            (c.auto_download ? "Auto-fetch" : "Manual") + '</span></div>' +
           '<div class="item-sub mono">' + esc(c.pk) + '</div>' +
           '<div class="item-sub">' +
             esc(String(devices.length || 1)) + ' device(s)' +
@@ -1533,7 +1533,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const pk = el.getAttribute("data-pk");
       const enabled = el.getAttribute("data-enabled") === "1";
       await perform("/api/contacts/auto-download", { pk: pk, enabled: enabled },
-                    enabled ? "Auto-download enabled" : "Auto-download disabled");
+                    enabled ? "Catalog auto-fetch enabled" : "Catalog auto-fetch disabled");
     } else if (action === "contact-message") {
       selectedPeer = el.getAttribute("data-pk");
       lastMessagesKey = "";

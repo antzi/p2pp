@@ -25,10 +25,8 @@
 #include <cstdlib>
 #include <ctime>
 #include <vector>
-#include <sodium.h>
 
 extern "C" {
-#include "p2pp/bt_metadata.h"
 #include "p2pp/identity.h"
 }
 
@@ -115,22 +113,6 @@ QString readTextLimited(const QString &path, int maxBytes)
     return QString::fromUtf8(data);
 }
 
-QByteArray readBytesLimited(const QString &path, int maxBytes)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly))
-        return QByteArray();
-    return f.read(maxBytes);
-}
-
-QString magnetFor(const QString &ihHex, const QString &name)
-{
-    QString magnet = QStringLiteral("magnet:?xt=urn:btih:") + ihHex;
-    if (!name.isEmpty())
-        magnet += QStringLiteral("&dn=") + QString::fromLatin1(QUrl::toPercentEncoding(name));
-    return magnet;
-}
-
 QByteArray payloadFromJson(const QJsonObject &obj)
 {
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
@@ -186,101 +168,6 @@ ParsedMessage parseMessageRaw(const QString &raw)
         pm.media.append(m);
     }
     return pm;
-}
-
-void appendPostSignField(QByteArray &out, const QByteArray &value)
-{
-    out += QByteArray::number(value.size());
-    out += ':';
-    out += value;
-    out += '\n';
-}
-
-void appendPostSignField(QByteArray &out, const QString &value)
-{
-    appendPostSignField(out, value.toUtf8());
-}
-
-void appendPostSignMedia(QByteArray &out, const QJsonArray &arr)
-{
-    appendPostSignField(out, QByteArray::number(arr.size()));
-    for (const QJsonValue &v : arr) {
-        const QJsonObject mo = v.toObject();
-        appendPostSignField(out, mo.value(QStringLiteral("infohash")).toString());
-        appendPostSignField(out, mo.value(QStringLiteral("name")).toString());
-        appendPostSignField(out, QString::number(
-            static_cast<qulonglong>(mo.value(QStringLiteral("size")).toDouble(0))));
-        appendPostSignField(out, mo.value(QStringLiteral("mime")).toString());
-        appendPostSignField(out, mo.value(QStringLiteral("kind")).toString());
-    }
-}
-
-/* Must stay byte-for-byte compatible with server/src/media.cpp
-   postSigningBytes(). */
-QByteArray buildPostSigningBytes(const QString &id, const QString &author,
-                                 qint64 timestamp, const QString &text,
-                                 const QJsonArray &media,
-                                 const QString &repostOf,
-                                 const QString &repostInfohash,
-                                 const QJsonArray &embedded)
-{
-    QByteArray out("peeria-post-sign-v3\n");
-    appendPostSignField(out, id);
-    appendPostSignField(out, author.toLower());
-    appendPostSignField(out, QString::number(timestamp));
-    appendPostSignField(out, text);
-    appendPostSignMedia(out, media);
-    appendPostSignField(out, repostOf);
-    appendPostSignField(out, repostInfohash);
-    appendPostSignField(out, QByteArray::number(embedded.size()));
-    for (const QJsonValue &v : embedded) {
-        const QJsonObject eo = v.toObject();
-        appendPostSignField(out, eo.value(QStringLiteral("id")).toString());
-        appendPostSignField(out, eo.value(QStringLiteral("infohash")).toString());
-        appendPostSignField(out, eo.value(QStringLiteral("author")).toString().toLower());
-        appendPostSignField(out, eo.value(QStringLiteral("author_name")).toString());
-        appendPostSignField(out, QString::number(
-            static_cast<qint64>(eo.value(QStringLiteral("ts")).toDouble(0))));
-        appendPostSignField(out, eo.value(QStringLiteral("text")).toString());
-        appendPostSignMedia(out, eo.value(QStringLiteral("media")).toArray());
-    }
-    return out;
-}
-
-/* Must stay byte-for-byte compatible with server/src/media.cpp
-   postSigningBytesV4(). */
-QByteArray buildPostSigningBytesV4(const QString &certHash, const QString &rootPk,
-                                   const QString &devicePk, const QString &id,
-                                   const QString &author, qint64 timestamp,
-                                   const QString &text, const QJsonArray &media,
-                                   const QString &repostOf,
-                                   const QString &repostInfohash,
-                                   const QJsonArray &embedded)
-{
-    QByteArray out("peeria-post-sign-v4\n");
-    appendPostSignField(out, certHash);
-    appendPostSignField(out, rootPk.toLower());
-    appendPostSignField(out, devicePk.toLower());
-    appendPostSignField(out, id);
-    appendPostSignField(out, author.toLower());
-    appendPostSignField(out, QString::number(timestamp));
-    appendPostSignField(out, text);
-    appendPostSignMedia(out, media);
-    appendPostSignField(out, repostOf);
-    appendPostSignField(out, repostInfohash);
-    appendPostSignField(out, QByteArray::number(embedded.size()));
-    for (const QJsonValue &v : embedded) {
-        const QJsonObject eo = v.toObject();
-        appendPostSignField(out, eo.value(QStringLiteral("id")).toString());
-        appendPostSignField(out, eo.value(QStringLiteral("infohash")).toString());
-        appendPostSignField(out, eo.value(QStringLiteral("author")).toString().toLower());
-        appendPostSignField(out, eo.value(QStringLiteral("author_name")).toString());
-        appendPostSignField(out, QString::number(
-            static_cast<qint64>(eo.value(QStringLiteral("ts")).toDouble(0))));
-        appendPostSignField(out, eo.value(QStringLiteral("text")).toString());
-        appendPostSignMedia(out, eo.value(QStringLiteral("media")).toArray());
-    }
-    return out;
 }
 
 bool checkHexBytes(const QString &hex, int bytes, QByteArray *out)
@@ -396,103 +283,6 @@ void broadcastDesktopEnvelope(p2pp_daemon_t *d, const char *kind,
     }
 }
 
-bool verifyPostDescriptorJson(const QJsonObject &obj)
-{
-    if (sodium_init() < 0)
-        return false;
-    const QString sigHex = lowerStr(obj.value(QStringLiteral("sig")).toString());
-    const int version = obj.value(QStringLiteral("v")).toInt(2);
-    const bool v4 = version >= 4 ||
-                    obj.contains(QStringLiteral("device_cert")) ||
-                    obj.contains(QStringLiteral("device_pk"));
-    const QString author = lowerStr(obj.value(QStringLiteral("author")).toString());
-    const QString id = obj.value(QStringLiteral("id")).toString();
-    if (sigHex.isEmpty())
-        return !v4; /* legacy unsigned descriptors remain readable */
-    QByteArray sig;
-    if (!checkHexBytes(sigHex, 64, &sig) || author.size() != 64)
-        return false;
-    const QJsonArray media = obj.value(QStringLiteral("media")).toArray();
-    const QJsonArray embedded = obj.value(QStringLiteral("embedded_posts")).toArray();
-    const QString repostOf = obj.value(QStringLiteral("repost_of")).toString();
-    const QString repostInfohash = lowerStr(obj.value(QStringLiteral("repost_infohash")).toString());
-    const qint64 timestamp = static_cast<qint64>(obj.value(QStringLiteral("ts")).toDouble(0));
-    const QString text = obj.value(QStringLiteral("text")).toString();
-
-    if (!v4) {
-        QByteArray pk;
-        if (!checkHexBytes(author, 32, &pk))
-            return false;
-        const QByteArray bytes = buildPostSigningBytes(
-            id, author, timestamp, text, media, repostOf, repostInfohash, embedded);
-        return crypto_sign_verify_detached(
-                   reinterpret_cast<const unsigned char *>(sig.constData()),
-                   reinterpret_cast<const unsigned char *>(bytes.constData()),
-                   static_cast<unsigned long long>(bytes.size()),
-                   reinterpret_cast<const unsigned char *>(pk.constData())) == 0;
-    }
-
-    const QString rootHex = lowerStr(obj.value(QStringLiteral("root_pk")).toString(
-        obj.value(QStringLiteral("author")).toString()));
-    const QString deviceHex = lowerStr(obj.value(QStringLiteral("device_pk")).toString());
-    const QString certToken = obj.value(QStringLiteral("device_cert")).toString();
-    if (certToken.isEmpty() || rootHex.size() != 64 || deviceHex.size() != 64)
-        return false;
-    QByteArray authorPk, rootPk, devicePk;
-    if (!checkHexBytes(author, 32, &authorPk) ||
-        !checkHexBytes(rootHex, 32, &rootPk) ||
-        !checkHexBytes(deviceHex, 32, &devicePk))
-        return false;
-    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-    p2pp_device_cert_t cert;
-    if (p2pp_device_cert_from_token(certToken.toUtf8().constData(), &cert) != 0 ||
-        !p2pp_device_cert_verify(&cert, now, P2PP_CLOCK_SKEW_SECONDS, nullptr))
-        return false;
-    if (memcmp(cert.root_pk, rootPk.constData(), 32) != 0 ||
-        memcmp(cert.device_pk, devicePk.constData(), 32) != 0 ||
-        !p2pp_device_cert_has_capability(&cert, "post"))
-        return false;
-    QVector<QByteArray> chainBytes;
-    const QJsonArray chainArr = obj.value(QStringLiteral("root_chain")).toArray();
-    for (const QJsonValue &tv : chainArr)
-        if (tv.isString() && !tv.toString().isEmpty())
-            chainBytes.append(tv.toString().toUtf8());
-    if (chainBytes.isEmpty()) {
-        if (memcmp(cert.root_pk, authorPk.constData(), 32) != 0)
-            return false;
-    } else {
-        std::vector<const char *> ptrs;
-        for (const QByteArray &tb : chainBytes)
-            ptrs.push_back(tb.constData());
-        p2pp_root_chain_t chain;
-        const char *reason = nullptr;
-        if (p2pp_root_chain_from_tokens(
-                reinterpret_cast<const uint8_t *>(authorPk.constData()), 0,
-                ptrs.data(), ptrs.size(), now, P2PP_CLOCK_SKEW_SECONDS,
-                &chain, &reason) != 0)
-            return false;
-        uint8_t curPk[32];
-        char curAlg[16];
-        if (p2pp_root_chain_current(&chain, now, P2PP_CLOCK_SKEW_SECONDS,
-                                    curPk, curAlg, nullptr, &reason) != 0)
-            return false;
-        if (memcmp(curPk, rootPk.constData(), 32) != 0 ||
-            strcmp(curAlg, cert.root_alg) != 0)
-            return false;
-    }
-    char certHash[65] = {0};
-    if (p2pp_device_cert_token_hash_hex(certToken.toUtf8().constData(), certHash) != 0)
-        return false;
-    const QByteArray bytes = buildPostSigningBytesV4(
-        QString::fromLatin1(certHash), rootHex, deviceHex, id, author,
-        timestamp, text, media, repostOf, repostInfohash, embedded);
-    return crypto_sign_verify_detached(
-               reinterpret_cast<const unsigned char *>(sig.constData()),
-               reinterpret_cast<const unsigned char *>(bytes.constData()),
-               static_cast<unsigned long long>(bytes.size()),
-               cert.device_pk) == 0;
-}
-
 QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
                                   const QByteArray &payload)
 {
@@ -591,9 +381,7 @@ int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
     for (const QByteArray &tb : chainBytes)
         chainPtrs.push_back(tb.constData());
     const char *cap = "message";
-    if (kind == QLatin1String("event"))
-        cap = "react";
-    else if (kind == QLatin1String("profile"))
+    if (kind == QLatin1String("profile"))
         cap = "profile";
     else if (kind == QLatin1String("directory") || kind == QLatin1String("sync"))
         cap = "sync";
@@ -749,7 +537,6 @@ AppController::AppController(QObject *parent)
     m_catalogTimer->setInterval(1000);
     connect(m_catalogTimer, &QTimer::timeout, this, &AppController::catalogTick);
 
-    loadPostStats();
     loadAutoShare();
     loadEndorsements();
     m_core->start();
@@ -887,10 +674,8 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         if (!transportPeer.isEmpty() && author != transportPeer)
             return;
         peer = author;
-        if (kind == QLatin1String("event")) {
-            handlePostProtocolEvent(peer, payload);
+        if (kind == QLatin1String("event"))
             return;
-        }
         if (kind == QLatin1String("endorsement")) {
             applyEndorsementToken(payload, QString());
             return;
@@ -921,8 +706,6 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
             return;
         body = payload;
     }
-    if (handlePostProtocolEvent(peer, body))
-        return;
     StoredMessage sm;
     sm.peerPkHex = peer;
     sm.text = body;
@@ -1340,7 +1123,6 @@ void AppController::refreshFeed()
                     QString::fromStdString(m.kind), true, true));
             }
             QVariantMap st;
-            st.insert(QStringLiteral("seen"), 0);
             const auto rc = reactionCounts.constFind(post.id);
             int reacted = 0;
             QVariantMap rmap;
@@ -1639,310 +1421,6 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
                 }
             }, Qt::QueuedConnection);
         });
-}
-
-void AppController::loadPostStats()
-{
-    QFile f(m_dataDir + QStringLiteral("/post_stats.json"));
-    if (!f.open(QIODevice::ReadOnly))
-        return;
-    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
-    if (!doc.isObject())
-        return;
-    const QJsonObject posts = doc.object().value(QStringLiteral("posts")).toObject();
-    for (auto it = posts.constBegin(); it != posts.constEnd(); ++it) {
-        if (!it.value().isObject())
-            continue;
-        const QJsonObject o = it.value().toObject();
-        PostStatsRecord rec;
-        rec.authorPk = o.value(QStringLiteral("author")).toString();
-        rec.infohash = o.value(QStringLiteral("infohash")).toString();
-        for (const QJsonValue &v : o.value(QStringLiteral("seen")).toArray())
-            if (v.isString()) rec.seen.insert(v.toString());
-        const QJsonObject r = o.value(QStringLiteral("reactions")).toObject();
-        for (auto rit = r.constBegin(); rit != r.constEnd(); ++rit)
-            rec.reactions.insert(rit.key(), rit.value().toString());
-        for (const QJsonValue &v : o.value(QStringLiteral("reshares")).toArray())
-            if (v.isString()) rec.reshares.insert(v.toString());
-        rec.hasRemote = o.value(QStringLiteral("has_remote")).toBool(false);
-        const QJsonObject rem = o.value(QStringLiteral("remote")).toObject();
-        rec.remoteSeen = rem.value(QStringLiteral("seen")).toInt(0);
-        rec.remoteReacted = rem.value(QStringLiteral("reacted")).toInt(0);
-        rec.remoteReshares = rem.value(QStringLiteral("reshares")).toInt(0);
-        const QJsonObject rr = rem.value(QStringLiteral("reactions")).toObject();
-        for (auto rit = rr.constBegin(); rit != rr.constEnd(); ++rit)
-            rec.remoteReactions.insert(rit.key(), rit.value().toInt(0));
-        rec.myReaction = o.value(QStringLiteral("my_reaction")).toString();
-        rec.seenSent = o.value(QStringLiteral("seen_sent")).toBool(false);
-        rec.resharedByMe = o.value(QStringLiteral("reshared_by_me")).toBool(false);
-        m_postStats.insert(it.key(), rec);
-    }
-}
-
-void AppController::savePostStats() const
-{
-    QJsonObject posts;
-    for (auto it = m_postStats.constBegin(); it != m_postStats.constEnd(); ++it) {
-        const PostStatsRecord &rec = it.value();
-        QJsonObject o;
-        o.insert(QStringLiteral("author"), rec.authorPk);
-        o.insert(QStringLiteral("infohash"), rec.infohash);
-        QJsonArray seen, reshares;
-        for (const QString &pk : rec.seen)
-            seen.append(pk);
-        for (const QString &pk : rec.reshares)
-            reshares.append(pk);
-        o.insert(QStringLiteral("seen"), seen);
-        o.insert(QStringLiteral("reshares"), reshares);
-        QJsonObject reactions;
-        for (auto rit = rec.reactions.constBegin(); rit != rec.reactions.constEnd(); ++rit)
-            reactions.insert(rit.key(), rit.value());
-        o.insert(QStringLiteral("reactions"), reactions);
-        o.insert(QStringLiteral("has_remote"), rec.hasRemote);
-        QJsonObject remote;
-        remote.insert(QStringLiteral("seen"), rec.remoteSeen);
-        remote.insert(QStringLiteral("reacted"), rec.remoteReacted);
-        remote.insert(QStringLiteral("reshares"), rec.remoteReshares);
-        QJsonObject rr;
-        for (auto rit = rec.remoteReactions.constBegin(); rit != rec.remoteReactions.constEnd(); ++rit)
-            rr.insert(rit.key(), rit.value());
-        remote.insert(QStringLiteral("reactions"), rr);
-        o.insert(QStringLiteral("remote"), remote);
-        o.insert(QStringLiteral("my_reaction"), rec.myReaction);
-        o.insert(QStringLiteral("seen_sent"), rec.seenSent);
-        o.insert(QStringLiteral("reshared_by_me"), rec.resharedByMe);
-        posts.insert(it.key(), o);
-    }
-    QJsonObject root;
-    root.insert(QStringLiteral("posts"), posts);
-    QFile f(m_dataDir + QStringLiteral("/post_stats.json"));
-    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
-        f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
-}
-
-QVariantMap AppController::statsMapForPost(const FeedPost &post)
-{
-    const QString key = post.id.isEmpty() ? post.descriptorInfohash : post.id;
-    int seen = 0, reacted = 0, reshares = 0;
-    QVariantMap reactionCounts;
-    QString myReaction;
-    bool resharedByMe = false;
-    const auto it = m_postStats.constFind(key);
-    if (it != m_postStats.constEnd()) {
-        const PostStatsRecord &rec = it.value();
-        if (post.self) {
-            seen = rec.seen.size();
-            reacted = rec.reactions.size();
-            reshares = rec.reshares.size();
-            for (auto rit = rec.reactions.constBegin(); rit != rec.reactions.constEnd(); ++rit) {
-                const QString emoji = rit.value();
-                reactionCounts[emoji] = reactionCounts.value(emoji, 0).toInt() + 1;
-            }
-        } else if (rec.hasRemote) {
-            seen = rec.remoteSeen;
-            reacted = rec.remoteReacted;
-            reshares = rec.remoteReshares;
-            for (auto rit = rec.remoteReactions.constBegin(); rit != rec.remoteReactions.constEnd(); ++rit)
-                reactionCounts.insert(rit.key(), rit.value());
-        }
-        myReaction = rec.myReaction;
-        resharedByMe = rec.resharedByMe;
-    }
-    QVariantMap st;
-    st.insert(QStringLiteral("seen"), seen);
-    st.insert(QStringLiteral("reacted"), reacted);
-    st.insert(QStringLiteral("reshares"), reshares);
-    st.insert(QStringLiteral("reactions"), reactionCounts);
-    st.insert(QStringLiteral("myReaction"), myReaction);
-    st.insert(QStringLiteral("resharedByMe"), resharedByMe);
-    return st;
-}
-
-void AppController::fillPostStats(FeedPost &post)
-{
-    const QString key = post.id.isEmpty() ? post.descriptorInfohash : post.id;
-    if (key.isEmpty())
-        return;
-    PostStatsRecord &rec = m_postStats[key];
-    if (!post.authorPk.isEmpty())
-        rec.authorPk = post.authorPk;
-    if (!post.descriptorInfohash.isEmpty())
-        rec.infohash = post.descriptorInfohash;
-    post.stats = statsMapForPost(post);
-}
-
-void AppController::sendSeenEventsForPosts(const QVector<FeedPost> &posts)
-{
-    bool changed = false;
-    for (const FeedPost &post : posts) {
-        const QString key = post.id.isEmpty() ? post.descriptorInfohash : post.id;
-        if (key.isEmpty() || post.self || post.authorPk.size() != 64 ||
-            post.authorPk == m_identityPkHex)
-            continue;
-        PostStatsRecord &rec = m_postStats[key];
-        if (rec.authorPk.isEmpty())
-            rec.authorPk = post.authorPk;
-        if (rec.infohash.isEmpty())
-            rec.infohash = post.descriptorInfohash;
-        if (rec.seenSent)
-            continue;
-        rec.seenSent = true;
-        changed = true;
-        QJsonObject ev;
-        ev.insert(QStringLiteral("peeria_event"), 1);
-        ev.insert(QStringLiteral("event"), QStringLiteral("post_seen"));
-        ev.insert(QStringLiteral("post_id"), key);
-        ev.insert(QStringLiteral("post_infohash"), post.descriptorInfohash);
-        ev.insert(QStringLiteral("author"), post.authorPk);
-        sendProtocolEvent(post.authorPk, ev);
-    }
-    if (changed)
-        savePostStats();
-}
-
-bool AppController::handlePostProtocolEvent(const QString &senderPkHex, const QString &raw)
-{
-    if (!raw.startsWith(QLatin1Char('{')))
-        return false;
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8(), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
-        return false;
-    const QJsonObject obj = doc.object();
-    if (obj.value(QStringLiteral("peeria_event")).toInt(0) != 1)
-        return false;
-    const QString event = obj.value(QStringLiteral("event")).toString();
-    const QString postId = obj.value(QStringLiteral("post_id")).toString();
-    const QString author = obj.value(QStringLiteral("author")).toString();
-    if (postId.isEmpty())
-        return true;
-
-    if (event == QLatin1String("post_seen") ||
-        event == QLatin1String("post_reaction") ||
-        event == QLatin1String("post_reshare")) {
-        if (author != m_identityPkHex)
-            return true;
-        PostStatsRecord &rec = m_postStats[postId];
-        rec.authorPk = author;
-        if (rec.infohash.isEmpty())
-            rec.infohash = obj.value(QStringLiteral("post_infohash")).toString();
-        if (event == QLatin1String("post_seen")) {
-            rec.seen.insert(senderPkHex);
-        } else if (event == QLatin1String("post_reaction")) {
-            const QString reaction = obj.value(QStringLiteral("reaction")).toString();
-            if (obj.value(QStringLiteral("remove")).toBool(false) || reaction.isEmpty())
-                rec.reactions.remove(senderPkHex);
-            else
-                rec.reactions.insert(senderPkHex, reaction);
-        } else {
-            rec.reshares.insert(senderPkHex);
-        }
-        savePostStats();
-        broadcastPostStats(postId);
-        refreshPostStatsInModel(postId);
-        return true;
-    }
-
-    if (event == QLatin1String("post_stats")) {
-        if (senderPkHex != author || author == m_identityPkHex)
-            return true;
-        auto existing = m_postStats.find(postId);
-        if (existing != m_postStats.end() && !existing.value().authorPk.isEmpty() &&
-            existing.value().authorPk != author)
-            return true;
-        PostStatsRecord &rec = m_postStats[postId];
-        rec.authorPk = author;
-        if (rec.infohash.isEmpty())
-            rec.infohash = obj.value(QStringLiteral("post_infohash")).toString();
-        rec.hasRemote = true;
-        rec.remoteSeen = obj.value(QStringLiteral("seen")).toInt(0);
-        rec.remoteReacted = obj.value(QStringLiteral("reacted")).toInt(0);
-        rec.remoteReshares = obj.value(QStringLiteral("reshares")).toInt(0);
-        rec.remoteReactions.clear();
-        const QJsonObject rr = obj.value(QStringLiteral("reactions")).toObject();
-        for (auto it = rr.constBegin(); it != rr.constEnd(); ++it)
-            rec.remoteReactions.insert(it.key(), it.value().toInt(0));
-        savePostStats();
-        refreshPostStatsInModel(postId);
-        return true;
-    }
-    return true;
-}
-
-void AppController::sendProtocolEvent(const QString &peerPkHex, const QJsonObject &event)
-{
-    if (peerPkHex.size() != 64 || !m_core)
-        return;
-    const QByteArray pk = QByteArray::fromHex(lowerStr(peerPkHex).toLatin1());
-    if (pk.size() != 32)
-        return;
-    const QByteArray payload = payloadFromJson(event);
-    m_core->postAction([pk, payload](p2pp_daemon_t *d) {
-        if (payload.isEmpty())
-            return;
-        QByteArray wire = payload;
-        if (p2pp_daemon_should_sign_v4(d)) {
-            wire = makeSignedEnvelopeJson(d, QStringLiteral("event"), payload);
-            if (wire.isEmpty())
-                return;
-        }
-        p2pp_send_message(d, reinterpret_cast<const uint8_t *>(pk.constData()),
-                          wire.constData(), static_cast<size_t>(wire.size()));
-    });
-}
-
-void AppController::broadcastPostStats(const QString &postId)
-{
-    const auto it = m_postStats.constFind(postId);
-    if (it == m_postStats.constEnd() || !m_core)
-        return;
-    const PostStatsRecord &rec = it.value();
-    QJsonObject ev;
-    ev.insert(QStringLiteral("peeria_event"), 1);
-    ev.insert(QStringLiteral("event"), QStringLiteral("post_stats"));
-    ev.insert(QStringLiteral("post_id"), postId);
-    ev.insert(QStringLiteral("post_infohash"), rec.infohash);
-    ev.insert(QStringLiteral("author"), rec.authorPk);
-    ev.insert(QStringLiteral("seen"), rec.seen.size());
-    ev.insert(QStringLiteral("reacted"), rec.reactions.size());
-    ev.insert(QStringLiteral("reshares"), rec.reshares.size());
-    QJsonObject counts;
-    for (auto rit = rec.reactions.constBegin(); rit != rec.reactions.constEnd(); ++rit)
-        counts.insert(rit.value(), counts.value(rit.value()).toInt(0) + 1);
-    ev.insert(QStringLiteral("reactions"), counts);
-    const QByteArray payload = payloadFromJson(ev);
-    const QString selfPk = m_identityPkHex;
-    m_core->postAction([payload, selfPk](p2pp_daemon_t *d) {
-        p2pp_contact_t contacts[128];
-        int count = 0;
-        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
-            return;
-        QByteArray wire = payload;
-        if (p2pp_daemon_should_sign_v4(d)) {
-            wire = makeSignedEnvelopeJson(d, QStringLiteral("event"), payload);
-            if (wire.isEmpty())
-                return;
-        }
-        for (int i = 0; i < count; ++i) {
-            const QString pkHex = QString::fromLatin1(QByteArray(
-                reinterpret_cast<const char *>(contacts[i].pk), 32).toHex());
-            if (pkHex == selfPk)
-                continue;
-            p2pp_send_message(d, contacts[i].pk, wire.constData(),
-                              static_cast<size_t>(wire.size()));
-        }
-    });
-}
-
-void AppController::refreshPostStatsInModel(const QString &postId)
-{
-    const QVector<FeedPost> &posts = m_feed->posts();
-    for (const FeedPost &p : posts) {
-        if (p.id == postId) {
-            m_feed->updatePostStats(postId, statsMapForPost(p));
-            return;
-        }
-    }
 }
 
 void AppController::reactToPost(const QString &postId, const QString &infohash,

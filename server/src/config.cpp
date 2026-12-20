@@ -594,7 +594,7 @@ void printServerUsage(const char *prog)
         "  --name NAME             Profile display name\n"
         "  --auto-share DIR        Share and seed every file in DIR\n"
         "  --recursive             Include sub-folders for --auto-share\n"
-        "  --backup-all            Auto-download everything shared by contacts\n"
+        "  --backup-all            Auto-fetch and cache catalog collections shared by contacts\n"
         "  --publish-profile       Publish the profile on startup\n"
         "  --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)\n"
         "  --log-level LEVEL       trace, debug, info, warn, error, fatal (default: info)\n"

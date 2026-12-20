@@ -21,7 +21,7 @@ Dialog {
 
     property string selectedPath: ""
     property string selectedName: ""
-    property string magnet: ""
+    property string collectionId: ""
     property string errorText: ""
 
     function urlToPath(u) {
@@ -40,7 +40,7 @@ Dialog {
     function resetForm() {
         selectedPath = "";
         selectedName = "";
-        magnet = "";
+        collectionId = "";
         errorText = "";
         nameField.text = "";
         if (fileDialog)
@@ -51,10 +51,10 @@ Dialog {
 
     Connections {
         target: app
-        function onShareResult(magnetOut, errorOut) {
+        function onShareResult(collectionIdOut, errorOut) {
             if (root.visible) {
-                if (magnetOut.length > 0) {
-                    root.magnet = magnetOut;
+                if (collectionIdOut.length > 0) {
+                    root.collectionId = collectionIdOut;
                     root.errorText = "";
                 } else if (errorOut.length > 0) {
                     root.errorText = errorOut;
@@ -93,7 +93,7 @@ Dialog {
         }
 
         ColumnLayout {
-            visible: root.magnet.length === 0
+            visible: root.collectionId.length === 0
             Layout.fillWidth: true
             spacing: 12
 
@@ -168,7 +168,7 @@ Dialog {
         }
 
         ColumnLayout {
-            visible: root.magnet.length > 0
+            visible: root.collectionId.length > 0
             Layout.fillWidth: true
             spacing: 12
 
@@ -197,18 +197,18 @@ Dialog {
             }
             Rectangle {
                 Layout.fillWidth: true
-                implicitHeight: Math.min(magnetText.implicitHeight + 24, 130)
+                implicitHeight: Math.min(collectionText.implicitHeight + 24, 130)
                 radius: 9
                 color: theme.bg
                 border.width: 1
                 border.color: theme.border
                 TextEdit {
-                    id: magnetText
+                    id: collectionText
                     anchors.fill: parent
                     anchors.margins: 12
                     readOnly: true
                     selectByMouse: true
-                    text: root.magnet
+                    text: root.collectionId
                     color: theme.text
                     font.family: "monospace"
                     font.pixelSize: 11
@@ -221,7 +221,7 @@ Dialog {
                     text: "Copy collection id"
                     iconName: "copy"
                     variant: "primary"
-                    onClicked: app.copyText(root.magnet)
+                    onClicked: app.copyText(root.collectionId)
                 }
                 Item { Layout.fillWidth: true }
                 AppButton {

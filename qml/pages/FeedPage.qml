@@ -947,7 +947,7 @@ Item {
 
             Text {
                 Layout.fillWidth: true
-                text: "Text, images, videos and audio become one post. Media files are seeded independently so contacts can preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
+                text: "Text, images, videos and audio become one post. Media files are shared as signed catalog collections so contacts can fetch, preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
                 color: theme.textMuted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
@@ -1207,8 +1207,9 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
-                            text: "👁 " + (postCard.postStats.seen || 0) + " seen · ❤️ " +
-                                  (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
+                            visible: (postCard.postStats.reacted || 0) > 0 ||
+                                     (postCard.postStats.reshares || 0) > 0
+                            text: "❤️ " + (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
                                   (postCard.postStats.reshares || 0) + " shared" +
                                   (postCard.reactionBreakdown.length > 0
                                        ? "  " + postCard.reactionBreakdown : "")

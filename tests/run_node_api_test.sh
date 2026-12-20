@@ -252,6 +252,7 @@ assert d["profile_published"] and len(d["profile_entry_id"]) == 64
 assert d["backup_all"] is True
 assert d["auto_share"]["enabled"] and d["auto_share"]["folder"] == "'"$SHARE"'"
 assert len(d["contacts"]) == 1 and d["contacts"][0]["name"] == "Alice"
+assert d["contacts"][0]["auto_download"] is True
 assert any(m["text"] == "look at this" and m["media"][0]["available"] for m in d["messages"])
 assert any(m["text"] == "hello from node test" for m in d["messages"])
 assert d["cache"]["quota_bytes"] == 0

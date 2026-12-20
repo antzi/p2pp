@@ -28,9 +28,10 @@ Scenarios:
   contacts, restart with persisted identity/contacts.
 - `social` — 5 nodes: parent, companion, contact-a, contact-b and an
   unconnected observer; signed catalog post with media collection
-  sync/fetch/serve, catalog reaction entry delivery, repost with existing
-  collection reference, contact-b fetching the shared collection from
-  companion, message with embedded catalog media, protocol-event filtering.
+  sync/fetch/serve, backup-all catalog auto-fetch on contact-a, catalog
+  reaction entry delivery, repost with existing collection reference,
+  contact-b fetching the shared collection from companion, message with
+  embedded catalog media, protocol-event filtering.
 - `offline` — node stops/restarts cleanly, message and catalog post queued
   while a peer is offline are delivered after reconnect, posts persist across
   restart.

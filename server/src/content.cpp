@@ -629,6 +629,8 @@ void Node::contentMaintenanceLoop()
         flushPendingCatalog();
         if (m_cfg.companion_enabled)
             runMirrorMaintenance();
+        else if (backupAll())
+            runBackupAllMaintenance();
     }
 }
 

@@ -242,14 +242,14 @@ Item {
                     Rectangle {
                         visible: app.profilePublished
                         Layout.fillWidth: true
-                        implicitHeight: magnetCol.implicitHeight + 24
+                        implicitHeight: profileEntryCol.implicitHeight + 24
                         radius: 10
                         color: theme.bg
                         border.width: 1
                         border.color: theme.border
 
                         ColumnLayout {
-                            id: magnetCol
+                            id: profileEntryCol
                             anchors.left: parent.left
                             anchors.right: parent.right
                             anchors.top: parent.top

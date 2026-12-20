@@ -1140,10 +1140,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                   : node.backupAll());
         bool ok = node.callSync([&](p2pp_daemon_t *d) {
             p2pp_daemon_add_contact(d, pk, name.c_str());
-            p2pp_daemon_set_contact_auto_download(d, pk, auto_dl ? 1 : 0);
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
+        node.setContactAutoDownload(pk_hex, auto_dl);
         node.addActivity("contact", "Contact added: " +
                          (name.empty() ? pk_hex.substr(0, 8) : name));
         node.syncOwnDevices();
@@ -1403,6 +1403,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
+        node.removeContactAutoDownload(pk_hex);
         node.addActivity("contact", "Contact removed: " + pk_hex.substr(0, 8));
         node.syncOwnDevices();
         return jsonOk();
@@ -1416,11 +1417,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         const bool enabled = body.getBool("enabled", false);
         if (cfg.companion_enabled && enabled)
             return jsonError(400, "auto-download is disabled in companion mode");
-        bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            p2pp_daemon_set_contact_auto_download(d, pk, enabled ? 1 : 0);
-        });
-        if (!ok)
-            return jsonError(503, "daemon unavailable");
+        node.setContactAutoDownload(pk_hex, enabled);
         return jsonOk();
     }
 

@@ -12,7 +12,7 @@ struct ServerConfig {
     std::string name;               /* profile display name override */
     std::string auto_share;         /* auto-share folder override (empty = keep core setting) */
     bool auto_share_recursive = false;
-    bool backup_all = false;
+    bool backup_all = false;        /* auto-fetch/cache contact catalog collections */
     bool skip_upnp = true;          /* headless default: skip 3s UPnP discovery */
     int log_level = 2;              /* 0 trace .. 5 fatal (2 = info) */
     std::string api_token;          /* optional bearer token for /api/* */
