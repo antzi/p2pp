@@ -118,11 +118,14 @@ add_dep() {
 if command -v ldd >/dev/null 2>&1; then
     while IFS= read -r lib; do
         [ -n "$lib" ] || continue
-        pkg="$(dpkg -S "$lib" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
+        # Resolve merged-/usr symlinks (/lib -> /usr/lib) before dpkg -S.
+        real="$(readlink -f "$lib" 2>/dev/null || printf '%s' "$lib")"
+        pkg="$(dpkg -S "$real" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
         [ -n "$pkg" ] && add_dep "$pkg"
     done < <(ldd "$BIN" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
 fi
 add_dep ca-certificates
+add_dep curl
 
 cat > "$STAGE/DEBIAN/control" <<EOF
 Package: peeria-node
