@@ -94,7 +94,8 @@ for helper in \
     scripts/peeria-node-preflight.sh \
     scripts/harden-peeria-vps.sh \
     scripts/peeria_vps_hardening.py \
-    scripts/peeria-recovery.py
+    scripts/peeria-recovery.py \
+    scripts/peeria-device-pair.py
 do
     install -m 0755 "$REPO_ROOT/$helper" "$APPDIR/usr/share/peeria/scripts/"
 done

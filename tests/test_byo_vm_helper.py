@@ -241,6 +241,8 @@ def main() -> int:
     server_controller = read("server/src/worker_controller.cpp")
     server_web = read("server/web/index.html")
     recovery_script = read("scripts/peeria-recovery.py")
+    onboarding_qml = read("qml/pages/OnboardingPage.qml")
+    pair_script = read("scripts/peeria-device-pair.py")
     cmake = read("desktop-qml/CMakeLists.txt")
     check("expertMode" in app_h and "setExpertMode" in app_cpp and
           "app_preferences.json" in app_cpp and "onExpertModeChanged" in main_qml and
@@ -295,6 +297,20 @@ def main() -> int:
           "Export signed recovery bundle" in server_web and
           "Backup compromise alerts" in server_web,
           "recovery/rotation APIs, helper commands and Web UI controls are wired")
+    check("onboardingRequired" in app_h and
+          "startCoreAfterOnboarding" in app_cpp and
+          "completeDeviceHeldOnboarding" in app_cpp and
+          "completeServerHeldOnboarding" in app_cpp and
+          "onboarding.json" in app_cpp and
+          "PEERIA_API_TOKEN" in app_cpp and
+          "OnboardingPage" in main_qml and "onboardingPage" in main_qml and
+          "What should your identity be linked to?" in onboarding_qml and
+          "My devices" in onboarding_qml and "Device-held identity" in onboarding_qml and
+          "A dedicated server" in onboarding_qml and "Server-held identity" in onboarding_qml and
+          "Link this device to server" in onboarding_qml and "Accessible." in onboarding_qml and
+          "def cmd_pair" in pair_script and
+          "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
+          "first-run identity-anchor onboarding and server-held delegated device pairing are wired")
 
     # CLI helper tests against a fake remote SSH endpoint.
     with tempfile.TemporaryDirectory() as td:

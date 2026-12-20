@@ -165,6 +165,20 @@ def cmd_request(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pair(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    if not token:
+        die("automatic pairing requires --token or PEERIA_API_TOKEN")
+    start = api_call(args.node_url, token, "POST", "/api/devices/pair/start", {})
+    code = str(start.get("code", "")).strip()
+    if not code:
+        die("primary did not return a pairing code")
+    args.code = code
+    args.token = token
+    args.approve = True
+    return cmd_request(args)
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).expanduser()
     seed_path = data_dir / "device.seed"
@@ -219,6 +233,19 @@ def main() -> int:
     req.add_argument("--wait-timeout", type=int, default=600)
     req.add_argument("--poll-interval", type=float, default=1.5)
     req.set_defaults(func=cmd_request)
+
+    pair = sub.add_parser(
+        "pair", help="start pairing code, request, approve and save a delegated identity")
+    pair.add_argument("--node-url", required=True)
+    pair.add_argument("--token", default="",
+                      help="server API token (or PEERIA_API_TOKEN; never pass in argv if avoidable)")
+    pair.add_argument("--data-dir", required=True)
+    pair.add_argument("--name", default="Peeria device")
+    pair.add_argument("--kind", default="desktop",
+                      help="desktop | mobile | tablet | server")
+    pair.add_argument("--wait-timeout", type=int, default=120)
+    pair.add_argument("--poll-interval", type=float, default=0.5)
+    pair.set_defaults(func=cmd_pair)
 
     show = sub.add_parser("show", help="show local device identity metadata")
     show.add_argument("--data-dir", required=True)

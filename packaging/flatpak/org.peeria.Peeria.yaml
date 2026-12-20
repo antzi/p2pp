@@ -57,6 +57,7 @@ modules:
       - install -Dm755 scripts/harden-peeria-vps.sh ${FLATPAK_DEST}/share/peeria/scripts/harden-peeria-vps.sh
       - install -Dm644 scripts/peeria_vps_hardening.py ${FLATPAK_DEST}/share/peeria/scripts/peeria_vps_hardening.py
       - install -Dm755 scripts/peeria-recovery.py ${FLATPAK_DEST}/share/peeria/scripts/peeria-recovery.py
+      - install -Dm755 scripts/peeria-device-pair.py ${FLATPAK_DEST}/share/peeria/scripts/peeria-device-pair.py
       - install -Dm644 packaging/flatpak/org.peeria.Peeria.desktop ${FLATPAK_DEST}/share/applications/org.peeria.Peeria.desktop
       - install -Dm644 desktop-qml/peeria.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/org.peeria.Peeria.svg
       - install -Dm644 packaging/flatpak/org.peeria.Peeria.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.peeria.Peeria.metainfo.xml

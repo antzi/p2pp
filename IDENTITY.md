@@ -607,9 +607,24 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   restored server after server/backup compromise), advances the root
   generation, reissues active device certs, publishes directory updates,
   acknowledges alerts and records the warning activity.
+- **First-run identity-anchor onboarding slice:** fresh installs wait for an
+  explicit choice (`onboarding.json`) before starting the local core, so no
+  local identity seed is created before the decision. `OnboardingPage.qml`
+  asks "What should your identity be linked to?" with **My devices —
+  Device-held identity** and **A dedicated server — Server-held identity**,
+  including concise pros/cons. Device-held starts the local core normally
+  (`identity.seed`); server-held uses `scripts/peeria-device-pair.py pair`
+  (admin API token passed only in the child environment) to create/submit/
+  approve a pairing request, writes only `device.seed`, `device_cert.json` and
+  `root_chain.json` (no local root seed), stores the server controller
+  connection, and starts the core in delegated-device mode sharing the server's
+  `identity_id`. Existing installs with an identity seed remain device-held
+  without interruption.
 
-**Still next:** first-run identity-anchor onboarding and same-identity device
-pairing/remote delegated app mode, device-to-device seamless restore and
+**Still next:** remote-primary data/repository client mode and per-device UI
+sync beyond delegated identity/controller pairing, provisioning a new server
+directly from first-run onboarding (currently link-existing-server with admin
+token), device-to-device seamless restore and
 recovery shares among trusted own devices, automatic detection/triggering of
 emergency rotation (currently owner-initiated through the API/helper), full
 own-device state restoration beyond identity/device directory, cross-threat-

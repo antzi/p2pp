@@ -491,7 +491,14 @@ PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py restore-bundle \
   --bundle backup.json --data-dir /srv/peeria-node
 ```
 
-`restore-bundle` verifies the manifest signature and encrypted seeds, then
+`peeria-device-pair.py pair --node-url URL --data-dir DIR --name NAME` is used
+by the desktop first-run **A dedicated server — Server-held identity** option:
+with `PEERIA_API_TOKEN` in the environment it starts a pairing code, submits
+and approves its own delegated device request, and writes only
+`device.seed`/`device_cert.json`/`root_chain.json` (no local root seed), so the
+app shares the server's `identity_id`. The token is never printed or passed in
+argv. The existing `request --code` flow remains available for approving from
+the server Web UI. `restore-bundle` verifies the manifest signature and encrypted seeds, then
 writes mode-0600 `identity.seed`, `root.seed`, `root_chain.json`, `devices.json`
 and the primary `device_cert.json`; a replacement `p2ppd` started on that data
 dir keeps the same `identity_id`/root key (including after rotation).

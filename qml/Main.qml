@@ -322,6 +322,13 @@ ApplicationWindow {
         }
     }
 
+    OnboardingPage {
+        id: onboardingPage
+        anchors.fill: parent
+        visible: app.onboardingRequired
+        z: 2000
+    }
+
     Connections {
         target: app
         function onExpertModeChanged() {

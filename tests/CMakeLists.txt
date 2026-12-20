@@ -110,6 +110,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_recovery_workflow.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_recovery_workflow PROPERTIES TIMEOUT 180)
+            add_test(NAME test_onboarding_pairing
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_onboarding_pairing.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_onboarding_pairing PROPERTIES TIMEOUT 120)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

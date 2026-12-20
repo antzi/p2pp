@@ -22,7 +22,10 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QCoreApplication>
 #include <QMetaObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QStorageInfo>
 #include <QTime>
@@ -595,11 +598,31 @@ AppController::AppController(QObject *parent)
     loadEndorsements();
     loadLinkPreviewSettings();
     loadAppPreferences();
-    m_core->start();
+    const bool hasOnboardingMarker =
+        QFile::exists(m_dataDir + QStringLiteral("/onboarding.json"));
+    const bool hasExistingIdentity =
+        QFile::exists(m_dataDir + QStringLiteral("/identity.seed")) ||
+        QFile::exists(m_dataDir + QStringLiteral("/device.seed"));
+    // Fresh installs choose the identity anchor before any local identity is
+    // created. Existing installations remain device-held without interruption.
+    m_onboardingRequired = !hasOnboardingMarker && !hasExistingIdentity;
+    if (m_onboardingRequired) {
+        m_onboardingStatus =
+            QStringLiteral("Choose what your identity should be linked to");
+    } else {
+        startCoreAfterOnboarding();
+    }
 }
 
 AppController::~AppController()
 {
+    if (m_pairProcess) {
+        m_pairProcess->disconnect(this);
+        if (m_pairProcess->state() != QProcess::NotRunning) {
+            m_pairProcess->kill();
+            m_pairProcess->waitForFinished(1000);
+        }
+    }
     if (m_feedTimer)
         m_feedTimer->stop();
     if (m_catalogTimer)
@@ -1431,6 +1454,177 @@ bool AppController::setIdentityAnchor(const QString &anchor)
     saveAppPreferences();
     emit identityAnchorChanged();
     return true;
+}
+
+void AppController::startCoreAfterOnboarding()
+{
+    if (m_coreStarted || !m_core)
+        return;
+    m_coreStarted = true;
+    m_core->start();
+}
+
+void AppController::finishOnboarding(const QString &anchor)
+{
+    setIdentityAnchor(anchor);
+    QDir().mkpath(m_dataDir);
+    QJsonObject obj;
+    obj.insert(QStringLiteral("v"), 1);
+    obj.insert(QStringLiteral("anchor"), anchor);
+    obj.insert(QStringLiteral("completed_at"),
+               static_cast<qint64>(QDateTime::currentSecsSinceEpoch()));
+    QFile f(m_dataDir + QStringLiteral("/onboarding.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        f.close();
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+    m_onboardingRequired = false;
+    m_onboardingBusy = false;
+    m_onboardingError.clear();
+    m_onboardingStatus.clear();
+    emit onboardingChanged();
+    startCoreAfterOnboarding();
+}
+
+void AppController::completeDeviceHeldOnboarding()
+{
+    if (m_onboardingBusy)
+        return;
+    finishOnboarding(QStringLiteral("devices"));
+}
+
+QString AppController::devicePairHelperPath() const
+{
+    const QString envPath = qEnvironmentVariable("PEERIA_DEVICE_PAIR_HELPER");
+    if (!envPath.trimmed().isEmpty())
+        return envPath.trimmed();
+    QStringList candidates;
+#ifdef PEERIA_SOURCE_SCRIPTS_DIR
+    candidates << QStringLiteral(PEERIA_SOURCE_SCRIPTS_DIR "/peeria-device-pair.py");
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + QStringLiteral("/../share/peeria/scripts/peeria-device-pair.py")
+               << appDir + QStringLiteral("/scripts/peeria-device-pair.py")
+               << QStringLiteral("/usr/share/peeria/scripts/peeria-device-pair.py")
+               << QDir::currentPath() + QStringLiteral("/scripts/peeria-device-pair.py");
+    for (const QString &candidate : candidates) {
+        if (QFileInfo(candidate).isFile())
+            return QFileInfo(candidate).absoluteFilePath();
+    }
+    return candidates.isEmpty() ? QString() : QDir::cleanPath(candidates.first());
+}
+
+void AppController::completeServerHeldOnboarding(const QString &serverUrl,
+                                                 const QString &apiToken,
+                                                 const QString &deviceName)
+{
+    if (m_onboardingBusy)
+        return;
+    const QString url = serverUrl.trimmed();
+    const QString token = apiToken.trimmed();
+    const QString name = deviceName.trimmed().isEmpty()
+        ? QStringLiteral("Desktop device") : deviceName.trimmed();
+    const QUrl parsed(url);
+    if (url.isEmpty() || !parsed.isValid() ||
+        (parsed.scheme() != QLatin1String("http") &&
+         parsed.scheme() != QLatin1String("https")) ||
+        parsed.host().isEmpty()) {
+        m_onboardingError = QStringLiteral(
+            "Server URL must start with http:// or https://");
+        emit onboardingChanged();
+        return;
+    }
+    if (token.isEmpty()) {
+        m_onboardingError = QStringLiteral("Server API token is required");
+        emit onboardingChanged();
+        return;
+    }
+    const QString helper = devicePairHelperPath();
+    if (helper.isEmpty() || !QFileInfo(helper).isFile()) {
+        m_onboardingError = QStringLiteral("Device pairing helper not found: %1").arg(helper);
+        emit onboardingChanged();
+        return;
+    }
+    m_onboardingBusy = true;
+    m_onboardingError.clear();
+    m_onboardingStatus = QStringLiteral("Linking this device to the dedicated server…");
+    m_pendingServerUrl = url;
+    m_pendingServerToken = token;
+    emit onboardingChanged();
+
+    m_pairProcess = new QProcess(this);
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    // The admin API token is passed only through the child environment,
+    // never argv, and is never logged.
+    env.insert(QStringLiteral("PEERIA_API_TOKEN"), token);
+    m_pairProcess->setProcessEnvironment(env);
+    m_pairProcess->setProcessChannelMode(QProcess::SeparateChannels);
+    connect(m_pairProcess,
+            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, [this](int exitCode, QProcess::ExitStatus status) {
+        QProcess *proc = m_pairProcess;
+        m_pairProcess = nullptr;
+        if (proc) {
+            const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
+            const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
+            proc->deleteLater();
+            if (status != QProcess::NormalExit || exitCode != 0) {
+                QString detail = err.isEmpty() ? out : err;
+                if (detail.size() > 500)
+                    detail = detail.left(500) + QStringLiteral("…");
+                m_onboardingBusy = false;
+                m_onboardingError = QStringLiteral("Could not link this device: %1")
+                                        .arg(detail.isEmpty()
+                                                 ? QStringLiteral("pairing failed")
+                                                 : detail);
+                m_onboardingStatus.clear();
+                m_pendingServerUrl.clear();
+                m_pendingServerToken.clear();
+                emit onboardingChanged();
+                return;
+            }
+        }
+        const QString serverUrl = m_pendingServerUrl;
+        const QString token = m_pendingServerToken;
+        m_pendingServerUrl.clear();
+        m_pendingServerToken.clear();
+        m_onboardingBusy = false;
+        if (m_workerController && !serverUrl.isEmpty() && !token.isEmpty())
+            m_workerController->setConnection(serverUrl, token);
+        finishOnboarding(QStringLiteral("server"));
+    });
+    connect(m_pairProcess, &QProcess::errorOccurred, this,
+            [this](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart || !m_pairProcess)
+            return;
+        m_onboardingBusy = false;
+        m_onboardingError = QStringLiteral("Could not start device pairing helper: %1")
+                                .arg(m_pairProcess->errorString());
+        m_onboardingStatus.clear();
+        m_pairProcess->disconnect(this);
+        m_pairProcess->deleteLater();
+        m_pairProcess = nullptr;
+        emit onboardingChanged();
+    });
+    const QString python = qEnvironmentVariable("PEERIA_BYO_PYTHON",
+                                                QStringLiteral("python3"));
+    m_pairProcess->start(python, QStringList()
+        << helper << QStringLiteral("pair")
+        << QStringLiteral("--node-url") << url
+        << QStringLiteral("--data-dir") << m_dataDir
+        << QStringLiteral("--name") << name
+        << QStringLiteral("--kind") << QStringLiteral("desktop")
+        << QStringLiteral("--wait-timeout") << QStringLiteral("120"));
+    if (!m_pairProcess->waitForStarted(5000)) {
+        m_onboardingError = QStringLiteral("Could not start device pairing helper: %1")
+                                .arg(m_pairProcess->errorString());
+        m_pairProcess->deleteLater();
+        m_pairProcess = nullptr;
+        m_onboardingBusy = false;
+        m_onboardingStatus.clear();
+        emit onboardingChanged();
+    }
 }
 
 QVariantMap AppController::storageStats() const

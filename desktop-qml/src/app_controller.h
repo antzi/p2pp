@@ -17,6 +17,7 @@
 #include "conversation_model.h"
 
 class QTimer;
+class QProcess;
 class QJsonObject;
 class VideoPosterCache;
 class LinkPreviewService;
@@ -51,6 +52,10 @@ class AppController : public QObject {
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
     Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
     Q_PROPERTY(QString identityAnchor READ identityAnchor NOTIFY identityAnchorChanged)
+    Q_PROPERTY(bool onboardingRequired READ onboardingRequired NOTIFY onboardingChanged)
+    Q_PROPERTY(bool onboardingBusy READ onboardingBusy NOTIFY onboardingChanged)
+    Q_PROPERTY(QString onboardingStatus READ onboardingStatus NOTIFY onboardingChanged)
+    Q_PROPERTY(QString onboardingError READ onboardingError NOTIFY onboardingChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
@@ -88,6 +93,10 @@ public:
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
     bool expertMode() const { return m_expertMode; }
     QString identityAnchor() const { return m_identityAnchor; }
+    bool onboardingRequired() const { return m_onboardingRequired; }
+    bool onboardingBusy() const { return m_onboardingBusy; }
+    QString onboardingStatus() const { return m_onboardingStatus; }
+    QString onboardingError() const { return m_onboardingError; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
@@ -112,6 +121,10 @@ public:
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
+    Q_INVOKABLE void completeDeviceHeldOnboarding();
+    Q_INVOKABLE void completeServerHeldOnboarding(const QString &serverUrl,
+                                                  const QString &apiToken,
+                                                  const QString &deviceName);
     Q_INVOKABLE QVariantMap storageStats() const;
     Q_INVOKABLE QString logTail(int maxLines = 80) const;
     WorkerControllerClient *workerController() const { return m_workerController; }
@@ -160,6 +173,7 @@ signals:
     void linkPreviewsChanged();
     void expertModeChanged();
     void identityAnchorChanged();
+    void onboardingChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -192,6 +206,9 @@ private:
     void saveLinkPreviewSettings() const;
     void loadAppPreferences();
     void saveAppPreferences() const;
+    void startCoreAfterOnboarding();
+    void finishOnboarding(const QString &anchor);
+    QString devicePairHelperPath() const;
     void updateUnreadTotal();
     void loadAutoShare();
     void saveAutoShare() const;
@@ -217,6 +234,14 @@ private:
     bool m_linkPreviewsEnabled = true;
     bool m_expertMode = false;
     QString m_identityAnchor = QStringLiteral("devices");
+    bool m_onboardingRequired = false;
+    bool m_onboardingBusy = false;
+    bool m_coreStarted = false;
+    QString m_onboardingStatus;
+    QString m_onboardingError;
+    QProcess *m_pairProcess = nullptr;
+    QString m_pendingServerUrl;
+    QString m_pendingServerToken;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QVariantList m_sharedMedia;
