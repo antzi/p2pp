@@ -9,6 +9,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_install_preflight
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_install_preflight.py)
     set_tests_properties(test_install_preflight PROPERTIES TIMEOUT 60)
+    add_test(NAME test_byo_vm_helper
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_byo_vm_helper.py)
+    set_tests_properties(test_byo_vm_helper PROPERTIES TIMEOUT 180)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)
@@ -99,6 +102,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_worker_controller_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_worker_controller_api PROPERTIES TIMEOUT 240)
+            add_test(NAME test_byo_worker_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_byo_worker_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_byo_worker_api PROPERTIES TIMEOUT 120)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

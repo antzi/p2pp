@@ -1704,6 +1704,19 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/workers/byo" && method == "POST") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        Value wbody;
+        std::string wparse_error;
+        if (!parseJsonBody(req, wbody, wparse_error))
+            return jsonError(400, wparse_error);
+        std::string response, err;
+        if (!controller->registerByo(wbody, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/workers/scale" && method == "POST") {
         WorkerController *controller = node.workerController();
         if (!controller)

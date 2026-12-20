@@ -12,6 +12,31 @@ Item {
     property string draftFolder: ""
     property bool draftRecursive: false
     property bool dirty: false
+    property var storage: ({})
+    property string logText: ""
+
+    function formatBytes(value) {
+        var n = Number(value || 0);
+        if (n < 1024)
+            return n + " B";
+        if (n < 1024 * 1024)
+            return (n / 1024).toFixed(1) + " KB";
+        if (n < 1024 * 1024 * 1024)
+            return (n / (1024 * 1024)).toFixed(1) + " MB";
+        return (n / (1024 * 1024 * 1024)).toFixed(2) + " GB";
+    }
+
+    function refreshDiagnostics() {
+        if (typeof app === "undefined")
+            return;
+        root.storage = app.storageStats();
+    }
+
+    function loadRecentLog() {
+        if (typeof app === "undefined")
+            return;
+        root.logText = app.logTail(80);
+    }
 
     function urlToPath(u) {
         var s = u.toString();
@@ -28,7 +53,10 @@ Item {
         dirty = false;
     }
 
-    Component.onCompleted: loadFromApp()
+    Component.onCompleted: {
+        loadFromApp();
+        refreshDiagnostics();
+    }
 
     PageHeader {
         id: header
@@ -60,6 +88,91 @@ Item {
             id: contentCol
             width: flick.width
             spacing: 16
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: modeCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: modeCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Interface mode"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        Rectangle {
+                            implicitWidth: modePill.implicitWidth + 16
+                            implicitHeight: 22
+                            radius: 11
+                            color: app.expertMode ? theme.accentSoft : theme.surfaceAlt
+                            Text {
+                                id: modePill
+                                anchors.centerIn: parent
+                                text: app.expertMode ? "Expert" : "Normal"
+                                color: app.expertMode ? theme.accent : theme.textMuted
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Normal mode keeps Peeria focused on everyday tasks: feed, messages, contacts, media, transfers and the simple Set up a server wizard. Expert mode adds the full child-node controller, worker jobs and audit, controller URL/token, deployment overrides, raw endpoints/ports/paths and diagnostics."
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Normal"
+                            iconName: "feed"
+                            small: true
+                            variant: app.expertMode ? "secondary" : "primary"
+                            accessibleName: "Use Normal mode"
+                            onClicked: app.setExpertMode(false)
+                        }
+                        AppButton {
+                            text: "Expert"
+                            iconName: "settings"
+                            small: true
+                            variant: app.expertMode ? "primary" : "secondary"
+                            accessibleName: "Use Expert mode"
+                            onClicked: app.setExpertMode(true)
+                        }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            text: app.expertMode ? "All advanced controls are visible"
+                                                 : "Advanced controls are hidden"
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "The mode is saved on this device. Shortcut: Ctrl+Shift+E toggles it."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                    }
+                }
+            }
 
             Rectangle {
                 Layout.fillWidth: true
@@ -244,6 +357,145 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                visible: app.expertMode
+                implicitHeight: diagCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: diagCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 10
+
+                    Text {
+                        text: "Advanced diagnostics (Expert)"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Raw identity, paths, controller endpoint and transport details for troubleshooting and administration."
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Data directory"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: app.dataDirectory; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Log file"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: app.logFile; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Identity key"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: app.identityPkHex; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Device key"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: app.devicePkHex + (app.delegatedDevice ? " (delegated device)" : " (root device)"); color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Device certificate"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: (app.deviceCertSerial || "self-signed") + " · " + app.deviceCertDaysLeft + " days left"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Controller endpoint"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: typeof workerController !== "undefined" && workerController.configured ? workerController.url : "Not configured"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "DHT / peers"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; text: app.dhtGood + " DHT nodes · " + app.peerCount + " connected peers"; color: theme.text; font.pixelSize: 11 }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 12
+                        Text { Layout.preferredWidth: 150; text: "Storage"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "data " + root.formatBytes(root.storage.data_bytes) +
+                                  " (" + (root.storage.file_count || 0) + " files) · log " +
+                                  root.formatBytes(root.storage.log_bytes) +
+                                  " · state.db " + root.formatBytes(root.storage.state_db_bytes) +
+                                  " · catalog.db " + root.formatBytes(root.storage.catalog_db_bytes) +
+                                  " · free " + root.formatBytes(root.storage.free_bytes)
+                            color: theme.text
+                            font.pixelSize: 11
+                            font.family: "monospace"
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Refresh stats"
+                            iconName: "refresh"
+                            small: true
+                            onClicked: root.refreshDiagnostics()
+                        }
+                        AppButton {
+                            text: "Load recent log"
+                            iconName: "feed"
+                            small: true
+                            onClicked: root.loadRecentLog()
+                        }
+                        Item { Layout.fillWidth: true }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: root.logText.length > 0
+                        implicitHeight: 180
+                        radius: 9
+                        color: theme.bg
+                        border.width: 1
+                        border.color: theme.border
+                        ScrollView {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            clip: true
+                            TextArea {
+                                id: logArea
+                                readOnly: true
+                                text: root.logText
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                font.family: "monospace"
+                                selectByMouse: true
+                                wrapMode: TextArea.NoWrap
+                                background: Rectangle { color: "transparent" }
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: "Recent Peeria log lines"
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 implicitHeight: linkCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface
@@ -325,7 +577,8 @@ Item {
                     }
                     Repeater {
                         model: [
-                            { keys: "Ctrl+1 … Ctrl+7", action: "Switch between Feed, Messages, People, Transfers, Profile, Settings and Search" },
+                            { keys: "Ctrl+1 … Ctrl+9", action: "Switch pages: Feed, Messages, People, Transfers, Profile, Settings, Search, Servers and (Expert) Child nodes" },
+                            { keys: "Ctrl+Shift+E", action: "Toggle Normal / Expert mode" },
                             { keys: "Ctrl+N", action: "Open Feed and focus the new post editor" },
                             { keys: "Ctrl+F or Ctrl+K", action: "Focus search" },
                             { keys: "Ctrl+,", action: "Open Settings" },
@@ -465,6 +718,10 @@ Item {
         function onAutoShareChanged() {
             if (!root.dirty)
                 root.loadFromApp();
+        }
+        function onExpertModeChanged() {
+            if (app.expertMode)
+                root.refreshDiagnostics();
         }
     }
 

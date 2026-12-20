@@ -37,6 +37,21 @@ mkdir -p "$STAGE/DEBIAN" \
          "$STAGE/usr/share/doc/peeria"
 
 install -m 0755 "$BIN" "$STAGE/usr/bin/peeria_desktop"
+install -d "$STAGE/usr/share/peeria/scripts"
+for helper in \
+    scripts/peeria-byo-vm.py \
+    scripts/install-peeria-node.sh \
+    scripts/peeria-node-preflight.sh \
+    scripts/harden-peeria-vps.sh \
+    scripts/peeria_vps_hardening.py
+do
+    install -m 0755 "$REPO_ROOT/$helper" "$STAGE/usr/share/peeria/scripts/"
+done
+# Bundle the server package when it has been built alongside the desktop app.
+if compgen -G "$REPO_ROOT/dist/peeria-node_*.deb" >/dev/null; then
+    NODE_DEB="$(ls -t "$REPO_ROOT"/dist/peeria-node_*.deb | head -1)"
+    install -m 0644 "$NODE_DEB" "$STAGE/usr/share/peeria/peeria-node.deb"
+fi
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$STAGE/usr/share/applications/peeria.desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$STAGE/usr/share/icons/hicolor/scalable/apps/peeria.svg"
 [ -f "$REPO_ROOT/packaging/flatpak/org.peeria.Peeria.metainfo.xml" ] && \
@@ -107,11 +122,25 @@ find "$STAGE" -type d -exec chmod 0755 {} +
 OUT="$OUT_DIR/peeria_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$STAGE" "$OUT" >/dev/null
 
-# Portable desktop tarball (binary, desktop entry, icon, docs)
+# Portable desktop tarball (binary, BYO-VM helper scripts, desktop entry, icon, docs)
 UNAME_ARCH="$(uname -m)"
 TARDIR="$TARSTAGE/peeria-${VERSION}-linux-${UNAME_ARCH}"
 mkdir -p "$TARDIR"
 install -m 0755 "$BIN" "$TARDIR/peeria_desktop"
+install -d "$TARDIR/scripts"
+for helper in \
+    scripts/peeria-byo-vm.py \
+    scripts/install-peeria-node.sh \
+    scripts/peeria-node-preflight.sh \
+    scripts/harden-peeria-vps.sh \
+    scripts/peeria_vps_hardening.py
+do
+    install -m 0755 "$REPO_ROOT/$helper" "$TARDIR/scripts/"
+done
+if compgen -G "$REPO_ROOT/dist/peeria-node_*.deb" >/dev/null; then
+    NODE_DEB="$(ls -t "$REPO_ROOT"/dist/peeria-node_*.deb | head -1)"
+    install -m 0644 "$NODE_DEB" "$TARDIR/peeria-node.deb"
+fi
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$TARDIR/peeria.desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$TARDIR/peeria.svg"
 [ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$TARDIR/README.md"

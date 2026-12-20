@@ -43,6 +43,8 @@ public:
 
     bool deploy(const peeria::json::Value &body, std::string &response_json,
                 std::string &error);
+    bool registerByo(const peeria::json::Value &body, std::string &response_json,
+                     std::string &error);
     bool scale(const peeria::json::Value &body, std::string &response_json,
                std::string &error);
     bool drain(const std::string &id, std::string &response_json,
@@ -133,8 +135,10 @@ private:
 
     bool processDeployJob(const std::string &job_id);
     bool processScaleJob(const std::string &job_id);
+    bool processByoJob(const std::string &job_id);
     bool provisionOne(const Job &job, const std::string &worker_id,
                       Instance &out, std::string &error);
+    bool prepareWorkerEndpoint(Instance &inst, std::string &error);
     bool connectOne(Instance &inst, std::string &error);
     bool removeInstance(const std::string &id, bool drain_only,
                         std::string &error);

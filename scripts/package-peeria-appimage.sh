@@ -85,8 +85,22 @@ fi
 mkdir -p "$APPDIR/usr/bin" \
          "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
-         "$APPDIR/usr/share/metainfo"
+         "$APPDIR/usr/share/metainfo" \
+         "$APPDIR/usr/share/peeria/scripts"
 install -m 0755 "$BIN" "$APPDIR/usr/bin/peeria_desktop"
+for helper in \
+    scripts/peeria-byo-vm.py \
+    scripts/install-peeria-node.sh \
+    scripts/peeria-node-preflight.sh \
+    scripts/harden-peeria-vps.sh \
+    scripts/peeria_vps_hardening.py
+do
+    install -m 0755 "$REPO_ROOT/$helper" "$APPDIR/usr/share/peeria/scripts/"
+done
+if compgen -G "$REPO_ROOT/dist/peeria-node_*.deb" >/dev/null; then
+    NODE_DEB="$(ls -t "$REPO_ROOT"/dist/peeria-node_*.deb | head -1)"
+    install -m 0644 "$NODE_DEB" "$APPDIR/usr/share/peeria/peeria-node.deb"
+fi
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" \
     "$APPDIR/usr/share/applications/peeria.desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" \

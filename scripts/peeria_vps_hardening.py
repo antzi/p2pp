@@ -172,15 +172,21 @@ def render_worker_unit(unit: str, state_directory: str, data_dir: str,
     return "\n".join(lines)
 
 
-def render_worker_bootstrap_script(worker_id: str, *, node_deb_url: str,
-                                   remote_p2ppd: str, http_port: int,
-                                   listen_port: int, dht_port: int, name: str,
-                                   worker_api_token: str) -> str:
-    """Render the cloud-init runcmd shell script installing/starting a worker.
+def render_worker_bootstrap_script(worker_id: str, *, node_deb_url: str = "",
+                                   remote_p2ppd: str = "/usr/bin/p2ppd",
+                                   http_port: int, listen_port: int,
+                                   dht_port: int, name: str,
+                                   worker_api_token: str,
+                                   node_deb_path: str = "") -> str:
+    """Render the cloud-init/SSH runcmd shell script installing a worker.
 
-    The per-worker API token is written only to the root-owned mode-0600
-    systemd EnvironmentFile; the unit's ExecStart never receives --token.
+    Supply either ``node_deb_url`` (downloaded with curl) or ``node_deb_path``
+    (an already-uploaded local .deb path on the target host). The per-worker
+    API token is written only to the root-owned mode-0600 systemd
+    EnvironmentFile; the unit's ExecStart never receives --token.
     """
+    if not node_deb_url and not node_deb_path:
+        raise HardeningError("worker bootstrap requires node_deb_url or node_deb_path")
     safe_id = re.sub(r"[^A-Za-z0-9_.-]", "-", worker_id)[:48] or "worker"
     unit = f"peeria-worker-{safe_id}"
     state_directory = f"peeria-worker-{safe_id}"
@@ -239,8 +245,22 @@ def render_worker_bootstrap_script(worker_id: str, *, node_deb_url: str,
         "    exit 1",
         "  fi",
         "done",
-        f"curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(node_deb_url)}",
-        "apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)",
+    ]
+    if node_deb_path:
+        lines += [
+            f"deb_path={shlex.quote(node_deb_path)}",
+            "if [ ! -r \"$deb_path\" ]; then",
+            "  echo \"peeria worker preflight: node package not readable: $deb_path\" >&2",
+            "  exit 1",
+            "fi",
+            "apt-get install -y \"$deb_path\" || (apt-get update && apt-get install -y \"$deb_path\")",
+        ]
+    else:
+        lines += [
+            f"curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(node_deb_url)}",
+            "apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)",
+        ]
+    lines += [
         "umask 077",
         "cat > \"$env_file\" <<'PEERIA_WORKER_ENV_EOF'",
         render_worker_env_file(token).rstrip("\n"),

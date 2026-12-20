@@ -18,6 +18,11 @@ add_executable(peeria_desktop
     src/video_link_resolver.cpp
     src/media_stream_server.cpp
     src/worker_controller_client.cpp
+    src/byo_vm_client.cpp
+)
+
+target_compile_definitions(peeria_desktop PRIVATE
+    PEERIA_SOURCE_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts"
 )
 
 target_include_directories(peeria_desktop PRIVATE
@@ -49,3 +54,12 @@ qt_add_resources(peeria_desktop "peeria_qml"
 )
 
 install(TARGETS peeria_desktop RUNTIME DESTINATION bin)
+install(FILES
+    ${CMAKE_SOURCE_DIR}/scripts/peeria-byo-vm.py
+    ${CMAKE_SOURCE_DIR}/scripts/install-peeria-node.sh
+    ${CMAKE_SOURCE_DIR}/scripts/peeria-node-preflight.sh
+    ${CMAKE_SOURCE_DIR}/scripts/harden-peeria-vps.sh
+    ${CMAKE_SOURCE_DIR}/scripts/peeria_vps_hardening.py
+    DESTINATION share/peeria/scripts
+    PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
+                GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)

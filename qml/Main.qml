@@ -16,19 +16,30 @@ ApplicationWindow {
 
     property int currentPage: 0
     readonly property bool compact: width < 900
+    /* Normal mode keeps everyday pages plus the simple BYO-VM setup wizard.
+       Expert mode adds the full child-node controller and diagnostics. */
     readonly property var navModel: [
         { label: "Feed", icon: "feed", page: 0 },
         { label: "Messages", icon: "messages", page: 1 },
         { label: "People", icon: "people", page: 2 },
         { label: "Transfers", icon: "transfers", page: 3 },
         { label: "Profile", icon: "profile", page: 4 },
-        { label: "Settings", icon: "settings", page: 5 },
         { label: "Search", icon: "search", page: 6 },
-        { label: "Child nodes", icon: "network", page: 7 }
+        { label: "Servers", icon: "network", page: 7 },
+        { label: "Child nodes", icon: "network", page: 8, advanced: true },
+        { label: "Settings", icon: "settings", page: 5 }
     ]
+    readonly property var visibleNavModel: navModel.filter(function(item) {
+        return !item.advanced || app.expertMode;
+    })
+    readonly property var sidebarNavModel: visibleNavModel.filter(function(item) {
+        return item.page !== 5;
+    })
 
     function goToPage(index) {
-        if (index < 0 || index > 7)
+        if (index < 0 || index > 8)
+            return;
+        if (index === 8 && !app.expertMode)
             return;
         window.currentPage = index;
     }
@@ -51,7 +62,9 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+6"; onActivated: window.goToPage(5) }
     Shortcut { sequence: "Ctrl+7"; onActivated: window.goToPage(6) }
     Shortcut { sequence: "Ctrl+8"; onActivated: window.goToPage(7) }
+    Shortcut { sequence: "Ctrl+9"; onActivated: window.goToPage(8) }
     Shortcut { sequence: "Ctrl+,"; onActivated: window.goToPage(5) }
+    Shortcut { sequence: "Ctrl+Shift+E"; onActivated: app.setExpertMode(!app.expertMode) }
     Shortcut { sequence: "Ctrl+F"; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+N"; onActivated: window.focusComposer() }
@@ -112,15 +125,17 @@ ApplicationWindow {
                                 font.weight: Font.Bold
                             }
                             Text {
-                                text: "Your people. Your network."
-                                color: theme.textMuted
+                                text: app.expertMode
+                                      ? "Expert mode · full controls"
+                                      : "Your people. Your network."
+                                color: app.expertMode ? theme.accent : theme.textMuted
                                 font.pixelSize: 10
                             }
                         }
                     }
 
                     Repeater {
-                        model: window.navModel.slice(0, 6)
+                        model: window.sidebarNavModel
                         delegate: NavItem {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 40
@@ -178,14 +193,6 @@ ApplicationWindow {
                         }
                     }
 
-                    NavItem {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 40
-                        iconName: "network"
-                        label: "Child nodes"
-                        active: window.currentPage === 7
-                        onClicked: window.goToPage(7)
-                    }
                     NavItem {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 40
@@ -252,10 +259,15 @@ ApplicationWindow {
                         window.goToPage(page === 2 ? 1 : page);
                     }
                 }
+                DeployPage {
+                    id: deployPage
+                    anchors.fill: parent
+                    visible: window.currentPage === 7
+                }
                 NodesPage {
                     id: nodesPage
                     anchors.fill: parent
-                    visible: window.currentPage === 7
+                    visible: window.currentPage === 8 && app.expertMode
                 }
             }
         }
@@ -280,7 +292,7 @@ ApplicationWindow {
                 spacing: 0
 
                 Repeater {
-                    model: window.navModel
+                    model: window.visibleNavModel
                     delegate: NavItem {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
@@ -312,6 +324,10 @@ ApplicationWindow {
 
     Connections {
         target: app
+        function onExpertModeChanged() {
+            if (!app.expertMode && window.currentPage === 8)
+                window.goToPage(7);
+        }
         function onToastRequested(message) {
             toast.show(message);
         }

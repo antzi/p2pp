@@ -416,6 +416,35 @@ cd peeria-node-0.1.0-linux-x86_64
 ```
 
 
+## BYO-VM application helper (Normal/Expert app flow)
+
+`scripts/peeria-byo-vm.py` is the app-side SSH orchestrator used by the shared
+QML `Servers` page (and future mobile builds). It reads one JSON request from
+stdin and emits JSON-lines progress/result events on stdout:
+
+```json
+{"action":"deploy","host":"203.0.113.10","username":"root","auth":"password",
+ "password":"one-time","role":"primary","package_path":"/path/peeria-node.deb"}
+```
+
+`action` may be `probe`, `plan` or `deploy`; `auth` is `key` (with `key_path`)
+or one-time `password`; `role` is `primary` or `worker`. The helper validates
+options, inspects OS/arch/sudo/existing Peeria instances/listening ports, and
+for password access creates a dedicated app key (`~/.peeria/byo_vm_ed25519`),
+uploads the hardening helper, runs `harden-peeria-vps.sh` **before**
+installation, verifies key-only login, then uploads scripts and a local
+`peeria-node*.deb` (or package URL) and installs via the regular installer or
+the hardened per-worker systemd bootstrap. Passwords are passed to OpenSSH
+through a transient `SSH_ASKPASS` helper (or `sudo -S` for non-root
+bootstrap), never appeared in argv/files/output, and are redacted from all
+diagnostics; returned API tokens are stripped by `ByoVmClient` before reaching
+QML and forwarded only to the C++ controller/worker client. For workers, the
+primary controller adopts the installed service via authenticated
+`POST /api/workers/byo` (`worker_api_token` stored only in mode-0600 controller
+state; `remove` detaches without deleting the user-owned VM). Expert mode
+exposes mode/instance/ports/hardening/package overrides, while Normal mode asks
+only for VM address, SSH username, access and role.
+
 ## Primary-node child-worker controller (parent-app API)
 
 `p2ppd` now embeds a persistent child-node controller so desktop/mobile apps can

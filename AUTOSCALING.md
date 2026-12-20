@@ -239,7 +239,18 @@ command (or the built-in `local` provider).
   native fallback), configure API tokens, health-check and register the node,
   and optionally update/drain/cleanup. Keys/tokens live in OS keychain/secure
   storage; passwords are used only transiently for initial key bootstrap and
-  are never persisted or logged.
+  are never persisted or logged. **Implemented in the desktop app:** the
+  `Servers` wizard (`qml/pages/DeployPage.qml` + `desktop-qml/src/byo_vm_client.cpp`)
+  invokes `scripts/peeria-byo-vm.py` over SSH (`probe`/`plan`/`deploy` JSON
+  lines protocol): it validates host/user/access, probes OS/arch/sudo/existing
+  Peeria resources, bootstraps a dedicated app key and runs hardening first for
+  password access (transient `SSH_ASKPASS`/`sudo -S`, never argv/disk/logs),
+  uploads scripts/local `.deb` (or package URL), installs a primary or hardened
+  child worker with per-worker env-file token, checks health and returns
+  sanitized details; the app saves a new primary in `controller.json` and
+  registers worker deployments through the authenticated primary controller
+  `POST /api/workers/byo` adoption job. BYO-vm removal detaches/unregisters the
+  worker without deleting the user-owned VM.
 - **App interface modes:** shared desktop/mobile QML is branched into
   **Normal** (essential feed/messages/contacts/media/transfers, simple BYO-VM
   deploy wizard, basic settings) and **Expert** (all advanced/admin UI:
@@ -248,7 +259,12 @@ command (or the built-in `local` provider).
   /audit, network/storage stats, logs/events, hardening/SSH and deployment
   overrides). The mode is a persisted per-device preference; Normal mode hides
   complexity and accidental destructive controls while the API retains full
-  capabilities.
+  capabilities. **Implemented:** persisted per-device `expertMode` in
+  `<data-dir>/app_preferences.json` (`Ctrl+Shift+E` or Settings → Interface
+  mode), Normal/Expert navigation (Child nodes hidden in Normal; Servers BYO
+  wizard remains), Expert deployment overrides and diagnostics/network/storage
+  stats + recent log tail in Settings, and controller URL/token/worker
+  jobs/audit only in Expert → Child nodes.
 - **Server deployment policy:** first primary on a target host is native
   systemd (minimal, no Docker daemon); secondary primaries and container-capable
   worker hosts are container-first with unique names/volumes/ports; fresh

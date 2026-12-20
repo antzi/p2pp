@@ -23,6 +23,7 @@ class LinkPreviewService;
 class VideoLinkResolver;
 class LocalMediaStreamServer;
 class WorkerControllerClient;
+class ByoVmClient;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -48,6 +49,9 @@ class AppController : public QObject {
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
+    Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
+    Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
+    Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -81,6 +85,9 @@ public:
     bool daemonReady() const { return m_daemonReady; }
     QVariantList sharedMedia() const { return m_sharedMedia; }
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
+    bool expertMode() const { return m_expertMode; }
+    QString dataDirectory() const { return m_dataDir; }
+    QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
@@ -101,7 +108,11 @@ public:
     Q_INVOKABLE void requestLinkPreview(const QString &url);
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
+    Q_INVOKABLE void setExpertMode(bool enabled);
+    Q_INVOKABLE QVariantMap storageStats() const;
+    Q_INVOKABLE QString logTail(int maxLines = 80) const;
     WorkerControllerClient *workerController() const { return m_workerController; }
+    ByoVmClient *byoVm() const { return m_byoVm; }
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -144,6 +155,7 @@ signals:
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);
     void linkPreviewsChanged();
+    void expertModeChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -174,6 +186,8 @@ private:
     QVariantList previewLinksForText(const QString &text);
     void loadLinkPreviewSettings();
     void saveLinkPreviewSettings() const;
+    void loadAppPreferences();
+    void saveAppPreferences() const;
     void updateUnreadTotal();
     void loadAutoShare();
     void saveAutoShare() const;
@@ -195,7 +209,9 @@ private:
     VideoLinkResolver *m_videoResolver = nullptr;
     LocalMediaStreamServer *m_mediaStreamServer = nullptr;
     WorkerControllerClient *m_workerController = nullptr;
+    ByoVmClient *m_byoVm = nullptr;
     bool m_linkPreviewsEnabled = true;
+    bool m_expertMode = false;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QVariantList m_sharedMedia;

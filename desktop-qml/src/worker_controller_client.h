@@ -20,6 +20,7 @@ class WorkerControllerClient : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString url READ url NOTIFY connectionChanged)
     Q_PROPERTY(QString token READ token NOTIFY connectionChanged)
+    Q_PROPERTY(bool configured READ configured NOTIFY connectionChanged)
     Q_PROPERTY(QVariantList instances READ instances NOTIFY instancesChanged)
     Q_PROPERTY(QVariantList providers READ providers NOTIFY providersChanged)
     Q_PROPERTY(QVariantList auditEvents READ auditEvents NOTIFY auditChanged)
@@ -41,6 +42,9 @@ public:
 
     QString url() const { return m_url; }
     QString token() const { return m_token; }
+    bool configured() const {
+        return !m_url.trimmed().isEmpty() && !m_token.trimmed().isEmpty();
+    }
     QVariantList instances() const { return m_instances; }
     QVariantList providers() const { return m_providers; }
     QVariantList auditEvents() const { return m_audit; }
@@ -59,6 +63,7 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void loadAudit();
     Q_INVOKABLE void deploy(const QString &provider, int count, bool dryRun = false);
+    Q_INVOKABLE bool registerByoWorker(const QVariantMap &info);
     Q_INVOKABLE void scaleTo(int count, bool autoScale);
     Q_INVOKABLE void drainInstance(const QString &id);
     Q_INVOKABLE void removeInstance(const QString &id);

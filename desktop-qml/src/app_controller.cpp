@@ -8,6 +8,7 @@
 #include "video_link_resolver.h"
 #include "media_stream_server.h"
 #include "worker_controller_client.h"
+#include "byo_vm_client.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -23,6 +24,7 @@
 #include <QJsonParseError>
 #include <QMetaObject>
 #include <QRandomGenerator>
+#include <QStorageInfo>
 #include <QTime>
 #include <QTimer>
 #include <QUrl>
@@ -529,6 +531,27 @@ AppController::AppController(QObject *parent)
             &AppController::videoPosterReady);
     m_linkPreviewService = new LinkPreviewService(this);
     m_workerController = new WorkerControllerClient(m_dataDir, this);
+    m_byoVm = new ByoVmClient(m_dataDir, this);
+    connect(m_byoVm, &ByoVmClient::primaryProvisioned, this,
+            [this](const QString &url, const QString &token,
+                   const QString &, const QString &) {
+        if (!m_workerController)
+            return;
+        // Persist the new primary connection (mode 0600 controller.json) so a
+        // Normal-mode user never has to copy/paste raw URLs or API tokens.
+        m_workerController->setConnection(url, token);
+    });
+    connect(m_byoVm, &ByoVmClient::workerInstalled, this,
+            [this](const QVariantMap &info) {
+        if (!m_workerController || !m_workerController->registerByoWorker(info)) {
+            if (m_byoVm) {
+                m_byoVm->reportError(
+                    QStringLiteral("Worker installed, but no primary server is "
+                                   "configured. Add a primary server first, or "
+                                   "connect to it in Expert → Child nodes."));
+            }
+        }
+    });
     m_videoResolver = new VideoLinkResolver(this);
     connect(m_linkPreviewService, &LinkPreviewService::previewUpdated, this,
             &AppController::onLinkPreviewUpdated);
@@ -570,6 +593,7 @@ AppController::AppController(QObject *parent)
     loadAutoShare();
     loadEndorsements();
     loadLinkPreviewSettings();
+    loadAppPreferences();
     m_core->start();
 }
 
@@ -1343,6 +1367,101 @@ void AppController::saveLinkPreviewSettings() const
     QFile f(m_dataDir + QStringLiteral("/link_previews.json"));
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+void AppController::loadAppPreferences()
+{
+    m_expertMode = false;
+    QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
+    if (f.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject() &&
+            doc.object().contains(QStringLiteral("expert_mode")))
+            m_expertMode = doc.object().value(QStringLiteral("expert_mode")).toBool(false);
+    }
+}
+
+void AppController::saveAppPreferences() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonObject obj;
+    obj.insert(QStringLiteral("expert_mode"), m_expertMode);
+    QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+        f.close();
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+}
+
+void AppController::setExpertMode(bool enabled)
+{
+    if (m_expertMode == enabled)
+        return;
+    m_expertMode = enabled;
+    saveAppPreferences();
+    emit expertModeChanged();
+}
+
+QVariantMap AppController::storageStats() const
+{
+    QVariantMap out;
+    qint64 total = 0;
+    qint64 files = 0;
+    QDirIterator it(m_dataDir, QDir::Files | QDir::Hidden,
+                    QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (path == logFile())
+            continue;
+        const qint64 size = QFileInfo(path).size();
+        if (size > 0) {
+            total += size;
+            ++files;
+        }
+        if (files > 20000)
+            break;
+    }
+    const QFileInfo logInfo(logFile());
+    const QFileInfo stateInfo(m_dataDir + QStringLiteral("/state.db"));
+    const QFileInfo catalogInfo(m_dataDir + QStringLiteral("/catalog.db"));
+    const QStorageInfo storage(m_dataDir);
+    out.insert(QStringLiteral("data_bytes"), static_cast<qlonglong>(total));
+    out.insert(QStringLiteral("log_bytes"),
+               static_cast<qlonglong>(logInfo.exists() ? logInfo.size() : 0));
+    out.insert(QStringLiteral("state_db_bytes"),
+               static_cast<qlonglong>(stateInfo.exists() ? stateInfo.size() : 0));
+    out.insert(QStringLiteral("catalog_db_bytes"),
+               static_cast<qlonglong>(catalogInfo.exists() ? catalogInfo.size() : 0));
+    out.insert(QStringLiteral("file_count"), static_cast<qlonglong>(files));
+    out.insert(QStringLiteral("free_bytes"),
+               static_cast<qlonglong>(storage.isValid() ? storage.bytesAvailable() : 0));
+    out.insert(QStringLiteral("total_bytes"),
+               static_cast<qlonglong>(storage.isValid() ? storage.bytesTotal() : 0));
+    return out;
+}
+
+QString AppController::logTail(int maxLines) const
+{
+    QFile f(logFile());
+    if (!f.open(QIODevice::ReadOnly))
+        return QString();
+    const qint64 limit = 128 * 1024;
+    const qint64 size = f.size();
+    if (size > limit)
+        f.seek(size - limit);
+    QString text = QString::fromUtf8(f.readAll());
+    if (size > limit) {
+        const int nl = text.indexOf(QLatin1Char('\n'));
+        if (nl >= 0)
+            text = text.mid(nl + 1);
+    }
+    const QStringList lines = text.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    const int bounded = qBound(1, maxLines, 400);
+    if (lines.size() > bounded)
+        return lines.mid(lines.size() - bounded).join(QLatin1Char('\n'));
+    return lines.join(QLatin1Char('\n'));
 }
 
 void AppController::onLinkPreviewUpdated(const QString &url, const QVariantMap &preview)

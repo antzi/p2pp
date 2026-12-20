@@ -436,14 +436,25 @@ assignments on recovery.
 | GET | `/api/workers/jobs/<id>` | — | Persistent job status, completed count, worker/removed ids and error |
 | POST | `/api/workers/scale` | `{"count":3}` or `{"auto_scale":true,"min_workers":1,"max_workers":4,"collections_per_worker":4}` | Scale managed workers to an explicit target or enable persistent autoscaling from the primary autoscale plan |
 | POST | `/api/workers/instances/<id>/drain` | `{}` | Remove assignments and signed-directory entry while keeping the instance |
-| POST | `/api/workers/instances/<id>/remove` | `{}` | Destroy through the originating provider/local process manager and unregister the worker |
+| POST | `/api/workers/instances/<id>/remove` | `{}` | Destroy through the originating provider/local process manager and unregister the worker (for `byo-vm` workers only detach/unregister; the user-owned VM and service are preserved) |
+| POST | `/api/workers/byo` | `{"host":"...","endpoint":"tcp://...","http_url":"http://...","worker_api_token":"...","worker_id":"optional","placement":{...}}` | Adopt an app-installed BYO-VM worker: queued health/identity check, signed-directory enrollment, primary connection and assignment sync; returns a job id. Tokens are stored only in mode-0600 controller state and never exposed by APIs/audit |
 | GET | `/api/workers/audit` | `?limit=N` | Sanitized lifecycle, budget, health and assignment audit events (never provider or worker secrets) |
 
 All endpoints require the primary API token when configured. The desktop app's
-**Child nodes** page (`qml/pages/NodesPage.qml`) connects to this API via
-`WorkerControllerClient`; configure the controller URL/token in the page (saved
-mode 600 at `<data-dir>/controller.json`) or `PEERIA_CONTROLLER_URL` /
-`PEERIA_CONTROLLER_TOKEN`.
+**Expert → Child nodes** page (`qml/pages/NodesPage.qml`) connects to this API
+via `WorkerControllerClient`; configure the controller URL/token in the page
+(saved mode 600 at `<data-dir>/controller.json`) or `PEERIA_CONTROLLER_URL` /
+`PEERIA_CONTROLLER_TOKEN`. **Normal mode** hides the low-level child-node
+controller and instead offers the simple **Servers** BYO-VM wizard
+(`qml/pages/DeployPage.qml` + `desktop-qml/src/byo_vm_client.cpp`), which runs
+`scripts/peeria-byo-vm.py` over SSH to harden/install a primary or child worker
+and automatically saves the new primary connection. The BYO workflow accepts a
+VM address, SSH username and SSH key or one-time password (never persisted or
+logged), runs preparatory hardening first for password access, installs a
+primary node or hardened worker with per-worker env-file token, and registers
+workers through `/api/workers/byo`. Expert mode exposes the full controller,
+deployment overrides, raw endpoints/ports/paths, storage/network stats and
+recent logs.
 
 ### Quick test with curl
 

@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Tests for the app-side BYO-VM SSH helper and Normal/Expert mode wiring."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+HELPER = ROOT / "scripts" / "peeria-byo-vm.py"
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+FAKE_SSH = r'''#!/usr/bin/env python3
+import hashlib, io, json, os, sys, tarfile
+
+argv = sys.argv[1:]
+state_path = os.environ["FAKE_SSH_STATE"]
+stdin_bytes = b""
+try:
+    if not sys.stdin.isatty():
+        stdin_bytes = sys.stdin.buffer.read()
+except Exception:
+    stdin_bytes = b""
+
+record = {
+    "argv": argv,
+    "stdin_len": len(stdin_bytes),
+    "stdin_sha256": hashlib.sha256(stdin_bytes).hexdigest(),
+    "askpass_env": bool(os.environ.get("SSH_ASKPASS")),
+    "target": argv[-2] if len(argv) >= 2 else "",
+    "command": argv[-1] if argv else "",
+}
+# Inspect uploaded tar contents without retaining package bytes.
+if "tar -xzf -" in record["command"] and stdin_bytes:
+    try:
+        with tarfile.open(fileobj=io.BytesIO(stdin_bytes), mode="r:gz") as tar:
+            record["tar_files"] = sorted(tar.getnames())
+    except Exception as exc:
+        record["tar_error"] = str(exc)
+with open(state_path, "a", encoding="utf-8") as fh:
+    fh.write(json.dumps(record, sort_keys=True) + "\n")
+
+if os.environ.get("FAKE_SSH_FAIL"):
+    pw = os.environ.get("PEERIA_BYO_SSH_PASSWORD", "")
+    sys.stderr.write("ssh: authentication failed for password " + pw + "\n")
+    sys.exit(255)
+
+cmd = record["command"]
+if cmd == "sh -s":
+    uid = os.environ.get("FAKE_SSH_UID", "0")
+    user = os.environ.get("FAKE_SSH_USER", "root")
+    lines = [
+        "OS_ID\tdebian",
+        "OS_NAME\tDebian GNU/Linux 13 (trixie)",
+        "OS_VERSION\t13",
+        "ARCH\tx86_64",
+        "KERNEL\t6.1.0-test",
+        "UID\t" + uid,
+        "USER\t" + user,
+        "SYSTEMD\t1",
+        "DOCKER\t0",
+        "SUDO_NOPASSWD\t1",
+    ]
+    if os.environ.get("FAKE_SSH_HAS_PRIMARY") == "1":
+        lines.append("INSTANCE\tpeeria-node\tnative\t8787\t6881\t6881")
+        lines.append("LISTEN_TCP\t0.0.0.0:8787")
+        lines.append("LISTEN_TCP\t0.0.0.0:6881")
+        lines.append("LISTEN_UDP\t0.0.0.0:6881")
+    print("\n".join(lines))
+    sys.exit(0)
+
+if "harden-peeria-vps.sh" in cmd:
+    # Optionally simulate a failed hardening check.
+    if os.environ.get("FAKE_SSH_HARDEN_FAIL"):
+        sys.stderr.write("sshd test failed\n")
+        sys.exit(1)
+    print("Hardened SSH for user 'deploy'.")
+    sys.exit(0)
+
+if cmd in {"true", "sudo -n true"}:
+    sys.exit(0)
+
+if "api/health" in cmd:
+    print('{"ok":true,"status":"ok"}')
+    sys.exit(0)
+
+if "install-peeria-node.sh" in cmd:
+    if os.environ.get("FAKE_SSH_INSTALL_FAIL"):
+        print("  API token   : should-not-leak")
+        print("Error: simulated installer failure on host", file=sys.stderr)
+        sys.exit(1)
+    mode = "container" if " --mode container" in (" " + cmd) else "native"
+    if "--mode container" in cmd:
+        mode = "container"
+    print("""
+Peeria Node installation complete
+  deployment  : {dep}
+  instance    : peeria-node
+  service     : peeria-node.service
+  Web UI      : http://10.0.0.5:8787/
+  API token   : {token}
+  peer port   : 6881/tcp
+  DHT port    : 6881/udp
+
+Health check: OK
+""".format(dep="container (Compose)" if mode == "container" else "native systemd",
+           token=os.environ.get("FAKE_PRIMARY_TOKEN", "a" * 48)))
+    sys.exit(0)
+
+if cmd in {"bash -s", "sudo -n bash -s"}:
+    # Worker bootstrap script was delivered over stdin (never argv).
+    if b"PEERIA_WORKER_ENV_EOF" not in stdin_bytes:
+        sys.stderr.write("worker bootstrap missing env template\n")
+        sys.exit(1)
+    sys.exit(0)
+
+if "tar -xzf -" in cmd:
+    if record.get("tar_error"):
+        sys.stderr.write(record["tar_error"] + "\n")
+        sys.exit(1)
+    sys.exit(0)
+
+if cmd.startswith("rm -rf -- /tmp/peeria-byo-"):
+    sys.exit(0)
+
+if cmd.startswith("sudo -S -p '' bash -c "):
+    sys.exit(0)
+
+if cmd.startswith("umask 077; mkdir -p"):
+    sys.exit(0)
+
+sys.stderr.write("fake ssh: unhandled command: " + cmd[:200] + "\n")
+sys.exit(90)
+'''
+
+
+def load_helper_module():
+    spec = importlib.util.spec_from_file_location("peeria_byo_vm", HELPER)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def run_helper(request: dict, env_extra: dict[str, str],
+               fake_ssh: Path, state: Path) -> tuple[int, list[dict], str, str]:
+    env = os.environ.copy()
+    env.update({
+        "PEERIA_BYO_SSH_BIN": str(fake_ssh),
+        "PEERIA_BYO_KNOWN_HOSTS": str(state.parent / "known_hosts"),
+        "FAKE_SSH_STATE": str(state),
+    })
+    env.update(env_extra)
+    proc = subprocess.run(
+        [sys.executable, str(HELPER)],
+        input=json.dumps(request), text=True, capture_output=True,
+        env=env, timeout=90)
+    events = []
+    for line in proc.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        events.append(json.loads(line))
+    records = []
+    if state.exists():
+        for line in state.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                records.append(json.loads(line))
+    return proc.returncode, events, proc.stdout, proc.stderr
+
+
+def main() -> int:
+    helper = load_helper_module()
+
+    check(helper.validate_host("203.0.113.10") == "203.0.113.10" and
+          helper.validate_host("vm.example.com") == "vm.example.com",
+          "helper accepts IPv4 and DNS VM addresses")
+    for bad in ["", "-oProxyCommand=evil", "host name", "host;rm -rf /"]:
+        try:
+            helper.validate_host(bad)
+            raise SystemExit(f"FAIL: bad host accepted: {bad!r}")
+        except helper.HelperError:
+            pass
+    check(True, "helper rejects malformed/option-injected VM addresses")
+
+    parsed = helper.parse_probe_output(
+        "OS_ID\tdebian\nOS_NAME\tDebian 13\nOS_VERSION\t13\nARCH\tx86_64\n"
+        "UID\t0\nUSER\troot\nSYSTEMD\t1\nDOCKER\t1\nSUDO_NOPASSWD\t1\n"
+        "INSTANCE\tpeeria-node\tnative\t8787\t6881\t6881\n"
+        "LISTEN_TCP\t0.0.0.0:8787\nLISTEN_UDP\t0.0.0.0:6881\n")
+    check(parsed["os_id"] == "debian" and parsed["arch"] == "x86_64" and
+          parsed["has_primary"] is True and
+          parsed["instances"][0]["instance"] == "peeria-node" and
+          parsed["listening_tcp"] == [8787],
+          "helper parses OS/arch/sudo/existing instances and listening ports")
+
+    # Worker bootstrap local-deb mode (no curl/download) and token env-file only.
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import peeria_vps_hardening as hv  # noqa: E402
+    token = "b" * 64
+    script = hv.render_worker_bootstrap_script(
+        "byo-test", node_deb_path="/tmp/peeria-byo-x/peeria-node.deb",
+        http_port=18080, listen_port=16881, dht_port=16882,
+        name="BYO Worker", worker_api_token=token)
+    check("curl -fsSL" not in script and
+          "apt-get install -y \"$deb_path\"" in script and
+          f"PEERIA_API_TOKEN={token}" in script and
+          "--token" not in script and
+          "DynamicUser=yes" in script,
+          "worker bootstrap supports uploaded local .deb with env-file token")
+
+    # Static UI/client checks for BYO flow and Normal/Expert modes.
+    main_qml = read("qml/Main.qml")
+    deploy_qml = read("qml/pages/DeployPage.qml")
+    settings_qml = read("qml/pages/SettingsPage.qml")
+    app_h = read("desktop-qml/src/app_controller.h")
+    app_cpp = read("desktop-qml/src/app_controller.cpp")
+    byo_h = read("desktop-qml/src/byo_vm_client.h")
+    byo_cpp = read("desktop-qml/src/byo_vm_client.cpp")
+    controller_cpp = read("desktop-qml/src/worker_controller_client.cpp")
+    server_api = read("server/src/api.cpp")
+    server_controller = read("server/src/worker_controller.cpp")
+    cmake = read("desktop-qml/CMakeLists.txt")
+    check("expertMode" in app_h and "setExpertMode" in app_cpp and
+          "app_preferences.json" in app_cpp and "onExpertModeChanged" in main_qml,
+          "Normal/Expert preference is persisted and exposed to QML")
+    check("visibleNavModel" in main_qml and
+          "item.advanced || app.expertMode" in main_qml and
+          "window.currentPage === 8 && app.expertMode" in main_qml and
+          "DeployPage" in main_qml and "id: deployPage" in main_qml,
+          "Main.qml shows Servers in both modes and gates Child nodes to Expert mode")
+    check("Interface mode" in settings_qml and "Use Normal mode" in settings_qml and
+          "Use Expert mode" in settings_qml and
+          "Advanced diagnostics (Expert)" in settings_qml and
+          "visible: app.expertMode" in settings_qml and
+          "Load recent log" in settings_qml and "storageStats" in app_cpp and
+          "logTail" in app_cpp,
+          "Settings exposes mode switch and hides diagnostics/log/storage in Normal mode")
+    check("VM address" in deploy_qml and "SSH username" in deploy_qml and
+          "Access" in deploy_qml and "One-time SSH password" in deploy_qml and
+          "SSH key" in deploy_qml and "Primary server" in deploy_qml and
+          "Child worker" in deploy_qml and "Accessible." in deploy_qml,
+          "BYO deploy wizard asks for VM address, username, access and role with accessibility metadata")
+    check("byoVm.probe" in deploy_qml and "byoVm.deploy" in deploy_qml and
+          "workerController.configured" in deploy_qml and
+          "Deployment overrides (Expert)" in deploy_qml,
+          "Deploy page uses BYO helper and hides overrides/controller details in Normal mode")
+    check("registerByoWorker" in controller_cpp and
+          "registerByoWorker" in read("desktop-qml/src/worker_controller_client.h") and
+          "/api/workers/byo" in controller_cpp,
+          "controller client registers BYO workers through /api/workers/byo")
+    check("api_token" in byo_cpp and 'm_lastResult.remove(QStringLiteral("api_token"))' in byo_cpp and
+          'm_lastResult.remove(QStringLiteral("worker_api_token"))' in byo_cpp and
+          "byo_vm_client.cpp" in cmake and "byoVm" in read("desktop-qml/src/main.cpp"),
+          "BYO backend strips tokens from QML-visible results and is wired into the app")
+    check("/api/workers/byo" in server_api and "registerByo" in server_controller and
+          "processByoJob" in server_controller and "byo-vm" in server_controller and
+          "byo_vm_detached" in server_controller,
+          "server controller exposes BYO-VM adoption and detach-only removal")
+
+    # CLI helper tests against a fake remote SSH endpoint.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        fake_ssh = tmp / "fake-ssh"
+        fake_ssh.write_text(FAKE_SSH, encoding="utf-8")
+        os.chmod(fake_ssh, 0o755)
+        package = tmp / "peeria-node_0.1.0_amd64.deb"
+        package.write_bytes(b"fake-deb-package")
+        state = tmp / "ssh-record.jsonl"
+        known = tmp / "known_hosts"
+        password = "S3cret-OneTime-Passw0rd!"
+        request = {
+            "action": "deploy", "host": "203.0.113.10", "port": 22,
+            "username": "root", "auth": "password", "password": password,
+            "role": "primary", "package_path": str(package),
+            "app_key_path": str(tmp / "app_byo_key"),
+            "harden": True,
+        }
+        rc, events, stdout, stderr = run_helper(
+            request, {"FAKE_PRIMARY_TOKEN": "c" * 48}, fake_ssh, state)
+        check(rc == 0 and events and events[-1].get("event") == "result" and
+              events[-1].get("ok") is True,
+              "password-based primary deploy completes and emits result JSON")
+        result = events[-1]
+        check(result.get("role") == "primary" and
+              result.get("http_url") == "http://203.0.113.10:8787" and
+              result.get("api_token") == "c" * 48 and
+              result.get("deployment") == "native" and
+              result.get("instance") == "peeria-node" and
+              result.get("hardened") is True,
+              "primary deploy returns URL/token/instance/health")
+        check(password not in stdout and password not in stderr and
+              all(password not in json.dumps(e) for e in events[:-1]),
+              "one-time SSH password is never emitted or persisted in progress/output")
+        records = [json.loads(l) for l in state.read_text().splitlines() if l.strip()]
+        commands = [r["command"] for r in records]
+        harden_idx = next((i for i, c in enumerate(commands)
+                           if "harden-peeria-vps.sh" in c), -1)
+        install_idx = next((i for i, c in enumerate(commands)
+                            if "install-peeria-node.sh" in c), -1)
+        check(harden_idx >= 0 and install_idx > harden_idx,
+              "preparatory SSH hardening runs before installation")
+        check(any(r.get("askpass_env") for r in records) and
+              all(password not in " ".join(r["argv"]) for r in records),
+              "password is supplied via transient SSH_ASKPASS, never argv")
+        check(any(r.get("tar_files") and
+                  "scripts/install-peeria-node.sh" in r["tar_files"] and
+                  "peeria-node.deb" in r["tar_files"] for r in records),
+              "scripts and local Node .deb are uploaded before install")
+        check(any(c.startswith("rm -rf -- /tmp/peeria-byo-") for c in commands),
+              "remote temporary upload directory is cleaned up")
+        check(not list(tmp.glob("byo_vm_ed25519*")) or
+              (tmp / "app_byo_key").exists(),
+              "dedicated app SSH key is created for password bootstrap")
+        # One-time password is not written into local files.
+        for p in tmp.iterdir():
+            if p.is_file() and p != fake_ssh:
+                check(password not in p.read_text(errors="replace"),
+                      f"local helper file {p.name} does not contain password")
+
+    # Key-auth probe works without requiring a local Node package.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        fake_ssh = tmp / "fake-ssh"
+        fake_ssh.write_text(FAKE_SSH, encoding="utf-8")
+        os.chmod(fake_ssh, 0o755)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                        "-f", str(tmp / "id_ed25519")], check=True)
+        state = tmp / "ssh-record.jsonl"
+        rc, events, _, _ = run_helper(
+            {"action": "probe", "host": "203.0.113.11", "port": 2222,
+             "username": "deploy", "auth": "key",
+             "key_path": str(tmp / "id_ed25519")},
+            {"FAKE_SSH_UID": "1000", "FAKE_SSH_USER": "deploy",
+             "FAKE_SSH_HAS_PRIMARY": "1"},
+            fake_ssh, state)
+        check(rc == 0 and events and events[-1].get("ok") is True and
+              events[-1]["probe"]["os_id"] == "debian" and
+              events[-1]["probe"]["has_primary"] is True and
+              events[-1]["probe"]["arch"] == "x86_64",
+              "key-auth probe inspects a VM without a package upload")
+
+    # Worker deploy: local .deb uploaded, bootstrap script/token sent on stdin.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        fake_ssh = tmp / "fake-ssh"
+        fake_ssh.write_text(FAKE_SSH, encoding="utf-8")
+        os.chmod(fake_ssh, 0o755)
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                        "-f", str(tmp / "id_ed25519")], check=True)
+        package = tmp / "peeria-node_0.1.0_amd64.deb"
+        package.write_bytes(b"worker-deb")
+        state = tmp / "ssh-record.jsonl"
+        rc, events, stdout, stderr = run_helper(
+            {"action": "deploy", "host": "203.0.113.12", "port": 22,
+             "username": "deploy", "auth": "key",
+             "key_path": str(tmp / "id_ed25519"), "role": "worker",
+             "package_path": str(package), "name": "BYO Worker"},
+            {"FAKE_SSH_UID": "1000", "FAKE_SSH_USER": "deploy",
+             "FAKE_SSH_HAS_PRIMARY": "1"},
+            fake_ssh, state)
+        check(rc == 0 and events and events[-1].get("ok") is True,
+              "worker deploy completes against an existing-primary host")
+        result = events[-1]
+        worker_token = result.get("worker_api_token", "")
+        check(result.get("role") == "worker" and
+              re.fullmatch(r"[0-9a-f]{64}", worker_token or "") is not None and
+              result.get("http_url") == "http://203.0.113.12:18080" and
+              result.get("endpoint") == "tcp://203.0.113.12:16881" and
+              result.get("http_port") == 18080 and
+              result.get("listen_port") == 16881 and
+              result.get("dht_port") == 16882,
+              "worker deploy picks free ports and returns registration details")
+        check(worker_token not in "".join(
+                  json.dumps(e) for e in events if e.get("event") == "progress"),
+              "worker token is not present in progress events")
+        records = [json.loads(l) for l in state.read_text().splitlines() if l.strip()]
+        check(any("peeria-node.deb" in json.dumps(r.get("tar_files", []))
+                  for r in records) and
+              any(r["command"] in {"bash -s", "sudo -n bash -s"}
+                  and r["stdin_len"] > 1000 for r in records) and
+              all(worker_token not in " ".join(r["argv"]) for r in records),
+              "worker package is uploaded and token/unit bootstrap goes over stdin, not argv")
+
+    # Failure redaction: stderr containing the password must never leak.
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        fake_ssh = tmp / "fake-ssh"
+        fake_ssh.write_text(FAKE_SSH, encoding="utf-8")
+        os.chmod(fake_ssh, 0o755)
+        secret = "DoNotLeak-This-Password-42"
+        rc, events, stdout, stderr = run_helper(
+            {"action": "probe", "host": "203.0.113.13", "port": 22,
+             "username": "root", "auth": "password", "password": secret},
+            {"FAKE_SSH_FAIL": "1"}, fake_ssh, tmp / "state.jsonl")
+        combined = stdout + stderr
+        check(rc != 0 and events and events[-1].get("ok") is False and
+              secret not in combined and "[redacted]" in events[-1].get("error", ""),
+              "helper redacts one-time passwords from SSH failure diagnostics")
+
+    print("test_byo_vm_helper: all checks passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

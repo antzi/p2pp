@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cctype>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -1162,13 +1163,19 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
         {"worker_id", worker_id}, {"provider", job.provider},
         {"endpoint", out.endpoint}, {"http_url", out.http_url}});
 
+    return prepareWorkerEndpoint(out, error);
+}
+
+bool WorkerController::prepareWorkerEndpoint(Instance &inst, std::string &error)
+{
+    error.clear();
     /* Wait for worker health and collect its independent identity. */
     Value state;
     bool healthy = waitUntil([&]() {
         long status = 0;
         std::string response, herr;
-        if (!httpRequest("GET", out.http_url + "/api/health", "",
-                         out.worker_api_token, status, response, herr, 5))
+        if (!httpRequest("GET", inst.http_url + "/api/health", "",
+                         inst.worker_api_token, status, response, herr, 5))
             return false;
         if (status < 200 || status >= 300)
             return false;
@@ -1183,22 +1190,22 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
     {
         long status = 0;
         std::string response, herr;
-        if (!httpRequest("GET", out.http_url + "/api/state", "",
-                         out.worker_api_token, status, response, herr, 10) ||
+        if (!httpRequest("GET", inst.http_url + "/api/state", "",
+                         inst.worker_api_token, status, response, herr, 10) ||
             status < 200 || status >= 300 ||
             !peeria::json::parse(response, state)) {
             error = "cannot read worker state";
             return false;
         }
     }
-    out.identity_pk = state.getString("identity_pk", "");
-    out.device_pk = state.getString("device_pk", "");
-    out.device_cert = state.getString("device_cert", "");
-    if (out.identity_pk.empty() || out.device_pk.empty()) {
+    inst.identity_pk = state.getString("identity_pk", "");
+    inst.device_pk = state.getString("device_pk", "");
+    inst.device_cert = state.getString("device_cert", "");
+    if (inst.identity_pk.empty() || inst.device_pk.empty()) {
         error = "worker state has no identity";
         return false;
     }
-    out.state = "connecting";
+    inst.state = "connecting";
     return true;
 }
 
@@ -1348,6 +1355,14 @@ bool WorkerController::destroyProvider(const Instance &inst, std::string &error)
     error.clear();
     if (inst.provider == "local")
         return destroyLocal(inst, error);
+    /* BYO-VM workers are installed by the parent app over SSH and owned by the
+       user. Removing them from the pool only detaches/unregisters the worker;
+       the VM and its systemd service are deliberately left untouched. */
+    if (inst.provider == "byo-vm") {
+        appendAudit("byo_vm_detached", {{"worker_id", inst.id},
+                                        {"provider", inst.provider}});
+        return true;
+    }
     const Provider *provider = nullptr;
     for (const Provider &p : m_providers)
         if (p.id == inst.provider)
@@ -1684,6 +1699,113 @@ bool WorkerController::processScaleJob(const std::string &job_id)
         {"removed", std::to_string(removed.size())},
         {"error", error.substr(0, 300)}});
     return error.empty();
+}
+
+bool WorkerController::processByoJob(const std::string &job_id)
+{
+    Job job;
+    Instance inst;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Job *jp = findJobLocked(job_id);
+        if (!jp) return false;
+        jp->status = "running";
+        jp->updated_at = nowSec();
+        job = *jp;
+        const std::string wid = job.options.isObject()
+            ? job.options.getString("worker_id", "") : "";
+        Instance *ip = wid.empty() ? nullptr : findInstanceLocked(wid);
+        if (!ip) {
+            error = "BYO-VM registration is missing its pending instance";
+            jp->status = "failed";
+            jp->error = error;
+            jp->updated_at = nowSec();
+            saveStateLocked();
+        } else {
+            inst = *ip;
+        }
+        saveStateLocked();
+    }
+    if (!error.empty()) {
+        appendAudit("job_failed", {{"job_id", job.id}, {"action", job.action},
+                                   {"error", error}});
+        return false;
+    }
+    appendAudit("job_started", {{"job_id", job.id}, {"action", job.action},
+                                {"provider", job.provider}});
+
+    bool healthy = prepareWorkerEndpoint(inst, error);
+    if (healthy) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (Instance *cur = findInstanceLocked(inst.id))
+                *cur = inst;
+            saveStateLocked();
+        }
+        if (!connectOne(inst, error)) {
+            std::string ierr;
+            Value remove_req = objectValue();
+            setString(remove_req, "id", inst.id);
+            Value ignored;
+            (void)primaryPost("/api/workers/remove", remove_req, ignored, ierr);
+            appendAudit("connect_failed", {
+                {"job_id", job.id}, {"worker_id", inst.id},
+                {"error", error.substr(0, 300)}});
+        } else {
+            {
+                std::lock_guard<std::mutex> lock(m_mutex);
+                if (Instance *cur = findInstanceLocked(inst.id))
+                    *cur = inst;
+                Job *jp = findJobLocked(job.id);
+                if (jp) {
+                    jp->completed = 1;
+                    jp->worker_ids.clear();
+                    jp->worker_ids.push_back(inst.id);
+                    jp->status = "completed";
+                    jp->error.clear();
+                    jp->updated_at = nowSec();
+                }
+                saveStateLocked();
+            }
+            if (!m_stop.load())
+                syncAndAssign({inst.id});
+            appendAudit("job_completed", {
+                {"job_id", job.id}, {"action", job.action},
+                {"completed", "1"}, {"requested", "1"},
+                {"worker_id", inst.id}});
+            return true;
+        }
+    }
+
+    /* Failed adoption: remove the pending instance and drop its token from
+       controller state. The user-owned VM is never destroyed automatically. */
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        const std::string iid = inst.id;
+        m_state.instances.erase(
+            std::remove_if(m_state.instances.begin(), m_state.instances.end(),
+                           [&](const Instance &x) { return x.id == iid; }),
+            m_state.instances.end());
+        for (auto it = m_state.assignments.begin();
+             it != m_state.assignments.end();) {
+            auto &ids = it->second;
+            ids.erase(std::remove(ids.begin(), ids.end(), iid), ids.end());
+            if (ids.empty()) it = m_state.assignments.erase(it);
+            else ++it;
+        }
+        Job *jp = findJobLocked(job.id);
+        if (jp) {
+            jp->status = "failed";
+            jp->error = error.substr(0, 300);
+            jp->updated_at = nowSec();
+        }
+        saveStateLocked();
+    }
+    appendAudit("job_failed", {{"job_id", job.id}, {"action", job.action},
+                               {"completed", "0"}, {"requested", "1"},
+                               {"error", error.substr(0, 300)}});
+    return false;
 }
 
 void WorkerController::syncAndAssign(const std::vector<std::string> &worker_ids)
@@ -2079,6 +2201,8 @@ void WorkerController::run()
         if (!job_id.empty()) {
             if (action == "scale")
                 processScaleJob(job_id);
+            else if (action == "byo")
+                processByoJob(job_id);
             else
                 processDeployJob(job_id);
             continue;
@@ -2280,6 +2404,144 @@ bool WorkerController::deploy(const Value &body, std::string &response_json,
     setNumber(jv, "completed", job.completed);
     setNumber(jv, "created_at", static_cast<double>(job.created_at));
     setField(root, "job", jv);
+    response_json = jsonString(root) + "\n";
+    return true;
+}
+
+bool WorkerController::registerByo(const Value &body, std::string &response_json,
+                                   std::string &error)
+{
+    error.clear();
+    auto trimValue = [](std::string s) {
+        size_t a = 0, b = s.size();
+        while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+        while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+        return s.substr(a, b - a);
+    };
+    const std::string host = trimValue(body.getString("host", ""));
+    std::string http_url = trimValue(body.getString("http_url", ""));
+    const std::string endpoint = trimValue(body.getString("endpoint", ""));
+    const std::string token = body.getString("worker_api_token", "");
+    if (host.empty() || host.size() > 255 ||
+        host.find_first_of(" \t\r\n") != std::string::npos) {
+        error = "host is required";
+        return false;
+    }
+    while (http_url.size() > 1 && http_url.back() == '/')
+        http_url.pop_back();
+    if (http_url.rfind("http://", 0) != 0 && http_url.rfind("https://", 0) != 0) {
+        error = "http_url must start with http:// or https://";
+        return false;
+    }
+    if (http_url.find_first_of(" \t\r\n") != std::string::npos ||
+        endpoint.empty() || endpoint.size() > 255 ||
+        endpoint.find_first_of(" \t\r\n") != std::string::npos) {
+        error = "endpoint and http_url must be valid single-line endpoints";
+        return false;
+    }
+    if (token.empty() || token.size() > 256 ||
+        token.find_first_of(" \t\r\n") != std::string::npos) {
+        error = "worker_api_token is required";
+        return false;
+    }
+    std::string placement_provider = "byo-vm";
+    std::string region;
+    std::string asn;
+    if (const Value *pl = body.get("placement")) {
+        if (pl->isObject()) {
+            placement_provider = trimValue(
+                pl->getString("provider", placement_provider));
+            region = trimValue(pl->getString("region", ""));
+            asn = trimValue(pl->getString("asn", ""));
+        }
+    }
+    if (placement_provider.empty()) placement_provider = "byo-vm";
+
+    std::string requested_id = trimValue(body.getString("worker_id", ""));
+    if (!requested_id.empty()) {
+        if (requested_id.size() > 64)
+            { error = "worker_id is too long"; return false; }
+        for (unsigned char c : requested_id) {
+            if (!(std::isalnum(c) || c == '-' || c == '_' || c == '.')) {
+                error = "worker_id contains invalid characters";
+                return false;
+            }
+        }
+    }
+
+    Job job;
+    std::string worker_id;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!requested_id.empty()) {
+            worker_id = requested_id;
+            if (findInstanceLocked(worker_id)) {
+                error = "worker instance already exists";
+                return false;
+            }
+        } else {
+            worker_id = nextWorkerIdLocked();
+        }
+        for (const Instance &existing : m_state.instances) {
+            if (existing.http_url == http_url || existing.host == host) {
+                error = "a worker for this host or endpoint is already registered";
+                return false;
+            }
+        }
+        job.id = "job-" + std::to_string(m_state.next_job_index++);
+        job.action = "byo";
+        job.provider = "byo-vm";
+        job.name_prefix = body.getString("name_prefix", "worker-");
+        job.requested = 1;
+        job.status = "queued";
+        job.created_at = nowSec();
+        job.updated_at = job.created_at;
+        job.options = objectValue();
+        setString(job.options, "worker_id", worker_id);
+        setString(job.options, "host", host);
+
+        Instance inst;
+        inst.id = worker_id;
+        inst.provider = "byo-vm";
+        inst.placement_provider = placement_provider;
+        inst.state = "registering";
+        inst.http_url = http_url;
+        inst.endpoint = endpoint;
+        inst.worker_api_token = token;
+        inst.host = host;
+        inst.region = region;
+        inst.asn = asn;
+        inst.job_id = job.id;
+        inst.created_at = job.created_at;
+        inst.updated_at = job.created_at;
+        inst.provider_instance = objectValue();
+        setString(inst.provider_instance, "provider", "byo-vm");
+        setString(inst.provider_instance, "host", host);
+        setString(inst.provider_instance, "endpoint", endpoint);
+        setString(inst.provider_instance, "http_url", http_url);
+
+        m_state.jobs.push_back(job);
+        m_state.instances.push_back(inst);
+        saveStateLocked();
+        m_wake = true;
+        m_cv.notify_all();
+    }
+    appendAudit("byo_register_requested", {
+        {"job_id", job.id}, {"worker_id", worker_id},
+        {"provider", "byo-vm"}, {"host", host}});
+
+    Value root = objectValue();
+    setBool(root, "ok", true);
+    Value jv = objectValue();
+    setString(jv, "id", job.id);
+    setString(jv, "action", job.action);
+    setString(jv, "provider", job.provider);
+    setString(jv, "status", job.status);
+    setNumber(jv, "requested", job.requested);
+    setNumber(jv, "completed", job.completed);
+    setNumber(jv, "created_at", static_cast<double>(job.created_at));
+    setField(root, "job", jv);
+    setString(root, "worker_id", worker_id);
     response_json = jsonString(root) + "\n";
     return true;
 }

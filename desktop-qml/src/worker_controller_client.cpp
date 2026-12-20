@@ -329,6 +329,48 @@ void WorkerControllerClient::deploy(const QString &provider, int count,
     });
 }
 
+bool WorkerControllerClient::registerByoWorker(const QVariantMap &info)
+{
+    if (!configured()) {
+        setStatus(QStringLiteral("Connect to a primary node controller first"));
+        return false;
+    }
+    const QString host = info.value(QStringLiteral("host")).toString().trimmed();
+    const QString endpoint = info.value(QStringLiteral("endpoint")).toString().trimmed();
+    const QString httpUrl = info.value(QStringLiteral("http_url")).toString().trimmed();
+    const QString workerToken = info.value(QStringLiteral("worker_api_token")).toString();
+    if (host.isEmpty() || endpoint.isEmpty() || httpUrl.isEmpty() ||
+        workerToken.isEmpty()) {
+        setStatus(QStringLiteral("BYO-VM worker registration is missing installation details"));
+        return false;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("host"), host);
+    body.insert(QStringLiteral("endpoint"), endpoint);
+    body.insert(QStringLiteral("http_url"), httpUrl);
+    body.insert(QStringLiteral("worker_api_token"), workerToken);
+    if (info.contains(QStringLiteral("public_host"))) {
+        // host is the placement label; public_host is already folded into URLs.
+    }
+    QJsonObject placement;
+    placement.insert(QStringLiteral("provider"), QStringLiteral("byo-vm"));
+    placement.insert(QStringLiteral("host"), host);
+    if (info.contains(QStringLiteral("region")))
+        placement.insert(QStringLiteral("region"),
+                         info.value(QStringLiteral("region")).toString());
+    body.insert(QStringLiteral("placement"), placement);
+    setStatus(QStringLiteral("Registering BYO-VM worker with primary controller…"));
+    request(QStringLiteral("POST"), QStringLiteral("/api/workers/byo"), body,
+            [this](bool ok, const QJsonObject &obj, const QString &err) {
+        if (!ok) {
+            setStatus(QStringLiteral("Worker registration failed: %1").arg(err));
+            return;
+        }
+        handleJobResponse(obj);
+    });
+    return true;
+}
+
 void WorkerControllerClient::scaleTo(int count, bool autoScale)
 {
     QJsonObject body;

@@ -35,6 +35,17 @@ Item {
         root.reload();
     }
 
+    Connections {
+        target: typeof workerController !== "undefined" ? workerController : null
+        function onConnectionChanged() {
+            if (!urlField.activeFocus)
+                urlField.text = workerController.url;
+            if (!tokenField.activeFocus)
+                tokenField.text = workerController.token;
+            root.draftAutoScale = workerController.autoScale;
+        }
+    }
+
     PageHeader {
         id: header
         anchors.left: parent.left
@@ -439,6 +450,14 @@ Item {
                                     color: theme.textMuted
                                     font.pixelSize: 10
                                     elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    visible: modelData.provider === "byo-vm"
+                                    text: "BYO VM worker — Remove detaches it from the pool; the VM is not deleted."
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
                                 }
                             }
                         }
