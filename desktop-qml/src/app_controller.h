@@ -19,6 +19,7 @@
 class QTimer;
 class QProcess;
 class QJsonObject;
+class QNetworkAccessManager;
 class VideoPosterCache;
 class LinkPreviewService;
 class VideoLinkResolver;
@@ -56,6 +57,8 @@ class AppController : public QObject {
     Q_PROPERTY(bool onboardingBusy READ onboardingBusy NOTIFY onboardingChanged)
     Q_PROPERTY(QString onboardingStatus READ onboardingStatus NOTIFY onboardingChanged)
     Q_PROPERTY(QString onboardingError READ onboardingError NOTIFY onboardingChanged)
+    Q_PROPERTY(QString primaryLinkStatus READ primaryLinkStatus NOTIFY primaryLinkStatusChanged)
+    Q_PROPERTY(bool primaryLinkConnected READ primaryLinkConnected NOTIFY primaryLinkStatusChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
@@ -97,6 +100,8 @@ public:
     bool onboardingBusy() const { return m_onboardingBusy; }
     QString onboardingStatus() const { return m_onboardingStatus; }
     QString onboardingError() const { return m_onboardingError; }
+    QString primaryLinkStatus() const { return m_primaryLinkStatus; }
+    bool primaryLinkConnected() const { return m_primaryLinkConnected; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
@@ -174,6 +179,7 @@ signals:
     void expertModeChanged();
     void identityAnchorChanged();
     void onboardingChanged();
+    void primaryLinkStatusChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -210,6 +216,9 @@ private:
     void finishOnboarding(const QString &anchor);
     void startServerPairing(const QString &serverUrl, const QString &apiToken,
                             const QString &deviceName);
+    void setupRemotePrimaryLink();
+    void pollRemotePrimaryLink();
+    void setPrimaryLinkStatus(const QString &status, bool connected);
     QString devicePairHelperPath() const;
     void updateUnreadTotal();
     void loadAutoShare();
@@ -246,6 +255,13 @@ private:
     QString m_pendingServerToken;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
+    QNetworkAccessManager *m_primaryNam = nullptr;
+    QTimer *m_primaryLinkTimer = nullptr;
+    bool m_primaryLinkInFlight = false;
+    bool m_primaryLinkConnected = false;
+    QString m_primaryLinkStatus;
+    qint64 m_lastPrimaryP2pAttemptAt = 0;
+    QString m_lastPrimaryP2pTarget;
     QVariantList m_sharedMedia;
     QHash<QString, QVariantMap> m_catalogMediaRefs;
 

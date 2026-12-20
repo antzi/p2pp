@@ -1130,8 +1130,11 @@ void Node::onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
     if (!own_dir.empty() && pk_hex == own_identity && has_device_pk &&
         device_pk) {
         const std::string remote_device = hexOf(device_pk, 32);
-        if (remote_device != own_device_hex)
+        if (remote_device != own_device_hex) {
+            if (m_has_root_key)
+                sendOwnRecoveryShareToDevice(remote_device);
             sendSyncToOwnDevices(own_dir, true);
+        }
     }
 }
 

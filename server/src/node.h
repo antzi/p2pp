@@ -393,6 +393,9 @@ public:
     bool identityRecoveryVerify(const std::string &bundle_json,
                                 std::string &response_json,
                                 std::string &error);
+    bool identityOwnDeviceShare(const std::string &device_pk_hex,
+                                std::string &response_json,
+                                std::string &error);
     bool identityBackupShare(const std::string &peer_hex,
                              const std::string &passphrase,
                              std::string &response_json,
@@ -555,6 +558,13 @@ private:
                                    const std::string &payload);
     bool handleBackupCompromiseEnvelope(const std::string &author_hex,
                                         const std::string &payload);
+    bool buildOwnDeviceShareFor(const std::string &device_pk_hex,
+                                bool on_daemon_thread,
+                                std::string &share_json,
+                                std::string &error);
+    void sendOwnRecoveryShareToDevice(const std::string &device_pk_hex);
+    bool handleOwnDeviceShareEnvelope(const std::string &author_hex,
+                                      const std::string &payload);
     bool buildRecoveryBundle(const std::string &passphrase,
                              std::string &bundle_json,
                              std::string &bundle_id,

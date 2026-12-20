@@ -288,6 +288,226 @@ std::string stripTrailingJson(const std::string &s)
     return trimCopy(s);
 }
 
+bool readBinaryFile(const std::string &path, std::vector<uint8_t> &out)
+{
+    out.clear();
+    std::ifstream f(path, std::ios::binary);
+    if (!f) return false;
+    f.seekg(0, std::ios::end);
+    const std::streamoff len = f.tellg();
+    if (len < 0 || len > 4096) return false;
+    f.seekg(0, std::ios::beg);
+    out.resize(static_cast<size_t>(len));
+    if (len > 0)
+        f.read(reinterpret_cast<char *>(out.data()), len);
+    return f.good() || f.eof();
+}
+
+std::string ownDeviceShareManifestBytes(const std::string &share_id,
+                                        const std::string &identity_id,
+                                        const std::string &root_pk,
+                                        uint64_t root_seq, uint64_t issued_at,
+                                        const std::string &recipient_device_pk,
+                                        const std::string &recipient_enc_pk,
+                                        const std::string &directory_sha256,
+                                        const std::string &recovery_sha256)
+{
+    std::ostringstream out;
+    out << "peeria-own-device-share-manifest-v1\n"
+        << "share_id=" << share_id << "\n"
+        << "identity_id=" << identity_id << "\n"
+        << "root_pk=" << root_pk << "\n"
+        << "root_seq=" << root_seq << "\n"
+        << "issued_at=" << issued_at << "\n"
+        << "recipient_device_pk=" << recipient_device_pk << "\n"
+        << "recipient_enc_pk=" << recipient_enc_pk << "\n"
+        << "directory_sha256=" << directory_sha256 << "\n"
+        << "recovery_sha256=" << recovery_sha256 << "\n";
+    return out.str();
+}
+
+bool verifyOwnDeviceShareRaw(const std::string &raw,
+                             const std::string &expected_recipient_device_pk,
+                             std::string &identity_id, std::string &root_pk,
+                             uint64_t &root_seq, uint64_t &issued_at,
+                             uint64_t &directory_revision,
+                             std::string &error)
+{
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isObject()) {
+        error = "invalid own-device share JSON";
+        return false;
+    }
+    if (root.getInt("v", 0) != 1 ||
+        root.getString("format", "") != "peeria-own-device-share-v1") {
+        error = "unsupported own-device share format";
+        return false;
+    }
+    const std::string share_id = lower(root.getString("share_id", ""));
+    identity_id = lower(root.getString("identity_id", ""));
+    root_pk = lower(root.getString("root_pk", ""));
+    const uint64_t seq = static_cast<uint64_t>(root.getInt("root_seq", -1));
+    issued_at = static_cast<uint64_t>(root.getInt("issued_at", 0));
+    directory_revision = static_cast<uint64_t>(
+        root.getInt("device_directory_revision", 0));
+    const std::string recipient_device_pk =
+        lower(root.getString("recipient_device_pk", ""));
+    const std::string recipient_enc_pk =
+        lower(root.getString("recipient_enc_pk", ""));
+    const std::string directory_raw = root.getString("device_directory", "");
+    const std::string directory_sha = lower(root.getString("directory_sha256", ""));
+    const std::string recovery_hex = lower(root.getString("recovery_ciphertext", ""));
+    const std::string recovery_sha = lower(root.getString("recovery_sha256", ""));
+    const std::string sig_hex = lower(root.getString("sig", ""));
+    const std::string sig_alg = lower(root.getString("sig_alg", "ed25519"));
+    if (!looksHex(share_id, 64) || !looksHex(identity_id, 64) ||
+        !looksHex(root_pk, 64) || !looksHex(recipient_device_pk, 64) ||
+        !looksHex(recipient_enc_pk, 64)) {
+        error = "own-device share has invalid identifier/key fields";
+        return false;
+    }
+    if (!expected_recipient_device_pk.empty() &&
+        recipient_device_pk != lower(expected_recipient_device_pk)) {
+        error = "own-device share is addressed to a different device";
+        return false;
+    }
+    if (directory_raw.empty() || !looksHex(directory_sha, 64) ||
+        sig_alg != "ed25519" || !looksHex(sig_hex, 128)) {
+        error = "own-device share manifest is incomplete";
+        return false;
+    }
+    if (recovery_hex.size() != (64 + crypto_box_SEALBYTES) * 2 ||
+        !looksHex(recovery_hex, recovery_hex.size()) ||
+        !looksHex(recovery_sha, 64)) {
+        error = "own-device share recovery ciphertext is invalid";
+        return false;
+    }
+    char dir_hash[65] = {0};
+    if (p2pp_sha256_hex(directory_raw.data(), directory_raw.size(),
+                        dir_hash) != 0 ||
+        lower(dir_hash) != directory_sha) {
+        error = "own-device share device directory hash mismatch";
+        return false;
+    }
+    std::vector<unsigned char> cipher((64 + crypto_box_SEALBYTES));
+    if (sodium_hex2bin(cipher.data(), cipher.size(), recovery_hex.c_str(),
+                       recovery_hex.size(), nullptr, nullptr, nullptr) != 0) {
+        error = "own-device share recovery ciphertext encoding invalid";
+        return false;
+    }
+    char recovery_hash[65] = {0};
+    if (p2pp_sha256_hex(reinterpret_cast<const char *>(cipher.data()),
+                        cipher.size(), recovery_hash) != 0 ||
+        lower(recovery_hash) != recovery_sha) {
+        error = "own-device share recovery ciphertext hash mismatch";
+        return false;
+    }
+    const Value *chain_v = root.get("root_chain");
+    if (!chain_v || !chain_v->isArray()) {
+        error = "own-device share root_chain is missing";
+        return false;
+    }
+    std::vector<std::string> chain;
+    for (const Value &tv : chain_v->array) {
+        if (!tv.isString() || tv.string.empty()) {
+            error = "own-device share root_chain is invalid";
+            return false;
+        }
+        chain.push_back(tv.string);
+    }
+    if (chain.size() != seq) {
+        error = "own-device share root_seq does not match root_chain";
+        return false;
+    }
+    uint8_t identity_pk[32], bundle_root_pk[32], current_root_pk[32];
+    if (p2pp_hex_to_bytes(identity_id.c_str(), identity_pk, 32) != 0 ||
+        p2pp_hex_to_bytes(root_pk.c_str(), bundle_root_pk, 32) != 0) {
+        error = "own-device share has invalid keys";
+        return false;
+    }
+    std::vector<const char *> chain_ptrs;
+    chain_ptrs.reserve(chain.size());
+    for (const std::string &tok : chain)
+        chain_ptrs.push_back(tok.c_str());
+    p2pp_root_chain_t parsed_chain;
+    const char *reason = nullptr;
+    if (p2pp_root_chain_from_tokens(
+            identity_pk, 0, chain_ptrs.empty() ? nullptr : chain_ptrs.data(),
+            chain_ptrs.size(), nowUnix(), P2PP_CLOCK_SKEW_SECONDS,
+            &parsed_chain, &reason) != 0) {
+        error = std::string("own-device share root chain invalid: ") +
+                (reason ? reason : "verification failed");
+        return false;
+    }
+    char current_alg[16] = {0};
+    if (p2pp_root_chain_current(&parsed_chain, nowUnix(),
+                                P2PP_CLOCK_SKEW_SECONDS, current_root_pk,
+                                current_alg, nullptr, &reason) != 0 ||
+        strcmp(current_alg, P2PP_ALG_ED25519) != 0 ||
+        memcmp(current_root_pk, bundle_root_pk, 32) != 0) {
+        error = std::string("own-device share current root mismatch: ") +
+                (reason ? reason : "key mismatch");
+        return false;
+    }
+    DeviceDirectory dir;
+    std::string dir_error;
+    if (!verifyDeviceDirectoryJson(directory_raw, identity_id, dir, dir_error)) {
+        error = "own-device share device directory invalid: " + dir_error;
+        return false;
+    }
+    if (lower(dir.root_pk_hex) != root_pk ||
+        lower(dir.identity_pk_hex) != identity_id ||
+        dir.revision != directory_revision ||
+        dir.root_chain_tokens.size() != seq) {
+        error = "own-device share device directory metadata mismatch";
+        return false;
+    }
+    for (size_t i = 0; i < seq; i++) {
+        if (dir.root_chain_tokens[i] != chain[i]) {
+            error = "own-device share device directory root chain differs";
+            return false;
+        }
+    }
+    bool recipient_found = false;
+    for (const DeviceDirectoryEntry &e : dir.devices) {
+        if (e.device_pk != recipient_device_pk)
+            continue;
+        if (e.revoked) {
+            error = "own-device share recipient device is revoked";
+            return false;
+        }
+        p2pp_device_cert_t cert;
+        if (p2pp_device_cert_from_token(e.cert_token.c_str(), &cert) != 0) {
+            error = "own-device share recipient certificate invalid";
+            return false;
+        }
+        if (hexOf(cert.enc_pk, 32) != recipient_enc_pk) {
+            error = "own-device share recipient encryption key mismatch";
+            return false;
+        }
+        recipient_found = true;
+        break;
+    }
+    if (!recipient_found) {
+        error = "own-device share recipient is not in the device directory";
+        return false;
+    }
+    const std::string manifest = ownDeviceShareManifestBytes(
+        share_id, identity_id, root_pk, seq, issued_at, recipient_device_pk,
+        recipient_enc_pk, directory_sha, recovery_sha);
+    uint8_t sig[64];
+    if (sodium_hex2bin(sig, sizeof(sig), sig_hex.c_str(), sig_hex.size(),
+                       nullptr, nullptr, nullptr) != 0 ||
+        crypto_sign_verify_detached(
+            sig, reinterpret_cast<const unsigned char *>(manifest.data()),
+            manifest.size(), bundle_root_pk) != 0) {
+        error = "own-device share manifest signature invalid";
+        return false;
+    }
+    root_seq = seq;
+    return true;
+}
+
 } // namespace
 
 bool Node::isTrustedContactDirect(const std::string &pk_hex) const
@@ -437,6 +657,276 @@ bool Node::identityRecoveryVerify(const std::string &bundle_json,
         << ",\"device_directory_revision\":" << directory_revision
         << "}\n";
     response_json = out.str();
+    return true;
+}
+
+bool Node::buildOwnDeviceShareFor(const std::string &device_pk_hex,
+                                  bool on_daemon_thread,
+                                  std::string &share_json,
+                                  std::string &error)
+{
+    error.clear();
+    const std::string target = lower(trimCopy(device_pk_hex));
+    if (!m_has_root_key || !m_daemon) {
+        error = "own-device recovery shares require the primary/root device";
+        return false;
+    }
+    if (!looksHex(target, 64)) {
+        error = "device_pk must be 64 lowercase hexadecimal characters";
+        return false;
+    }
+    std::string identity_hex, root_hex, own_device_hex, directory_raw;
+    std::string recipient_enc_hex;
+    std::vector<std::string> chain;
+    uint64_t directory_revision = 0;
+    {
+        std::lock_guard<std::mutex> dlock(m_devices_mutex);
+        std::lock_guard<std::mutex> slock(m_state_mutex);
+        if (!m_device_directory_loaded) {
+            error = "device directory unavailable";
+            return false;
+        }
+        identity_hex = m_identity_pk_hex;
+        root_hex = m_root_pk_hex;
+        own_device_hex = m_device_pk_hex;
+        chain = m_root_chain_tokens;
+        directory_revision = m_device_directory.revision;
+        if (target == own_device_hex || target == identity_hex) {
+            error = "cannot export an own-device share for the primary device";
+            return false;
+        }
+        bool found = false;
+        for (const DeviceDirectoryEntry &e : m_device_directory.devices) {
+            if (e.device_pk != target)
+                continue;
+            if (e.revoked) {
+                error = "recipient device is revoked";
+                return false;
+            }
+            p2pp_device_cert_t cert;
+            if (p2pp_device_cert_from_token(e.cert_token.c_str(), &cert) != 0) {
+                error = "recipient device certificate is invalid";
+                return false;
+            }
+            recipient_enc_hex = hexOf(cert.enc_pk, 32);
+            found = true;
+            break;
+        }
+        if (!found) {
+            error = "recipient device is not in the device directory";
+            return false;
+        }
+        directory_raw = buildDeviceDirectoryJson(m_device_directory);
+    }
+
+    std::vector<uint8_t> identity_seed, root_seed;
+    if (!readBinaryFile(m_cfg.data_dir + "/identity.seed", identity_seed) ||
+        identity_seed.size() != 32 ||
+        !readBinaryFile(m_cfg.data_dir + "/root.seed", root_seed) ||
+        root_seed.size() != 32) {
+        error = "identity/root seed files are unavailable";
+        return false;
+    }
+    if (sodium_init() < 0) {
+        error = "sodium unavailable";
+        return false;
+    }
+    uint8_t id_pk[32], rt_pk[32], expected_id[32], expected_root[32];
+    uint8_t id_sk[64], rt_sk[64];
+    crypto_sign_seed_keypair(id_pk, id_sk, identity_seed.data());
+    crypto_sign_seed_keypair(rt_pk, rt_sk, root_seed.data());
+    sodium_memzero(id_sk, sizeof(id_sk));
+    sodium_memzero(rt_sk, sizeof(rt_sk));
+    if (p2pp_hex_to_bytes(identity_hex.c_str(), expected_id, 32) != 0 ||
+        p2pp_hex_to_bytes(root_hex.c_str(), expected_root, 32) != 0 ||
+        memcmp(id_pk, expected_id, 32) != 0 ||
+        memcmp(rt_pk, expected_root, 32) != 0) {
+        sodium_memzero(identity_seed.data(), identity_seed.size());
+        sodium_memzero(root_seed.data(), root_seed.size());
+        error = "seed files do not match current identity/root";
+        return false;
+    }
+    uint8_t enc_pk[32];
+    if (p2pp_hex_to_bytes(recipient_enc_hex.c_str(), enc_pk, 32) != 0) {
+        sodium_memzero(identity_seed.data(), identity_seed.size());
+        sodium_memzero(root_seed.data(), root_seed.size());
+        error = "recipient encryption key invalid";
+        return false;
+    }
+    uint8_t seeds[64];
+    memcpy(seeds, identity_seed.data(), 32);
+    memcpy(seeds + 32, root_seed.data(), 32);
+    sodium_memzero(identity_seed.data(), identity_seed.size());
+    sodium_memzero(root_seed.data(), root_seed.size());
+    std::vector<unsigned char> cipher(sizeof(seeds) + crypto_box_SEALBYTES);
+    if (crypto_box_seal(cipher.data(), seeds, sizeof(seeds), enc_pk) != 0) {
+        sodium_memzero(seeds, sizeof(seeds));
+        error = "failed to seal recovery seeds to recipient device";
+        return false;
+    }
+    sodium_memzero(seeds, sizeof(seeds));
+    const std::string cipher_hex = hexOf(cipher.data(), cipher.size());
+    char recovery_hash[65] = {0};
+    if (p2pp_sha256_hex(reinterpret_cast<const char *>(cipher.data()),
+                        cipher.size(), recovery_hash) != 0) {
+        error = "failed to hash recovery share ciphertext";
+        return false;
+    }
+    char dir_hash[65] = {0};
+    if (p2pp_sha256_hex(directory_raw.data(), directory_raw.size(),
+                        dir_hash) != 0) {
+        error = "failed to hash device directory";
+        return false;
+    }
+    const std::string share_id = randomHex(32);
+    if (share_id.empty()) {
+        error = "random generation failed";
+        return false;
+    }
+    const uint64_t seq = chain.size();
+    const uint64_t issued_at = nowUnix();
+    const std::string manifest = ownDeviceShareManifestBytes(
+        share_id, identity_hex, root_hex, seq, issued_at, target,
+        recipient_enc_hex, lower(dir_hash), lower(recovery_hash));
+    uint8_t sig[64] = {0};
+    bool signed_ok = false;
+    if (on_daemon_thread && m_daemon) {
+        signed_ok = p2pp_daemon_sign_root(
+            m_daemon,
+            reinterpret_cast<const unsigned char *>(manifest.data()),
+            manifest.size(), sig) == 0;
+    } else {
+        bool ok = callSync([&](p2pp_daemon_t *d) {
+            if (p2pp_daemon_sign_root(
+                    d, reinterpret_cast<const unsigned char *>(manifest.data()),
+                    manifest.size(), sig) == 0)
+                signed_ok = true;
+        });
+        if (!ok)
+            signed_ok = false;
+    }
+    if (!signed_ok) {
+        error = "failed to sign own-device recovery share";
+        return false;
+    }
+    std::ostringstream out;
+    out << "{\"v\":1,\"format\":\"peeria-own-device-share-v1\""
+        << ",\"share_id\":" << quote(share_id)
+        << ",\"identity_id\":" << quote(identity_hex)
+        << ",\"root_pk\":" << quote(root_hex)
+        << ",\"root_seq\":" << seq
+        << ",\"issued_at\":" << issued_at
+        << ",\"recipient_device_pk\":" << quote(target)
+        << ",\"recipient_enc_pk\":" << quote(recipient_enc_hex)
+        << ",\"root_chain\":" << stringArrayJson(chain)
+        << ",\"device_directory_revision\":" << directory_revision
+        << ",\"device_directory\":" << quote(directory_raw)
+        << ",\"directory_sha256\":" << quote(lower(dir_hash))
+        << ",\"recovery_ciphertext\":" << quote(cipher_hex)
+        << ",\"recovery_sha256\":" << quote(lower(recovery_hash))
+        << ",\"sig_alg\":\"ed25519\""
+        << ",\"sig\":" << quote(hexOf(sig, sizeof(sig))) << "}";
+    share_json = out.str();
+    return true;
+}
+
+bool Node::identityOwnDeviceShare(const std::string &device_pk_hex,
+                                  std::string &response_json,
+                                  std::string &error)
+{
+    std::string share;
+    if (!buildOwnDeviceShareFor(device_pk_hex, false, share, error))
+        return false;
+    response_json = "{\"ok\":true,\"share\":" + share + "}\n";
+    return true;
+}
+
+void Node::sendOwnRecoveryShareToDevice(const std::string &device_pk_hex)
+{
+    if (!m_daemon || !m_has_root_key) return;
+    std::string share, error;
+    if (!buildOwnDeviceShareFor(device_pk_hex, true, share, error)) {
+        P2PP_DEBUG("own-device recovery share not sent: %s", error.c_str());
+        return;
+    }
+    const uint8_t *identity = p2pp_daemon_get_identity_pk(m_daemon);
+    if (!identity) return;
+    uint8_t identity_copy[32];
+    memcpy(identity_copy, identity, 32);
+    char cert_token[1024] = {0};
+    if (p2pp_daemon_get_device_cert_token(m_daemon, cert_token,
+                                          sizeof(cert_token)) != 0)
+        return;
+    const std::string wire = buildSignedEnvelopeJson(
+        m_daemon, "own_share", hexOf(identity_copy, 32), cert_token, share);
+    if (wire.empty()) return;
+    if (p2pp_send_message(m_daemon, identity_copy, wire.data(), wire.size()) == 0)
+        addActivity("recovery", "Sent encrypted own-device recovery share");
+}
+
+bool Node::handleOwnDeviceShareEnvelope(const std::string &author_hex,
+                                        const std::string &payload)
+{
+    if (!m_daemon || m_has_root_key || !m_delegated_device) return false;
+    std::string own_identity, own_device;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        own_identity = m_identity_pk_hex;
+        own_device = m_device_pk_hex;
+    }
+    if (lower(author_hex) != own_identity) {
+        P2PP_WARN("rejecting own_share from different identity %s",
+                  author_hex.substr(0, 8).c_str());
+        return false;
+    }
+    std::string identity_id, root_pk, error;
+    uint64_t root_seq = 0, issued_at = 0, directory_revision = 0;
+    if (!verifyOwnDeviceShareRaw(payload, own_device, identity_id, root_pk,
+                                 root_seq, issued_at, directory_revision,
+                                 error)) {
+        P2PP_WARN("rejecting own_share: %s", error.c_str());
+        return false;
+    }
+    if (identity_id != own_identity) return false;
+    // A share must extend our known root chain (never roll back a newer one).
+    Value parsed;
+    if (!peeria::json::parse(payload, parsed) || !parsed.isObject())
+        return false;
+    const Value *chain_v = parsed.get("root_chain");
+    if (!chain_v || !chain_v->isArray()) return false;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        if (root_seq < m_root_chain_tokens.size())
+            return false;
+        for (size_t i = 0; i < m_root_chain_tokens.size(); i++) {
+            if (i >= chain_v->array.size() ||
+                !chain_v->array[i].isString() ||
+                chain_v->array[i].string != m_root_chain_tokens[i])
+                return false;
+        }
+    }
+    const std::string path = m_cfg.data_dir + "/own_recovery_share.json";
+    const std::string existing = readTextFile(path);
+    if (!existing.empty()) {
+        Value old;
+        if (peeria::json::parse(existing, old) && old.isObject()) {
+            const uint64_t old_seq = static_cast<uint64_t>(old.getInt("root_seq", 0));
+            if (old_seq > root_seq) {
+                P2PP_WARN("ignoring older own_share root_seq %llu < %llu",
+                          static_cast<unsigned long long>(root_seq),
+                          static_cast<unsigned long long>(old_seq));
+                return false;
+            }
+        }
+    }
+    if (!writePrivateTextFile(path, payload + "\n", error)) {
+        P2PP_WARN("failed to store own-device recovery share: %s",
+                  error.c_str());
+        return false;
+    }
+    addActivity("recovery",
+                "Stored encrypted own-device recovery share (root seq " +
+                    std::to_string(root_seq) + ")");
     return true;
 }
 

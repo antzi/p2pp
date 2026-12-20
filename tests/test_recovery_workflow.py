@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -20,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RECOVERY_SCRIPT = ROOT / "scripts" / "peeria-recovery.py"
+PAIR_SCRIPT = ROOT / "scripts" / "peeria-device-pair.py"
 
 _spec = importlib.util.spec_from_file_location(
     "peeria_device_pair_helper", ROOT / "scripts" / "peeria-device-pair.py")
@@ -160,6 +162,8 @@ def main() -> int:
     restored = Node(p2ppd, root / "restored", "restored-token")
     restored2 = Node(p2ppd, root / "restored2", "restored2-token")
     restored_holder = Node(p2ppd, root / "restored-holder", "restored-holder-token")
+    fallback = Node(p2ppd, root / "fallback-device", "fallback-token")
+    promoted = Node(p2ppd, root / "promoted-device", "promoted-token")
     try:
         owner.start()
         peer.start()
@@ -307,6 +311,94 @@ def main() -> int:
               restored_holder.state()["root_pk"] == old_root,
               "restored primary from holder backup keeps owner identity and root")
 
+        # Own-device recovery share: pair a real delegated device, let it
+        # connect, and verify the primary automatically delivers an encrypted
+        # share sealed to that device; then promote it offline to device-held
+        # primary (server-loss fallback) under the same identity.
+        env = os.environ.copy()
+        env["PEERIA_API_TOKEN"] = owner.token
+        pair_proc = subprocess.run([
+            sys.executable, str(PAIR_SCRIPT), "pair",
+            "--node-url", owner.base, "--data-dir", str(fallback.data_dir),
+            "--name", "Fallback Laptop", "--kind", "desktop",
+            "--wait-timeout", "30", "--poll-interval", "0.05",
+        ], env=env, text=True, capture_output=True, timeout=60)
+        check(pair_proc.returncode == 0 and
+              (fallback.data_dir / "device.seed").is_file() and
+              not (fallback.data_dir / "identity.seed").exists(),
+              "fallback test device pairs as a delegated same-identity device")
+        fallback_meta = json.loads(
+            (fallback.data_dir / "device_cert.json").read_text(encoding="utf-8"))
+        fallback_device_pk = fallback_meta.get("device_pk", "")
+        status, exported_share = owner.post(
+            "/api/identity/recovery/device-share",
+            {"device_pk": fallback_device_pk})
+        check(status == 200 and exported_share.get("ok") and
+              exported_share.get("share", {}).get("format") ==
+              "peeria-own-device-share-v1" and
+              exported_share.get("share", {}).get("recipient_device_pk") ==
+              fallback_device_pk,
+              "primary exports an own-device recovery share sealed to a linked device")
+        share_path = root / "exported-own-share.json"
+        proc = run_recovery(["export-device-share", "--node-url", owner.base,
+                             "--device-pk", fallback_device_pk,
+                             "--output", str(share_path)],
+                            token=owner.token)
+        check(proc.returncode == 0 and share_path.is_file() and
+              json.loads(proc.stdout).get("recipient_device_pk") == fallback_device_pk,
+              "recovery helper exports own-device share over the API")
+        fallback.start()
+        status, _ = fallback.post("/api/peers/connect", {
+            "pk": owner_pk, "host": "127.0.0.1", "port": owner.tcp})
+        check(status == 200, "delegated fallback device connects to primary")
+        share_file = fallback.data_dir / "own_recovery_share.json"
+        wait_until(lambda: share_file.is_file() and
+                   json.loads(share_file.read_text(encoding="utf-8")).get("format") ==
+                   "peeria-own-device-share-v1",
+                   description="delegated device receives own recovery share over P2P")
+        received_share = json.loads(share_file.read_text(encoding="utf-8"))
+        check(received_share.get("recipient_device_pk") == fallback_device_pk and
+              received_share.get("identity_id") == owner_pk and
+              received_share.get("recovery_ciphertext") and
+              (os.stat(share_file).st_mode & 0o777) == 0o600,
+              "delegated device stores its own recovery share ciphertext mode 0600")
+        fallback.stop()
+
+        # Simulate restoring the device-held primary on a copy of the linked
+        # device's state after the dedicated server is lost.
+        shutil.copytree(fallback.data_dir, promoted.data_dir)
+        proc = run_recovery(["promote-device", "--data-dir", str(promoted.data_dir)])
+        promoted_out = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        check(proc.returncode == 0 and promoted_out.get("promoted") is True and
+              promoted_out.get("identity_id") == owner_pk and
+              promoted_out.get("root_pk") == old_root and
+              (promoted.data_dir / "identity.seed").is_file() and
+              (promoted.data_dir / "root.seed").is_file() and
+              not (promoted.data_dir / "device.seed").exists() and
+              (promoted.data_dir / "device.seed.pre-promote.bak").is_file() and
+              (os.stat(promoted.data_dir / "identity.seed").st_mode & 0o777) == 0o600,
+              "own-device share promotes a delegated device to device-held primary with same identity")
+        promoted.start()
+        promoted_state = promoted.state()
+        check(promoted_state.get("delegated_device") is False and
+              promoted_state.get("identity_pk") == owner_pk and
+              promoted_state.get("root_pk") == old_root and
+              promoted_state.get("device_pk") == owner_pk and
+              promoted.get("/api/devices")[1].get("devices", {}).get("can_manage") is True,
+              "promoted device continues as primary holding the same identity/root")
+        status, fallback_rotated = promoted.post("/api/devices/emergency-rotate", {
+            "reason": "server-lost-device-held-fallback",
+        })
+        fallback_root = fallback_rotated.get("rotation", {}).get("root_pk")
+        check(status == 200 and fallback_rotated.get("ok") and
+              fallback_rotated.get("emergency") is True and
+              fallback_rotated.get("revoked") is False and
+              fallback_root and fallback_root != old_root and
+              fallback_rotated.get("rotation", {}).get("identity_pk") == owner_pk and
+              promoted.state().get("root_pk") == fallback_root,
+              "promoted fallback primary immediately rotates root to retire lost server root")
+        promoted.stop()
+
         # Peer reports loss/compromise of its device; owner gets a signed alert.
         status, notified = peer.post("/api/identity/backup/notify-compromise", {
             "owner": owner_pk, "bundle_id": shared_bundle_id,
@@ -407,7 +499,7 @@ def main() -> int:
         print("test_recovery_workflow: all checks passed")
         return 0
     finally:
-        for node in (restored_holder, restored2, restored, peer, owner):
+        for node in (promoted, fallback, restored_holder, restored2, restored, peer, owner):
             node.stop()
 
 

@@ -624,19 +624,51 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   delegated device of the newly created server identity. Existing installs with
   an identity seed remain device-held without interruption. A freshly linked
   delegated device that connects to its primary restores profile, contacts,
-  message history and conversation read state through encrypted own-device
-  sync (covered by `test_onboarding_pairing`).
+  message history, conversation read state and catalog feed entries through
+  encrypted own-device sync and catalog sync (covered by
+  `test_onboarding_pairing`).
+- **Remote-primary repository/link slice:** in server-held mode the desktop
+  app's delegated core automatically queries the configured controller's
+  `/api/state` (with the controller token), verifies the server reports the
+  same `identity_pk` as a non-delegated primary, derives the P2P endpoint from
+  the controller host and advertised `listen_port` (overridable via
+  `controller.json` `p2p_host`/`p2p_port` or `PEERIA_PRIMARY_P2P_HOST` /
+  `PEERIA_PRIMARY_P2P_PORT` for reverse proxies/custom networks), and connects
+  the local delegated daemon to the primary, retrying periodically. This
+  triggers encrypted own-device state sync and catalog exchange while keeping
+  local offline app data. Settings shows dedicated-server sync status.
 
-**Still next:** remote-primary data/repository client mode and automatic
-primary endpoint connection for delegated app devices, per-device catalog/feed
-sync beyond profile/contacts/messages/pins, device-to-device seamless restore and
-recovery shares among trusted own devices, automatic detection/triggering of
-emergency rotation (currently owner-initiated through the API/helper), full
-own-device state restoration beyond identity/device directory, cross-threat-
-domain encrypted backup server replication and scheduled replication,
-server-loss fallback to device-held mode with coordinated promotion, explicit
-standalone↔server identity migration, and self-managed server at-rest/E2E
-encryption.
+- **Own-device recovery shares and server-loss promotion slice:** the primary
+  seals the genesis identity seed and current root seed to each active linked
+  device's certificate X25519 key (`peeria-own-device-share-v1`, root-signed
+  manifest covering root chain, device directory hash/signature, ciphertext
+  hash and recipient device/encryption keys). Shares are delivered
+  automatically over P2P as signed `own_share` envelopes when the device
+  connects (and can be exported via `POST /api/identity/recovery/device-share`
+  / `peeria-recovery.py export-device-share`). The delegated node (and the
+  desktop app's delegated core) verifies identity, recipient and root-chain
+  extension, then stores only ciphertext in mode-0600
+  `own_recovery_share.json`. Failed UPnP discovery now has a 5-minute backoff
+  so repeated BEP-46 address builds cannot starve the desktop/core event loop
+  and delay peer handshakes. `peeria-recovery.py promote-device`
+  verifies and opens the share with the local device key, enforces monotonic
+  root-chain extension, backs up delegated `device.seed`/certificate, writes
+  mode-0600 primary seeds/chain/directory and updates desktop anchor metadata
+  to `devices`; the node then starts as root-holding primary with the same
+  `identity_id`/root (server-loss fallback). Running `emergency-rotate` without
+  a lost serial on the promoted primary immediately retires the old server
+  root. Covered end-to-end by `test_recovery_workflow` (pairing, automatic P2P
+  share delivery, offline promotion, primary continuity and emergency
+  rotation).
+
+**Still next:** full remote-primary API client mode for repository mutations
+when no local core is running, per-device catalog/pin sync beyond feed/state,
+automatic loss detection/rotation triggering and coordinated multi-device
+promotion/quorum (currently fallback promotion and rotation are explicit),
+full own-device state restoration beyond identity/state sync/catalog feed,
+cross-threat-domain encrypted backup server replication and scheduled
+replication, explicit standalone↔server identity migration, and self-managed
+server at-rest/E2E encryption.
 
 ## 9. Milestones (Phase 7.6)
 

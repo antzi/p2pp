@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
+#include <time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <net/if.h>
@@ -25,6 +26,10 @@ struct p2pp_upnp {
     char lanaddr[64];
     char external_ip[64];
     int discovered;
+    /* Backoff after a failed SSDP/IGD discovery so repeated address builds
+       (BEP-46 announces, refresh checks) do not block the daemon event loop
+       with 3-second synchronous discoveries on every iteration. */
+    time_t next_discover_attempt;
 };
 
 p2pp_upnp_t *p2pp_upnp_create(void)
@@ -53,6 +58,9 @@ static int try_add_mapping(p2pp_upnp_t *ctx,
 static int discover(p2pp_upnp_t *ctx)
 {
     if (ctx->discovered) return 0;
+    const time_t now = time(NULL);
+    if (ctx->next_discover_attempt > 0 && now < ctx->next_discover_attempt)
+        return -1;
 
     int error = 0;
     struct UPNPDev *devlist = upnpDiscover(3000, NULL, NULL, 0, 0, 2, &error);
@@ -180,6 +188,7 @@ static int discover(p2pp_upnp_t *ctx)
     }
 
     P2PP_WARN("UPnP: could not find IGD");
+    ctx->next_discover_attempt = time(NULL) + 300;
     return -1;
 }
 

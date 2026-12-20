@@ -1589,6 +1589,14 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, response);
     }
 
+    if (path == "/api/identity/recovery/device-share") {
+        std::string response, err;
+        if (!node.identityOwnDeviceShare(body.getString("device_pk", ""),
+                                         response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
     if (path == "/api/identity/backup/share") {
         std::string response, err;
         if (!node.identityBackupShare(

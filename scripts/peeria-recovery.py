@@ -71,6 +71,19 @@ def load_sodium():
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_void_p,
     ]
     lib.crypto_sign_verify_detached.restype = ctypes.c_int
+    lib.crypto_sign_ed25519_sk_to_curve25519.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_sign_ed25519_sk_to_curve25519.restype = ctypes.c_int
+    lib.crypto_scalarmult_curve25519_base.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_scalarmult_curve25519_base.restype = ctypes.c_int
+    lib.crypto_box_seal_open.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong,
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_box_seal_open.restype = ctypes.c_int
     return lib
 
 
@@ -170,6 +183,120 @@ def verify_bundle(bundle: dict, passphrase: str) -> tuple[bytes, bytes]:
                                        pk_buf) != 0:
         die("recovery bundle manifest signature invalid")
     return identity_seed, root_seed
+
+
+
+
+def verify_signature(lib, manifest: str, sig_hex: str, root_pk_hex: str) -> None:
+    try:
+        sig = bytes.fromhex(sig_hex.lower())
+    except ValueError:
+        die("invalid signature encoding")
+    if len(sig) != 64:
+        die("invalid signature length")
+    sig_buf = (ctypes.c_ubyte * 64).from_buffer_copy(sig)
+    msg = manifest.encode("utf-8")
+    msg_buf = (ctypes.c_ubyte * len(msg)).from_buffer_copy(msg)
+    pk_bytes = bytes.fromhex(root_pk_hex)
+    pk_buf = (ctypes.c_ubyte * 32).from_buffer_copy(pk_bytes)
+    if lib.crypto_sign_verify_detached(sig_buf, msg_buf, len(msg), pk_buf) != 0:
+        die("signature verification failed")
+
+
+def own_device_share_manifest(share: dict) -> str:
+    return (
+        "peeria-own-device-share-manifest-v1\n"
+        f"share_id={str(share.get('share_id', '')).lower()}\n"
+        f"identity_id={str(share.get('identity_id', '')).lower()}\n"
+        f"root_pk={str(share.get('root_pk', '')).lower()}\n"
+        f"root_seq={int(share.get('root_seq', 0))}\n"
+        f"issued_at={int(share.get('issued_at', 0))}\n"
+        f"recipient_device_pk={str(share.get('recipient_device_pk', '')).lower()}\n"
+        f"recipient_enc_pk={str(share.get('recipient_enc_pk', '')).lower()}\n"
+        f"directory_sha256={str(share.get('directory_sha256', '')).lower()}\n"
+        f"recovery_sha256={str(share.get('recovery_sha256', '')).lower()}\n"
+    )
+
+
+def open_own_device_share(lib, share: dict, device_seed: bytes) -> tuple[bytes, bytes, dict, list[str]]:
+    if not isinstance(share, dict):
+        die("own-device share must be a JSON object")
+    if share.get("format") != "peeria-own-device-share-v1" or share.get("v") != 1:
+        die("unsupported own-device share format")
+    identity_id = str(share.get("identity_id", "")).lower()
+    root_pk = str(share.get("root_pk", "")).lower()
+    recipient_device_pk = str(share.get("recipient_device_pk", "")).lower()
+    recipient_enc_pk = str(share.get("recipient_enc_pk", "")).lower()
+    if (len(identity_id) != 64 or len(root_pk) != 64 or
+            len(recipient_device_pk) != 64 or len(recipient_enc_pk) != 64):
+        die("own-device share has invalid identifier/key fields")
+    if len(device_seed) != 32:
+        die("device.seed is not a 32-byte Ed25519 seed")
+    directory_raw = share.get("device_directory", "")
+    if not isinstance(directory_raw, str) or not directory_raw:
+        die("own-device share has no device directory")
+    if hashlib.sha256(directory_raw.encode("utf-8")).hexdigest() != str(
+            share.get("directory_sha256", "")).lower():
+        die("own-device share device directory hash mismatch")
+    try:
+        directory_obj = json.loads(directory_raw)
+    except json.JSONDecodeError as exc:
+        die(f"invalid device directory in own-device share: {exc}")
+    if not isinstance(directory_obj, dict):
+        die("own-device share device directory is invalid")
+    if (str(directory_obj.get("identity_pk", "")).lower() != identity_id or
+            str(directory_obj.get("root_pk", "")).lower() != root_pk or
+            int(directory_obj.get("revision", -1)) !=
+            int(share.get("device_directory_revision", -2))):
+        die("own-device share directory metadata mismatch")
+    chain = share.get("root_chain", [])
+    if not isinstance(chain, list) or len(chain) != int(share.get("root_seq", -1)):
+        die("own-device share root chain mismatch")
+    dir_chain = directory_obj.get("root_chain", [])
+    if not isinstance(dir_chain, list) or dir_chain != chain:
+        die("own-device share directory root chain differs")
+    try:
+        cipher = bytes.fromhex(str(share.get("recovery_ciphertext", "")).lower())
+    except ValueError:
+        die("own-device share ciphertext encoding invalid")
+    if len(cipher) != 64 + 48:
+        die("own-device share ciphertext has unexpected length")
+    if hashlib.sha256(cipher).hexdigest() != str(
+            share.get("recovery_sha256", "")).lower():
+        die("own-device share ciphertext hash mismatch")
+    if str(share.get("sig_alg", "")).lower() != "ed25519":
+        die("unsupported own-device share signature algorithm")
+    verify_signature(lib, own_device_share_manifest(share),
+                     str(share.get("sig", "")), root_pk)
+
+    device_pk = (ctypes.c_ubyte * 32)()
+    device_sk = (ctypes.c_ubyte * 64)()
+    seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(device_seed)
+    if lib.crypto_sign_seed_keypair(device_pk, device_sk, seed_buf) != 0:
+        die("failed to derive local device key")
+    if bytes(device_pk).hex() != recipient_device_pk:
+        die("own-device share is addressed to a different device")
+    curve_sk = (ctypes.c_ubyte * 32)()
+    curve_pk = (ctypes.c_ubyte * 32)()
+    if lib.crypto_sign_ed25519_sk_to_curve25519(curve_sk, device_sk) != 0:
+        die("failed to derive device encryption secret key")
+    if lib.crypto_scalarmult_curve25519_base(curve_pk, curve_sk) != 0:
+        die("failed to derive device encryption public key")
+    if bytes(curve_pk).hex() != recipient_enc_pk:
+        die("own-device share recipient encryption key mismatch")
+    plain = (ctypes.c_ubyte * 64)()
+    cipher_buf = (ctypes.c_ubyte * len(cipher)).from_buffer_copy(cipher)
+    if lib.crypto_box_seal_open(plain, cipher_buf, len(cipher),
+                                curve_pk, curve_sk) != 0:
+        die("cannot decrypt own-device recovery share with this device key")
+    raw = bytes(plain)
+    identity_seed = raw[:32]
+    root_seed = raw[32:64]
+    if public_key_from_seed(lib, identity_seed).hex() != identity_id:
+        die("recovered identity seed does not match own-device share identity")
+    if public_key_from_seed(lib, root_seed).hex() != root_pk:
+        die("recovered root seed does not match own-device share root_pk")
+    return identity_seed, root_seed, directory_obj, chain
 
 
 def api_call(base_url: str, token: str, method: str, path: str,
@@ -330,6 +457,145 @@ def cmd_restore_bundle(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def cmd_export_device_share(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/recovery/device-share",
+                   {"device_pk": args.device_pk})
+    share = res.get("share", {})
+    if not isinstance(share, dict) or not share:
+        die("server did not return an own-device recovery share")
+    if args.output == "-":
+        print(json.dumps(share, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(share, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "share_format": share.get("format"),
+            "share_id": share.get("share_id"),
+            "identity_id": share.get("identity_id"),
+            "root_seq": share.get("root_seq"),
+            "recipient_device_pk": share.get("recipient_device_pk"),
+            "output": str(out),
+        }))
+    return 0
+
+
+def cmd_promote_device(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir).expanduser()
+    share_path = (Path(args.share).expanduser() if args.share
+                  else data_dir / "own_recovery_share.json")
+    if not share_path.is_file():
+        die(f"own-device recovery share not found: {share_path}")
+    try:
+        share = json.loads(share_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"cannot read own-device recovery share: {exc}")
+    device_seed_path = data_dir / "device.seed"
+    if not device_seed_path.is_file():
+        die("device.seed not found; promote-device needs a linked delegated device")
+    device_seed = device_seed_path.read_bytes()
+    if (data_dir / "identity.seed").exists() and not args.force:
+        die(f"{data_dir} already contains identity.seed; pass --force to replace")
+    lib = load_sodium()
+    identity_seed, root_seed, directory_obj, chain = open_own_device_share(
+        lib, share, device_seed)
+    existing_chain: list = []
+    chain_path = data_dir / "root_chain.json"
+    if chain_path.is_file():
+        try:
+            loaded_chain = json.loads(chain_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            die(f"invalid local root_chain.json: {exc}")
+        if isinstance(loaded_chain, list):
+            existing_chain = loaded_chain
+    if existing_chain:
+        if len(existing_chain) > len(chain) or list(chain[:len(existing_chain)]) != existing_chain:
+            die("own-device share root chain does not extend the local root chain")
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(data_dir, 0o700)
+    except OSError:
+        pass
+
+    def write_private(name: str, data: bytes) -> None:
+        path = data_dir / name
+        tmp = data_dir / (name + ".tmp")
+        tmp.write_bytes(data)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+
+    backed_up = []
+    for name in ("identity.seed", "root.seed", "device_cert.json", "device.seed"):
+        src = data_dir / name
+        if src.exists():
+            bak = data_dir / (name + ".pre-promote.bak")
+            os.replace(src, bak)
+            try:
+                os.chmod(bak, 0o600)
+            except OSError:
+                pass
+            backed_up.append(str(bak))
+    write_private("identity.seed", identity_seed)
+    write_private("root.seed", root_seed)
+    write_private("root_chain.json",
+                  (json.dumps(chain, indent=2) + "\n").encode("utf-8"))
+    directory_text = share.get("device_directory", "")
+    if not directory_text.endswith("\n"):
+        directory_text += "\n"
+    write_private("devices.json", directory_text.encode("utf-8"))
+
+    # Keep the desktop anchor/onboarding preference consistent with the new
+    # device-held primary role when these app preference files exist.
+    updated_prefs = []
+    for pref_name, key in (("onboarding.json", "anchor"),
+                           ("app_preferences.json", "identity_anchor")):
+        pref_path = data_dir / pref_name
+        if not pref_path.is_file():
+            continue
+        try:
+            pref = json.loads(pref_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(pref, dict):
+            continue
+        pref[key] = "devices"
+        pref_path.write_text(json.dumps(pref, separators=(",", ":")),
+                             encoding="utf-8")
+        try:
+            os.chmod(pref_path, 0o600)
+        except OSError:
+            pass
+        updated_prefs.append(pref_name)
+
+    print(json.dumps({
+        "ok": True,
+        "promoted": True,
+        "data_dir": str(data_dir),
+        "identity_id": str(share.get("identity_id", "")).lower(),
+        "root_pk": str(share.get("root_pk", "")).lower(),
+        "root_seq": int(share.get("root_seq", 0)),
+        "device_directory_revision": int(share.get("device_directory_revision", 0)),
+        "share_path": str(share_path),
+        "backed_up_files": backed_up,
+        "updated_preferences": updated_prefs,
+        "next_step": "start the node as device-held primary and run emergency-rotate to retire the old root",
+    }))
+    return 0
+
+
 def cmd_share_backup(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
     passphrase = get_passphrase()
@@ -432,6 +698,20 @@ def main() -> int:
     p.add_argument("--data-dir", required=True)
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_restore_bundle)
+
+
+    p = sub.add_parser("export-device-share", parents=[common])
+    p.add_argument("--device-pk", required=True)
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_export_device_share)
+
+    p = sub.add_parser("promote-device")
+    p.add_argument("--data-dir", required=True)
+    p.add_argument("--share", default="",
+                   help="own-device recovery share file (default: <data-dir>/own_recovery_share.json)")
+    p.add_argument("--force", action="store_true",
+                   help="replace existing primary seed files (backed up as .pre-promote.bak)")
+    p.set_defaults(func=cmd_promote_device)
 
     p = sub.add_parser("share-backup", parents=[common])
     p.add_argument("--peer", required=True)

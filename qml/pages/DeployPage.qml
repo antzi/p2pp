@@ -377,7 +377,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "A server node has its own identity. Provisioning it does not replace your identity on this device; moving your identity to a dedicated server is planned identity-anchor onboarding."
+                        text: "A server node has its own identity. Provisioning it does not replace your identity on this device; moving an existing identity to a dedicated server requires explicit migration (planned)."
                         color: theme.textMuted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap

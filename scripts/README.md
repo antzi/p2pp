@@ -475,6 +475,14 @@ PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py share-backup \
 peeria-recovery.py fetch-shared --node-url http://backup-holder:8787 \
   --owner <owner-hex64> --output recovered-bundle.json
 
+# Export a root-signed recovery share sealed to one linked own device
+peeria-recovery.py export-device-share --node-url http://127.0.0.1:8787 \
+  --device-pk <linked-device-pk-hex64> --output own-share.json
+
+# Server-loss fallback: promote a delegated device using its stored share
+# (defaults to <data-dir>/own_recovery_share.json) while the app/node is stopped
+peeria-recovery.py promote-device --data-dir ~/.peeria
+
 # Backup holder reports a lost/compromised holder device (signed alert to owner)
 peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
   --owner <owner-hex64> --bundle-id <id> --reason device-seized
@@ -512,6 +520,19 @@ with Acknowledge/Rotate now controls, and a per-device **Lost/seized** button
 for immediate revocation + root rotation. `fetch-shared` lets the owner pull
 stored ciphertext from a holder after losing the primary, then `restore-bundle`
 into a replacement data directory.
+
+Own-device recovery shares (`peeria-own-device-share-v1`) are created by the
+primary for each active linked device, sealing the identity/root seeds to that
+device certificate's X25519 key with a root-signed manifest over the root
+chain, directory hash and ciphertext hash. They are sent automatically over
+P2P as signed `own_share` envelopes when the device connects; the delegated
+node stores ciphertext mode-0600 in `own_recovery_share.json`.
+`promote-device` verifies the share and root-chain extension, decrypts it with
+the local `device.seed`, backs up delegated credentials (`.pre-promote.bak`),
+writes primary `identity.seed`/`root.seed`/`root_chain.json`/`devices.json`,
+updates desktop anchor/onboarding metadata to `devices`, and lets the same
+`identity_id` continue as a device-held primary after server loss; running
+serial-less `emergency-rotate` on it immediately rotates the root.
 
 ## Primary-node child-worker controller (parent-app API)
 

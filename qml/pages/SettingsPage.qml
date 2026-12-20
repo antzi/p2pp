@@ -145,10 +145,44 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "“Primary” describes server node functionality and is not the identity-anchor option. Provisioning a server node from Servers does not change this anchor or replace your identity on this device. Dedicated-server identity onboarding, migration and recovery flows are planned."
+                        text: "“Primary” describes server node functionality and is not the identity-anchor option. Provisioning a server node from Servers does not change this anchor or replace your identity on this device. Dedicated-server onboarding and remote repository sync are available; explicit anchor migration and recovery fallback are planned."
                         color: theme.textMuted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        visible: typeof app !== "undefined" && app.identityAnchor === "server"
+                        implicitHeight: linkRow.implicitHeight + 16
+                        radius: 8
+                        color: theme.surfaceAlt
+                        RowLayout {
+                            id: linkRow
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.verticalCenter: parent.verticalCenter
+                            anchors.margins: 10
+                            spacing: 8
+                            Rectangle {
+                                implicitWidth: 8
+                                implicitHeight: 8
+                                radius: 4
+                                color: (typeof app !== "undefined" && app.primaryLinkConnected)
+                                       ? theme.green : theme.textMuted
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: (typeof app !== "undefined" &&
+                                       app.primaryLinkStatus.length > 0)
+                                      ? app.primaryLinkStatus
+                                      : "Dedicated server sync is not configured yet"
+                                color: theme.text
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: "Dedicated server sync: " + text
+                            }
+                        }
                     }
                 }
             }

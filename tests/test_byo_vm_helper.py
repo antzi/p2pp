@@ -261,14 +261,15 @@ def main() -> int:
           "Load recent log" in settings_qml and "storageStats" in app_cpp and
           "logTail" in app_cpp and "Identity anchor" in settings_qml and
           "Device-held identity" in settings_qml and "Server-held identity" in settings_qml and
-          "Dedicated-server identity onboarding" in settings_qml,
-          "Settings reports identity anchor, exposes mode switch and hides diagnostics/log/storage in Normal mode")
+          "Dedicated-server onboarding" in settings_qml and
+          "primaryLinkStatus" in settings_qml and "primaryLinkConnected" in settings_qml,
+          "Settings reports identity anchor and server sync status, exposes mode switch and hides diagnostics/log/storage in Normal mode")
     check("VM address" in deploy_qml and "SSH username" in deploy_qml and
           "Access" in deploy_qml and "One-time SSH password" in deploy_qml and
           "SSH key" in deploy_qml and "Server node" in deploy_qml and
           "Child worker" in deploy_qml and "Accessible." in deploy_qml and
           "does not replace your identity" in deploy_qml and
-          "planned identity-anchor onboarding" in deploy_qml,
+          "explicit migration (planned)" in deploy_qml,
           "BYO deploy wizard provisions a separate server node and clarifies identity on this device is unchanged")
     check("byoVm.probe" in deploy_qml and "byoVm.deploy" in deploy_qml and
           "workerController.configured" in deploy_qml and
@@ -313,6 +314,30 @@ def main() -> int:
           "def cmd_pair" in pair_script and
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
           "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
+    server_recovery = read("server/src/recovery.cpp")
+    check("identity/recovery/device-share" in server_api and
+          "identityOwnDeviceShare" in server_recovery and
+          "peeria-own-device-share-v1" in server_recovery and
+          "sendOwnRecoveryShareToDevice" in read("server/src/sync.cpp") and
+          "own_share" in read("server/src/node.cpp") and
+          "handleOwnDeviceShareEnvelope" in server_recovery and
+          "export-device-share" in recovery_script and
+          "promote-device" in recovery_script and
+          "own-device-share-manifest-v1" in recovery_script,
+          "own-device recovery shares, automatic P2P delivery and promote-device fallback are wired")
+    check("own_share" in app_cpp and
+          "own_recovery_share.json" in app_cpp and
+          "next_discover_attempt" in read("core/src/upnp.c"),
+          "desktop delegated core stores own recovery shares and UPnP failure has backoff")
+    check("setupRemotePrimaryLink" in app_cpp and
+          "pollRemotePrimaryLink" in app_cpp and "/api/state" in app_cpp and
+          "p2pp_daemon_connect_contact_addr" in app_cpp and
+          "p2pp_daemon_has_peer_identity" in app_cpp and
+          "PEERIA_PRIMARY_P2P_HOST" in app_cpp and
+          "PEERIA_PRIMARY_P2P_PORT" in app_cpp and
+          "p2p_host" in app_cpp and "p2p_port" in app_cpp and
+          "primaryLinkStatus" in app_h and "primaryLinkStatusChanged" in app_h,
+          "delegated server-held app devices automatically link to the primary P2P/repository endpoint")
 
     # CLI helper tests against a fake remote SSH endpoint.
     with tempfile.TemporaryDirectory() as td:

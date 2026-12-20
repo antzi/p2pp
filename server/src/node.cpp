@@ -1164,7 +1164,8 @@ void Node::onEvent(const p2pp_event_t *event)
                 cap = "sync";
             else if (parsed_env.kind == "witness" ||
                      parsed_env.kind == "backup_share" ||
-                     parsed_env.kind == "backup_compromise")
+                     parsed_env.kind == "backup_compromise" ||
+                     parsed_env.kind == "own_share")
                 cap = "control";
             else if (parsed_env.kind == "endorsement" ||
                      parsed_env.kind == "withdrawal")
@@ -1202,6 +1203,10 @@ void Node::onEvent(const p2pp_event_t *event)
             }
             if (env.kind == "backup_compromise") {
                 handleBackupCompromiseEnvelope(sender, body);
+                break;
+            }
+            if (env.kind == "own_share") {
+                handleOwnDeviceShareEnvelope(sender, body);
                 break;
             }
             if (env.kind == "profile") {

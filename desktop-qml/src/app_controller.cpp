@@ -24,6 +24,9 @@
 #include <QJsonParseError>
 #include <QCoreApplication>
 #include <QMetaObject>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRandomGenerator>
@@ -34,6 +37,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <vector>
 
@@ -396,7 +400,10 @@ int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
         cap = "profile";
     else if (kind == QLatin1String("directory") || kind == QLatin1String("sync"))
         cap = "sync";
-    else if (kind == QLatin1String("witness"))
+    else if (kind == QLatin1String("witness") ||
+             kind == QLatin1String("own_share") ||
+             kind == QLatin1String("backup_share") ||
+             kind == QLatin1String("backup_compromise"))
         cap = "control";
     else if (kind == QLatin1String("endorsement") ||
              kind == QLatin1String("withdrawal"))
@@ -534,6 +541,14 @@ AppController::AppController(QObject *parent)
             &AppController::videoPosterReady);
     m_linkPreviewService = new LinkPreviewService(this);
     m_workerController = new WorkerControllerClient(m_dataDir, this);
+    connect(m_workerController, &WorkerControllerClient::connectionChanged,
+            this, [this]() {
+        if (m_identityAnchor == QLatin1String("server") && m_daemonReady &&
+            m_core && m_core->isDelegatedDevice()) {
+            setupRemotePrimaryLink();
+            pollRemotePrimaryLink();
+        }
+    });
     m_byoVm = new ByoVmClient(m_dataDir, this);
     connect(m_byoVm, &ByoVmClient::primaryProvisioned, this,
             [this](const QString &url, const QString &token,
@@ -684,6 +699,7 @@ void AppController::onDaemonReady()
         m_feedTimer->start();
     if (m_catalogTimer)
         m_catalogTimer->start();
+    setupRemotePrimaryLink();
     refreshFeed();
 }
 
@@ -785,6 +801,45 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
                     toast(QStringLiteral("Profile updated by linked device"));
                 }
             }
+            return;
+        }
+        if (kind == QLatin1String("own_share")) {
+            // Primary delivers a root-signed recovery share sealed to this
+            // device's certificate key. Full cryptographic validation happens
+            // in promote-device (offline); here we only accept a share
+            // addressed to this same identity/device and extending our chain,
+            // then store ciphertext mode-0600 for server-loss fallback.
+            const QString self = lowerStr(m_identityPkHex);
+            const QString ownDevice = lowerStr(m_devicePkHex);
+            if (!m_delegatedDevice || author != self || ownDevice.isEmpty())
+                return;
+            QJsonParseError serr;
+            const QJsonDocument sdoc = QJsonDocument::fromJson(payload.toUtf8(), &serr);
+            if (serr.error != QJsonParseError::NoError || !sdoc.isObject())
+                return;
+            const QJsonObject sobj = sdoc.object();
+            if (sobj.value(QStringLiteral("format")).toString() !=
+                    QLatin1String("peeria-own-device-share-v1") ||
+                lowerStr(sobj.value(QStringLiteral("identity_id")).toString()) != self ||
+                lowerStr(sobj.value(QStringLiteral("recipient_device_pk")).toString()) !=
+                    ownDevice ||
+                sobj.value(QStringLiteral("recovery_ciphertext")).toString().isEmpty())
+                return;
+            const int rootSeq = sobj.value(QStringLiteral("root_seq")).toInt(-1);
+            QFile existing(m_dataDir + QStringLiteral("/own_recovery_share.json"));
+            if (existing.open(QIODevice::ReadOnly)) {
+                const QJsonDocument edoc = QJsonDocument::fromJson(existing.readAll());
+                if (edoc.isObject() &&
+                    edoc.object().value(QStringLiteral("root_seq")).toInt(0) > rootSeq)
+                    return;
+            }
+            QDir().mkpath(m_dataDir);
+            QFile out(m_dataDir + QStringLiteral("/own_recovery_share.json"));
+            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+                return;
+            out.write(QJsonDocument(sobj).toJson(QJsonDocument::Indented));
+            out.close();
+            out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
             return;
         }
         if (kind != QLatin1String("message"))
@@ -1460,6 +1515,178 @@ bool AppController::setIdentityAnchor(const QString &anchor)
     saveAppPreferences();
     emit identityAnchorChanged();
     return true;
+}
+
+void AppController::setPrimaryLinkStatus(const QString &status, bool connected)
+{
+    if (m_primaryLinkStatus == status && m_primaryLinkConnected == connected)
+        return;
+    m_primaryLinkStatus = status;
+    m_primaryLinkConnected = connected;
+    emit primaryLinkStatusChanged();
+}
+
+void AppController::setupRemotePrimaryLink()
+{
+    if (!m_daemonReady || !m_core || !m_core->isDelegatedDevice() ||
+        m_identityAnchor != QLatin1String("server") ||
+        !m_workerController || !m_workerController->configured()) {
+        setPrimaryLinkStatus(QString(), false);
+        if (m_primaryLinkTimer)
+            m_primaryLinkTimer->stop();
+        return;
+    }
+    if (!m_primaryNam)
+        m_primaryNam = new QNetworkAccessManager(this);
+    if (!m_primaryLinkTimer) {
+        m_primaryLinkTimer = new QTimer(this);
+        m_primaryLinkTimer->setInterval(8000);
+        connect(m_primaryLinkTimer, &QTimer::timeout,
+                this, &AppController::pollRemotePrimaryLink);
+    }
+    if (!m_primaryLinkTimer->isActive())
+        m_primaryLinkTimer->start();
+    pollRemotePrimaryLink();
+}
+
+void AppController::pollRemotePrimaryLink()
+{
+    if (!m_daemonReady || !m_core || !m_core->isDelegatedDevice() ||
+        m_identityAnchor != QLatin1String("server") ||
+        !m_workerController || !m_workerController->configured() ||
+        m_primaryLinkInFlight)
+        return;
+    const QUrl controllerUrl(m_workerController->url());
+    const QString token = m_workerController->token();
+    if (!controllerUrl.isValid() || controllerUrl.host().isEmpty() ||
+        token.isEmpty()) {
+        setPrimaryLinkStatus(QStringLiteral("Dedicated server connection is incomplete"),
+                             false);
+        return;
+    }
+    QUrl stateUrl = controllerUrl;
+    QString path = stateUrl.path();
+    while (path.endsWith(QLatin1Char('/')))
+        path.chop(1);
+    stateUrl.setPath(path + QStringLiteral("/api/state"));
+    stateUrl.setQuery(QString());
+    QNetworkRequest req(stateUrl);
+    req.setRawHeader("X-Peeria-Token", token.toUtf8());
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::ManualRedirectPolicy);
+    req.setTransferTimeout(6000);
+    m_primaryLinkInFlight = true;
+    QNetworkReply *reply = m_primaryNam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, controllerUrl]() {
+        m_primaryLinkInFlight = false;
+        reply->deleteLater();
+        const int httpStatus = reply->attribute(
+            QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        QJsonObject obj;
+        const QJsonDocument doc = QJsonDocument::fromJson(raw);
+        if (doc.isObject())
+            obj = doc.object();
+        if (reply->error() != QNetworkReply::NoError ||
+            httpStatus < 200 || httpStatus >= 300) {
+            QString detail = obj.value(QStringLiteral("error")).toString();
+            if (detail.isEmpty())
+                detail = reply->errorString();
+            setPrimaryLinkStatus(
+                QStringLiteral("Dedicated server unreachable: %1").arg(detail),
+                false);
+            return;
+        }
+        const QString primaryIdentity =
+            obj.value(QStringLiteral("identity_pk")).toString().trimmed().toLower();
+        if (primaryIdentity != m_identityPkHex) {
+            setPrimaryLinkStatus(
+                QStringLiteral("Dedicated server identity does not match this device"),
+                false);
+            return;
+        }
+        if (obj.value(QStringLiteral("delegated_device")).toBool(false)) {
+            setPrimaryLinkStatus(
+                QStringLiteral("Dedicated server is not the identity-holding primary"),
+                false);
+            return;
+        }
+        int listenPort = obj.value(QStringLiteral("listen_port")).toInt(0);
+        QString p2pHost;
+        int p2pPort = 0;
+        // Optional explicit P2P address for reverse-proxied controllers:
+        // controller.json may carry p2p_host/p2p_port, or the environment may
+        // override them for testing/custom networks.
+        QFile cf(m_dataDir + QStringLiteral("/controller.json"));
+        if (cf.open(QIODevice::ReadOnly)) {
+            const QJsonDocument cdoc = QJsonDocument::fromJson(cf.readAll());
+            if (cdoc.isObject()) {
+                const QJsonObject cobj = cdoc.object();
+                p2pHost = cobj.value(QStringLiteral("p2p_host")).toString().trimmed();
+                p2pPort = cobj.value(QStringLiteral("p2p_port")).toInt(0);
+            }
+        }
+        const QString envHost =
+            qEnvironmentVariable("PEERIA_PRIMARY_P2P_HOST").trimmed();
+        if (!envHost.isEmpty())
+            p2pHost = envHost;
+        if (p2pHost.isEmpty())
+            p2pHost = controllerUrl.host();
+        const int envPort = qEnvironmentVariableIntValue("PEERIA_PRIMARY_P2P_PORT");
+        if (envPort > 0)
+            p2pPort = envPort;
+        if (p2pPort <= 0)
+            p2pPort = listenPort;
+        if (p2pHost.isEmpty() || p2pPort <= 0 || p2pPort > 65535) {
+            setPrimaryLinkStatus(
+                QStringLiteral("Dedicated server did not advertise a P2P endpoint"),
+                false);
+            return;
+        }
+        const QString target = p2pHost + QLatin1Char(':') + QString::number(p2pPort);
+        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+        if (target == m_lastPrimaryP2pTarget &&
+            nowMs - m_lastPrimaryP2pAttemptAt < 15000) {
+            return;
+        }
+        m_lastPrimaryP2pTarget = target;
+        m_lastPrimaryP2pAttemptAt = nowMs;
+        uint8_t identityPk[32];
+        if (p2pp_hex_to_bytes(m_identityPkHex.toLatin1().constData(),
+                              identityPk, sizeof(identityPk)) != 0) {
+            setPrimaryLinkStatus(QStringLiteral("Local identity key is invalid"), false);
+            return;
+        }
+        QByteArray hostBytes = p2pHost.toUtf8();
+        const QByteArray pkBytes(reinterpret_cast<const char *>(identityPk), 32);
+        const int port = p2pPort;
+        m_core->postAction([this, pkBytes, hostBytes, port, p2pHost](p2pp_daemon_t *d) {
+            uint8_t pk[32];
+            std::memcpy(pk, pkBytes.constData(), 32);
+            const bool connected = p2pp_daemon_has_peer_identity(d, pk) != 0;
+            bool initiated = false;
+            if (!connected)
+                initiated = p2pp_daemon_connect_contact_addr(
+                    d, pk, hostBytes.constData(), static_cast<uint16_t>(port)) == 0;
+            QMetaObject::invokeMethod(this, [this, connected, initiated, p2pHost, port]() {
+                if (connected) {
+                    setPrimaryLinkStatus(
+                        QStringLiteral("Connected to dedicated server repository"),
+                        true);
+                } else if (initiated) {
+                    setPrimaryLinkStatus(
+                        QStringLiteral("Linking to dedicated server %1:%2…")
+                            .arg(p2pHost).arg(port),
+                        false);
+                } else {
+                    setPrimaryLinkStatus(
+                        QStringLiteral("Could not reach dedicated server %1:%2")
+                            .arg(p2pHost).arg(port),
+                        false);
+                }
+            }, Qt::QueuedConnection);
+        });
+    });
 }
 
 void AppController::startCoreAfterOnboarding()

@@ -164,6 +164,11 @@ def main() -> int:
             "name": "Restored Profile", "publish": False,
         })
         check(status == 200, "primary sets profile name for device restore")
+        status, post = server.post("/api/catalog/posts", {
+            "text": "remote primary feed post",
+        })
+        check(status == 200 and post.get("ok"),
+              "primary publishes catalog feed post for repository sync")
 
         delegated = Node(p2ppd, device_dir, "delegated-device-token")
         delegated.start()
@@ -188,24 +193,28 @@ def main() -> int:
             _, st = delegated.get("/api/state")
             _, contacts = delegated.get("/api/contacts")
             _, pstate = server.get("/api/state")
+            _, feed = delegated.get("/api/catalog/feed?limit=20")
+            feed_texts = [e.get("text") for e in feed.get("entries", [])]
             last_debug = {"d_peers": st.get("network", {}).get("peers"),
                           "p_peers": pstate.get("network", {}).get("peers"),
                           "messages": [m.get("text") for m in st.get("messages",[])],
                           "contacts": contacts.get("contacts", []),
                           "read_state": st.get("read_state", {}),
-                          "profile_name": st.get("profile_name")}
+                          "profile_name": st.get("profile_name"),
+                          "feed": feed_texts}
             if (int(st.get("network", {}).get("peers", 0)) >= 1 and
                     any(m.get("text") == "restored history message"
                         for m in st.get("messages", [])) and
                     any(c.get("pk") == peer_pk and c.get("name") == "Restored Contact"
                         for c in contacts.get("contacts", [])) and
                     int(st.get("read_state", {}).get(peer_pk, 0)) > 0 and
-                    st.get("profile_name") == "Restored Profile"):
+                    st.get("profile_name") == "Restored Profile" and
+                    "remote primary feed post" in feed_texts):
                 restored = True
                 break
             time.sleep(0.2)
         check(restored,
-              "new delegated device restores profile, contacts, messages and read state "
+              "new delegated device restores profile, contacts, messages, read state and feed "
               + ("" if restored else str(last_debug)))
         status, server_after = server.get("/api/devices")
         check(server_after.get("devices", {}).get("can_manage") is True and
