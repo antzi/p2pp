@@ -7,6 +7,7 @@ Rectangle {
     property string source: ""
     property string name: ""
     property string accessibleName: ""
+    property bool autoPlay: false
     implicitHeight: 58
     implicitWidth: 300
     activeFocusOnTab: true
@@ -51,7 +52,12 @@ Rectangle {
         id: player
         source: root.source
         audioOutput: audioOut
-        autoPlay: false
+        autoPlay: root.autoPlay
+        onMediaStatusChanged: {
+            if (mediaStatus === MediaPlayer.LoadedMedia && root.autoPlay &&
+                playbackState !== MediaPlayer.PlayingState)
+                play();
+        }
     }
 
     RowLayout {

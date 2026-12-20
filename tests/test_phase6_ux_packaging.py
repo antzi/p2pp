@@ -49,6 +49,8 @@ def main() -> int:
 
     for rel in ["qml/components/MediaView.qml", "qml/components/VideoPlayer.qml",
                 "qml/components/AudioPlayer.qml", "qml/components/ImageViewer.qml",
+                "qml/components/LinkPreviewCard.qml", "qml/components/LinkifiedText.qml",
+                "qml/components/MediaTheater.qml",
                 "qml/components/PageHeader.qml", "qml/components/MediaThumb.qml",
                 "qml/components/Toast.qml", "qml/components/EmptyState.qml",
                 "qml/components/Avatar.qml", "qml/pages/SearchPage.qml",
@@ -79,6 +81,53 @@ def main() -> int:
     viewer = read("qml/components/ImageViewer.qml")
     check('sequence: "+"' in viewer and 'sequence: "-"' in viewer,
           "ImageViewer supports keyboard zoom")
+
+    # Link previews, platform video cards and progressive media streaming.
+    feed = read("qml/pages/FeedPage.qml")
+    messages = read("qml/pages/MessagesPage.qml")
+    preview_card = read("qml/components/LinkPreviewCard.qml")
+    check("LinkifiedText" in feed and "LinkPreviewCard" in feed and
+          "LinkifiedText" in messages and "LinkPreviewCard" in messages,
+          "Feed posts, reposts and message threads render linkified text and preview cards")
+    check("Play video" in preview_card and "Play audio" in preview_card and
+          "Load preview" in preview_card and "openExternalUrl" in preview_card,
+          "LinkPreviewCard supports media playback, click-to-load and browser fallback")
+    check("onRequestVideoFullscreen" in feed and "onRequestVideoFullscreen" in messages,
+          "Shared video cards route fullscreen requests to the global media theater")
+    theater = read("qml/components/MediaTheater.qml")
+    check("Window.FullScreen" in theater and "Escape" in theater and
+          'sequence: "F"' in theater,
+          "MediaTheater supports fullscreen playback and keyboard exit")
+    media_view = read("qml/components/MediaView.qml")
+    check("streamUrl" in media_view and "Play video while fetching" in media_view and
+          "Play audio" in media_view,
+          "MediaView streams incomplete catalog video/audio on demand")
+    check("stageUrl" not in media_view and
+          'root.kind !== "video" ? ""' in media_view and
+          'root.kind !== "audio" ? ""' in media_view,
+          "MediaView gates inactive audio/video players to avoid duplicate playback")
+    app_controller = read("desktop-qml/src/app_controller.cpp")
+    desktop_build = read("desktop-qml/CMakeLists.txt")
+    check("linkPreviewsEnabled" in read("qml/pages/SettingsPage.qml") and
+          "setLinkPreviewsEnabled" in read("qml/pages/SettingsPage.qml") and
+          "loadLinkPreviewSettings" in app_controller and
+          "linkifyText" in app_controller and "playVideoLink" in app_controller,
+          "Desktop settings opt-out and AppController link/video bridge are wired")
+    check("link_preview_service.cpp" in desktop_build and
+          "video_link_resolver.cpp" in desktop_build and
+          "media_stream_server.cpp" in desktop_build and
+          "Qt6::Network" in desktop_build,
+          "desktop build includes link preview, resolver and loopback streaming server")
+    server_html = read("server/web/index.html")
+    check("renderLinkPlaceholders" in server_html and
+          "renderLinkPreviewHtml" in server_html and
+          "play-link-media" in server_html and
+          "openVideoModal" in server_html,
+          "Web UI renders link previews and opens platform media player")
+    check("link_previews_enabled" in server_html and
+          "save-link-previews" in server_html and
+          "Streaming while fetching" in server_html,
+          "Web UI exposes preview opt-out and progressive catalog media streaming")
 
     # Large-video poster thumbnails: QML renders cached poster images and no
     # longer creates a MediaPlayer per thumbnail; C++ poster cache exists.

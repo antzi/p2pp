@@ -34,7 +34,9 @@ Item {
         "close": '<path d="M6 6l12 12M18 6L6 18"/>',
         "search": '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
         "share": '<circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.8l6.6-3.6M8.2 13.2l6.6 3.6"/>',
-        "network": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>'
+        "network": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+        "play": '<path d="M7 4.5l12 7.5-12 7.5z" fill="#FFFFFF"/>',
+        "link": '<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5"/><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5"/>'
     })
 
     function colorHex(c) {

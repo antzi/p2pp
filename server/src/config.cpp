@@ -153,6 +153,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseBool(value, cfg.dht_assist)) { error = "invalid dht_assist"; return false; }
     } else if (key == "parent_tunnel") {
         cfg.parent_tunnel = value;
+    } else if (key == "link_previews") {
+        if (!parseBool(value, cfg.link_previews)) { error = "invalid link_previews"; return false; }
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -293,6 +295,7 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     }
     if (!envInt("PEERIA_CACHE_QUOTA_MB", cfg.cache_quota_mb, error)) return false;
     if (!envBool("PEERIA_DHT_ASSIST", cfg.dht_assist, error)) return false;
+    if (!envBool("PEERIA_LINK_PREVIEWS", cfg.link_previews, error)) return false;
     if (const char *v = std::getenv("PEERIA_PARENT_TUNNEL")) {
         cfg.parent_tunnel = v;
     }
@@ -434,6 +437,14 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
         }
         if (arg == "--no-dht-assist") {
             cfg.dht_assist = false;
+            continue;
+        }
+        if (arg == "--link-previews") {
+            cfg.link_previews = true;
+            continue;
+        }
+        if (arg == "--no-link-previews") {
+            cfg.link_previews = false;
             continue;
         }
         if (arg == "--no-companion") {
@@ -651,6 +662,7 @@ void printServerUsage(const char *prog)
         "  --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)\n"
         "  --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)\n"
         "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
+        "  --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -662,6 +674,7 @@ void printServerUsage(const char *prog)
         "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
-        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_PARENT_TUNNEL).\n",
+        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_PARENT_TUNNEL,\n"
+        "PEERIA_LINK_PREVIEWS).\n",
         prog);
 }

@@ -431,6 +431,7 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
                       error.c_str());
             return;
         }
+        m_block_wait_cv.notify_all();
         m_content_blocks_received.fetch_add(1);
         std::vector<uint64_t> present;
         if (m_catalog->listPresentBlocks(collection, present, error) &&
@@ -660,21 +661,17 @@ void Node::runContentMaintenance()
     }, 10000);
 }
 
-bool Node::fetchCatalogCollectionContent(
-    const std::string &id, const std::vector<std::string> &files,
-    std::string &response_json, std::string &error)
+bool Node::requestCatalogBlocks(const std::string &id,
+                                const std::vector<uint64_t> &wanted,
+                                std::string &error,
+                                size_t *sent_count_out,
+                                std::set<std::string> *used_providers_out)
 {
+    error.clear();
     if (!m_catalog) {
         error = "catalog store unavailable";
         return false;
     }
-    cat::CollectionManifest manifest;
-    cat::CollectionContent content;
-    if (!loadCollectionContent(*m_catalog, id, manifest, content, error))
-        return false;
-    std::vector<uint64_t> wanted;
-    if (!cat::collectionBlocksForFiles(manifest, files, wanted, error))
-        return false;
     if (wanted.empty()) {
         error = "collection has no blocks to fetch";
         return false;
@@ -683,6 +680,9 @@ bool Node::fetchCatalogCollectionContent(
         error = "too many blocks requested in one fetch";
         return false;
     }
+    cat::CollectionManifest manifest;
+    if (!m_catalog->getCollection(id, manifest, error))
+        return false;
 
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     std::vector<uint64_t> to_request;
@@ -837,7 +837,34 @@ bool Node::fetchCatalogCollectionContent(
         error = "no connected provider for collection";
         return false;
     }
+    if (sent_count_out) *sent_count_out = sent_count;
+    if (used_providers_out) *used_providers_out = used_providers;
+    return true;
+}
 
+bool Node::fetchCatalogCollectionContent(
+    const std::string &id, const std::vector<std::string> &files,
+    std::string &response_json, std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::CollectionManifest manifest;
+    cat::CollectionContent content;
+    if (!loadCollectionContent(*m_catalog, id, manifest, content, error))
+        return false;
+    std::vector<uint64_t> wanted;
+    if (!cat::collectionBlocksForFiles(manifest, files, wanted, error))
+        return false;
+    if (wanted.empty()) {
+        error = "collection has no blocks to fetch";
+        return false;
+    }
+    size_t sent_count = 0;
+    std::set<std::string> used_providers;
+    if (!requestCatalogBlocks(id, wanted, error, &sent_count, &used_providers))
+        return false;
     uint64_t present_total = 0;
     if (!m_catalog->countPresentBlocks(id, present_total, error))
         return false;
@@ -857,6 +884,57 @@ bool Node::fetchCatalogCollectionContent(
     out << "]}\n";
     response_json = out.str();
     return true;
+}
+
+bool Node::waitCatalogBlock(const std::string &id, uint64_t block,
+                            int timeout_ms)
+{
+    if (!m_catalog)
+        return false;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    while (true) {
+        bool present = false;
+        std::string err;
+        if (!m_catalog->blockPresent(id, block, present, err) || present)
+            return present;
+        if (!m_running.load() || std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::unique_lock<std::mutex> lock(m_block_wait_mutex);
+        m_block_wait_cv.wait_for(lock, std::chrono::milliseconds(150));
+    }
+}
+
+bool Node::catalogCollectionBlockSize(const std::string &id,
+                                      uint64_t &block_size,
+                                      std::string &error) const
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::CollectionManifest manifest;
+    if (!m_catalog->getCollection(id, manifest, error))
+        return false;
+    if (manifest.block_size == 0) {
+        error = "collection has invalid block size";
+        return false;
+    }
+    block_size = manifest.block_size;
+    return true;
+}
+
+void Node::trackCatalogStream(const std::string &id, int delta)
+{
+    std::lock_guard<std::mutex> lock(m_content_mutex);
+    auto it = m_active_streams.find(id);
+    if (it == m_active_streams.end()) {
+        if (delta > 0) m_active_streams[id] = delta;
+    } else {
+        it->second += delta;
+        if (it->second <= 0) m_active_streams.erase(it);
+    }
 }
 
 bool Node::catalogCollectionFileInfo(const std::string &id,
@@ -912,6 +990,69 @@ bool Node::catalogCollectionFileInfo(const std::string &id,
     local_path = it->second;
     mime = target->mime.empty() ? "application/octet-stream" : target->mime;
     size = target->size;
+    return true;
+}
+
+bool Node::catalogCollectionStreamInfo(const std::string &id,
+                                       const std::string &path,
+                                       peeria::catalog::CollectionFile &out_file,
+                                       std::string &local_path, std::string &mime,
+                                       uint64_t &size, bool &complete,
+                                       std::string &error)
+{
+    error.clear();
+    complete = false;
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::CollectionManifest manifest;
+    if (!m_catalog->getCollection(id, manifest, error))
+        return false;
+    const cat::CollectionFile *target = nullptr;
+    for (const cat::CollectionFile &f : manifest.files) {
+        if (f.path == path) {
+            target = &f;
+            break;
+        }
+    }
+    if (!target) {
+        error = "collection file not found";
+        return false;
+    }
+    out_file = *target;
+    mime = target->mime.empty() ? "application/octet-stream" : target->mime;
+    size = target->size;
+    std::map<std::string, std::string> paths;
+    bool local_sources = false;
+    if (!collectionActualPaths(*m_catalog, id, manifest, m_cfg.data_dir,
+                               paths, local_sources, error))
+        return false;
+    auto it = paths.find(path);
+    if (it == paths.end() || it->second.empty()) {
+        error = "collection file path missing";
+        return false;
+    }
+    local_path = it->second;
+    if (local_sources) {
+        complete = true;
+        return true;
+    }
+    complete = true;
+    for (uint64_t block = target->block_start; block <= target->block_end; ++block) {
+        bool present = false;
+        if (!m_catalog->blockPresent(id, block, present, error))
+            return false;
+        if (!present) {
+            complete = false;
+            break;
+        }
+    }
+    if (!complete) {
+        const size_t slash = local_path.find_last_of('/');
+        if (slash != std::string::npos)
+            std::filesystem::create_directories(local_path.substr(0, slash));
+    }
     return true;
 }
 

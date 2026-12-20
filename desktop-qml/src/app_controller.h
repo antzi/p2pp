@@ -19,6 +19,9 @@
 class QTimer;
 class QJsonObject;
 class VideoPosterCache;
+class LinkPreviewService;
+class VideoLinkResolver;
+class LocalMediaStreamServer;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -43,6 +46,7 @@ class AppController : public QObject {
     Q_PROPERTY(int ownEndorsementCount READ ownEndorsementCount NOTIFY endorsementsChanged)
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
+    Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -75,6 +79,7 @@ public:
     int ownEndorsementCount() const { return m_ownEndorsementCount; }
     bool daemonReady() const { return m_daemonReady; }
     QVariantList sharedMedia() const { return m_sharedMedia; }
+    bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
@@ -90,6 +95,11 @@ public:
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
     Q_INVOKABLE QString videoPosterUrl(const QString &source);
+    Q_INVOKABLE QString linkifyText(const QString &text) const;
+    Q_INVOKABLE void openExternalUrl(const QString &url);
+    Q_INVOKABLE void requestLinkPreview(const QString &url);
+    Q_INVOKABLE void playVideoLink(const QString &url);
+    Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -131,6 +141,11 @@ signals:
     void postShared();
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);
+    void linkPreviewsChanged();
+    void videoPlaybackRequested(const QString &url, const QString &streamUrl,
+                                const QString &title, const QString &mediaKind);
+    void videoPlaybackFailed(const QString &url, const QString &error,
+                             bool openedExternally);
 
 private slots:
     void onDaemonReady();
@@ -142,6 +157,7 @@ private slots:
     void onErrorOccurred(const QString &error);
     void refreshFeed();
     void catalogTick();
+    void onLinkPreviewUpdated(const QString &url, const QVariantMap &preview);
 
 private:
     struct StoredMessage {
@@ -153,6 +169,9 @@ private:
     };
 
     void rebuildConversation();
+    QVariantList previewLinksForText(const QString &text);
+    void loadLinkPreviewSettings();
+    void saveLinkPreviewSettings() const;
     void updateUnreadTotal();
     void loadAutoShare();
     void saveAutoShare() const;
@@ -170,6 +189,10 @@ private:
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
     VideoPosterCache *m_posters = nullptr;
+    LinkPreviewService *m_linkPreviewService = nullptr;
+    VideoLinkResolver *m_videoResolver = nullptr;
+    LocalMediaStreamServer *m_mediaStreamServer = nullptr;
+    bool m_linkPreviewsEnabled = true;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QVariantList m_sharedMedia;

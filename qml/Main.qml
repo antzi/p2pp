@@ -197,11 +197,17 @@ ApplicationWindow {
                     anchors.fill: parent
                     visible: window.currentPage === 0
                     onNavigate: function(page) { window.goToPage(page); }
+                    onOpenMediaTheater: function(url, name, kind, poster) {
+                        mediaTheater.openMedia(url, name, kind, poster);
+                    }
                 }
                 MessagesPage {
                     id: messagesPage
                     anchors.fill: parent
                     visible: window.currentPage === 1
+                    onOpenMediaTheater: function(url, name, kind, poster) {
+                        mediaTheater.openMedia(url, name, kind, poster);
+                    }
                 }
                 PeoplePage {
                     id: peoplePage
@@ -275,12 +281,18 @@ ApplicationWindow {
             }
         }
 
+        MediaTheater {
+            id: mediaTheater
+            hostWindow: window
+            anchors.fill: parent
+        }
+
         Toast {
             id: toast
             anchors.horizontalCenter: parent.horizontalCenter
             anchors.bottom: parent.bottom
             anchors.bottomMargin: window.compact ? 78 : 22
-            z: 100
+            z: 1100
         }
     }
 
@@ -288,6 +300,15 @@ ApplicationWindow {
         target: app
         function onToastRequested(message) {
             toast.show(message);
+        }
+        function onVideoPlaybackRequested(url, streamUrl, title, mediaKind) {
+            mediaTheater.openMedia(streamUrl, title, mediaKind, "");
+        }
+        function onVideoPlaybackFailed(url, error, openedExternally) {
+            if (openedExternally)
+                toast.show("Opened link in browser" + (error.length > 0 ? " (" + error + ")" : ""));
+            else
+                toast.show("Video playback failed: " + error);
         }
     }
 }

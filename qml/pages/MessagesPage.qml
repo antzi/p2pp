@@ -6,6 +6,7 @@ import "../components"
 Item {
     id: root
     objectName: "messagesPage"
+    signal openMediaTheater(string url, string name, string kind, string posterUrl)
     property string attachedPath: ""
     property string attachedName: ""
 
@@ -284,7 +285,9 @@ Item {
                             readonly property bool isOutgoing: model.outgoing
                             readonly property string msgText: model.text || ""
                             readonly property var msgMedia: model.media || []
+                            readonly property var msgLinks: model.links || []
                             readonly property bool hasMedia: msgMedia.length > 0
+                            readonly property bool hasLinks: msgLinks.length > 0
 
                             width: msgList.width
                             height: bubble.height + 22
@@ -303,7 +306,7 @@ Item {
                                 anchors.left: msgDelegate.isOutgoing ? undefined : parent.left
                                 anchors.leftMargin: 16
                                 anchors.rightMargin: 16
-                                width: msgDelegate.hasMedia
+                                width: (msgDelegate.hasMedia || msgDelegate.hasLinks)
                                        ? Math.min(msgList.width * 0.86, 410)
                                        : Math.min(msgDelegate.maxBubbleWidth, metrics.advanceWidth + 30)
                                 height: msgCol.implicitHeight + 22
@@ -320,15 +323,22 @@ Item {
                                     anchors.margins: 11
                                     spacing: 8
 
-                                    Text {
+                                    LinkifiedText {
                                         visible: msgDelegate.msgText.length > 0
                                         Layout.fillWidth: true
-                                        text: msgDelegate.msgText
+                                        plainText: msgDelegate.msgText
                                         color: theme.text
                                         font.pixelSize: 13
-                                        wrapMode: Text.Wrap
                                         lineHeight: 1.2
-                                        textFormat: Text.PlainText
+                                    }
+
+                                    Repeater {
+                                        model: msgDelegate.msgLinks
+                                        delegate: LinkPreviewCard {
+                                            Layout.fillWidth: true
+                                            compact: true
+                                            link: modelData
+                                        }
                                     }
 
                                     Repeater {
@@ -340,6 +350,9 @@ Item {
                                             compact: true
                                             onOpenImage: function(src, name) {
                                                 imageViewer.show(src, name);
+                                            }
+                                            onRequestVideoFullscreen: function(src, name, poster) {
+                                                root.openMediaTheater(src, name, "video", poster);
                                             }
                                         }
                                     }

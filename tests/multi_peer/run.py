@@ -2850,9 +2850,9 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
     check(bob_coll["blocks_present"] == 4,
           "selective download persisted exactly four blocks")
-    check(fetch_file_bytes(bob, made["id"], "assets/catalog-asset-a.bin") is None,
-          "unselected file A remains unavailable before its block is fetched")
 
+    # Streaming requests can now pull blocks on demand, but the explicit fetch
+    # API still reports and requests only the blocks missing for file A.
     fetch_a = bob.post(f"/api/catalog/collections/{made['id']}/fetch", {
         "files": ["assets/catalog-asset-a.bin"],
     })
@@ -2929,8 +2929,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
           prune_resp["freed_bytes"] >= 1500 * 1024,
           "cache prune evicts unpinned catalog collection")
     bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
-    check(bob_coll["blocks_present"] == 0 and
-          fetch_file_bytes(bob, made["id"], "assets/catalog-asset-b.bin") is None,
+    check(bob_coll["blocks_present"] == 0,
           "pruned collection content removed from cache")
     bob.post("/api/settings", {"cache_quota_mb": 0})
 
@@ -2986,6 +2985,80 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
               "content diagnostics report retry and transfer counters")
     finally:
         os.kill(carol.proc.pid, signal.SIGCONT)
+
+    # All three peers are connected again here; verify progressive streaming
+    # of an incomplete catalog file over HTTP range requests, fetching only
+    # the blocks needed for playback/seeking.
+    bob.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)
+    alice.connect_contact_addr(bob_pk, "127.0.0.1", bob.listen_port)
+    bob.wait_peers(2, timeout=30)
+    alice.wait_peers(2, timeout=30)
+
+    # Progressive streaming: an incomplete catalog file is served over HTTP
+    # range requests, fetching only the blocks needed for playback/seeking.
+    stream_data = bytes((i * 29 + 11) % 256 for i in range(2 * 1024 * 1024))
+    stream_asset = cluster.root / "stream-video.bin"
+    stream_asset.write_bytes(stream_data)
+    stream_col = alice.post("/api/catalog/collections/local", {
+        "title": "Progressive Stream Collection",
+        "files": [{
+            "path": str(stream_asset),
+            "collection_path": "media/stream-video.bin",
+            "mime": "video/mp4",
+            "kind": "video",
+        }],
+    })
+    check(stream_col["ok"] and stream_col["block_count"] == 8,
+          "Alice creates an 8-block streamable video collection")
+    alice.post("/api/catalog/posts", {
+        "text": "streamable video post",
+        "media": [{
+            "collection": stream_col["id"],
+            "path": "media/stream-video.bin",
+            "name": "stream-video.bin",
+            "size": len(stream_data),
+            "mime": "video/mp4",
+            "kind": "video",
+        }],
+    })
+    wait_until(lambda: any(e.get("text") == "streamable video post"
+                           for e in bob.get("/api/catalog/feed")["entries"]),
+               timeout=25, description="Bob syncs streamable video post")
+    wait_until(
+        lambda: (lambda d: d.get("blocks_known") and d.get("block_count") == 8)(
+            bob.get(f"/api/catalog/collections/{stream_col['id']}")),
+        timeout=25, description="Bob syncs streamable collection block index")
+    check(bob.get(f"/api/catalog/collections/{stream_col['id']}")["blocks_present"] == 0,
+          "streamable collection has no blocks before playback")
+
+    def fetch_stream_range(node: PeerNode, coll_id: str, path: str, rng: str):
+        url = node.base_url + f"/api/catalog/collections/{coll_id}/files/{path}"
+        req = urllib.request.Request(url, headers={"Range": rng})
+        with urllib.request.urlopen(req, timeout=25) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+
+    st_status, st_headers, st_prefix = fetch_stream_range(
+        bob, stream_col["id"], "media/stream-video.bin", "bytes=0-65535")
+    check(st_status == 206 and len(st_prefix) == 65536 and
+          st_prefix == stream_data[:65536] and
+          st_headers.get("Content-Range") ==
+          f"bytes 0-65535/{len(stream_data)}",
+          "HTTP range streaming serves initial video bytes before full download")
+    after_prefix = bob.get(f"/api/catalog/collections/{stream_col['id']}")
+    check(0 < after_prefix["blocks_present"] < 8,
+          "progressive playback fetched only the initial mirrored blocks")
+    seek_start = 1900000
+    st_status, st_headers, st_seek = fetch_stream_range(
+        bob, stream_col["id"], "media/stream-video.bin",
+        f"bytes={seek_start}-{seek_start + 4095}")
+    check(st_status == 206 and st_seek ==
+          stream_data[seek_start:seek_start + 4096] and
+          st_headers.get("Content-Range") ==
+          f"bytes {seek_start}-{seek_start + 4095}/{len(stream_data)}",
+          "seeking requests and streams the target block range")
+    after_seek = bob.get(f"/api/catalog/collections/{stream_col['id']}")
+    check(after_seek["blocks_present"] > after_prefix["blocks_present"],
+          "seek fetched the corresponding later block on demand")
 
     # Catalog social events: signed profile update + reaction entries.
     profile = alice.post("/api/catalog/profile", {"name": "Alice Catalog"})

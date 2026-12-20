@@ -12,6 +12,7 @@ struct ChatMessage {
     QString status; /* sending | sent | failed for outgoing */
     bool outgoing = false;
     QVariantList media; /* embedded media maps */
+    QVariantList links; /* link preview maps */
 };
 
 /* Messages of the currently selected conversation. */
@@ -25,6 +26,7 @@ public:
         TimestampRole,
         MediaRole,
         StatusRole,
+        LinksRole,
     };
 
     explicit ConversationModel(QObject *parent = nullptr);
@@ -37,6 +39,7 @@ public:
 
     /* Returns true when the conversation changed. */
     bool setMessages(const QVector<ChatMessage> &messages);
+    void updateLinkPreview(const QString &url, const QVariantMap &preview);
 
 signals:
     void countChanged();

@@ -20,6 +20,7 @@ struct FeedPost {
     QString repostInfohash;
     QVariantList media;    /* maps: infohash,name,mime,kind,size,available,progress,fileUrl,textPreview */
     QVariantList embedded; /* maps: id,infohash,authorPk,authorName,timestamp,text,media */
+    QVariantList links;    /* maps: url + link preview fields */
     QVariantMap stats;     /* seen,reacted,reshares,reactions,myReaction,resharedByMe */
 };
 
@@ -41,6 +42,7 @@ public:
         RepostInfohashRole,
         EmbeddedRole,
         StatsRole,
+        LinksRole,
     };
 
     explicit FeedModel(QObject *parent = nullptr);
@@ -54,6 +56,7 @@ public:
 
     void setPosts(const QVector<FeedPost> &posts);
     void updatePostStats(const QString &postId, const QVariantMap &stats);
+    void updateLinkPreview(const QString &url, const QVariantMap &preview);
 
 signals:
     void countChanged();

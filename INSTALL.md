@@ -43,11 +43,12 @@ sudo apt install -y \
 | `libsodium-dev` | Ed25519, SHA-256, key derivation, secretbox |
 | `libssl-dev` | SHA-1 (BitTorrent wire), big-number math for MSE/PE |
 | `libminiupnpc-dev` | UPnP/NAT port mapping |
-| `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) |
+| `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) and Peeria Node link-preview fetching |
 | `qt6-base-dev` | Qt 6 base/Widgets modules used by the Quick/QML desktop build |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
 | `qt6-multimedia-dev` + `qml6-module-qtmultimedia` | inline video/audio playback and cached video poster thumbnails in the desktop feed and messages |
 | `libqt6svg6` | SVG icon rendering for the QML UI (on releases that split the image plugin, also `qt6-svg-plugins`) |
+| `yt-dlp` | optional; resolves video-platform links (YouTube, Vimeo, PeerTube, Rumble, BitChute, Dailymotion, etc.) for in-app playback on desktop and Node; otherwise links open in the system browser. Override the executable with `PEERIA_YTDLP_BIN`. |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; container deployment and worker validation |
 

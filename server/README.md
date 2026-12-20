@@ -23,10 +23,24 @@ NAS, Raspberry Pi or a Docker container.
   global feed index, no per-post torrent or descriptor file is created.
 - **Collections with Merkle-verified media:** media files are grouped into
   immutable signed multi-file collections (`/api/catalog/collections`), with
-  block-level fetch/serve over the content peer extension and HTTP range
-  streaming under `/api/catalog/collections/<id>/files/<path>`. Chat messages
+  block-level fetch/serve over the content peer extension and progressive
+  HTTP range streaming under `/api/catalog/collections/<id>/files/<path>` for
+  complete or still-downloading media. Chat messages
   embed catalog collection/path references and recipients fetch missing
   manifests/blocks on demand.
+- **Link previews, video cards & progressive media:** the embedded Web UI
+  safely linkifies shared URLs in catalog posts and message threads, fetches
+  cached OpenGraph/oEmbed/PeerTube previews and thumbnails with strict SSRF
+  guards, and renders video-platform/direct media cards with in-app
+  `<video>`/`<audio>` playback plus fullscreen modal and browser fallback.
+  Preview fetching is automatic by default and can be disabled with
+  `--no-link-previews` / `PEERIA_LINK_PREVIEWS=0` or the Settings toggle.
+  Optional `yt-dlp` (`PEERIA_YTDLP_BIN` or `PATH`) resolves platform pages;
+  `/api/link-preview/resolve` returns a direct stream URL or an error for
+  browser fallback. Catalog audio/video file URLs stream progressively over
+  HTTP Range while blocks are still downloading: missing blocks are requested
+  by range and awaited on demand, only needed blocks are fetched, and active
+  streams are excluded from cache pruning.
 - Stores a local message log (`messages.log`) of incoming and outgoing chat
   messages (including structured media messages) so you can test messaging with
   the desktop app headlessly.
@@ -151,6 +165,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --companion-api-token T API token for the paired companion node (if required)
 --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)
 --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)
+--link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -166,7 +181,10 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
 `PEERIA_CACHE_QUOTA_MB`, `PEERIA_DHT_ASSIST`, `PEERIA_PARENT_TUNNEL`,
 `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
-`PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`.
+`PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`,
+`PEERIA_LINK_PREVIEWS`. Optional video-link resolution also honours
+`PEERIA_YTDLP_BIN` (otherwise `yt-dlp` is looked up on `PATH`; if missing,
+video cards fall back to opening the original link in the browser).
 
 Config file format is `key=value` per line (`#` comments), e.g.:
 
@@ -200,9 +218,12 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`reaction`/`profile`) with cursor pagination and author feed heads |
 | GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
 | GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
-| GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking). If API token auth is on, use `?token=<token>` in media URLs. |
+| GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking and progressively serves still-downloading audio/video by requesting/awaiting only the blocks needed for the requested range). If API token auth is on, use `?token=<token>` in media URLs. |
 | GET | `/api/catalog/pins` | — | Pinned collection IDs |
 | GET | `/api/catalog/content/status` | — | Content scheduler diagnostics (pending blocks, provider hints, received/served blocks, retries) |
+| GET | `/api/link-preview?url=<url>` | optional `fetch=0`, `force=1` | Cached OpenGraph/oEmbed/PeerTube link preview metadata (state, title, description, host, thumbnail endpoint, platform/media kind); `force=1` fetches even when automatic previews are disabled (Load preview). Private/local addresses, credentials and non-http(s) URLs are rejected. |
+| GET | `/api/link-preview/image/<key>` | — | Serves a cached preview thumbnail with its detected image MIME type |
+| POST | `/api/link-preview/resolve` | `{"url":"https://…"}` | Resolves a direct media URL or optional `yt-dlp` platform page to `{"stream_url","media_kind","title"}`; returns an error when `yt-dlp` is missing/fails so clients fall back to the browser |
 | GET | `/api/messages` | `?peer=<hex>` | Local message log with parsed `text` and embedded `media` (optionally filtered) |
 | GET | `/api/activity` | — | Recent activity events |
 | GET | `/api/events` | optional `Last-Event-ID` / `?since=` | Server-Sent Events push stream (`hello`, `activity`, `peer`, `download`, `cache`); works with `EventSource` and `?token=…` auth |
@@ -225,7 +246,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
-| POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}` or `{"cache_quota_mb":1024}` | Update auto-share folder, catalog auto-fetch backup mode or cache quota (applies prune when quota > 0) |
+| POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}`, `{"cache_quota_mb":1024}` or `{"link_previews":false}` | Update auto-share folder, catalog auto-fetch backup mode, cache quota (applies prune when quota > 0) or automatic link-preview fetching (persisted) |
 | POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`), `{"pk":"…","device_pk":"<hex64>"}`, or `{"pk":"…","endpoints":["host:port",…]}` | Explicitly connect to a contact/device at known endpoint(s) (LAN, forwarded/tunnel address, or cached/BEP-46 device resolution) |
 | GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
@@ -275,8 +296,9 @@ data.
   post entry id; clients aggregate reactions from the feed.
 - `POST /api/catalog/collections/<id>/fetch` downloads missing blocks (from
   provider hints/author/contacts) and verifies each against the collection
-  Merkle root before storing; `GET .../files/<path>` serves completed files
-  with Range support.
+  Merkle root before storing; `GET .../files/<path>` serves complete files
+  and progressively streams incomplete audio/video files by requesting and
+  awaiting the needed block range on demand.
 - Chat messages with `media` publish single-file catalog collections and carry
   structured `collection`/`path` references
   (`{"peeria_message":1,"text":"…","media":[…]}`); recipients request missing
@@ -307,6 +329,34 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
   -d '{"peer":"<contact-hex64>","text":"Look at this","media":[{"path":"/shared/photo.jpg"}]}' \
   http://127.0.0.1:8787/api/messages
+```
+
+### Link previews and video links
+
+The Web UI automatically enriches `http(s)` links in catalog posts and message
+threads with cached metadata (title, description, site name and a cached
+thumbnail). Video platforms and direct media links also show a play action:
+`POST /api/link-preview/resolve` returns a direct stream for direct media URLs
+or, when the optional `yt-dlp` executable is installed, a resolved platform
+stream URL; if resolution fails the Web UI opens the original link in a new
+browser tab. Preview fetching is guarded against SSRF (only http/https,
+credential-free standard ports, no localhost/private/link-local IP literals or
+DNS results, redirect targets revalidated, bounded response size/time) and is
+fetched server-side then served from a local cache to avoid leaking users'
+browser IPs to arbitrary sites. Set `link_previews=false` in `node.conf`,
+`PEERIA_LINK_PREVIEWS=0`, `--no-link-previews`, or use the Settings toggle to
+require an explicit **Load preview** click; `GET /api/link-preview?force=1`
+still works for that action.
+
+```sh
+# Preview a page and resolve a direct video URL
+curl -s "http://127.0.0.1:8787/api/link-preview?url=https%3A%2F%2Fexample.com%2Fpage"
+curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"url":"https://cdn.example/clip.mp4"}' \
+  http://127.0.0.1:8787/api/link-preview/resolve
+# Disable automatic previews
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"link_previews":false}' http://127.0.0.1:8787/api/settings
 ```
 
 ### Quick test with curl

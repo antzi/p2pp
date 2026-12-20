@@ -23,6 +23,7 @@ bool FeedModel::samePost(const FeedPost &a, const FeedPost &b)
            a.repostInfohash == b.repostInfohash &&
            a.media == b.media &&
            a.embedded == b.embedded &&
+           a.links == b.links &&
            a.stats == b.stats;
 }
 
@@ -45,6 +46,7 @@ QVariant FeedModel::data(const QModelIndex &index, int role) const
     case RepostInfohashRole: return p.repostInfohash;
     case EmbeddedRole: return p.embedded;
     case StatsRole: return p.stats;
+    case LinksRole: return p.links;
     default: return QVariant();
     }
 }
@@ -65,6 +67,7 @@ QHash<int, QByteArray> FeedModel::roleNames() const
         {RepostInfohashRole, "repostInfohash"},
         {EmbeddedRole, "embedded"},
         {StatsRole, "stats"},
+        {LinksRole, "links"},
     };
 }
 
@@ -106,5 +109,41 @@ void FeedModel::updatePostStats(const QString &postId, const QVariantMap &stats)
             emit dataChanged(idx, idx, {StatsRole});
             return;
         }
+    }
+}
+
+static bool updateLinkList(QVariantList &links, const QString &url,
+                           const QVariantMap &preview)
+{
+    bool changed = false;
+    for (int i = 0; i < links.size(); ++i) {
+        QVariantMap item = links.at(i).toMap();
+        if (item.value(QStringLiteral("url")).toString() != url)
+            continue;
+        item = preview;
+        item.insert(QStringLiteral("url"), url);
+        if (links.at(i).toMap() != item) {
+            links[i] = item;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+void FeedModel::updateLinkPreview(const QString &url, const QVariantMap &preview)
+{
+    for (int i = 0; i < m_posts.size(); ++i) {
+        bool changed = updateLinkList(m_posts[i].links, url, preview);
+        for (int j = 0; j < m_posts[i].embedded.size(); ++j) {
+            QVariantMap emb = m_posts[i].embedded.at(j).toMap();
+            QVariantList embLinks = emb.value(QStringLiteral("links")).toList();
+            if (updateLinkList(embLinks, url, preview)) {
+                emb.insert(QStringLiteral("links"), embLinks);
+                m_posts[i].embedded[j] = emb;
+                changed = true;
+            }
+        }
+        if (changed)
+            emit dataChanged(index(i, 0), index(i, 0), {LinksRole});
     }
 }

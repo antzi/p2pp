@@ -43,6 +43,11 @@ public:
     /* Run a catalog operation on the daemon thread. */
     void postCatalogAction(
         std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action);
+    /* Blocking catalog operation on the daemon thread (used by the local
+       media streaming server from its worker thread). */
+    bool callCatalogSync(
+        std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action,
+        int timeout_ms = 10000);
 
     /* Re-emit the contact list (e.g. after editing a contact). */
     void refreshContacts();

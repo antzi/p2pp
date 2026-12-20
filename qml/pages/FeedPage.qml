@@ -16,6 +16,7 @@ Item {
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     signal navigate(int page)
+    signal openMediaTheater(string url, string name, string kind, string posterUrl)
     property var galleryHoverItem: null
     property real galleryHoverX: 0
     property real galleryHoverTop: 0
@@ -996,6 +997,7 @@ Item {
                 id: postCard
                 readonly property string authorPk: model.authorPk
                 readonly property var postMedia: model.media || []
+                readonly property var postLinks: model.links || []
                 readonly property var embeddedPosts: model.embedded || []
                 readonly property var postStats: model.stats || ({})
                 readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
@@ -1085,15 +1087,21 @@ Item {
                         Item { Layout.fillWidth: true }
                     }
 
-                    Text {
+                    LinkifiedText {
                         visible: (model.text || "").length > 0
                         Layout.fillWidth: true
-                        text: model.text || ""
+                        plainText: model.text || ""
                         color: theme.text
                         font.pixelSize: 14
-                        wrapMode: Text.Wrap
                         lineHeight: 1.25
-                        textFormat: Text.PlainText
+                    }
+
+                    Repeater {
+                        model: postCard.postLinks
+                        delegate: LinkPreviewCard {
+                            Layout.fillWidth: true
+                            link: modelData
+                        }
                     }
 
                     GridLayout {
@@ -1111,6 +1119,9 @@ Item {
                                 senderPk: postCard.authorPk
                                 onOpenImage: function(src, name) {
                                     imageViewer.show(src, name);
+                                }
+                                onRequestVideoFullscreen: function(src, name, poster) {
+                                    root.openMediaTheater(src, name, "video", poster);
                                 }
                             }
                         }
@@ -1166,14 +1177,19 @@ Item {
                                     }
                                     Item { Layout.fillWidth: true }
                                 }
-                                Text {
+                                LinkifiedText {
                                     visible: (modelData.text || "").length > 0
                                     Layout.fillWidth: true
-                                    text: modelData.text || ""
+                                    plainText: modelData.text || ""
                                     color: theme.text
                                     font.pixelSize: 13
-                                    wrapMode: Text.Wrap
-                                    textFormat: Text.PlainText
+                                }
+                                Repeater {
+                                    model: modelData.links || []
+                                    delegate: LinkPreviewCard {
+                                        Layout.fillWidth: true
+                                        link: modelData
+                                    }
                                 }
                                 GridLayout {
                                     visible: (modelData.media || []).length > 0
@@ -1191,6 +1207,9 @@ Item {
                                             compact: true
                                             onOpenImage: function(src, name) {
                                                 imageViewer.show(src, name);
+                                            }
+                                            onRequestVideoFullscreen: function(src, name, poster) {
+                                                root.openMediaTheater(src, name, "video", poster);
                                             }
                                         }
                                     }

@@ -4,7 +4,11 @@
 
 #include <QDebug>
 #include <QMetaObject>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -86,6 +90,54 @@ void CoreThread::postCatalogAction(
         if (m_catalog && m_catalogReady.load())
             action(d, *m_catalog);
     });
+}
+
+bool CoreThread::callCatalogSync(
+    std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action,
+    int timeout_ms)
+{
+    if (!m_daemon || !m_daemonReady || !m_catalog || !m_catalogReady.load())
+        return false;
+    struct Task {
+        std::function<void()> fn;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+    };
+    auto task = std::make_shared<Task>();
+    p2pp_daemon_t *d = m_daemon;
+    peeria::catalog::CatalogClient *catalog = m_catalog.get();
+    task->fn = [this, d, catalog, action = std::move(action)]() {
+        if (catalog && m_catalogReady.load())
+            action(d, *catalog);
+    };
+    auto *holder = new std::shared_ptr<Task>(task);
+    if (p2pp_daemon_post(d, [](void *ud) {
+            auto *h = static_cast<std::shared_ptr<Task> *>(ud);
+            std::shared_ptr<Task> t = *h;
+            delete h;
+            t->fn();
+            {
+                std::lock_guard<std::mutex> lock(t->mutex);
+                t->done = true;
+            }
+            t->cv.notify_all();
+        }, holder) != 0) {
+        delete holder;
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    std::unique_lock<std::mutex> lock(task->mutex);
+    while (!task->done) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0)
+            break;
+        task->cv.wait_for(lock, std::chrono::milliseconds(std::min<long long>(remaining, 100)),
+                          [&]() { return task->done; });
+    }
+    return task->done;
 }
 
 void CoreThread::notifyCatalogChanged()

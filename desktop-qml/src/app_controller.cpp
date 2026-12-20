@@ -3,6 +3,10 @@
 #include "catalog_client.h"
 #include "catalog_protocol.h"
 #include "video_poster.h"
+#include "link_preview.h"
+#include "link_preview_service.h"
+#include "video_link_resolver.h"
+#include "media_stream_server.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -522,6 +526,23 @@ AppController::AppController(QObject *parent)
     m_posters = new VideoPosterCache(this);
     connect(m_posters, &VideoPosterCache::posterReady, this,
             &AppController::videoPosterReady);
+    m_linkPreviewService = new LinkPreviewService(this);
+    m_videoResolver = new VideoLinkResolver(this);
+    connect(m_linkPreviewService, &LinkPreviewService::previewUpdated, this,
+            &AppController::onLinkPreviewUpdated);
+    connect(m_videoResolver, &VideoLinkResolver::resolved, this,
+            [this](const QString &url, const QString &streamUrl,
+                   const QString &mediaKind, const QString &title,
+                   const QString &error) {
+        if (!streamUrl.isEmpty()) {
+            emit videoPlaybackRequested(url, streamUrl,
+                                        title.isEmpty() ? QStringLiteral("Video") : title,
+                                        mediaKind.isEmpty() ? QStringLiteral("video") : mediaKind);
+            return;
+        }
+        openExternalUrl(url);
+        emit videoPlaybackFailed(url, error, true);
+    });
 
     connect(m_core, &CoreThread::daemonReady, this, &AppController::onDaemonReady);
     connect(m_core, &CoreThread::contactsLoaded, this, &AppController::onContactsLoaded);
@@ -532,6 +553,9 @@ AppController::AppController(QObject *parent)
     connect(m_core, &CoreThread::errorOccurred, this, &AppController::onErrorOccurred);
     connect(m_core, &CoreThread::catalogChanged, this, &AppController::refreshFeed,
             Qt::QueuedConnection);
+    m_mediaStreamServer = new LocalMediaStreamServer(m_core, m_dataDir, this);
+    connect(m_core, &CoreThread::catalogChanged, m_mediaStreamServer,
+            &LocalMediaStreamServer::notifyCatalogChanged, Qt::QueuedConnection);
 
     m_feedTimer = new QTimer(this);
     m_feedTimer->setInterval(2000);
@@ -543,6 +567,7 @@ AppController::AppController(QObject *parent)
 
     loadAutoShare();
     loadEndorsements();
+    loadLinkPreviewSettings();
     m_core->start();
 }
 
@@ -788,6 +813,7 @@ void AppController::rebuildConversation()
         m.status = sm.status;
         m.outgoing = sm.outgoing;
         m.media = enrichMediaList(parsed.media, m_messageMediaInfo);
+        m.links = previewLinksForText(m.text);
         list.append(m);
     }
     if (m_conversation->setMessages(list))
@@ -939,6 +965,12 @@ void AppController::refreshFeed()
                 out.insert(QStringLiteral("fileUrl"), QString());
                 out.insert(QStringLiteral("filePath"), QString());
                 out.insert(QStringLiteral("textPreview"), QString());
+                const QString mediaKind = out.value(QStringLiteral("kind")).toString();
+                if ((mediaKind == QLatin1String("video") ||
+                     mediaKind == QLatin1String("audio")) &&
+                    m_mediaStreamServer && cat::isHex(collection.toStdString(), 64))
+                    out.insert(QStringLiteral("streamUrl"),
+                               m_mediaStreamServer->urlFor(collection, path));
                 uint64_t file_size = size;
                 std::string mime_out;
                 std::string local_path;
@@ -1213,6 +1245,15 @@ void AppController::refreshFeed()
                     emit profilePublishedChanged();
                 }
                 m_torrents->replaceCatalogCollections(catalogCollections);
+                for (FeedPost &post : posts) {
+                    post.links = previewLinksForText(post.text);
+                    for (int ei = 0; ei < post.embedded.size(); ++ei) {
+                        QVariantMap emb = post.embedded.at(ei).toMap();
+                        emb.insert(QStringLiteral("links"),
+                                   previewLinksForText(emb.value(QStringLiteral("text")).toString()));
+                        post.embedded[ei] = emb;
+                    }
+                }
                 m_feed->setPosts(posts);
                 rebuildConversation();
             }, Qt::QueuedConnection);
@@ -1222,6 +1263,122 @@ void AppController::refreshFeed()
 QString AppController::videoPosterUrl(const QString &source)
 {
     return m_posters ? m_posters->posterUrl(source) : QString();
+}
+
+QString AppController::linkifyText(const QString &text) const
+{
+    return QString::fromStdString(peeria::links::linkifyHtml(text.toStdString()));
+}
+
+void AppController::openExternalUrl(const QString &url)
+{
+    std::string err;
+    if (!peeria::links::isSafeHttpUrl(url.trimmed().toStdString(), &err)) {
+        toast(QStringLiteral("Refusing to open link: %1")
+                  .arg(QString::fromStdString(err)));
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl(url.trimmed())))
+        toast(QStringLiteral("Could not open the link in your browser"));
+}
+
+void AppController::requestLinkPreview(const QString &url)
+{
+    if (!m_linkPreviewService || url.trimmed().isEmpty())
+        return;
+    m_linkPreviewService->requestPreview(url.trimmed(), true);
+}
+
+void AppController::playVideoLink(const QString &url)
+{
+    const QString clean = url.trimmed();
+    if (clean.isEmpty())
+        return;
+    std::string err;
+    if (!peeria::links::isSafeHttpUrl(clean.toStdString(), &err)) {
+        toast(QStringLiteral("Refusing to play link: %1").arg(QString::fromStdString(err)));
+        return;
+    }
+    toast(QStringLiteral("Opening video…"));
+    if (!m_videoResolver) return;
+    m_videoResolver->resolve(clean);
+}
+
+void AppController::setLinkPreviewsEnabled(bool enabled)
+{
+    if (m_linkPreviewsEnabled == enabled)
+        return;
+    m_linkPreviewsEnabled = enabled;
+    if (m_linkPreviewService)
+        m_linkPreviewService->setEnabled(enabled);
+    saveLinkPreviewSettings();
+    emit linkPreviewsChanged();
+    if (!m_linkPreviewsEnabled)
+        return;
+    refreshFeed();
+    rebuildConversation();
+}
+
+void AppController::loadLinkPreviewSettings()
+{
+    m_linkPreviewsEnabled = true;
+    QFile f(m_dataDir + QStringLiteral("/link_previews.json"));
+    if (f.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject() &&
+            doc.object().contains(QStringLiteral("enabled")))
+            m_linkPreviewsEnabled = doc.object().value(QStringLiteral("enabled")).toBool(true);
+    }
+    if (m_linkPreviewService)
+        m_linkPreviewService->setEnabled(m_linkPreviewsEnabled);
+}
+
+void AppController::saveLinkPreviewSettings() const
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("enabled"), m_linkPreviewsEnabled);
+    QFile f(m_dataDir + QStringLiteral("/link_previews.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+}
+
+void AppController::onLinkPreviewUpdated(const QString &url, const QVariantMap &preview)
+{
+    QVariantMap enriched = preview;
+    enriched.insert(QStringLiteral("url"), url);
+    if (m_feed)
+        m_feed->updateLinkPreview(url, enriched);
+    if (m_conversation)
+        m_conversation->updateLinkPreview(url, enriched);
+}
+
+QVariantList AppController::previewLinksForText(const QString &text)
+{
+    QVariantList out;
+    if (!m_linkPreviewService || text.trimmed().isEmpty())
+        return out;
+    const std::vector<std::string> urls =
+        peeria::links::extractLinks(text.toStdString(), 4);
+    for (const std::string &raw : urls) {
+        const QString url = QString::fromStdString(
+            peeria::links::normalizeUrlForCache(raw));
+        m_linkPreviewService->requestPreview(url);
+        QVariantMap item = m_linkPreviewService->preview(url);
+        item.insert(QStringLiteral("url"), url);
+        if (item.value(QStringLiteral("platform")).toString().isEmpty()) {
+            peeria::links::LinkPlatform platform;
+            if (peeria::links::detectVideoPlatform(raw, platform)) {
+                item.insert(QStringLiteral("platform"), QString::fromStdString(platform.id));
+                item.insert(QStringLiteral("platformLabel"), QString::fromStdString(platform.label));
+                item.insert(QStringLiteral("videoId"), QString::fromStdString(platform.video_id));
+                item.insert(QStringLiteral("mediaKind"), QString::fromStdString(platform.media_kind));
+                item.insert(QStringLiteral("directMedia"), platform.direct_media);
+            }
+        }
+        out.append(item);
+    }
+    return out;
 }
 
 QVariantMap AppController::localMediaPreview(const QString &path, const QString &name) const

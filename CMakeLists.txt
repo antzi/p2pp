@@ -24,9 +24,10 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
     add_subdirectory(tests)
 
     if(NOT P2PP_NO_DESKTOP AND P2PP_QML_UI)
-        find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml Widgets Multimedia)
+        find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml Widgets Multimedia Network)
         if(TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND
-           TARGET Qt6::Qml AND TARGET Qt6::Widgets AND TARGET Qt6::Multimedia)
+           TARGET Qt6::Qml AND TARGET Qt6::Widgets AND TARGET Qt6::Multimedia AND
+           TARGET Qt6::Network)
             add_subdirectory(desktop-qml)
         else()
             message(WARNING

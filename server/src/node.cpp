@@ -17,6 +17,7 @@
 #include "json.h"
 #include "mailbox.h"
 #include "media.h"
+#include "server_link_preview.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -161,6 +162,17 @@ bool Node::start(std::string &error)
 
     loadMessages();
     loadContactAutoDownloadPrefs();
+    {
+        bool lp_enabled = m_cfg.link_previews;
+        std::ifstream lp_file(m_cfg.data_dir + "/link_previews");
+        if (lp_file) {
+            std::string v;
+            std::getline(lp_file, v);
+            lp_enabled = (v == "1" || v == "true" || v == "on");
+        }
+        m_link_previews = std::make_unique<LinkPreviewService>(m_cfg.data_dir,
+                                                               lp_enabled);
+    }
 
     m_catalog = std::make_unique<peeria::catalog::CatalogStore>(
         m_cfg.data_dir + "/catalog.db");
@@ -376,6 +388,56 @@ void Node::stop()
         m_companion->stop();
     if (m_daemon && !m_finished.load())
         p2pp_daemon_stop(m_daemon);
+}
+
+std::string Node::linkPreviewJson(const std::string &url, bool fetch,
+                                std::string &error, bool force)
+{
+    if (!m_link_previews) {
+        error = "link preview service unavailable";
+        return std::string();
+    }
+    return m_link_previews->previewJson(url, fetch, error, force);
+}
+
+bool Node::linkPreviewImage(const std::string &key, std::string &path,
+                            std::string &mime, std::string &error) const
+{
+    if (!m_link_previews) {
+        error = "link preview service unavailable";
+        return false;
+    }
+    return m_link_previews->imageFile(key, path, mime, error);
+}
+
+bool Node::resolveVideoLink(const std::string &url, std::string &stream_url,
+                            std::string &media_kind, std::string &title,
+                            std::string &error)
+{
+    if (!m_link_previews) {
+        error = "link preview service unavailable";
+        return false;
+    }
+    return m_link_previews->resolveVideoStream(url, stream_url, media_kind,
+                                               title, error);
+}
+
+bool Node::linkPreviewsEnabled() const
+{
+    return m_link_previews ? m_link_previews->enabled() : m_cfg.link_previews;
+}
+
+bool Node::setLinkPreviews(bool enabled, std::string &error)
+{
+    error.clear();
+    if (!m_link_previews) {
+        error = "link preview service unavailable";
+        return false;
+    }
+    m_link_previews->setEnabled(enabled);
+    std::ofstream f(m_cfg.data_dir + "/link_previews", std::ios::trunc);
+    if (f) f << (enabled ? "1" : "0") << "\n";
+    return true;
 }
 
 std::string Node::companionStatusJson()
@@ -913,6 +975,8 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
                     break;
                 }
             }
+            if (m_active_streams.count(c.id))
+                in_flight = true;
         }
         if (in_flight) continue;
         std::error_code ec;
@@ -1205,6 +1269,7 @@ NodeSnapshot Node::snapshot()
         s.cache_quota_bytes = m_cache_quota_bytes;
     }
     s.profile_entry_id = m_profile_entry_id;
+    s.link_previews_enabled = linkPreviewsEnabled();
     {
         std::lock_guard<std::mutex> alock(m_auto_share_mutex);
         s.auto_share_enabled = m_auto_share_enabled;

@@ -128,9 +128,22 @@ public:
                          const std::vector<std::string> &files,
                          uint64_t now, CatalogFetchResult &out,
                          std::string &error);
+    /* Request a specific bounded list of blocks (used for priority streaming
+       windows and seek positions). */
+    bool requestBlocks(const std::string &id,
+                       const std::vector<uint64_t> &blocks, uint64_t now,
+                       CatalogFetchResult &out, std::string &error);
     bool collectionFileInfo(const std::string &id, const std::string &path,
                             std::string &local_path, std::string &mime,
                             uint64_t &size, std::string &error) const;
+    /* Layout information for progressive streaming even while some blocks
+       are not downloaded yet. target_path is the file under collections/<id>/;
+       complete is true when every block of the file is present. */
+    bool collectionStreamInfo(const std::string &id, const std::string &path,
+                              CollectionFile &out_file,
+                              std::string &local_path, std::string &mime,
+                              uint64_t &size, bool &complete,
+                              std::string &error) const;
     /* Run timeout/retry maintenance for pending block requests. */
     void runMaintenance(uint64_t now);
 

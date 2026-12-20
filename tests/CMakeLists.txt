@@ -5,6 +5,10 @@ if(PEERIA_TEST_PYTHON3_ANY)
     set_tests_properties(test_phase6_ux_packaging PROPERTIES TIMEOUT 30)
 endif()
 
+add_executable(test_link_preview test_link_preview.cpp)
+target_link_libraries(test_link_preview PRIVATE peeria_catalog)
+add_test(NAME test_link_preview COMMAND test_link_preview)
+
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
 add_test(NAME test_bencode COMMAND test_bencode)
@@ -80,6 +84,12 @@ if(TARGET p2ppd)
             COMMAND ${PEERIA_TEST_BASH} ${CMAKE_CURRENT_SOURCE_DIR}/run_node_api_test.sh
                     $<TARGET_FILE:p2ppd>)
         set_tests_properties(test_node_api PROPERTIES TIMEOUT 90)
+        if(PEERIA_TEST_PYTHON3)
+            add_test(NAME test_link_preview_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_link_preview_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_link_preview_api PROPERTIES TIMEOUT 90)
+        endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)
         add_test(NAME test_multi_peer
@@ -162,6 +172,7 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
         add_executable(test_core_thread_catalog
             test_core_thread_catalog.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/core_thread.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/media_stream_server.cpp
         )
         set_target_properties(test_core_thread_catalog PROPERTIES
             AUTOMOC ON
@@ -176,6 +187,26 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
             Qt6::Core peeria_catalog p2pp_core pthread)
         add_test(NAME test_core_thread_catalog COMMAND test_core_thread_catalog)
         set_tests_properties(test_core_thread_catalog PROPERTIES TIMEOUT 60)
+
+        if(TARGET Qt6::Network)
+            add_executable(test_link_preview_services
+                test_link_preview_services.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/link_preview_service.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/video_link_resolver.cpp
+            )
+            set_target_properties(test_link_preview_services PROPERTIES
+                AUTOMOC ON
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+            )
+            target_include_directories(test_link_preview_services PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
+            )
+            target_link_libraries(test_link_preview_services PRIVATE
+                Qt6::Core Qt6::Network peeria_catalog)
+            add_test(NAME test_link_preview_services COMMAND test_link_preview_services)
+            set_tests_properties(test_link_preview_services PROPERTIES TIMEOUT 60)
+        endif()
 
         if(TARGET Qt6::Gui AND TARGET Qt6::Multimedia)
             add_executable(test_video_poster

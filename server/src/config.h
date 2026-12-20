@@ -35,6 +35,7 @@ struct ServerConfig {
     std::string unix_socket;        /* optional Unix-domain HTTP API socket path */
     int cache_quota_mb = 0;         /* cached contact media quota in MiB (0 = unlimited) */
     bool dht_assist = true;         /* companion node announces parent endpoint in DHT */
+    bool link_previews = true;      /* automatically fetch link previews for Web UI/API */
     std::string parent_tunnel;      /* host:port of a paired companion reverse tunnel */
                                  /* (delegated/mobile devices reuse it to reach primary) */
     std::string config_path;

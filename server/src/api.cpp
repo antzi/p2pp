@@ -6,10 +6,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #include "json.h"
 #include "media.h"
@@ -517,6 +519,7 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"dht_incoming\":" << snap.dht_incoming
         << ",\"peers\":" << snap.peers << "}"
         << ",\"backup_all\":" << (snap.backup_all ? "true" : "false")
+        << ",\"link_previews_enabled\":" << (snap.link_previews_enabled ? "true" : "false")
         << ",\"auto_share\":" << autoShareJson(snap)
         << ",\"cache\":{\"quota_bytes\":" << snap.cache_quota_bytes
         << ",\"used_bytes\":" << snap.cache_used_bytes
@@ -556,7 +559,7 @@ HttpResponse htmlResponse()
     resp.contentType = "text/html; charset=utf-8";
     resp.body = kWebUiHtml;
     resp.headers.emplace_back("Content-Security-Policy",
-                              "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' blob:; img-src 'self' data:");
+                              "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' blob: https: http:; img-src 'self' data: https: http:");
     return resp;
 }
 
@@ -686,6 +689,39 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                            node.companionPresenceJson(),
                                            node.mailboxStatusJson(),
                                            node.devicesStatusJson()));
+    }
+    if (path == "/api/link-preview" && method == "GET") {
+        auto uit = req.query.find("url");
+        const std::string url = uit == req.query.end() ? std::string() : uit->second;
+        if (url.empty())
+            return jsonError(400, "url query parameter is required");
+        bool fetch = true;
+        auto fit = req.query.find("fetch");
+        if (fit != req.query.end() && (fit->second == "0" || fit->second == "false"))
+            fetch = false;
+        bool force = false;
+        auto rfit = req.query.find("force");
+        if (rfit != req.query.end() && (rfit->second == "1" || rfit->second == "true"))
+            force = true;
+        std::string preview, err;
+        preview = node.linkPreviewJson(url, fetch, err, force);
+        if (preview.empty())
+            return jsonError(400, err.empty() ? "link preview failed" : err);
+        return jsonResponse(200, "{\"ok\":true,\"preview\":" + preview + "}\n");
+    }
+    if (path.rfind("/api/link-preview/image/", 0) == 0 && method == "GET") {
+        const std::string key = lower(path.substr(
+            std::string("/api/link-preview/image/").size()));
+        std::string local_path, mime, err;
+        if (!node.linkPreviewImage(key, local_path, mime, err))
+            return jsonError(err == "invalid preview key" ? 400 : 404, err);
+        HttpResponse resp;
+        resp.status = 200;
+        resp.contentType = mime.empty() ? "image/jpeg" : mime;
+        resp.filePath = local_path;
+        resp.fileLength = static_cast<uint64_t>(
+            std::filesystem::file_size(local_path));
+        return resp;
     }
     if (path == "/api/companion/status" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"companion\":" +
@@ -931,10 +967,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 return jsonError(400, "collection id must be 64 hexadecimal characters");
             const std::string file_path =
                 urlDecode(rest.substr(files_pos + std::string("/files/").size()));
+            peeria::catalog::CollectionFile file_info;
             std::string local_path, mime, err;
             uint64_t size = 0;
-            if (!node.catalogCollectionFileInfo(id, file_path, local_path,
-                                                mime, size, err))
+            bool complete = false;
+            if (!node.catalogCollectionStreamInfo(id, file_path, file_info,
+                                                  local_path, mime, size, complete,
+                                                  err))
                 return jsonError(404, err);
             uint64_t start = 0;
             uint64_t end = size > 0 ? size - 1 : 0;
@@ -983,21 +1022,112 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             }
             if (unsatisfiable || (partial && (start >= size || end < start)))
                 return jsonError(416, "range not satisfiable");
+            if (complete) {
+                HttpResponse resp;
+                resp.status = partial ? 206 : 200;
+                resp.contentType = mime;
+                resp.filePath = local_path;
+                resp.fileOffset = partial ? start : 0;
+                resp.fileLength = partial ? (end - start + 1) : size;
+                resp.headers.emplace_back("Accept-Ranges", "bytes");
+                if (partial) {
+                    resp.headers.emplace_back(
+                        "Content-Range", "bytes " + std::to_string(start) +
+                                             "-" + std::to_string(end) +
+                                             "/" + std::to_string(size));
+                }
+                if (method == "HEAD")
+                    resp.suppressBody = true;
+                return resp;
+            }
+            uint64_t block_size = 0;
+            if (!node.catalogCollectionBlockSize(id, block_size, err) ||
+                block_size == 0)
+                return jsonError(503, err.empty() ? "collection layout unavailable" : err);
+            const uint64_t file_offset = file_info.offset;
+            const uint64_t abs_start = file_offset + start;
+            const uint64_t abs_end = file_offset + end;
+            const uint64_t first_block = abs_start / block_size;
+            const uint64_t last_block = abs_end / block_size;
+            std::vector<uint64_t> initial_blocks;
+            for (uint64_t b = first_block;
+                 b <= last_block && b <= file_info.block_end &&
+                 b <= first_block + 3; ++b)
+                initial_blocks.push_back(b);
+            if (!node.requestCatalogBlocks(id, initial_blocks, err))
+                return jsonError(503, err.empty() ? "no provider for media" : err);
+            if (!node.waitCatalogBlock(id, first_block, 15000))
+                return jsonError(503, "media blocks are not available yet");
             HttpResponse resp;
             resp.status = partial ? 206 : 200;
             resp.contentType = mime;
-            resp.filePath = local_path;
-            resp.fileOffset = partial ? start : 0;
-            resp.fileLength = partial ? (end - start + 1) : size;
             resp.headers.emplace_back("Accept-Ranges", "bytes");
+            resp.headers.emplace_back("Content-Length",
+                                      std::to_string(end - start + 1));
             if (partial) {
                 resp.headers.emplace_back(
                     "Content-Range", "bytes " + std::to_string(start) +
                                          "-" + std::to_string(end) +
                                          "/" + std::to_string(size));
             }
-            if (method == "HEAD")
-                resp.suppressBody = true;
+            const bool is_head = method == "HEAD";
+            const std::string capture_path = local_path;
+            const uint64_t capture_start = start;
+            const uint64_t capture_end = end;
+            const uint64_t capture_file_offset = file_offset;
+            const uint64_t capture_block_size = block_size;
+            const uint64_t capture_block_end = file_info.block_end;
+            resp.stream = [&node, id, capture_path, capture_start, capture_end,
+                           capture_file_offset, capture_block_size,
+                           capture_block_end, is_head](
+                              const HttpResponse::StreamWriter &writer) {
+                if (is_head)
+                    return;
+                node.trackCatalogStream(id, 1);
+                struct StreamGuard {
+                    Node *node;
+                    std::string id;
+                    ~StreamGuard() { node->trackCatalogStream(id, -1); }
+                } guard{&node, id};
+                int fd = -1;
+                uint64_t pos = capture_start;
+                const uint64_t end_exclusive = capture_end + 1;
+                while (pos < end_exclusive) {
+                    const uint64_t abs_pos = capture_file_offset + pos;
+                    const uint64_t block = abs_pos / capture_block_size;
+                    if (!node.waitCatalogBlock(id, block, 0)) {
+                        std::vector<uint64_t> wanted;
+                        const uint64_t want_last = std::min<uint64_t>(
+                            capture_block_end, block + 3);
+                        for (uint64_t b = block; b <= want_last; ++b)
+                            wanted.push_back(b);
+                        std::string rerr;
+                        node.requestCatalogBlocks(id, wanted, rerr);
+                        if (!node.waitCatalogBlock(id, block, 30000))
+                            break;
+                    }
+                    if (fd < 0) {
+                        fd = ::open(capture_path.c_str(), O_RDONLY);
+                        if (fd < 0) break;
+                    }
+                    const uint64_t next_block_abs =
+                        (block + 1) * capture_block_size;
+                    const uint64_t block_end_pos = std::min<uint64_t>(
+                        end_exclusive, next_block_abs - capture_file_offset);
+                    const size_t chunk = static_cast<size_t>(
+                        std::min<uint64_t>(block_end_pos - pos, 64 * 1024));
+                    char buf[64 * 1024];
+                    const ssize_t n = ::pread(fd, buf, chunk,
+                                              static_cast<off_t>(pos));
+                    if (n <= 0)
+                        break;
+                    if (!writer(buf, static_cast<size_t>(n)))
+                        break;
+                    pos += static_cast<uint64_t>(n);
+                }
+                if (fd >= 0)
+                    ::close(fd);
+            };
             return resp;
         }
         const std::string id = lower(rest);
@@ -1100,6 +1230,17 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (!parseJsonBody(req, body, parse_error))
         return jsonError(400, parse_error);
 
+    if (path == "/api/link-preview/resolve") {
+        const std::string url = body.getString("url", "");
+        if (url.empty())
+            return jsonError(400, "url is required");
+        std::string stream_url, media_kind, title, err;
+        if (!node.resolveVideoLink(url, stream_url, media_kind, title, err))
+            return jsonError(400, err.empty() ? "could not resolve video stream" : err);
+        return jsonOk("\"stream_url\":" + quote(stream_url) +
+                      ",\"media_kind\":" + quote(media_kind) +
+                      ",\"title\":" + quote(title));
+    }
     if (path == "/api/endorsements") {
         const std::string subject = lower(body.getString(
             "subject", body.getString("subject_pk", body.getString("pk", ""))));
@@ -1762,6 +1903,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (cfg.companion_enabled)
             return jsonError(400, "auto-share and backup-all settings are disabled in companion mode");
         bool changed = false;
+        if (body.has("link_previews")) {
+            std::string lp_err;
+            if (!node.setLinkPreviews(body.getBool("link_previews", true), lp_err))
+                return jsonError(503, lp_err);
+            node.addActivity("settings", std::string("Link previews ") +
+                                           (body.getBool("link_previews", true)
+                                                ? "enabled" : "disabled"));
+            changed = true;
+        }
         if (body.has("auto_share_enabled") || body.has("auto_share_folder") ||
             body.has("auto_share_recursive")) {
             const bool has_enabled = body.has("auto_share_enabled");

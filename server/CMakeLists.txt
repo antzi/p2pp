@@ -23,6 +23,7 @@ add_executable(p2ppd
     src/companion.cpp
     src/http_server.cpp
     src/api.cpp
+    src/link_preview.cpp
 )
 
 target_include_directories(p2ppd PRIVATE
@@ -34,10 +35,12 @@ target_compile_definitions(p2ppd PRIVATE
     PEERIA_VERSION="${PROJECT_VERSION}"
 )
 
+find_package(CURL REQUIRED)
 target_link_libraries(p2ppd
     PRIVATE
         peeria_catalog
         p2pp_core
+        CURL::libcurl
         pthread
 )
 

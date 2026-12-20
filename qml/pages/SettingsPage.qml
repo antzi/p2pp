@@ -244,6 +244,56 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                implicitHeight: linkCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: linkCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 12
+
+                    Text {
+                        text: "Link previews"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Automatically fetch page titles, descriptions and video thumbnails for links in your feed and messages. Private/local addresses are blocked; turn this off to fetch previews only when you click Load preview."
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        spacing: 10
+                        Toggle {
+                            checked: app.linkPreviewsEnabled
+                            accessibleName: "Load link previews automatically"
+                            onToggled: function(value) {
+                                app.setLinkPreviewsEnabled(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Load link previews automatically"
+                            color: theme.text
+                            font.pixelSize: 13
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 implicitHeight: shortcutsCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface

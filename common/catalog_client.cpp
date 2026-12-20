@@ -794,10 +794,10 @@ void CatalogClient::runMaintenance(uint64_t now)
         retryContentBlock(key, "", now);
 }
 
-bool CatalogClient::fetchCollection(const std::string &id,
-                                    const std::vector<std::string> &files,
-                                    uint64_t now, CatalogFetchResult &out,
-                                    std::string &error)
+bool CatalogClient::requestBlocks(const std::string &id,
+                                  const std::vector<uint64_t> &wanted_in,
+                                  uint64_t now, CatalogFetchResult &out,
+                                  std::string &error)
 {
     error.clear();
     out = CatalogFetchResult();
@@ -809,16 +809,20 @@ bool CatalogClient::fetchCollection(const std::string &id,
     CollectionContent content;
     if (!loadCollectionContent(id, manifest, content, error))
         return false;
-    std::vector<uint64_t> wanted;
-    if (!collectionBlocksForFiles(manifest, files, wanted, error))
-        return false;
-    if (wanted.empty()) {
+    if (wanted_in.empty()) {
         error = "collection has no blocks to fetch";
         return false;
     }
-    if (wanted.size() > 2048) {
+    if (wanted_in.size() > 2048) {
         error = "too many blocks requested in one fetch";
         return false;
+    }
+    std::vector<uint64_t> wanted = wanted_in;
+    for (uint64_t block : wanted) {
+        if (block >= content.block_hashes.size()) {
+            error = "block index out of range";
+            return false;
+        }
     }
     std::vector<uint64_t> to_request;
     std::vector<std::string> keys;
@@ -959,6 +963,30 @@ bool CatalogClient::fetchCollection(const std::string &id,
     return true;
 }
 
+bool CatalogClient::fetchCollection(const std::string &id,
+                                    const std::vector<std::string> &files,
+                                    uint64_t now, CatalogFetchResult &out,
+                                    std::string &error)
+{
+    error.clear();
+    out = CatalogFetchResult();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!m_store->getCollection(id, manifest, error))
+        return false;
+    std::vector<uint64_t> wanted;
+    if (!collectionBlocksForFiles(manifest, files, wanted, error))
+        return false;
+    if (wanted.empty()) {
+        error = "collection has no blocks to fetch";
+        return false;
+    }
+    return requestBlocks(id, wanted, now, out, error);
+}
+
 bool CatalogClient::collectionFileInfo(const std::string &id,
                                        const std::string &path,
                                        std::string &local_path,
@@ -1012,6 +1040,71 @@ bool CatalogClient::collectionFileInfo(const std::string &id,
     local_path = it->second;
     mime = target->mime.empty() ? "application/octet-stream" : target->mime;
     size = target->size;
+    return true;
+}
+
+bool CatalogClient::collectionStreamInfo(const std::string &id,
+                                          const std::string &path,
+                                          CollectionFile &out_file,
+                                          std::string &local_path,
+                                          std::string &mime, uint64_t &size,
+                                          bool &complete,
+                                          std::string &error) const
+{
+    error.clear();
+    complete = false;
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!m_store->getCollection(id, manifest, error))
+        return false;
+    const CollectionFile *target = nullptr;
+    for (const CollectionFile &f : manifest.files) {
+        if (f.path == path) {
+            target = &f;
+            break;
+        }
+    }
+    if (!target) {
+        error = "collection file not found";
+        return false;
+    }
+    out_file = *target;
+    mime = target->mime.empty() ? "application/octet-stream" : target->mime;
+    size = target->size;
+    std::map<std::string, std::string> paths;
+    bool local_sources = false;
+    if (!collectionActualPaths(id, manifest, paths, local_sources, error))
+        return false;
+    auto it = paths.find(path);
+    if (it == paths.end() || it->second.empty()) {
+        error = "collection file path missing";
+        return false;
+    }
+    local_path = it->second;
+    if (local_sources) {
+        complete = true;
+        return true;
+    }
+    complete = true;
+    for (uint64_t block = target->block_start; block <= target->block_end; ++block) {
+        bool present = false;
+        if (!m_store->blockPresent(id, block, present, error))
+            return false;
+        if (!present) {
+            complete = false;
+            break;
+        }
+    }
+    if (!complete) {
+        /* writeCollectionBlock creates the target path; make sure the parent
+           exists so readers can open it as soon as the first block lands. */
+        const size_t slash = local_path.find_last_of('/');
+        if (slash != std::string::npos)
+            std::filesystem::create_directories(local_path.substr(0, slash));
+    }
     return true;
 }
 

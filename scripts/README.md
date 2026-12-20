@@ -37,6 +37,10 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 # GET /api/events                            : SSE push stream (Web UI subscribes)
 # POST /api/catalog/collections/<id>/pin    : keep/pin catalog collections
 
+# Optional video-platform resolver for link cards (desktop + Node):
+#   export PEERIA_YTDLP_BIN=/path/to/yt-dlp   (or install yt-dlp on PATH)
+# Without it, video cards still show previews and open the link in the browser.
+# Link previews can be disabled per node with --no-link-previews / PEERIA_LINK_PREVIEWS=0.
 # after building build/server/p2ppd
 ./scripts/run-multi-peer-tests.sh                       # all scenarios
 ./scripts/run-multi-peer-tests.sh --scenario social --keep

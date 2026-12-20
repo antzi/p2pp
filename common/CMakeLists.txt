@@ -13,6 +13,7 @@ add_library(peeria_catalog STATIC
     catalog_sync.cpp
     catalog_client.cpp
     content_sync.cpp
+    link_preview.cpp
 )
 
 target_include_directories(peeria_catalog

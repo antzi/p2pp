@@ -192,6 +192,25 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .chip-file { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-alt); border: 1px solid var(--border); border-radius: 999px; padding: 4px 10px; font-size: 12px; }
 .chip-file button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.link-preview-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-alt); overflow: hidden; max-width: 100%; }
+.link-preview-card.compact { flex-direction: row; align-items: center; padding: 8px; }
+.link-preview-thumb { position: relative; width: 100%; max-height: 220px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg); border: 1px solid var(--border); }
+.link-preview-card.compact .link-preview-thumb { width: 58px; height: 58px; aspect-ratio: auto; flex: none; }
+.link-preview-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.link-preview-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
+.link-preview-site { font-size: 10px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.link-preview-title { font-size: 13px; font-weight: 650; color: var(--text); overflow-wrap: anywhere; }
+.link-preview-desc { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.link-preview-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.link-preview-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: var(--accent); font-size: 10px; font-weight: 650; }
+.link-play-overlay { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.25); color: #fff; font-size: 26px; text-shadow: 0 1px 6px #000; }
+.link-preview-loading { color: var(--muted); font-size: 11px; }
+.video-modal { position: fixed; inset: 0; z-index: 900; display: flex; align-items: center; justify-content: center; background: rgba(0,0,0,.88); padding: 20px; }
+.video-modal.hidden { display: none; }
+.video-modal-card { width: min(1080px, 96vw); max-height: 94vh; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.video-modal-card video { width: 100%; max-height: 78vh; background: #000; border-radius: 9px; }
+.video-modal-card audio { width: 100%; }
+.post-text a, .bubble a { color: var(--accent); text-decoration: underline; overflow-wrap: anywhere; }
 .feed-list { display: flex; flex-direction: column; gap: 14px; }
 .post { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; }
 .post-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -508,6 +527,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Link previews</div>
+      <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview.</div>
+      <label class="check"><input type="checkbox" id="link-previews-enabled"> Load link previews automatically</label>
+      <button class="btn small" data-action="save-link-previews" style="margin-top:8px">Save link preview setting</button>
+    </div>
+
+    <div class="card">
       <div class="card-title">Cache &amp; pins</div>
       <div class="hint">Pin important collections so automatic cache pruning never removes them. Cached-media quota applies to old unpinned downloaded collections (authored collections are never pruned).</div>
       <div id="cache-body" class="muted small"></div>
@@ -683,6 +709,226 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (m && m.collection && m.path)
       return catalogMediaUrl(m.collection, m.path);
     return "";
+  }
+
+  function apiUrlWithToken(path) {
+    if (!token) return path;
+    return path + (path.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(token);
+  }
+
+  function extractLinksJs(text) {
+    const out = [];
+    const seen = new Set();
+    const re = /https?:\/\/[^\s<>"']+/g;
+    let m;
+    while ((m = re.exec(String(text || ""))) !== null && out.length < 4) {
+      let url = m[0].replace(/[.,;:!?]+$/g, "");
+      while (/[)\]]$/.test(url)) {
+        const close = url.slice(-1);
+        const open = close === ")" ? "(" : "[";
+        const opens = url.split(open).length - 1;
+        const closes = url.split(close).length - 1;
+        if (closes > opens) url = url.slice(0, -1); else break;
+      }
+      if (!u_httpsSafe(url)) continue;
+      if (!seen.has(url)) { seen.add(url); out.push(url); }
+    }
+    return out;
+  }
+
+  function u_httpsSafe(url) {
+    return /^https?:\/\//i.test(url) && !/[\s<>]/.test(url) && !/@/.test(url.split("/")[2] || "") &&
+           !/^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url);
+  }
+
+  function linkifyText(text) {
+    const raw = String(text || "");
+    const re = /https?:\/\/[^\s<>"']+/g;
+    let out = "", last = 0, m;
+    while ((m = re.exec(raw)) !== null) {
+      let url = m[0].replace(/[.,;:!?]+$/g, "");
+      const suffix = m[0].slice(url.length);
+      out += esc(raw.slice(last, m.index));
+      if (u_httpsSafe(url))
+        out += '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>';
+      else
+        out += esc(url);
+      out += esc(suffix);
+      last = m.index + m[0].length;
+    }
+    out += esc(raw.slice(last));
+    return out.replace(/\n/g, "<br>");
+  }
+
+  const linkPreviewCache = new Map();
+  const linkPreviewPending = new Map();
+  let linkPreviewQueue = [];
+  let linkPreviewActive = 0;
+  const linkPreviewConcurrency = 3;
+
+  function renderLinkPreviewHtml(preview, url, compact) {
+    const p = preview || {};
+    const state = p.state || "idle";
+    const host = p.host || "";
+    const title = p.title || "";
+    const desc = p.description || "";
+    const site = p.site_name || host;
+    const kind = p.media_kind || "page";
+    const platform = p.platform || "";
+    const label = p.platform_label || (platform === "direct" ? (kind === "audio" ? "Audio" : "Video") : "");
+    const isMedia = kind === "video" || kind === "audio" ||
+      (platform && platform !== "direct" && platform !== "page");
+    const imageUrl = p.image_url ? apiUrlWithToken(p.image_url) : "";
+    const cls = "link-preview-card" + (compact ? " compact" : "");
+    let html = '<div class="' + cls + '" data-link-preview="' + esc(url) + '">';
+    if (imageUrl) {
+      html += '<div class="link-preview-thumb"><img loading="lazy" src="' + esc(imageUrl) +
+        '" alt="' + esc(title || host) + '">' +
+        (isMedia ? '<div class="link-play-overlay">▶</div>' : '') + '</div>';
+    }
+    html += '<div class="link-preview-body">';
+    html += '<div class="link-preview-site">' +
+      (label ? '<span class="link-preview-badge">' + esc(label) + '</span> ' : '') +
+      esc(site || url) + '</div>';
+    if (title) html += '<div class="link-preview-title">' + esc(title) + '</div>';
+    if (desc) html += '<div class="link-preview-desc">' + esc(desc) + '</div>';
+    if (!title && !desc) html += '<div class="link-preview-site" style="word-break:break-all">' + esc(url) + '</div>';
+    if (state === "loading") html += '<div class="link-preview-loading">Loading preview…</div>';
+    if (state === "error" && p.error) html += '<div class="link-preview-desc">' + esc(p.error) + '</div>';
+    html += '<div class="link-preview-actions">';
+    if (isMedia) {
+      html += '<button class="btn small primary" data-action="play-link-media" data-url="' + esc(url) + '">' +
+        (kind === "audio" ? "Play audio" : "Play video") + '</button>';
+    }
+    html += '<button class="btn small" data-action="open-link" data-url="' + esc(url) + '">Open</button>';
+    if (state !== "ready" && state !== "loading")
+      html += '<button class="btn small" data-action="load-link-preview" data-url="' + esc(url) + '">Load preview</button>';
+    html += '</div></div></div>';
+    return html;
+  }
+
+  function linkHost(url) {
+    try { return new URL(url).host || ""; } catch (e) { return ""; }
+  }
+
+  function renderLinkPlaceholders(text, compact) {
+    const links = extractLinksJs(text);
+    const auto = !!(state && state.link_previews_enabled !== false);
+    return links.map(function (url) {
+      const cached = linkPreviewCache.get(url);
+      if (cached) return renderLinkPreviewHtml(cached, url, compact);
+      const host = linkHost(url);
+      if (!auto) {
+        return renderLinkPreviewHtml({ state: "disabled", host: host, media_kind: "page" }, url, compact);
+      }
+      if (!linkPreviewPending.has(url)) queueLinkPreview(url, false);
+      return renderLinkPreviewHtml({ state: "loading", host: host, media_kind: "page" }, url, compact);
+    }).join("");
+  }
+
+  function queueLinkPreview(url, force) {
+    if (!url) return;
+    if (!force && linkPreviewCache.has(url)) { refreshLinkPreviewDom(url); return; }
+    if (linkPreviewPending.has(url)) return;
+    linkPreviewQueue.push({ url: url, force: !!force });
+    drainLinkPreviewQueue();
+  }
+
+  function drainLinkPreviewQueue() {
+    while (linkPreviewActive < linkPreviewConcurrency && linkPreviewQueue.length) {
+      const item = linkPreviewQueue.shift();
+      linkPreviewActive++;
+      fetchLinkPreview(item.url, item.force).finally(function () {
+        linkPreviewActive--;
+        drainLinkPreviewQueue();
+      });
+    }
+  }
+
+  async function fetchLinkPreview(url, force) {
+    if (linkPreviewPending.has(url)) return linkPreviewPending.get(url);
+    const p = (async function () {
+      try {
+        let path = "/api/link-preview?url=" + encodeURIComponent(url);
+        if (force) path += "&force=1";
+        const res = await apiFetch(path);
+        const preview = res.preview || res;
+        linkPreviewCache.set(url, preview);
+        refreshLinkPreviewDom(url);
+      } catch (e) {
+        linkPreviewCache.set(url, { state: "error", error: String(e.message || e), host: "" });
+        refreshLinkPreviewDom(url);
+      } finally {
+        linkPreviewPending.delete(url);
+      }
+    })();
+    linkPreviewPending.set(url, p);
+    return p;
+  }
+
+  function refreshLinkPreviewDom(url) {
+    const preview = linkPreviewCache.get(url);
+    if (!preview) return;
+    document.querySelectorAll("[data-link-preview]").forEach(function (el) {
+      if (el.getAttribute("data-link-preview") !== url) return;
+      const compact = el.classList.contains("compact");
+      const tmp = document.createElement("div");
+      tmp.innerHTML = renderLinkPreviewHtml(preview, url, compact);
+      if (tmp.firstElementChild) el.replaceWith(tmp.firstElementChild);
+    });
+  }
+
+  function hydrateLinkPreviews(root) {
+    if (!state || state.link_previews_enabled === false) return;
+    (root || document).querySelectorAll("[data-link-preview]").forEach(function (el) {
+      const url = el.getAttribute("data-link-preview");
+      if (!url) return;
+      if (linkPreviewCache.has(url)) {
+        refreshLinkPreviewDom(url);
+      } else if (!linkPreviewPending.has(url)) {
+        queueLinkPreview(url, false);
+      }
+    });
+  }
+
+  async function playLinkMedia(url) {
+    showToast("Resolving media…");
+    try {
+      const res = await postJson("/api/link-preview/resolve", { url: url });
+      openVideoModal(res.stream_url, res.title || "Media", res.media_kind || "video");
+    } catch (e) {
+      window.open(url, "_blank", "noopener,noreferrer");
+      showToast("Opened link in a new browser tab", false);
+    }
+  }
+
+  function openVideoModal(streamUrl, title, kind) {
+    let modal = $("video-modal");
+    if (!modal) {
+      modal = document.createElement("div");
+      modal.id = "video-modal";
+      modal.className = "video-modal";
+      modal.innerHTML = '<div class="video-modal-card"><div class="row-between"><b id="video-modal-title"></b>' +
+        '<button class="btn small danger" data-action="close-video-modal">Close</button></div>' +
+        '<div id="video-modal-body"></div></div>';
+      document.body.appendChild(modal);
+    }
+    modal.classList.remove("hidden");
+    $("video-modal-title").textContent = title || "Media";
+    const body = $("video-modal-body");
+    if (kind === "audio") {
+      body.innerHTML = '<audio controls autoplay src="' + esc(streamUrl) + '"></audio>';
+    } else {
+      body.innerHTML = '<video controls autoplay playsinline src="' + esc(streamUrl) + '"></video>';
+    }
+  }
+
+  function closeVideoModal() {
+    const modal = $("video-modal");
+    if (!modal) return;
+    modal.classList.add("hidden");
+    const body = $("video-modal-body");
+    if (body) body.innerHTML = "";
   }
 
   async function apiFetch(path, options) {
@@ -867,9 +1113,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '">' + emoji + (count > 0 ? " " + count : "") + '</button>';
       }).join(" ");
       return '<div class="card"><div class="meta">' + esc(author) + ' · ' + esc(ts) +
-        '</div><div style="margin-top:6px">' + esc(e.text || "") + '</div>' + media +
+        '</div><div style="margin-top:6px" class="post-text">' + linkifyText(e.text || "") + '</div>' +
+        renderLinkPlaceholders(e.text || "", false) + media +
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div></div>';
     }).join("");
+    hydrateLinkPreviews(el);
   }
 
   async function refreshFiles() {
@@ -1014,12 +1262,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '" loading="lazy" data-action="zoom-image" data-src="' + esc(url) + '" data-name="' + esc(m.name) + '"></div>';
     }
     if (kind === "video") {
-      if (!m.available) return placeholderHtml(m, pct, "Fetching video…");
-      return '<div class="media-tile"><video class="post-video" controls preload="metadata" src="' + esc(url) + '"></video></div>';
+      if (!m.available && !(m.collection && m.path)) return placeholderHtml(m, pct, "Fetching video…");
+      return '<div class="media-tile"><video class="post-video" controls preload="metadata" src="' + esc(url) + '"></video>' +
+        (m.available ? "" : '<div class="item-sub" style="padding:4px 8px">Streaming while fetching · ' + pct + '%</div>') + '</div>';
     }
     if (kind === "audio") {
-      if (!m.available) return placeholderHtml(m, pct, "Fetching audio…");
+      if (!m.available && !(m.collection && m.path)) return placeholderHtml(m, pct, "Fetching audio…");
       return '<div class="media-tile"><div style="padding:10px"><div class="item-sub">' + esc(m.name) +
+        (m.available ? "" : ' · streaming while fetching · ' + pct + '%') +
         '</div><audio controls preload="metadata" src="' + esc(url) + '"></audio></div></div>';
     }
     if (kind === "text") {
@@ -1127,12 +1377,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         const media = m.media || [];
         const hasMedia = media.length > 0;
         const mediaHtml = renderMediaGrid(media, m.outgoing ? null : m.peer);
+        const text = m.text || "";
         return '<div class="msg ' + (m.outgoing ? "outgoing" : "incoming") + (hasMedia ? " with-media" : "") + '">' +
-          (m.text ? '<div class="bubble">' + esc(m.text) + '</div>' : '') +
+          (text ? '<div class="bubble">' + linkifyText(text) + '</div>' : '') +
+          renderLinkPlaceholders(text, true) +
           mediaHtml +
           '<div class="time">' + esc(fmtTime(m.timestamp)) + '</div></div>';
       }).join("");
     }
+    hydrateLinkPreviews(listEl);
     listEl.scrollTop = listEl.scrollHeight;
   }
 
@@ -1147,6 +1400,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       $("autoshare-folder").value = share.folder || "";
     $("autoshare-enabled").checked = !!share.enabled;
     $("autoshare-recursive").checked = !!share.recursive;
+    if ($("link-previews-enabled"))
+      $("link-previews-enabled").checked = state.link_previews_enabled !== false;
     const b = $("backup-toggle-btn");
     b.textContent = state.backup_all ? "On — turn off" : "Off — turn on";
     b.className = "btn" + (state.backup_all ? " primary" : "");
@@ -1653,6 +1908,24 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(pinned ? "Collection pinned" : "Collection unpinned");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Pin failed", true); }
+    } else if (action === "open-link") {
+      const url = el.getAttribute("data-url") || "";
+      if (u_httpsSafe(url)) window.open(url, "_blank", "noopener,noreferrer");
+    } else if (action === "load-link-preview") {
+      const url = el.getAttribute("data-url") || "";
+      if (url) { linkPreviewCache.delete(url); queueLinkPreview(url, true); }
+    } else if (action === "play-link-media") {
+      const url = el.getAttribute("data-url") || "";
+      if (url && u_httpsSafe(url)) playLinkMedia(url);
+    } else if (action === "close-video-modal") {
+      closeVideoModal();
+    } else if (action === "save-link-previews") {
+      const enabled = !!($("link-previews-enabled") && $("link-previews-enabled").checked);
+      try {
+        await postJson("/api/settings", { link_previews: enabled });
+        showToast(enabled ? "Link previews enabled" : "Link previews disabled");
+        await refresh();
+      } catch (e) { showToast(e.message || "Save failed", true); }
     } else if (action === "save-cache-quota") {
       const raw = ($("cache-quota") && $("cache-quota").value || "").trim();
       const quota = raw === "" ? 0 : Math.max(0, Math.min(1048576, Math.round(Number(raw) || 0)));

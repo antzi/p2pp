@@ -8,9 +8,12 @@ Item {
     property string name: ""
     property string posterUrl: ""
     property string accessibleName: ""
+    property bool autoPlay: false
+    property bool allowFullscreen: true
     implicitHeight: 210
     implicitWidth: 320
     activeFocusOnTab: true
+    signal fullscreenRequested()
 
     Accessible.role: Accessible.Grouping
     Accessible.name: accessibleName.length > 0 ? accessibleName
@@ -47,6 +50,9 @@ Item {
         } else if (event.key === Qt.Key_End && player.duration > 0) {
             player.setPosition(Math.floor(player.duration) - 1);
             event.accepted = true;
+        } else if (event.key === Qt.Key_F) {
+            root.fullscreenRequested();
+            event.accepted = true;
         }
     }
 
@@ -60,7 +66,12 @@ Item {
         source: root.source
         audioOutput: audioOut
         videoOutput: videoOut
-        autoPlay: false
+        autoPlay: root.autoPlay
+        onMediaStatusChanged: {
+            if (mediaStatus === MediaPlayer.LoadedMedia && root.autoPlay &&
+                playbackState !== MediaPlayer.PlayingState)
+                play();
+        }
     }
 
     Rectangle {
@@ -87,6 +98,24 @@ Item {
             anchors.fill: parent
             anchors.bottomMargin: 34
             fillMode: VideoOutput.PreserveAspectFit
+        }
+
+        Rectangle {
+            visible: player.mediaStatus === MediaPlayer.LoadingMedia ||
+                     player.mediaStatus === MediaPlayer.StalledMedia
+            anchors.centerIn: parent
+            width: loadingText.implicitWidth + 24
+            height: 28
+            radius: 14
+            color: "#CC000000"
+            Text {
+                id: loadingText
+                anchors.centerIn: parent
+                text: player.mediaStatus === MediaPlayer.StalledMedia
+                      ? "Buffering…" : "Loading…"
+                color: "#FFFFFF"
+                font.pixelSize: 11
+            }
         }
 
         Rectangle {
@@ -182,6 +211,28 @@ Item {
                             root.forceActiveFocus();
                             if (player.duration > 0)
                                 player.position = (mouseX / width) * player.duration;
+                        }
+                    }
+                }
+
+                Item {
+                    visible: root.allowFullscreen
+                    Layout.preferredWidth: 22
+                    Layout.preferredHeight: 22
+                    Accessible.role: Accessible.Button
+                    Accessible.name: "Toggle fullscreen"
+                    Text {
+                        anchors.centerIn: parent
+                        text: "⛶"
+                        color: theme.text
+                        font.pixelSize: 15
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: {
+                            root.forceActiveFocus();
+                            root.fullscreenRequested();
                         }
                     }
                 }

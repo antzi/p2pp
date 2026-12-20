@@ -28,6 +28,7 @@ extern "C" {
 
 class Companion;
 class Mailbox;
+class LinkPreviewService;
 namespace peeria {
 namespace json {
 struct Value;
@@ -149,6 +150,7 @@ struct NodeSnapshot {
     std::string auto_share_folder;
     bool auto_share_recursive = false;
     bool backup_all = false;
+    bool link_previews_enabled = false;
     int listen_port = 0;
     int dht_port = 0;
     int dht_good = 0;
@@ -235,6 +237,23 @@ public:
                                        const std::vector<std::string> &files,
                                        std::string &response_json,
                                        std::string &error);
+    bool requestCatalogBlocks(const std::string &id,
+                              const std::vector<uint64_t> &blocks,
+                              std::string &error,
+                              size_t *sent_count_out = nullptr,
+                              std::set<std::string> *used_providers_out = nullptr);
+    bool catalogCollectionStreamInfo(const std::string &id,
+                                     const std::string &path,
+                                     peeria::catalog::CollectionFile &out_file,
+                                     std::string &local_path, std::string &mime,
+                                     uint64_t &size, bool &complete,
+                                     std::string &error);
+    bool waitCatalogBlock(const std::string &id, uint64_t block,
+                          int timeout_ms);
+    bool catalogCollectionBlockSize(const std::string &id,
+                                    uint64_t &block_size,
+                                    std::string &error) const;
+    void trackCatalogStream(const std::string &id, int delta);
     bool catalogCollectionFileInfo(const std::string &id,
                                    const std::string &path,
                                    std::string &local_path, std::string &mime,
@@ -267,6 +286,15 @@ public:
     bool setAutoShare(bool enabled, const std::string &folder,
                       bool recursive, std::string &error);
 
+    std::string linkPreviewJson(const std::string &url, bool fetch,
+                                std::string &error, bool force = false);
+    bool linkPreviewImage(const std::string &key, std::string &path,
+                          std::string &mime, std::string &error) const;
+    bool resolveVideoLink(const std::string &url, std::string &stream_url,
+                          std::string &media_kind, std::string &title,
+                          std::string &error);
+    bool linkPreviewsEnabled() const;
+    bool setLinkPreviews(bool enabled, std::string &error);
     std::string companionStatusJson();
     std::string companionDhtAssistJson() const;
     bool companionPairStart(std::string &response_json, std::string &error);
@@ -595,12 +623,15 @@ private:
     std::string m_companion_witness_token;
 
     std::unique_ptr<Mailbox> m_mailbox;
+    std::unique_ptr<LinkPreviewService> m_link_previews;
     mutable std::mutex m_catalog_mutex;
     std::mutex m_catalog_publish_mutex;
     std::thread m_content_thread;
     std::atomic<bool> m_content_stop{false};
     std::mutex m_content_cv_mutex;
     std::condition_variable m_content_cv;
+    mutable std::mutex m_block_wait_mutex;
+    std::condition_variable m_block_wait_cv;
     std::unique_ptr<peeria::catalog::CatalogStore> m_catalog;
     std::unique_ptr<peeria::catalog::CatalogSyncSession> m_catalog_sync;
     struct PendingContentBlock {
@@ -619,6 +650,7 @@ private:
     };
     mutable std::mutex m_content_mutex;
     std::map<std::string, PendingContentBlock> m_pending_blocks;
+    std::map<std::string, int> m_active_streams;
     std::map<std::string, std::map<std::string, ContentProviderHint>> m_content_providers;
     std::atomic<uint64_t> m_content_blocks_received{0};
     std::atomic<uint64_t> m_content_blocks_served{0};
