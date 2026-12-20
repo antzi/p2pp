@@ -161,9 +161,14 @@ command (or the built-in `local` provider).
   `--worker-provisioner-env-file` and are passed in the provider command
   environment; they are never returned by APIs, written to argv or audit logs.
   The built-in `local` provider spawns child `p2ppd` processes on the
-  controller host. Generated Hetzner/DigitalOcean cloud-init still performs
-  preparatory VPS hardening (key-only sudo deploy user, root/password SSH
-  disabled, sshd validated) before the worker starts.
+  controller host with unique per-worker data dirs and ports that avoid the
+  primary’s configured ports. Generated Hetzner/DigitalOcean cloud-init
+  performs preparatory VPS hardening (key-only sudo deploy user, root/password
+  SSH disabled, sshd validated), names systemd units `/var/lib` data dirs per
+  worker (`peeria-worker-<id>`), and preflights requested TCP/UDP ports,
+  data dir and unit against existing Peeria Node configs before installing or
+  starting the worker; busy resources fail the cloud-init bootstrap clearly.
+  The Docker provider preflights container names and host ports likewise.
 - **Authenticated control API on the primary node** (uses the primary
   `--token` / API token; safe to expose through the existing companion tunnel
   for mobile/remote desktop clients):
@@ -197,11 +202,20 @@ command (or the built-in `local` provider).
   providers, supports deploy/dry-run, scale/auto-scale, drain, confirmed
   remove and audit view. Future mobile builds reuse the same page/QML client
   against the remote primary node API over the authenticated companion tunnel.
-- **Existing/BYOC VPS:** new provider-created VPS workers are hardened by
-  cloud-init automatically. For an existing VPS, run
+- **Existing/BYOC VPS and host coexistence:** new provider-created VPS workers
+  are hardened by cloud-init automatically. For an existing VPS, run
   `scripts/harden-peeria-vps.sh` (or `install-peeria-node.sh --harden-ssh`) as
-  root/from the current session, verify key login, then enroll/start the worker;
-  apps never collect or store root passwords.
+  root/from the current session; hardening merges existing authorized keys and
+  `AllowUsers` entries rather than replacing them. Verify key login, then
+  enroll/start the worker; apps never collect or store root passwords.
+- **Server deployment policy:** first primary on a target host is native
+  systemd (minimal, no Docker daemon); secondary primaries and container-capable
+  worker hosts are container-first with unique names/volumes/ports; fresh
+  cloud-init VPS child workers keep the native `.deb`+systemd lightweight fast
+  path with per-worker names/preflight. `install-peeria-node.sh` detects
+  existing nodes, prompts/`--update`s in place or auto-selects non-conflicting
+  container resources, and `scripts/peeria-node-preflight.sh` provides the
+  shared read-only inventory/port/name checks.
 
 ## Current status
 

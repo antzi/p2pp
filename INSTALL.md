@@ -192,31 +192,45 @@ On an Ubuntu/Debian VM, from a checkout of this repository run:
 # New VM reached as root with a password: harden the VPS first.
 # Run directly when logged in as root (no sudo):
 ./scripts/install-peeria-node.sh --harden-ssh \
-  --deploy-user deploy --ssh-key-file /root/your_key.pub
+  --deploy-user deploy --ssh-key-file /root/your_key.pub \
+  --native-binary ./build/server/p2ppd
 # From an existing non-root sudo user, prefix with sudo instead:
 #   sudo ./scripts/install-peeria-node.sh --harden-ssh ...
-# Existing server already using a sudo user/key: install directly.
+# Existing server already using a sudo user/key: install/update directly:
+./scripts/install-peeria-node.sh --preflight
 ./scripts/install-peeria-node.sh
 ```
 
 `--harden-ssh` runs the preparatory user/SSH hardening helper
 (`scripts/harden-peeria-vps.sh`) as the first installation step, before any
-package or container changes; verify key login as the new user in a second
+package or other install changes; verify key login as the new user in a second
 terminal before closing the initial root session. See
 [scripts/README.md](scripts/README.md#install-peeria-node-on-a-vmserver) for
 details.
 
-The script uses `sudo` internally to install system packages (including
-Docker Engine + Compose v2 when missing), creates `/opt/peeria-node/` with
-`docker-compose.yml`, `.env.example` and a generated `.env` (mode 600, random
-API token), builds the container from source (or pulls the Docker Hub image
-with `--pull`), opens UFW/firewalld ports `8787/tcp`, `6881/tcp` and `6881/udp`
-when a local firewall is active, starts the container and waits for its health
-check. See `./scripts/install-peeria-node.sh --help` for options (`--dir`,
-`--name`, `--token`, ports, `--no-firewall`, `--no-backup-all`, `--pull`,
-`--harden-ssh`, `--deploy-user`, `--ssh-key-file`).
-Put files to seed in `/opt/peeria-node/shared` (chmod a+r). Full details:
-[scripts/README.md](scripts/README.md).
+Deployment policy (`--mode auto`, default):
+
+- **First primary on a host:** native OS/systemd service, no Docker required.
+  Supply `p2ppd` via `--native-binary`, `--native-deb`, `--package-url`
+  (`.deb`/`.tar.gz`), or auto-detected `build/server/p2ppd`/`/usr/bin/p2ppd`;
+  or add `--mode container` to install Docker Compose instead.
+- **Secondary primary on a host with an existing node:** container-first
+  isolated Compose instance with unique container/volume names and
+  auto-selected free HTTP/TCP/DHT ports; never touches the existing install.
+- **Existing installation:** interactive prompt asks whether to update it;
+  `--update` performs non-interactive in-place update; otherwise a new
+  non-conflicting container instance is created. `--preflight`/`--dry-run`
+  prints detected instances/resources and the plan without changes.
+- **Companion SSH gateway** requires `--mode container`.
+- Native config/data live under `/etc/<instance>/node.conf`,
+  `/etc/<instance>/peeria-node.env` (mode 600) and `/var/lib/<instance>`;
+  container installs use `/opt/<instance>` (default `/opt/peeria-node`) and
+  named volume `<instance>-data`.
+- Opens UFW/firewalld ports for the chosen HTTP TCP/peer TCP/DHT UDP ports when
+  a local firewall is active, builds/pulls and starts the container or systemd
+  service, waits for `/api/health`, and prints the Web UI URL/token/paths.
+  Put files to seed in the shared folder. Full details:
+  [scripts/README.md](scripts/README.md).
 
 The published Docker Hub image is `antzi/peeria-node`:
 

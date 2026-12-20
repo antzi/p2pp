@@ -52,25 +52,42 @@ NAS, Raspberry Pi or a Docker container.
 From a clone of the repository on an Ubuntu/Debian server run:
 
 ```sh
+./scripts/install-peeria-node.sh --preflight   # inspect host/conflicts/plan
 ./scripts/install-peeria-node.sh
 ```
 
-The script uses `sudo` to install Docker/Compose and dependencies, writes
-`/opt/peeria-node/docker-compose.yml`, `/opt/peeria-node/.env.example` and a
-mode-600 `/opt/peeria-node/.env` with a generated API token, builds the image
-from source, opens UFW/firewalld ports when active, starts the container and
-waits for `/api/health`. On a new VM reached as root with a password, pass
-`--harden-ssh --deploy-user deploy --ssh-key-file /root/your_key.pub` (run the
-script directly as root without `sudo`, or prefix with `sudo` only from a
-non-root admin user) so preparatory key-only sudo-user/SSH hardening runs as
-the first installation step (`scripts/harden-peeria-vps.sh` can also be run
-standalone first). Run
-`./scripts/install-peeria-node.sh --help` for options, or `--pull` to use the
-published Docker Hub image instead of building.
-Pass `--companion --public-host node.example.com` to enable the companion SSH
-gateway (writes `docker-compose.companion.yml`, publishes the SSH/tunnel ports
-and opens them in the firewall). See
-[../scripts/README.md](../scripts/README.md) for full details.
+Deployment policy (`--mode auto`):
+
+- A **first primary** on a host installs natively as a hardened systemd service
+  (no Docker prerequisite), using `/etc/peeria-node/node.conf`,
+  `/etc/peeria-node/peeria-node.env` (mode 600), `/var/lib/peeria-node` and
+  `/usr/bin/p2ppd`. Supply the native artifact with `--native-binary PATH`,
+  `--native-deb PATH`, `--package-url URL`, or an auto-detected
+  `build/server/p2ppd`/`/usr/bin/p2ppd`; use `--mode container` to force Docker
+  Compose instead.
+- A **secondary primary** on a host that already has a primary installs
+  container-first as isolated Compose project/container/volume
+  (`peeria-node-2`, `peeria-node-2-data`, `/opt/peeria-node-2`) with
+  auto-selected free HTTP/TCP/DHT ports.
+- If an existing installation is detected, interactive runs ask whether to
+  update it; `--update` performs non-interactive in-place update and otherwise
+  a new non-conflicting container instance is created. `--preflight`/
+  `--dry-run` shows the inventory and plan without changes. See
+  `scripts/peeria-node-preflight.sh`.
+- On a new VM reached as root with a password, pass
+  `--harden-ssh --deploy-user deploy --ssh-key-file /root/your_key.pub` (run
+  directly as root without `sudo`, or prefix with `sudo` only from a non-root
+  admin user) so preparatory key-only SSH/user hardening runs first
+  (`scripts/harden-peeria-vps.sh` merges existing authorized keys and
+  `AllowUsers` entries).
+- Container mode installs Docker/Compose when missing, writes
+  `/opt/peeria-node/docker-compose.yml` plus `.env` (mode 600), builds/pulls
+  the image (`--pull` uses Docker Hub), opens UFW/firewalld ports when active,
+  starts the instance and waits for `/api/health`.
+  Pass `--companion --public-host node.example.com` with container mode to
+  enable the companion SSH gateway (`docker-compose.companion.yml`).
+  Run `./scripts/install-peeria-node.sh --help` for all options. See
+  [../scripts/README.md](../scripts/README.md) for full details.
 
 ## Run with Docker (manual)
 
@@ -385,11 +402,15 @@ p2ppd --worker-provider "hetzner=python3 /opt/peeria/scripts/provisioner-hetzner
 ```
 
 Generated cloud-init for the built-in VPS providers performs the preparatory
-SSH/user hardening first. A built-in `local` provider spawns child `p2ppd`
-processes on the primary host without external commands. Desired state,
-instances, jobs, assignments, audit events and the daily budget persist under
-the primary data directory; stopping the primary/app client does not destroy
-managed instances.
+SSH/user hardening first, uses per-worker systemd unit/data dir names
+(`peeria-worker-<id>`) and preflights ports/data dir/unit against existing
+Peeria Node configs so workers can coexist with a primary or siblings. A
+built-in `local` provider spawns child `p2ppd` processes on the primary host
+with separate per-worker data dirs and free ports avoiding the primary’s
+configured ports; the Docker provider preflights container names and host ports
+against existing configs. Desired state, instances, jobs, assignments, audit
+events and the daily budget persist under the primary data directory; stopping
+the primary/app client does not destroy managed instances.
 
 | Method | Path | Body / Query | Description |
 |---|---|---|---|

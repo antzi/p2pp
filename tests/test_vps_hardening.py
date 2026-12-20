@@ -119,10 +119,22 @@ def main() -> int:
               "AllowUsers deploy" in text and
               KEY_A in text,
               f"{script_name} injects key-only deploy-user SSH hardening")
-        check("systemd-run --unit=peeria-worker" in text and
-              "--listen-port 16881" in text and "--dht-port 16882" in text and
-              "--http-port 18081" in text and "Test Worker" in text,
-              f"{script_name} preserves worker bootstrap and placeholders")
+        safe_id = "w-1"
+        check(f"unit=peeria-worker-{safe_id}" in text and
+              f"data_dir=/var/lib/peeria-worker-{safe_id}" in text and
+              "http_port=18081" in text and "listen_port=16881" in text and
+              "dht_port=16882" in text and
+              'systemd-run --unit="$unit"' in text and
+              "--listen-port \"$listen_port\"" in text and
+              "--dht-port \"$dht_port\"" in text and
+              "--http-port \"$http_port\"" in text and
+              "Test Worker" in text,
+              f"{script_name} preserves worker bootstrap with per-worker unit/data dir and ports")
+        check("peeria worker preflight" in text and "check_port()" in text and
+              "data dir already exists" in text and
+              "systemctl list-unit-files" in text and
+              "conflicts with an existing Peeria Node config" in text,
+              f"{script_name} cloud-init preflights ports/data dir/unit against existing nodes")
         reload_present = '"sh -c' in text or "sshd -t" in text
         check(reload_present and "sshd -t" in text,
               f"{script_name} validates/reloads sshd after applying drop-in")
@@ -138,7 +150,7 @@ def main() -> int:
             args, {}, "w-1", 18081, 16881, 16882, "Test Worker", [KEY_A])
         check("00-peeria-hardening.conf" not in plain and
               "ssh_pwauth" not in plain and
-              "systemd-run --unit=peeria-worker" in plain,
+              'systemd-run --unit="$unit"' in plain,
               f"{script_name} supports --no-hardening opt-out")
 
     with tempfile.TemporaryDirectory() as td:
@@ -155,10 +167,9 @@ def main() -> int:
              "--user", "root"], capture_output=True, text=True)
         check(bad.returncode != 0, "hardening fragment CLI rejects reserved user")
 
-    subprocess.run(["bash", "-n", str(SCRIPTS / "harden-peeria-vps.sh")],
-                   check=True)
-    subprocess.run(["bash", "-n", str(SCRIPTS / "install-peeria-node.sh")],
-                   check=True)
+    for script in ["harden-peeria-vps.sh", "install-peeria-node.sh",
+                   "peeria-node-preflight.sh"]:
+        subprocess.run(["bash", "-n", str(SCRIPTS / script)], check=True)
     installer = (SCRIPTS / "install-peeria-node.sh").read_text(encoding="utf-8")
     check("--harden-ssh" in installer and "--deploy-user" in installer and
           "--ssh-key-file" in installer and
@@ -167,11 +178,12 @@ def main() -> int:
           "install-peeria-node.sh exposes preparatory hardening options")
     call_line = next((i for i, line in enumerate(installer.splitlines(), 1)
                       if line.strip() == "harden_vps_if_requested"), None)
-    deps_call_line = next((i for i, line in enumerate(installer.splitlines(), 1)
-                           if line.strip() == "install_dependencies"), None)
+    install_lines = [i for i, line in enumerate(installer.splitlines(), 1)
+                     if line.strip() in ("install_native", "install_container")]
+    deps_call_line = max(install_lines) if install_lines else None
     check(call_line is not None and deps_call_line is not None and
           call_line < deps_call_line,
-          "installer runs preparatory hardening before package installation")
+          "installer runs preparatory hardening before installation")
     help_text = subprocess.run(
         [str(SCRIPTS / "install-peeria-node.sh"), "--help"],
         capture_output=True, text=True, check=True).stdout

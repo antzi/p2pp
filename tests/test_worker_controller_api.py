@@ -343,16 +343,25 @@ def main():
             "--worker-primary-host", "127.0.0.1"])
         local_primary.start()
         status, dep = local_primary.req("/api/workers/deploy", {
-            "provider": "local", "count": 1})
-        job = local_primary.wait_job(dep["job"]["id"], timeout=75)
+            "provider": "local", "count": 2})
+        job = local_primary.wait_job(dep["job"]["id"], timeout=90)
         check(job["status"] == "completed",
-              "built-in local provider deploys a child worker")
+              "built-in local provider deploys child workers")
         insts = local_primary.req("/api/workers/instances")[1]["instances"]
-        check(len(insts) == 1 and insts[0]["provider"] == "local" and
-              insts[0]["state"] == "ready",
-              "local child worker is ready and managed")
-        local_primary.req(
-            f"/api/workers/instances/{insts[0]['id']}/remove", {})
+        check(len(insts) == 2 and all(i["provider"] == "local" and
+                                      i["state"] == "ready" for i in insts),
+              "multiple local child workers are ready and managed")
+        ports = {i["http_url"] for i in insts} | {i["endpoint"] for i in insts}
+        check(len(ports) == 4 and
+              all(str(local_primary.http) not in i["http_url"] for i in insts) and
+              all(str(local_primary.tcp) not in i["endpoint"] for i in insts),
+              "local child workers get unique ports that do not conflict with the primary")
+        child_dirs = [Path(data3) / "worker-nodes" / i["id"] / "data" for i in insts]
+        check(len(set(child_dirs)) == 2 and all(p.exists() for p in child_dirs),
+              "local child workers use separate per-worker data directories")
+        for inst in insts:
+            local_primary.req(
+                f"/api/workers/instances/{inst['id']}/remove", {})
         local_primary.stop()
         local_primary = None
 

@@ -5,7 +5,8 @@ This folder contains installation, deployment and release tooling for Peeria
 
 ```
 scripts/
-├── install-peeria-node.sh      One-command VM/server installer (uses sudo)
+├── install-peeria-node.sh      One-command VM/server installer (native-first policy + conflict-safe secondary containers)
+├── peeria-node-preflight.sh    Read-only host inventory (native/Docker installs, ports, names, processes)
 ├── package-peeria-desktop.sh   Build Linux .deb + portable .tar.gz for the Qt 6 Quick/QML desktop app
 ├── package-peeria-appimage.sh  Build a portable AppImage recipe/stage for the desktop app
 ├── package-peeria-flatpak.sh   Build a Flatpak bundle from packaging/flatpak/org.peeria.Peeria.yaml
@@ -184,8 +185,10 @@ step. It creates the regular sudo user (`deploy` by default, with
 `NOPASSWD:ALL` since login is key-only), installs the supplied public key(s),
 writes `/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`,
 `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
-`PubkeyAuthentication yes`, `AllowUsers deploy`), validates the effective sshd
-configuration and reloads SSH. If you omit `--ssh-key-file`, it uses
+`PubkeyAuthentication yes`, `AllowUsers deploy` merged with any existing
+`AllowUsers` entries), merges the supplied keys into existing
+`authorized_keys`, backs up/validates the effective sshd configuration and
+reloads SSH. If you omit `--ssh-key-file`, it uses
 `/root/.ssh/authorized_keys` when present; pass `--ssh-key-file` multiple times
 for several keys. `PEERIA_HARDEN_SSH=1`, `PEERIA_DEPLOY_USER` and
 `PEERIA_SSH_KEY_FILE` are the environment equivalents.
@@ -218,70 +221,90 @@ where you already use a different SSH user do not change SSH access
 unexpectedly; for a brand-new root/password VM always pass `--harden-ssh` (or
 run `harden-peeria-vps.sh` first).
 
+### Deployment policy and conflict handling
+
+`install-peeria-node.sh` implements the split server policy:
+
+- **First primary on a target host:** native OS/systemd service (no Docker
+  prerequisite). Uses `/etc/<instance>/node.conf`, `/var/lib/<instance>` and a
+  hardened `peeria-node.service`/dynamic user.
+- **Secondary primary on a host that already has a primary:** container-first
+  Docker Compose instance with a unique instance/container/volume name
+  (`peeria-node-2`, `peeria-node-2-data`), unique `/opt/peeria-node-2`
+  directory and auto-selected free HTTP/TCP/UDP ports.
+- **Existing installation detected:** in an interactive terminal the script
+  asks whether to update the existing installation. Use `--update` for
+  non-interactive in-place updates; otherwise (or if you decline) it installs a
+  new non-conflicting secondary container. `--preflight`/`--dry-run` shows the
+  detected resources and planned action without changing anything.
+- **Companion SSH gateway:** requires container mode; auto mode chooses
+  container placement for a new node when `--companion` is requested.
+- **Coexistence:** the shared `scripts/peeria-node-preflight.sh` inventory
+  detects native configs/units, container `.env` installs, Docker
+  primary/worker containers and volumes, running `p2ppd` processes, and
+  checks port/name conflicts. Existing installation files/containers/volumes
+  are never modified unless updating that installation.
+
 ### What the installer does
 
-1. When `--harden-ssh` is passed, runs the preparatory user/SSH hardening above
-   before any other system change.
-2. Installs system dependencies with `sudo apt-get`: `ca-certificates`, `curl`,
-   `openssl`, Docker Engine (`docker.io`), and the Docker Compose v2 plugin if
-   missing. Enables the Docker service.
-3. Creates the deployment directory (default `/opt/peeria-node`) with:
-   - `docker-compose.yml` (image, ports, volumes, healthcheck)
-   - `docker-compose.companion.yml` (optional companion SSH gateway override)
-   - `.env.example` (documented example variables)
-   - `.env` (mode 600; generated API token and current settings preserved on
-     re-runs)
-   - `shared/` (read-only inside the container for auto-share/seed files)
-4. Builds the container image from the repository source and tags it
-   `antzi/peeria-node:latest` (and `:0.1.0` from `CMakeLists.txt`). If the
-   repository checkout is not present or `--pull` is passed, it pulls the
-   published image `antzi/peeria-node:latest` from Docker Hub instead.
-5. Opens the local firewall when `ufw` or `firewalld` is active:
-   `8787/tcp` (Web UI/API), `6881/tcp` (peer wire), `6881/udp` (DHT); in
-   companion mode also `2222/tcp` (SSH gateway) and `16881/tcp` (parent
-   reverse tunnel). Remember to also open these ports in your cloud provider
-   security group or router if applicable.
-6. Starts the container with Docker Compose and waits for `/api/health`.
-7. Prints the Web UI URL, generated API token, data/shared paths and useful
-   commands.
+1. Runs the read-only preflight inventory and applies the update/conflict
+   policy above (auto-selecting free instance/container/volume/ports as needed).
+2. When `--harden-ssh` is passed, runs the preparatory user/SSH hardening above
+   before any install action.
+3. **Native mode:** installs `p2ppd` from `--native-binary PATH`,
+   `--native-deb PATH`, `--package-url URL` (`.deb`/`.tar.gz`), or auto-detected
+   `build/server/p2ppd`/`/usr/bin/p2ppd`; writes config/env (mode 600)/unit,
+   enables and starts systemd service, opens firewall ports and health-checks.
+   Native package/binary is required because Docker is not installed in this
+   mode; pass `--mode container` to use Compose instead.
+4. **Container mode:** installs Docker Engine/Compose v2 if missing, writes
+   parameterized Compose files (`.env` includes instance/container/volume names
+   and labels), builds or pulls the image (`--pull`), starts the instance with
+   `docker compose -p <instance>`, opens firewall ports and waits for health.
+5. Opens the local firewall when `ufw` or `firewalld` is active for the selected
+   HTTP TCP, peer TCP and DHT UDP ports (plus companion SSH/tunnel in container
+   companion mode).
+6. Prints the chosen instance/mode/ports, Web UI URL, token, config/data or
+   compose paths and useful commands.
 
 ### Common options
 
 ```sh
 ./scripts/install-peeria-node.sh --help
 
-# custom directories/ports/name
-./scripts/install-peeria-node.sh \
-  --dir /srv/peeria-node \
-  --name "Backup Node" \
-  --http-port 8787 \
-  --listen-port 6881 --dht-port 6881
+# Inspect detected nodes and the planned choice without changing anything
+./scripts/install-peeria-node.sh --preflight
 
-# use the Docker Hub image instead of building from source
-./scripts/install-peeria-node.sh --pull
-
-# skip firewall changes, disable backup-all mirroring
-./scripts/install-peeria-node.sh --no-firewall --no-backup-all
-
-# first step on a fresh root/password VM: harden user/SSH before installing
-# (omit sudo when already logged in as root; use sudo only from a non-root user)
+# Fresh root/password VPS: harden first, then native first-primary install
 ./scripts/install-peeria-node.sh --harden-ssh \
-  --deploy-user deploy --ssh-key-file /root/peeria_vps.pub
+  --deploy-user deploy --ssh-key-file /root/peeria_vps.pub \
+  --package-url https://example.invalid/peeria-node_0.1.0_amd64.deb
 
-# enable the companion SSH gateway (parent tunnel + signed control channel)
-./scripts/install-peeria-node.sh --companion --public-host node.example.com \
-  --ssh-port 2222 --tunnel-port 16881
+# Native first primary from a local binary/package (no Docker installed)
+./scripts/install-peeria-node.sh --mode native --native-binary ./build/server/p2ppd
+
+# Secondary primary next to an existing node (auto container + free ports)
+./scripts/install-peeria-node.sh --instance backup-primary
+
+# Update the existing primary in place (non-interactive)
+./scripts/install-peeria-node.sh --update
+
+# Enable containerized companion SSH gateway on a new node
+./scripts/install-peeria-node.sh --mode container --companion \
+  --public-host node.example.com --ssh-port 2222 --tunnel-port 16881
 ```
 
 The script also honours `PEERIA_INSTALL_DIR`, `PEERIA_IMAGE`, `PEERIA_NAME`,
 `PEERIA_API_TOKEN`, `PEERIA_HTTP_PORT`, `PEERIA_HTTP_BIND`,
 `PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_BACKUP_ALL`,
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_COMPANION`, `PEERIA_PUBLIC_HOST`,
-`PEERIA_SSH_PORT`, `PEERIA_TUNNEL_PORT`, `PEERIA_HARDEN_SSH`,
-`PEERIA_DEPLOY_USER` and `PEERIA_SSH_KEY_FILE`. Companion mode uses the generated
-`docker-compose.companion.yml` override (sets `PEERIA_COMPANION=1`, disables
-auto-share/backup-all, publishes SSH/tunnel ports). Precedence: CLI flags >
-environment > `.env` > defaults.
+`PEERIA_SSH_PORT`, `PEERIA_TUNNEL_PORT`, `PEERIA_DEPLOY_MODE`,
+`PEERIA_INSTANCE`, `PEERIA_UPDATE`, `PEERIA_NATIVE_BINARY`,
+`PEERIA_NATIVE_DEB`, `PEERIA_PACKAGE_URL`, `PEERIA_HARDEN_SSH`,
+`PEERIA_DEPLOY_USER` and `PEERIA_SSH_KEY_FILE`. Companion mode uses the
+generated `docker-compose.companion.yml` override (sets `PEERIA_COMPANION=1`,
+disables auto-share/backup-all, publishes SSH/tunnel ports). Precedence: CLI
+flags > environment > persisted `.env`/config > defaults.
 
 ### After installation
 
@@ -424,8 +447,12 @@ and `GET /api/workers/audit`. The shared QML **Child nodes** page
 uses this API from the desktop app (and future mobile builds); configure the
 controller URL/token in the page or with `PEERIA_CONTROLLER_URL` /
 `PEERIA_CONTROLLER_TOKEN`. New VPS workers still get the preparatory cloud-init
-hardening before enrollment; for an existing VPS run
-`scripts/harden-peeria-vps.sh` first as root/with sudo.
+hardening before enrollment, plus per-worker systemd units/data dirs and a
+fail-fast port/data-dir preflight so they can coexist with an existing primary
+or sibling workers; for an existing VPS run `scripts/harden-peeria-vps.sh`
+first as root/with sudo. Local provider workers use per-worker data dirs and
+free ports that avoid the primary’s configured ports; Docker worker provisioning
+preflights container names and host ports against existing configs.
 
 ## Redesign validation (run only during protocol/infrastructure redesign)
 

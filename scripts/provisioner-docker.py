@@ -18,6 +18,7 @@ import argparse
 import json
 import os
 import shlex
+import glob
 import socket
 import subprocess
 import sys
@@ -26,6 +27,77 @@ import uuid
 
 def run_docker(docker_bin: list[str], args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(docker_bin + args, capture_output=True, text=True, timeout=120)
+
+
+def _port_available(proto: str, host: str, port: int) -> bool:
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    sock_type = socket.SOCK_DGRAM if proto == "udp" else socket.SOCK_STREAM
+    sock = socket.socket(family, sock_type)
+    try:
+        if proto == "tcp":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind((host or "0.0.0.0", port))
+        return True
+    except OSError:
+        return False
+    finally:
+        sock.close()
+
+
+def _host_config_ports() -> dict[str, list[int]]:
+    used: dict[str, list[int]] = {"tcp": [], "udp": []}
+    for path in glob.glob("/etc/peeria-node*/node.conf"):
+        try:
+            for line in open(path, encoding="utf-8"):
+                line = line.strip()
+                if line.startswith("http_port=") or line.startswith("listen_port="):
+                    used["tcp"].append(int(line.split("=", 1)[1]))
+                elif line.startswith("dht_port="):
+                    used["udp"].append(int(line.split("=", 1)[1]))
+        except (OSError, ValueError):
+            pass
+    for path in glob.glob("/opt/peeria-node*/.env"):
+        try:
+            for line in open(path, encoding="utf-8"):
+                line = line.strip()
+                if line.startswith(("PEERIA_HTTP_PORT=", "PEERIA_LISTEN_PORT=")):
+                    used["tcp"].append(int(line.split("=", 1)[1]))
+                elif line.startswith("PEERIA_DHT_PORT="):
+                    used["udp"].append(int(line.split("=", 1)[1]))
+        except (OSError, ValueError):
+            pass
+    return used
+
+
+def check_conflicts(args, name: str, http_port: int, listen_port: int,
+                    dht_port: int) -> None:
+    docker_bin = shlex.split(args.docker)
+    names = run_docker(docker_bin, ["ps", "-a", "--format", "{{.Names}}"])
+    if names.returncode == 0 and name in names.stdout.splitlines():
+        raise RuntimeError(f"docker container name already exists: {name}")
+    host_network = args.network == "host"
+    checks = [
+        ("tcp", "127.0.0.1" if host_network else args.http_publish_host,
+         http_port),
+        ("tcp", "0.0.0.0" if host_network else args.publish_host,
+         listen_port),
+        ("udp", "0.0.0.0" if host_network else args.publish_host,
+         dht_port),
+    ]
+    for proto, host, port in checks:
+        if not _port_available(proto, host, port):
+            raise RuntimeError(
+                f"worker preflight: {proto} port {host}:{port} is already in use")
+    used = _host_config_ports()
+    for port in (http_port, listen_port):
+        if port in used["tcp"]:
+            raise RuntimeError(
+                f"worker preflight: TCP port {port} conflicts with an existing "
+                "Peeria Node config")
+    if dht_port in used["udp"]:
+        raise RuntimeError(
+            f"worker preflight: UDP port {dht_port} conflicts with an existing "
+            "Peeria Node config")
 
 
 def provision(args, spec: dict) -> dict:
@@ -37,6 +109,7 @@ def provision(args, spec: dict) -> dict:
     http_port = int(spec["http_port"])
     name = args.name_prefix + worker_id + "-" + uuid.uuid4().hex[:8]
 
+    check_conflicts(args, name, http_port, listen_port, dht_port)
     publish_host = args.publish_host
     http_bind_host = args.http_publish_host
     host_network = args.network == "host"

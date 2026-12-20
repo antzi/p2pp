@@ -99,6 +99,18 @@ install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$DEPLOY_HOME/.ssh"
 AUTH_TMP="$(mktemp)"
 trap 'rm -f "$AUTH_TMP" "${DROPIN_TMP:-}"' EXIT
 : > "$AUTH_TMP"
+# Preserve existing deploy-user keys; hardening must not remove access added by
+# another administrator or service.
+AUTH_EXISTING="$DEPLOY_HOME/.ssh/authorized_keys"
+if [ -r "$AUTH_EXISTING" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line#"${line%%[![:space:]]*}"}"
+        line="${line%"${line##*[![:space:]]}"}"
+        [ -n "$line" ] || continue
+        case "$line" in \#*) continue ;; esac
+        grep -Fqx -- "$line" "$AUTH_TMP" || printf '%s\n' "$line" >> "$AUTH_TMP"
+    done < "$AUTH_EXISTING"
+fi
 for key_file in "${SSH_KEY_FILES[@]}"; do
     if [ ! -r "$key_file" ]; then
         echo "Error: cannot read SSH public key file: $key_file" >&2
@@ -133,30 +145,73 @@ if command -v visudo >/dev/null 2>&1; then
 fi
 
 install -d -m 755 /etc/ssh/sshd_config.d
+
+# Preserve existing AllowUsers entries from other sshd files so hardening a
+# server that already has admin users does not lock them out. OpenSSH uses the
+# first obtained value, and this drop-in sorts first (00-*).
+ALLOW_USERS=("$DEPLOY_USER")
+add_allow_user() {
+    local candidate="$1" existing
+    [ -n "$candidate" ] || return 0
+    for existing in "${ALLOW_USERS[@]}"; do
+        [ "$existing" = "$candidate" ] && return 0
+    done
+    ALLOW_USERS+=("$candidate")
+}
+for ssh_cfg in /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf; do
+    [ -f "$ssh_cfg" ] || continue
+    [ "$ssh_cfg" = "$DROPIN" ] && continue
+    while IFS= read -r cfg_line || [ -n "$cfg_line" ]; do
+        cfg_line="${cfg_line#"${cfg_line%%[![:space:]]*}"}"
+        cfg_line="${cfg_line%"${cfg_line##*[![:space:]]}"}"
+        case "${cfg_line,,}" in
+            allowusers\ *)
+                rest="${cfg_line#* }"
+                for tok in $rest; do add_allow_user "$tok"; done
+                ;;
+        esac
+    done < "$ssh_cfg"
+done
+
 DROPIN_TMP="$(mktemp)"
-cat > "$DROPIN_TMP" <<EOF
-# Managed by Peeria VPS preparatory hardening.
-PermitRootLogin no
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitEmptyPasswords no
-PubkeyAuthentication yes
-UsePAM yes
-AllowUsers ${DEPLOY_USER}
-EOF
+{
+    echo "# Managed by Peeria VPS preparatory hardening."
+    echo "PermitRootLogin no"
+    echo "PasswordAuthentication no"
+    echo "KbdInteractiveAuthentication no"
+    echo "PermitEmptyPasswords no"
+    echo "PubkeyAuthentication yes"
+    echo "UsePAM yes"
+    echo "AllowUsers ${ALLOW_USERS[*]}"
+} > "$DROPIN_TMP"
+
+DROPIN_BACKUP=""
+if [ -f "$DROPIN" ] && ! cmp -s "$DROPIN" "$DROPIN_TMP"; then
+    DROPIN_BACKUP="${DROPIN}.bak.$(date +%s)"
+    cp -a "$DROPIN" "$DROPIN_BACKUP" || true
+fi
 install -m 644 -o root -g root "$DROPIN_TMP" "$DROPIN"
 if command -v sshd >/dev/null 2>&1; then
     if ! sshd -t; then
-        echo "Error: sshd configuration test failed; removing new drop-in and exiting." >&2
-        rm -f "$DROPIN"
+        echo "Error: sshd configuration test failed; restoring previous drop-in." >&2
+        if [ -n "$DROPIN_BACKUP" ] && [ -f "$DROPIN_BACKUP" ]; then
+            cp -a "$DROPIN_BACKUP" "$DROPIN"
+        else
+            rm -f "$DROPIN"
+        fi
         exit 1
     fi
     EFFECTIVE="$(sshd -T 2>/dev/null || true)"
     if ! printf '%s\n' "$EFFECTIVE" | grep -qi '^permitrootlogin no$' || \
-       ! printf '%s\n' "$EFFECTIVE" | grep -qi '^passwordauthentication no$'; then
-        echo "Error: sshd does not include /etc/ssh/sshd_config.d/*.conf; refusing to claim hardening." >&2
-        echo "Add 'Include /etc/ssh/sshd_config.d/*.conf' to /etc/ssh/sshd_config and re-run." >&2
-        rm -f "$DROPIN"
+       ! printf '%s\n' "$EFFECTIVE" | grep -qi '^passwordauthentication no$' || \
+       ! printf '%s\n' "$EFFECTIVE" | grep -qi "^allowusers .*${DEPLOY_USER}"; then
+        echo "Error: sshd does not include /etc/ssh/sshd_config.d/*.conf or another config overrides hardening; refusing to claim hardening." >&2
+        echo "Add 'Include /etc/ssh/sshd_config.d/*.conf' at the top of /etc/ssh/sshd_config and re-run." >&2
+        if [ -n "$DROPIN_BACKUP" ] && [ -f "$DROPIN_BACKUP" ]; then
+            cp -a "$DROPIN_BACKUP" "$DROPIN"
+        else
+            rm -f "$DROPIN"
+        fi
         exit 1
     fi
 fi

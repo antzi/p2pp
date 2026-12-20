@@ -305,6 +305,11 @@ def main() -> int:
                       req.get("ssh_keys") == [9]
                       for req in created_requests),
                   "DigitalOcean provisioning injects key-only sudo-user SSH hardening and resolves provider SSH keys")
+            check(all("peeria worker preflight" in req.get("user_data", "") and
+                      'systemd-run --unit="$unit"' in req.get("user_data", "") and
+                      "data_dir=/var/lib/peeria-worker-worker-" in req.get("user_data", "")
+                      for req in created_requests),
+                  "DigitalOcean cloud-init uses per-worker unit/data dir and fail-fast port preflight")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "DigitalOcean workers enrolled in primary directory")

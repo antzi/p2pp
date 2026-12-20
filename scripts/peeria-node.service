@@ -13,7 +13,7 @@ ExecStart=/usr/bin/p2ppd --config /etc/peeria-node/node.conf
 Restart=on-failure
 RestartSec=5
 # Optional: override environment variables in /etc/peeria-node/peeria-node.env
-# EnvironmentFile=-/etc/peeria-node/peeria-node.env
+EnvironmentFile=-/etc/peeria-node/peeria-node.env
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

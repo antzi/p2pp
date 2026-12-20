@@ -276,6 +276,11 @@ def main() -> int:
                       req.get("ssh_keys") == [7]
                       for req in created_requests),
                   "Hetzner provisioning injects key-only sudo-user SSH hardening and resolves provider SSH keys")
+            check(all("peeria worker preflight" in req.get("user_data", "") and
+                      'systemd-run --unit="$unit"' in req.get("user_data", "") and
+                      "data_dir=/var/lib/peeria-worker-worker-" in req.get("user_data", "")
+                      for req in created_requests),
+                  "Hetzner cloud-init uses per-worker unit/data dir and fail-fast port preflight")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "Hetzner workers enrolled in primary directory")

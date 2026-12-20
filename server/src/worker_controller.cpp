@@ -853,7 +853,11 @@ bool WorkerController::allocatePort(bool udp, int &port, std::string &error) con
             if (getsockname(fd, reinterpret_cast<struct sockaddr *>(&addr), &len) == 0) {
                 port = ntohs(addr.sin_port);
                 close(fd);
-                if (port > 1024)
+                if (port > 1024 && port != m_cfg.http_port &&
+                    port != m_cfg.listen_port &&
+                    port != m_cfg.dht_port &&
+                    port != m_cfg.ssh_port &&
+                    port != m_cfg.tunnel_port)
                     return true;
             }
         }
@@ -978,7 +982,8 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
             for (const auto &kv : job.options.object) {
                 if (kv.first == "worker_id" || kv.first == "p2ppd" ||
                     kv.first == "http_port" || kv.first == "listen_port" ||
-                    kv.first == "dht_port")
+                    kv.first == "dht_port" || kv.first == "data_dir" ||
+                    kv.first == "log_path")
                     continue;
                 spec.object[kv.first] = kv.second;
             }
