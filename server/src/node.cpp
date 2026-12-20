@@ -18,6 +18,7 @@
 #include "mailbox.h"
 #include "media.h"
 #include "server_link_preview.h"
+#include "worker_controller.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -380,8 +381,22 @@ void Node::threadMain()
     m_finished.store(true);
 }
 
+bool Node::startWorkerController(std::string &error)
+{
+    if (!m_worker_controller)
+        m_worker_controller = std::make_unique<WorkerController>(*this, m_cfg);
+    return m_worker_controller->start(error);
+}
+
+void Node::stopWorkerController()
+{
+    if (m_worker_controller)
+        m_worker_controller->stop();
+}
+
 void Node::stop()
 {
+    stopWorkerController();
     m_content_stop.store(true);
     m_content_cv.notify_all();
     if (m_companion)

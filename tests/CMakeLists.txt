@@ -92,6 +92,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_link_preview_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_link_preview_api PROPERTIES TIMEOUT 90)
+            add_test(NAME test_worker_controller_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_worker_controller_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_worker_controller_api PROPERTIES TIMEOUT 240)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

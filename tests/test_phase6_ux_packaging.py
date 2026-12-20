@@ -24,14 +24,14 @@ def read(rel: str) -> str:
 def main() -> int:
     main_qml = read("qml/Main.qml")
     for seq in ["Ctrl+1", "Ctrl+2", "Ctrl+3", "Ctrl+4", "Ctrl+5",
-                "Ctrl+6", "Ctrl+7", "Ctrl+," , "Ctrl+F", "Ctrl+K",
+                "Ctrl+6", "Ctrl+7", "Ctrl+8", "Ctrl+," , "Ctrl+F", "Ctrl+K",
                 "Ctrl+N", "Ctrl+Q"]:
         check(f'sequence: "{seq}"' in main_qml, f"Main.qml defines shortcut {seq}")
     check("function focusSearch()" in main_qml and
           "function focusComposer()" in main_qml,
           "Main.qml routes shortcuts to page focus helpers")
     for page_id in ["feedPage", "messagesPage", "peoplePage", "transfersPage",
-                    "profilePage", "settingsPage", "searchPage"]:
+                    "profilePage", "settingsPage", "searchPage", "nodesPage"]:
         check(page_id in main_qml, f"Main.qml names {page_id} for shortcut routing")
 
     for rel, role, focusable in [
@@ -55,7 +55,8 @@ def main() -> int:
                 "qml/components/Toast.qml", "qml/components/EmptyState.qml",
                 "qml/components/Avatar.qml", "qml/pages/SearchPage.qml",
                 "qml/pages/MessagesPage.qml", "qml/pages/SettingsPage.qml",
-                "qml/pages/ProfilePage.qml", "qml/dialogs/ContactDialog.qml",
+                "qml/pages/ProfilePage.qml", "qml/pages/NodesPage.qml",
+                "qml/dialogs/ContactDialog.qml",
                 "qml/dialogs/ShareDialog.qml"]:
         check("Accessible." in read(rel), f"{rel} exposes accessibility metadata")
 
@@ -118,6 +119,19 @@ def main() -> int:
           "media_stream_server.cpp" in desktop_build and
           "Qt6::Network" in desktop_build,
           "desktop build includes link preview, resolver and loopback streaming server")
+    nodes_page = read("qml/pages/NodesPage.qml")
+    client = read("desktop-qml/src/worker_controller_client.cpp")
+    check("Child nodes" in nodes_page and "workerController.deploy" in nodes_page and
+          "workerController.scaleTo" in nodes_page and
+          "workerController.drainInstance" in nodes_page and
+          "workerController.removeInstance" in nodes_page and
+          "workerController.auditEvents" in nodes_page,
+          "Child nodes page deploys, scales, drains, removes and audits workers")
+    check("workerController" in read("desktop-qml/src/main.cpp") and
+          "worker_controller_client.cpp" in desktop_build and
+          "/api/workers/deploy" in client and "/api/workers/instances" in client and
+          "/api/workers/providers" in client and "/api/workers/audit" in client,
+          "AppController exposes the primary node child-worker controller API client")
     server_html = read("server/web/index.html")
     check("renderLinkPlaceholders" in server_html and
           "renderLinkPreviewHtml" in server_html and

@@ -172,6 +172,10 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)
 --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)
 --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)
+--worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)
+--worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to provider commands
+--worker-daily-provision-limit N  Max child workers provisioned per UTC day (0 = unlimited)
+--worker-primary-host HOST  Address child workers use to connect back to this primary
 --config FILE           Config file (default: <data-dir>/node.conf)
 --version / --help
 ```
@@ -188,7 +192,9 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_CACHE_QUOTA_MB`, `PEERIA_DHT_ASSIST`, `PEERIA_PARENT_TUNNEL`,
 `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
 `PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`,
-`PEERIA_LINK_PREVIEWS`. Optional video-link resolution also honours
+`PEERIA_LINK_PREVIEWS`, `PEERIA_WORKER_PROVIDER`,
+`PEERIA_WORKER_PROVISIONER_ENV_FILE`, `PEERIA_WORKER_DAILY_PROVISION_LIMIT`,
+`PEERIA_WORKER_PRIMARY_HOST`. Optional video-link resolution also honours
 `PEERIA_YTDLP_BIN` (otherwise `yt-dlp` is looked up on `PATH`; if missing,
 video cards fall back to opening the original link in the browser).
 
@@ -364,6 +370,43 @@ curl -s -X POST -H 'Content-Type: application/json' \
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
   -d '{"link_previews":false}' http://127.0.0.1:8787/api/settings
 ```
+
+### Child-node deployment controller (parent-app API)
+
+The primary node runs a persistent worker controller used by the desktop/mobile
+**Child nodes** page. Configure one or more provider commands (JSON stdin/stdout
+protocol; see `scripts/peeria-worker-pool.py` and `scripts/provisioner-*.py`) on
+the primary; provider secrets belong only in the env file:
+
+```sh
+p2ppd --worker-provider "hetzner=python3 /opt/peeria/scripts/provisioner-hetzner.py --server-type cx22 --image ubuntu-24.04 --ssh-keys 7 --node-deb-url https://example/peeria-node.deb" \
+  --worker-provisioner-env-file /etc/peeria/provider.env \
+  --worker-daily-provision-limit 4 --worker-primary-host node.example.com
+```
+
+Generated cloud-init for the built-in VPS providers performs the preparatory
+SSH/user hardening first. A built-in `local` provider spawns child `p2ppd`
+processes on the primary host without external commands. Desired state,
+instances, jobs, assignments, audit events and the daily budget persist under
+the primary data directory; stopping the primary/app client does not destroy
+managed instances.
+
+| Method | Path | Body / Query | Description |
+|---|---|---|---|
+| GET | `/api/workers/providers` | — | Configured provider IDs/builtin flags/credential-file readiness, primary worker-connect host/port and daily limit (no secret values) |
+| GET | `/api/workers/instances` | — | Managed instances, states, placement/failure-domain metadata, endpoints, assigned collections, auto-scale settings and assignment map |
+| POST | `/api/workers/deploy` | `{"provider":"local|ID","count":1,"name_prefix":"worker-","dry_run":false,"options":{...}}` | Queue asynchronous provisioning: provider command -> health -> signed worker enrollment -> primary connection -> catalog sync/assignment; returns job id |
+| GET | `/api/workers/jobs/<id>` | — | Persistent job status, completed count, worker/removed ids and error |
+| POST | `/api/workers/scale` | `{"count":3}` or `{"auto_scale":true,"min_workers":1,"max_workers":4,"collections_per_worker":4}` | Scale managed workers to an explicit target or enable persistent autoscaling from the primary autoscale plan |
+| POST | `/api/workers/instances/<id>/drain` | `{}` | Remove assignments and signed-directory entry while keeping the instance |
+| POST | `/api/workers/instances/<id>/remove` | `{}` | Destroy through the originating provider/local process manager and unregister the worker |
+| GET | `/api/workers/audit` | `?limit=N` | Sanitized lifecycle, budget and assignment audit events (never provider secrets) |
+
+All endpoints require the primary API token when configured. The desktop app's
+**Child nodes** page (`qml/pages/NodesPage.qml`) connects to this API via
+`WorkerControllerClient`; configure the controller URL/token in the page (saved
+mode 600 at `<data-dir>/controller.json`) or `PEERIA_CONTROLLER_URL` /
+`PEERIA_CONTROLLER_TOKEN`.
 
 ### Quick test with curl
 

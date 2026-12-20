@@ -62,6 +62,14 @@ int main(int argc, char **argv)
         node.join();
         return 1;
     }
+    if (!node.startWorkerController(error)) {
+        std::fprintf(stderr, "p2ppd: %s\n", error.c_str());
+        server.stop();
+        server.join();
+        node.stop();
+        node.join();
+        return 1;
+    }
     std::unique_ptr<HttpServer> unix_server;
     if (!cfg.unix_socket.empty()) {
         unix_server = std::make_unique<HttpServer>(cfg.unix_socket, handler);
@@ -112,6 +120,7 @@ int main(int argc, char **argv)
 
     std::printf("p2ppd: shutting down\n");
     std::fflush(stdout);
+    node.stopWorkerController();
     server.stop();
     if (unix_server)
         unix_server->stop();

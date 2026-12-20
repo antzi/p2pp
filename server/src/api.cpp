@@ -15,6 +15,7 @@
 
 #include "json.h"
 #include "media.h"
+#include "worker_controller.h"
 #include "web_ui_embedded.h"
 
 #ifndef PEERIA_VERSION
@@ -925,6 +926,45 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/workers/providers" && method == "GET") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        return jsonResponse(200, controller->providersJson());
+    }
+    if (path == "/api/workers/instances" && method == "GET") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        std::string response, err;
+        if (!controller->instancesJson(response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/workers/audit" && method == "GET") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        size_t limit = 100;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end() && !lit->second.empty())
+            limit = static_cast<size_t>(
+                std::strtoull(lit->second.c_str(), nullptr, 10));
+        std::string response, err;
+        if (!controller->auditJson(limit, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/workers/jobs/", 0) == 0 && method == "GET") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        const std::string id = path.substr(std::string("/api/workers/jobs/").size());
+        std::string response, err;
+        if (!controller->jobJson(id, response, err))
+            return jsonError(err == "job not found" ? 404 : 400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/pins" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"pins\":" +
                                  node.catalogPinsJson() + "}\n");
@@ -1651,6 +1691,61 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
+    if (path == "/api/workers/deploy" && method == "POST") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        Value wbody;
+        std::string wparse_error;
+        if (!parseJsonBody(req, wbody, wparse_error))
+            return jsonError(400, wparse_error);
+        std::string response, err;
+        if (!controller->deploy(wbody, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/workers/scale" && method == "POST") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        Value wbody;
+        std::string wparse_error;
+        if (!parseJsonBody(req, wbody, wparse_error))
+            return jsonError(400, wparse_error);
+        std::string response, err;
+        if (!controller->scale(wbody, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/workers/instances/", 0) == 0 && method == "POST") {
+        WorkerController *controller = node.workerController();
+        if (!controller)
+            return jsonError(503, "worker controller unavailable");
+        std::string rest = path.substr(std::string("/api/workers/instances/").size());
+        const std::string drain_suffix = "/drain";
+        const std::string remove_suffix = "/remove";
+        std::string id;
+        bool is_drain = false, is_remove = false;
+        if (rest.size() > drain_suffix.size() &&
+            rest.compare(rest.size() - drain_suffix.size(),
+                         drain_suffix.size(), drain_suffix) == 0) {
+            id = rest.substr(0, rest.size() - drain_suffix.size());
+            is_drain = true;
+        } else if (rest.size() > remove_suffix.size() &&
+                   rest.compare(rest.size() - remove_suffix.size(),
+                                remove_suffix.size(), remove_suffix) == 0) {
+            id = rest.substr(0, rest.size() - remove_suffix.size());
+            is_remove = true;
+        }
+        if (id.empty() || (!is_drain && !is_remove))
+            return jsonError(404, "not found");
+        std::string response, err;
+        const bool ok = is_drain ? controller->drain(id, response, err)
+                                 : controller->remove(id, response, err);
+        if (!ok)
+            return jsonError(err == "instance not found" ? 404 : 400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/workers" && method == "POST") {
         Value wbody;
         std::string wparse_error;

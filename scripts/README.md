@@ -393,6 +393,40 @@ cd peeria-node-0.1.0-linux-x86_64
 ```
 
 
+## Primary-node child-worker controller (parent-app API)
+
+`p2ppd` now embeds a persistent child-node controller so desktop/mobile apps can
+deploy and manage workers without running provider scripts or holding cloud
+credentials in the UI. Configure providers with repeatable
+`--worker-provider ID=COMMAND` (JSON stdin/stdout protocol, same as
+`peeria-worker-pool.py`), keep secrets in
+`--worker-provisioner-env-file PATH` (passed only in the provider command
+environment, never argv/audit/API), optionally cap daily provisioning with
+`--worker-daily-provision-limit N`, and set the address workers use to reach
+the primary with `--worker-primary-host HOST`. The built-in `local` provider
+spawns child `p2ppd` processes directly. Example:
+
+```sh
+p2ppd --worker-provider "hetzner=python3 scripts/provisioner-hetzner.py --server-type cx22 --image ubuntu-24.04 --ssh-keys 7 --node-deb-url https://example/peeria-node.deb" \
+  --worker-provisioner-env-file ~/.peeria/provider.env \
+  --worker-primary-host node.example.com
+```
+
+The controller persists desired state, instances, jobs, assignments and audit
+under the primary data dir; app exit does not destroy child nodes. App-facing
+endpoints: `GET /api/workers/providers`, `GET /api/workers/instances`,
+`POST /api/workers/deploy` (`provider`, `count`, optional `dry_run`),
+`GET /api/workers/jobs/<id>`, `POST /api/workers/scale` (`count` or
+`auto_scale`/bounds/`collections_per_worker`), `POST
+/api/workers/instances/<id>/drain`, `POST /api/workers/instances/<id>/remove`
+and `GET /api/workers/audit`. The shared QML **Child nodes** page
+(`qml/pages/NodesPage.qml` + `desktop-qml/src/worker_controller_client.cpp`)
+uses this API from the desktop app (and future mobile builds); configure the
+controller URL/token in the page or with `PEERIA_CONTROLLER_URL` /
+`PEERIA_CONTROLLER_TOKEN`. New VPS workers still get the preparatory cloud-init
+hardening before enrollment; for an existing VPS run
+`scripts/harden-peeria-vps.sh` first as root/with sudo.
+
 ## Redesign validation (run only during protocol/infrastructure redesign)
 
 `scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, local worker auto-deploy (`scripts/peeria-worker-pool.py`), worker directory enrollment/placement, multi-worker join/failure failover/drain/leave, cache-quota pressure and authored-collection protection, a 150-post catalog burst with follower ingestion/pagination/persistence/zero-torrent checks, deterministic parser fuzzing (`tests/test_catalog_fuzz`), API traversal/range/input security validation, companion mirror quota and revoked-device catalog sync rejection (`PEERIA_SSHD_BIN` enables the sshd-backed companion check), auto-scaling and provider backends. The fuzz target is built with the test targets (`cmake --build build`).

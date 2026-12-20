@@ -155,6 +155,23 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.parent_tunnel = value;
     } else if (key == "link_previews") {
         if (!parseBool(value, cfg.link_previews)) { error = "invalid link_previews"; return false; }
+    } else if (key == "worker_provider") {
+        const size_t eq = value.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= value.size()) {
+            error = "worker_provider must be ID=COMMAND";
+            return false;
+        }
+        cfg.worker_providers.emplace_back(trim(value.substr(0, eq)),
+                                          trim(value.substr(eq + 1)));
+    } else if (key == "worker_provisioner_env_file") {
+        cfg.worker_provisioner_env_file = expandTilde(value);
+    } else if (key == "worker_daily_provision_limit") {
+        if (!parseInt(value, cfg.worker_daily_provision_limit)) {
+            error = "invalid worker_daily_provision_limit";
+            return false;
+        }
+    } else if (key == "worker_primary_host") {
+        cfg.worker_primary_host = value;
     }
     /* Unknown keys are ignored for forward compatibility. */
     return true;
@@ -298,6 +315,24 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (!envBool("PEERIA_LINK_PREVIEWS", cfg.link_previews, error)) return false;
     if (const char *v = std::getenv("PEERIA_PARENT_TUNNEL")) {
         cfg.parent_tunnel = v;
+    }
+    if (const char *v = std::getenv("PEERIA_WORKER_PROVIDER")) {
+        std::string value = v;
+        const size_t eq = value.find('=');
+        if (eq == std::string::npos || eq == 0 || eq + 1 >= value.size()) {
+            error = "invalid PEERIA_WORKER_PROVIDER (expected ID=COMMAND)";
+            return false;
+        }
+        cfg.worker_providers.emplace_back(trim(value.substr(0, eq)),
+                                          trim(value.substr(eq + 1)));
+    }
+    if (const char *v = std::getenv("PEERIA_WORKER_PROVISIONER_ENV_FILE")) {
+        if (*v) cfg.worker_provisioner_env_file = expandTilde(v);
+    }
+    if (!envInt("PEERIA_WORKER_DAILY_PROVISION_LIMIT",
+                cfg.worker_daily_provision_limit, error)) return false;
+    if (const char *v = std::getenv("PEERIA_WORKER_PRIMARY_HOST")) {
+        if (*v) cfg.worker_primary_host = v;
     }
     return true;
 }
@@ -445,6 +480,34 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
         }
         if (arg == "--no-link-previews") {
             cfg.link_previews = false;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "worker-provider", value, missing)) {
+            if (missing) { error = "--worker-provider requires ID=COMMAND"; return false; }
+            const size_t eq = value.find('=');
+            if (eq == std::string::npos || eq == 0 || eq + 1 >= value.size()) {
+                error = "--worker-provider requires ID=COMMAND";
+                return false;
+            }
+            cfg.worker_providers.emplace_back(trim(value.substr(0, eq)),
+                                              trim(value.substr(eq + 1)));
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "worker-provisioner-env-file", value, missing)) {
+            if (missing) { error = "--worker-provisioner-env-file requires a value"; return false; }
+            cfg.worker_provisioner_env_file = expandTilde(value);
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "worker-primary-host", value, missing)) {
+            if (missing) { error = "--worker-primary-host requires a value"; return false; }
+            cfg.worker_primary_host = value;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "worker-daily-provision-limit", value, missing)) {
+            if (missing || !parseInt(value, cfg.worker_daily_provision_limit)) {
+                error = "invalid --worker-daily-provision-limit";
+                return false;
+            }
             continue;
         }
         if (arg == "--no-companion") {
@@ -608,6 +671,10 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
         }
     }
     if (cfg.unix_socket.size() >= 104) { error = "unix socket path too long"; return false; }
+    if (cfg.worker_daily_provision_limit < 0) {
+        error = "worker daily provision limit must not be negative";
+        return false;
+    }
     if (cfg.mailbox_ttl_hours < 1) { error = "mailbox TTL must be at least 1 hour"; return false; }
     if (cfg.mailbox_max_items < 1) { error = "mailbox max items must be at least 1"; return false; }
     if (cfg.ssh_max_sessions < 1 || cfg.ssh_max_sessions > 64) { error = "ssh_max_sessions out of range"; return false; }
@@ -663,6 +730,10 @@ void printServerUsage(const char *prog)
         "  --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)\n"
         "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
         "  --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)\n"
+        "  --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)\n"
+        "  --worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to worker provider commands\n"
+        "  --worker-daily-provision-limit N  Max child workers provisioned per UTC day (0 = unlimited)\n"
+        "  --worker-primary-host HOST  Address child workers use to connect back to this primary\n"
         "  --config FILE           Config file (default: <data-dir>/node.conf)\n"
         "  --version               Print version and exit\n"
         "  --help                  Show this help\n"
@@ -675,6 +746,7 @@ void printServerUsage(const char *prog)
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
         "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_PARENT_TUNNEL,\n"
-        "PEERIA_LINK_PREVIEWS).\n",
+        "PEERIA_LINK_PREVIEWS, PEERIA_WORKER_PROVIDER, PEERIA_WORKER_PROVISIONER_ENV_FILE,\n"
+        "PEERIA_WORKER_DAILY_PROVISION_LIMIT, PEERIA_WORKER_PRIMARY_HOST).\n",
         prog);
 }

@@ -17,6 +17,7 @@ add_executable(peeria_desktop
     src/link_preview_service.cpp
     src/video_link_resolver.cpp
     src/media_stream_server.cpp
+    src/worker_controller_client.cpp
 )
 
 target_include_directories(peeria_desktop PRIVATE

@@ -2,6 +2,8 @@
 #define PEERIA_SERVER_CONFIG_H
 
 #include <string>
+#include <utility>
+#include <vector>
 
 struct ServerConfig {
     std::string data_dir;
@@ -36,6 +38,12 @@ struct ServerConfig {
     int cache_quota_mb = 0;         /* cached contact media quota in MiB (0 = unlimited) */
     bool dht_assist = true;         /* companion node announces parent endpoint in DHT */
     bool link_previews = true;      /* automatically fetch link previews for Web UI/API */
+    /* Persistent child-node deployment controller provider commands
+       (ID=COMMAND entries, executed via /bin/sh -c with JSON stdin/stdout). */
+    std::vector<std::pair<std::string, std::string>> worker_providers;
+    std::string worker_provisioner_env_file;
+    int worker_daily_provision_limit = 0;
+    std::string worker_primary_host;
     std::string parent_tunnel;      /* host:port of a paired companion reverse tunnel */
                                  /* (delegated/mobile devices reuse it to reach primary) */
     std::string config_path;

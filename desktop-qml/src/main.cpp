@@ -12,6 +12,7 @@
 #include <QSystemTrayIcon>
 
 #include "app_controller.h"
+#include "worker_controller_client.h"
 #include "theme.h"
 
 static void copyDirRecursive(const QString &src, const QString &dst)
@@ -60,6 +61,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("contacts"), controller.contacts());
     engine.rootContext()->setContextProperty(QStringLiteral("feed"), controller.feed());
     engine.rootContext()->setContextProperty(QStringLiteral("conversation"), controller.conversation());
+    engine.rootContext()->setContextProperty(QStringLiteral("workerController"), controller.workerController());
 
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreationFailed,
                      &app, []() { QCoreApplication::exit(-1); },

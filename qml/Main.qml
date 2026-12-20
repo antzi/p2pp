@@ -23,11 +23,12 @@ ApplicationWindow {
         { label: "Transfers", icon: "transfers", page: 3 },
         { label: "Profile", icon: "profile", page: 4 },
         { label: "Settings", icon: "settings", page: 5 },
-        { label: "Search", icon: "search", page: 6 }
+        { label: "Search", icon: "search", page: 6 },
+        { label: "Child nodes", icon: "network", page: 7 }
     ]
 
     function goToPage(index) {
-        if (index < 0 || index > 6)
+        if (index < 0 || index > 7)
             return;
         window.currentPage = index;
     }
@@ -49,6 +50,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+5"; onActivated: window.goToPage(4) }
     Shortcut { sequence: "Ctrl+6"; onActivated: window.goToPage(5) }
     Shortcut { sequence: "Ctrl+7"; onActivated: window.goToPage(6) }
+    Shortcut { sequence: "Ctrl+8"; onActivated: window.goToPage(7) }
     Shortcut { sequence: "Ctrl+,"; onActivated: window.goToPage(5) }
     Shortcut { sequence: "Ctrl+F"; onActivated: window.focusSearch() }
     Shortcut { sequence: "Ctrl+K"; onActivated: window.focusSearch() }
@@ -179,7 +181,14 @@ ApplicationWindow {
                     NavItem {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 40
-                        Layout.topMargin: 4
+                        iconName: "network"
+                        label: "Child nodes"
+                        active: window.currentPage === 7
+                        onClicked: window.goToPage(7)
+                    }
+                    NavItem {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 40
                         iconName: "settings"
                         label: "Settings"
                         active: window.currentPage === 5
@@ -242,6 +251,11 @@ ApplicationWindow {
                             app.selectConversation(pk);
                         window.goToPage(page === 2 ? 1 : page);
                     }
+                }
+                NodesPage {
+                    id: nodesPage
+                    anchors.fill: parent
+                    visible: window.currentPage === 7
                 }
             }
         }

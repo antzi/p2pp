@@ -29,6 +29,7 @@ extern "C" {
 class Companion;
 class Mailbox;
 class LinkPreviewService;
+class WorkerController;
 namespace peeria {
 namespace json {
 struct Value;
@@ -187,6 +188,9 @@ public:
     Node &operator=(const Node &) = delete;
 
     bool start(std::string &error);
+    bool startWorkerController(std::string &error);
+    void stopWorkerController();
+    WorkerController *workerController() const { return m_worker_controller.get(); }
     void stop();
     void join();
     bool isRunning() const { return m_running.load() && !m_finished.load(); }
@@ -624,6 +628,7 @@ private:
 
     std::unique_ptr<Mailbox> m_mailbox;
     std::unique_ptr<LinkPreviewService> m_link_previews;
+    std::unique_ptr<WorkerController> m_worker_controller;
     mutable std::mutex m_catalog_mutex;
     std::mutex m_catalog_publish_mutex;
     std::thread m_content_thread;

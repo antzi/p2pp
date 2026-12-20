@@ -369,8 +369,12 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
         const std::string key = blockKey(msg.collection, msg.block);
         std::string collection;
         uint64_t block = 0;
-        std::vector<uint8_t> completed;
         {
+            /* Keep the pending entry until the block is written and marked
+               present in the catalog store. Otherwise a concurrent HTTP range
+               stream request could observe the gap (pending erased but block
+               not present yet) and enqueue a duplicate pending request that
+               may never be answered. */
             std::lock_guard<std::mutex> lock(m_content_mutex);
             auto it = m_pending_blocks.find(key);
             if (it == m_pending_blocks.end()) {
@@ -392,44 +396,48 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
                 m_pending_blocks.erase(it);
                 return;
             }
-            if (complete) {
-                collection = it->second.collection;
-                block = it->second.block;
-                completed = std::move(it->second.assembly.data);
-                m_pending_blocks.erase(it);
-            }
-        }
-        if (completed.empty())
-            return;
+            if (!complete)
+                return;
+            collection = it->second.collection;
+            block = it->second.block;
+            std::vector<uint8_t> completed =
+                std::move(it->second.assembly.data);
 
-        cat::CollectionManifest manifest;
-        cat::CollectionContent content;
-        if (!loadCollectionContent(*m_catalog, collection, manifest, content,
-                                   error))
-            return;
-        if (!cat::verifyCollectionBlock(content, block, completed.data(),
-                                        completed.size(), error)) {
-            P2PP_WARN("content: downloaded block failed verification %s:%llu: %s",
-                      collection.substr(0, 12).c_str(),
-                      static_cast<unsigned long long>(block),
-                      error.c_str());
-            return;
-        }
-        const std::string root =
-            (std::filesystem::path(m_cfg.data_dir) / "collections" / collection)
-                .string();
-        if (!cat::writeCollectionBlock(manifest, root, block, completed.data(),
-                                       completed.size(), error)) {
-            P2PP_WARN("content: block write failed %s:%llu: %s",
-                      collection.substr(0, 12).c_str(),
-                      static_cast<unsigned long long>(block),
-                      error.c_str());
-            return;
-        }
-        if (!m_catalog->markBlockPresent(collection, block, error)) {
-            P2PP_WARN("content: block state persist failed: %s",
-                      error.c_str());
-            return;
+            cat::CollectionManifest manifest;
+            cat::CollectionContent content;
+            if (!loadCollectionContent(*m_catalog, collection, manifest, content,
+                                       error)) {
+                m_pending_blocks.erase(key);
+                return;
+            }
+            if (!cat::verifyCollectionBlock(content, block, completed.data(),
+                                            completed.size(), error)) {
+                P2PP_WARN("content: downloaded block failed verification %s:%llu: %s",
+                          collection.substr(0, 12).c_str(),
+                          static_cast<unsigned long long>(block),
+                          error.c_str());
+                m_pending_blocks.erase(key);
+                return;
+            }
+            const std::string root =
+                (std::filesystem::path(m_cfg.data_dir) / "collections" / collection)
+                    .string();
+            if (!cat::writeCollectionBlock(manifest, root, block, completed.data(),
+                                           completed.size(), error)) {
+                P2PP_WARN("content: block write failed %s:%llu: %s",
+                          collection.substr(0, 12).c_str(),
+                          static_cast<unsigned long long>(block),
+                          error.c_str());
+                m_pending_blocks.erase(key);
+                return;
+            }
+            if (!m_catalog->markBlockPresent(collection, block, error)) {
+                P2PP_WARN("content: block state persist failed: %s",
+                          error.c_str());
+                m_pending_blocks.erase(key);
+                return;
+            }
+            m_pending_blocks.erase(key);
         }
         m_block_wait_cv.notify_all();
         m_content_blocks_received.fetch_add(1);
@@ -510,6 +518,13 @@ void Node::retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
     }
     cat::CollectionManifest manifest;
     std::string error;
+    bool already_present = false;
+    if (m_catalog->blockPresent(collection, block, already_present, error) &&
+        already_present) {
+        std::lock_guard<std::mutex> lock(m_content_mutex);
+        m_pending_blocks.erase(key);
+        return;
+    }
     if (!m_catalog->getCollection(collection, manifest, error)) {
         std::lock_guard<std::mutex> lock(m_content_mutex);
         m_pending_blocks.erase(key);

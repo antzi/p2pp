@@ -18,6 +18,7 @@ add_executable(p2ppd
     src/catalog.cpp
     src/content.cpp
     src/workers.cpp
+    src/worker_controller.cpp
     src/endorsements.cpp
     src/node.cpp
     src/companion.cpp

@@ -22,6 +22,7 @@ class VideoPosterCache;
 class LinkPreviewService;
 class VideoLinkResolver;
 class LocalMediaStreamServer;
+class WorkerControllerClient;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -100,6 +101,7 @@ public:
     Q_INVOKABLE void requestLinkPreview(const QString &url);
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
+    WorkerControllerClient *workerController() const { return m_workerController; }
 
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
@@ -192,6 +194,7 @@ private:
     LinkPreviewService *m_linkPreviewService = nullptr;
     VideoLinkResolver *m_videoResolver = nullptr;
     LocalMediaStreamServer *m_mediaStreamServer = nullptr;
+    WorkerControllerClient *m_workerController = nullptr;
     bool m_linkPreviewsEnabled = true;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;

@@ -7,6 +7,7 @@
 #include "link_preview_service.h"
 #include "video_link_resolver.h"
 #include "media_stream_server.h"
+#include "worker_controller_client.h"
 
 #include <QClipboard>
 #include <QDateTime>
@@ -527,6 +528,7 @@ AppController::AppController(QObject *parent)
     connect(m_posters, &VideoPosterCache::posterReady, this,
             &AppController::videoPosterReady);
     m_linkPreviewService = new LinkPreviewService(this);
+    m_workerController = new WorkerControllerClient(m_dataDir, this);
     m_videoResolver = new VideoLinkResolver(this);
     connect(m_linkPreviewService, &LinkPreviewService::previewUpdated, this,
             &AppController::onLinkPreviewUpdated);
