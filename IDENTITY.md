@@ -618,13 +618,14 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   approve a pairing request, writes only `device.seed`, `device_cert.json` and
   `root_chain.json` (no local root seed), stores the server controller
   connection, and starts the core in delegated-device mode sharing the server's
-  `identity_id`. Existing installs with an identity seed remain device-held
-  without interruption.
+  `identity_id`. The same onboarding card can also provision a new dedicated
+  server on a user VM through the BYO SSH helper (password hardens first,
+  transient password never persisted), then automatically links this app as a
+  delegated device of the newly created server identity. Existing installs with
+  an identity seed remain device-held without interruption.
 
 **Still next:** remote-primary data/repository client mode and per-device UI
-sync beyond delegated identity/controller pairing, provisioning a new server
-directly from first-run onboarding (currently link-existing-server with admin
-token), device-to-device seamless restore and
+sync beyond delegated identity/controller pairing, device-to-device seamless restore and
 recovery shares among trusted own devices, automatic detection/triggering of
 emergency rotation (currently owner-initiated through the API/helper), full
 own-device state restoration beyond identity/device directory, cross-threat-

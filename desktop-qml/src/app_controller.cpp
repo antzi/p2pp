@@ -543,6 +543,12 @@ AppController::AppController(QObject *parent)
         // Persist the new primary connection (mode 0600 controller.json) so a
         // Normal-mode user never has to copy/paste raw URLs or API tokens.
         m_workerController->setConnection(url, token);
+        if (m_onboardingRequired) {
+            // Provisioned during first-run server-held onboarding: now link
+            // this app to the newly installed server as a delegated device.
+            // The server root identity stays on the VM; no local root seed.
+            startServerPairing(url, token, QStringLiteral("Desktop device"));
+        }
     });
     connect(m_byoVm, &ByoVmClient::workerInstalled, this,
             [this](const QVariantMap &info) {
@@ -1540,6 +1546,19 @@ void AppController::completeServerHeldOnboarding(const QString &serverUrl,
         emit onboardingChanged();
         return;
     }
+    startServerPairing(url, token, name);
+}
+
+void AppController::startServerPairing(const QString &serverUrl,
+                                       const QString &apiToken,
+                                       const QString &deviceName)
+{
+    if (m_onboardingBusy)
+        return;
+    const QString url = serverUrl.trimmed();
+    const QString token = apiToken.trimmed();
+    const QString name = deviceName.trimmed().isEmpty()
+        ? QStringLiteral("Desktop device") : deviceName.trimmed();
     const QString helper = devicePairHelperPath();
     if (helper.isEmpty() || !QFileInfo(helper).isFile()) {
         m_onboardingError = QStringLiteral("Device pairing helper not found: %1").arg(helper);

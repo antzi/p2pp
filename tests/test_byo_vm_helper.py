@@ -308,9 +308,11 @@ def main() -> int:
           "My devices" in onboarding_qml and "Device-held identity" in onboarding_qml and
           "A dedicated server" in onboarding_qml and "Server-held identity" in onboarding_qml and
           "Link this device to server" in onboarding_qml and "Accessible." in onboarding_qml and
+          "Provision server & link this device" in onboarding_qml and
+          "startServerPairing" in app_cpp and "byoVm.deploy(req)" in onboarding_qml and
           "def cmd_pair" in pair_script and
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
-          "first-run identity-anchor onboarding and server-held delegated device pairing are wired")
+          "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
 
     # CLI helper tests against a fake remote SSH endpoint.
     with tempfile.TemporaryDirectory() as td:

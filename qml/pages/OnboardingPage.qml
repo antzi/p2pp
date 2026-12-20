@@ -9,6 +9,19 @@ Item {
     id: root
     objectName: "onboardingPage"
 
+    property string provisionAuth: "key"
+    readonly property bool provisionBusy: typeof byoVm !== "undefined" &&
+                                          byoVm.busy
+    readonly property bool provisionValid: vmHostField.text.trim().length > 0 &&
+                                           vmUserField.text.trim().length > 0 &&
+                                           (root.provisionAuth === "key"
+                                            ? vmKeyField.text.trim().length > 0
+                                            : vmPassField.text.length > 0)
+    readonly property string provisionStatus: typeof byoVm !== "undefined"
+                                              ? byoVm.statusMessage : ""
+    readonly property string provisionError: typeof byoVm !== "undefined"
+                                             ? byoVm.error : ""
+
     function urlToPathSafe(u) {
         return u.toString();
     }
@@ -210,10 +223,100 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Pairing creates this device's delegated certificate in ~/.peeria; the root key stays on the server. Install the server independently first with scripts/install-peeria-node.sh."
+                            text: "Pairing creates this device's delegated certificate in ~/.peeria; the root key stays on the server. Install the server independently first with scripts/install-peeria-node.sh, or provision a new VM below."
                             color: theme.textMuted
                             font.pixelSize: 10
                             wrapMode: Text.Wrap
+                        }
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: theme.border
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Or provision a new dedicated server on your VM"
+                            color: theme.text
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "The existing installer runs over SSH (hardening first for password access), creates the server's root identity there, then this app links only as a delegated device."
+                            color: theme.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        AppTextField {
+                            id: vmHostField
+                            Layout.fillWidth: true
+                            placeholderText: "VM address / hostname"
+                            accessibleName: "New server VM address"
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppTextField {
+                                id: vmUserField
+                                Layout.fillWidth: true
+                                placeholderText: "SSH username (root)"
+                                accessibleName: "New server SSH username"
+                            }
+                            ComboBox {
+                                id: vmAuthBox
+                                Layout.preferredWidth: 130
+                                model: ["SSH key", "Password"]
+                                currentIndex: root.provisionAuth === "key" ? 0 : 1
+                                Accessible.name: "New server SSH access method"
+                                onActivated: function(index) {
+                                    root.provisionAuth = index === 0 ? "key" : "password";
+                                }
+                            }
+                        }
+                        AppTextField {
+                            id: vmKeyField
+                            Layout.fillWidth: true
+                            visible: root.provisionAuth === "key"
+                            text: "~/.ssh/id_ed25519"
+                            placeholderText: "SSH private key path"
+                            accessibleName: "New server SSH private key"
+                        }
+                        AppTextField {
+                            id: vmPassField
+                            Layout.fillWidth: true
+                            visible: root.provisionAuth === "password"
+                            placeholderText: "One-time SSH password"
+                            echoMode: TextInput.Password
+                            accessibleName: "New server one-time SSH password"
+                        }
+                        AppButton {
+                            text: root.provisionBusy ? "Provisioning…" : "Provision server & link this device"
+                            iconName: "download"
+                            variant: "primary"
+                            enabled: !app.onboardingBusy && !root.provisionBusy &&
+                                     root.provisionValid
+                            accessibleName: "Provision a new dedicated server on my VM and link this device"
+                            onClicked: {
+                                if (typeof byoVm === "undefined")
+                                    return;
+                                var req = {
+                                    host: vmHostField.text.trim(),
+                                    port: 22,
+                                    username: vmUserField.text.trim(),
+                                    auth: root.provisionAuth,
+                                    key_path: root.provisionAuth === "key"
+                                              ? vmKeyField.text.trim() : "",
+                                    password: root.provisionAuth === "password"
+                                              ? vmPassField.text : "",
+                                    role: "primary",
+                                    harden: root.provisionAuth === "password"
+                                };
+                                byoVm.deploy(req);
+                                if (root.provisionAuth === "password")
+                                    vmPassField.text = "";
+                            }
                         }
                     }
                 }
@@ -221,7 +324,9 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
-                visible: app.onboardingStatus.length > 0 || app.onboardingError.length > 0
+                visible: app.onboardingStatus.length > 0 || app.onboardingError.length > 0 ||
+                         (typeof byoVm !== "undefined" &&
+                          (byoVm.busy || byoVm.error.length > 0))
                 implicitHeight: onboardStatusCol.implicitHeight + 24
                 radius: 10
                 color: theme.surfaceAlt
@@ -247,8 +352,25 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        visible: root.provisionStatus.length > 0 && root.provisionBusy
+                        text: (typeof byoVm !== "undefined" && byoVm.step.length > 0
+                               ? byoVm.step + " — " : "") + root.provisionStatus
+                        color: theme.text
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
                         visible: app.onboardingError.length > 0
                         text: app.onboardingError
+                        color: theme.red
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: root.provisionError.length > 0
+                        text: root.provisionError
                         color: theme.red
                         font.pixelSize: 11
                         wrapMode: Text.Wrap

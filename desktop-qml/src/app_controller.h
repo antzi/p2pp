@@ -208,6 +208,8 @@ private:
     void saveAppPreferences() const;
     void startCoreAfterOnboarding();
     void finishOnboarding(const QString &anchor);
+    void startServerPairing(const QString &serverUrl, const QString &apiToken,
+                            const QString &deviceName);
     QString devicePairHelperPath() const;
     void updateUnreadTotal();
     void loadAutoShare();
