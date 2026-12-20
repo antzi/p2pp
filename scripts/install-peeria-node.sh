@@ -1175,6 +1175,16 @@ install_container() {
             echo "Error: failed to install docker.io. Install Docker Engine and retry." >&2
             exit 1
         fi
+        # Debian 13 splits the docker CLI into the docker-cli package, which
+        # is only a Recommends of docker.io. Install it explicitly when
+        # docker.io was installed with --no-install-recommends.
+        if ! command -v docker >/dev/null 2>&1 && [ ! -x /usr/bin/docker ]; then
+            run_root apt-get install -y --no-install-recommends docker-cli >/dev/null 2>&1 || true
+        fi
+    fi
+    if ! command -v docker >/dev/null 2>&1 && [ ! -x /usr/bin/docker ]; then
+        echo "Error: Docker CLI ('docker') is not available; install the docker-cli package and retry." >&2
+        exit 1
     fi
     if command -v systemctl >/dev/null 2>&1; then
         run_root systemctl enable --now docker >/dev/null 2>&1 || true
