@@ -10,6 +10,12 @@
 # Usage:
 #   ./scripts/install-peeria-node.sh [options]
 #
+# For a brand-new VM/server reached as root with a password, pass
+# --harden-ssh --ssh-key-file <your-public-key> (and optionally --deploy-user):
+# the preparatory user/SSH hardening then runs as the very first installation
+# step, before apt/dependencies/container setup. See scripts/harden-peeria-vps.sh
+# and scripts/README.md.
+#
 # Run as a normal user with sudo available, or as root.
 set -euo pipefail
 
@@ -31,6 +37,9 @@ EXT_COMPANION="${PEERIA_COMPANION:-}"
 EXT_PUBLIC_HOST="${PEERIA_PUBLIC_HOST:-}"
 EXT_SSH_PORT="${PEERIA_SSH_PORT:-}"
 EXT_TUNNEL_PORT="${PEERIA_TUNNEL_PORT:-}"
+EXT_HARDEN_SSH="${PEERIA_HARDEN_SSH:-}"
+EXT_DEPLOY_USER="${PEERIA_DEPLOY_USER:-}"
+EXT_HARDEN_KEY_FILE="${PEERIA_SSH_KEY_FILE:-}"
 
 # CLI overrides (empty/unset = not given).
 OPT_DIR=""
@@ -49,6 +58,9 @@ OPT_COMPANION=""
 OPT_PUBLIC_HOST=""
 OPT_SSH_PORT=""
 OPT_TUNNEL_PORT=""
+OPT_HARDEN_SSH=""
+OPT_DEPLOY_USER=""
+OPT_SSH_KEY_FILES=()
 
 usage() {
     cat <<EOF
@@ -75,13 +87,21 @@ Options:
   --public-host HOST   Public host/IP advertised for companion SSH/tunnel
   --ssh-port PORT      Companion SSH gateway port (default: 2222)
   --tunnel-port PORT   Companion parent reverse-tunnel port (default: 16881)
+  --harden-ssh         FIRST STEP: run preparatory VPS hardening (regular sudo
+                       user, key-only SSH, no root/password login) before
+                       installing anything. Keep the current session open
+                       until key login is verified.
+  --deploy-user NAME   Regular sudo user for --harden-ssh (default: deploy)
+  --ssh-key-file PATH  SSH public key file to authorize for --harden-ssh
+                       (repeatable; default: /root/.ssh/authorized_keys)
   -h, --help           Show this help
 
 Environment variables:
   PEERIA_INSTALL_DIR, PEERIA_IMAGE, PEERIA_NAME, PEERIA_API_TOKEN,
   PEERIA_HTTP_PORT, PEERIA_HTTP_BIND, PEERIA_LISTEN_PORT, PEERIA_DHT_PORT,
   PEERIA_BACKUP_ALL, PEERIA_AUTO_SHARE_RECURSIVE, PEERIA_COMPANION,
-  PEERIA_PUBLIC_HOST, PEERIA_SSH_PORT, PEERIA_TUNNEL_PORT
+  PEERIA_PUBLIC_HOST, PEERIA_SSH_PORT, PEERIA_TUNNEL_PORT,
+  PEERIA_HARDEN_SSH, PEERIA_DEPLOY_USER, PEERIA_SSH_KEY_FILE
 EOF
 }
 
@@ -117,6 +137,11 @@ while [ $# -gt 0 ]; do
         --ssh-port=*) OPT_SSH_PORT="${1#*=}"; shift ;;
         --tunnel-port) OPT_TUNNEL_PORT="${2:?--tunnel-port requires a value}"; shift 2 ;;
         --tunnel-port=*) OPT_TUNNEL_PORT="${1#*=}"; shift ;;
+        --harden-ssh) OPT_HARDEN_SSH=1; shift ;;
+        --deploy-user) OPT_DEPLOY_USER="${2:?--deploy-user requires a value}"; shift 2 ;;
+        --deploy-user=*) OPT_DEPLOY_USER="${1#*=}"; shift ;;
+        --ssh-key-file) OPT_SSH_KEY_FILES+=("${2:?--ssh-key-file requires a value}"); shift 2 ;;
+        --ssh-key-file=*) OPT_SSH_KEY_FILES+=("${1#*=}"); shift ;;
         -h|--help) usage; exit 0 ;;
         *) echo "Unknown option: $1" >&2; usage >&2; exit 2 ;;
     esac
@@ -190,6 +215,24 @@ fi
 [ -n "$OPT_SSH_PORT" ] && SSH_PORT="$OPT_SSH_PORT"
 [ -n "$OPT_TUNNEL_PORT" ] && TUNNEL_PORT="$OPT_TUNNEL_PORT"
 
+# Preparatory VPS hardening settings (disabled unless explicitly requested).
+HARDEN_SSH="0"
+case "${EXT_HARDEN_SSH,,}" in
+    1|true|yes|on) HARDEN_SSH="1" ;;
+esac
+if [ -n "$OPT_HARDEN_SSH" ]; then
+    HARDEN_SSH="$OPT_HARDEN_SSH"
+fi
+DEPLOY_USER="${EXT_DEPLOY_USER:-deploy}"
+[ -n "$OPT_DEPLOY_USER" ] && DEPLOY_USER="$OPT_DEPLOY_USER"
+if [ "${#OPT_SSH_KEY_FILES[@]}" -gt 0 ]; then
+    HARDEN_KEY_FILES=("${OPT_SSH_KEY_FILES[@]}")
+elif [ -n "$EXT_HARDEN_KEY_FILE" ]; then
+    HARDEN_KEY_FILES=("$EXT_HARDEN_KEY_FILE")
+else
+    HARDEN_KEY_FILES=()
+fi
+
 # ----------------------------------------------------------- privilege utils --
 if [ "$(id -u)" -eq 0 ]; then
     SUDO=()
@@ -210,6 +253,28 @@ run_root() {
     else
         "$@"
     fi
+}
+
+harden_vps_if_requested() {
+    if [ "$HARDEN_SSH" != "1" ]; then
+        return 0
+    fi
+    local helper="$SCRIPT_DIR/harden-peeria-vps.sh"
+    if [ ! -f "$helper" ]; then
+        echo "Error: --harden-ssh requires $helper" >&2
+        exit 1
+    fi
+    echo "==> Step 1: preparatory VPS hardening (user '$DEPLOY_USER', key-only SSH)"
+    local args=(--user "$DEPLOY_USER")
+    if [ "${#HARDEN_KEY_FILES[@]}" -gt 0 ]; then
+        local key_file
+        for key_file in "${HARDEN_KEY_FILES[@]}"; do
+            args+=(--ssh-key-file "$key_file")
+        done
+    fi
+    run_root bash "$helper" "${args[@]}"
+    echo "    Hardening applied before installation. Keep this session open until"
+    echo "    you verify 'ssh -i <key> $DEPLOY_USER@<host>' and 'sudo whoami'."
 }
 
 have_docker_access() {
@@ -262,6 +327,9 @@ if [ "$COMPANION" = "1" ] || [ "$COMPANION" = "true" ]; then
 else
     COMPANION="0"
 fi
+
+# Hardening is the first privileged/installation step when requested.
+harden_vps_if_requested
 
 DO_BUILD=1
 if [ "$OPT_PULL" -eq 1 ]; then
@@ -580,6 +648,9 @@ echo "  Web UI      : http://${HOST_IP}:${HTTP_PORT}/"
 echo "  API token   : $API_TOKEN"
 echo "  peer port   : ${LISTEN_PORT}/tcp"
 echo "  DHT port    : ${DHT_PORT}/udp"
+if [ "$HARDEN_SSH" = "1" ]; then
+    echo "  SSH hardened: key-only login for '$DEPLOY_USER' (test it before closing this session)"
+fi
 if [ "$COMPANION" = "1" ]; then
     echo "  companion   : SSH ${PUBLIC_HOST}:${SSH_PORT}, parent tunnel ${PUBLIC_HOST}:${TUNNEL_PORT}"
     echo "  pair helper : scripts/peeria-companion.py pair --node-url http://${PUBLIC_HOST}:${HTTP_PORT} --token \"$API_TOKEN\""

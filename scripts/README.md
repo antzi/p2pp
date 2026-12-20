@@ -152,36 +152,86 @@ no-open-relay restrictions.
 server. It uses `sudo` internally for privileged steps (or you can run it as
 root), and is safe to re-run.
 
+### Step 1 (required on a new VM/server): preparatory SSH/user hardening
+
+If your fresh VPS is reached as **root with a password**, harden it **before**
+running the Peeria Node installer. The installer includes that preparatory step
+via `--harden-ssh`, so it runs first — before apt packages, Docker or the
+container are touched:
+
 ```sh
+# Upload your public key first (from your workstation):
+#   scp ~/.ssh/peeria_vps.pub root@VPS_IP:/root/peeria_vps.pub
+
 git clone https://github.com/antzi/p2pp.git   # or copy your checkout to the server
 cd p2pp
 chmod +x scripts/install-peeria-node.sh
+sudo ./scripts/install-peeria-node.sh --harden-ssh \
+  --deploy-user deploy \
+  --ssh-key-file /root/peeria_vps.pub
+```
+
+`--harden-ssh` invokes `scripts/harden-peeria-vps.sh` as the first installation
+step. It creates the regular sudo user (`deploy` by default, with
+`NOPASSWD:ALL` since login is key-only), installs the supplied public key(s),
+writes `/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`,
+`PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
+`PubkeyAuthentication yes`, `AllowUsers deploy`), validates the effective sshd
+configuration and reloads SSH. If you omit `--ssh-key-file`, it uses
+`/root/.ssh/authorized_keys` when present; pass `--ssh-key-file` multiple times
+for several keys. `PEERIA_HARDEN_SSH=1`, `PEERIA_DEPLOY_USER` and
+`PEERIA_SSH_KEY_FILE` are the environment equivalents.
+
+**Keep the current root SSH session open** and verify in a second terminal
+before closing it:
+
+```sh
+ssh -i ~/.ssh/peeria_vps deploy@VPS_IP
+sudo whoami                     # root
+ssh root@VPS_IP                 # should fail
+ssh -o PubkeyAuthentication=no deploy@VPS_IP   # password auth should fail
+```
+
+You can also run the hardening helper standalone first, then continue as the new
+user:
+
+```sh
+sudo ./scripts/harden-peeria-vps.sh --user deploy --ssh-key-file /root/peeria_vps.pub
+# verify key login in a second terminal, then:
+ssh deploy@VPS_IP
 ./scripts/install-peeria-node.sh
 ```
 
-What the script does:
+Hardening is opt-in for the installer so re-runs on existing servers or servers
+where you already use a different SSH user do not change SSH access
+unexpectedly; for a brand-new root/password VM always pass `--harden-ssh` (or
+run `harden-peeria-vps.sh` first).
 
-1. Installs system dependencies with `sudo apt-get`: `ca-certificates`, `curl`,
+### What the installer does
+
+1. When `--harden-ssh` is passed, runs the preparatory user/SSH hardening above
+   before any other system change.
+2. Installs system dependencies with `sudo apt-get`: `ca-certificates`, `curl`,
    `openssl`, Docker Engine (`docker.io`), and the Docker Compose v2 plugin if
    missing. Enables the Docker service.
-2. Creates the deployment directory (default `/opt/peeria-node`) with:
+3. Creates the deployment directory (default `/opt/peeria-node`) with:
    - `docker-compose.yml` (image, ports, volumes, healthcheck)
    - `docker-compose.companion.yml` (optional companion SSH gateway override)
    - `.env.example` (documented example variables)
    - `.env` (mode 600; generated API token and current settings preserved on
      re-runs)
    - `shared/` (read-only inside the container for auto-share/seed files)
-3. Builds the container image from the repository source and tags it
+4. Builds the container image from the repository source and tags it
    `antzi/peeria-node:latest` (and `:0.1.0` from `CMakeLists.txt`). If the
    repository checkout is not present or `--pull` is passed, it pulls the
    published image `antzi/peeria-node:latest` from Docker Hub instead.
-4. Opens the local firewall when `ufw` or `firewalld` is active:
+5. Opens the local firewall when `ufw` or `firewalld` is active:
    `8787/tcp` (Web UI/API), `6881/tcp` (peer wire), `6881/udp` (DHT); in
    companion mode also `2222/tcp` (SSH gateway) and `16881/tcp` (parent
    reverse tunnel). Remember to also open these ports in your cloud provider
    security group or router if applicable.
-5. Starts the container with Docker Compose and waits for `/api/health`.
-6. Prints the Web UI URL, generated API token, data/shared paths and useful
+6. Starts the container with Docker Compose and waits for `/api/health`.
+7. Prints the Web UI URL, generated API token, data/shared paths and useful
    commands.
 
 ### Common options
@@ -202,6 +252,10 @@ What the script does:
 # skip firewall changes, disable backup-all mirroring
 ./scripts/install-peeria-node.sh --no-firewall --no-backup-all
 
+# first step on a fresh root/password VM: harden user/SSH before installing
+sudo ./scripts/install-peeria-node.sh --harden-ssh \
+  --deploy-user deploy --ssh-key-file /root/peeria_vps.pub
+
 # enable the companion SSH gateway (parent tunnel + signed control channel)
 ./scripts/install-peeria-node.sh --companion --public-host node.example.com \
   --ssh-port 2222 --tunnel-port 16881
@@ -211,7 +265,8 @@ The script also honours `PEERIA_INSTALL_DIR`, `PEERIA_IMAGE`, `PEERIA_NAME`,
 `PEERIA_API_TOKEN`, `PEERIA_HTTP_PORT`, `PEERIA_HTTP_BIND`,
 `PEERIA_LISTEN_PORT`, `PEERIA_DHT_PORT`, `PEERIA_BACKUP_ALL`,
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_COMPANION`, `PEERIA_PUBLIC_HOST`,
-`PEERIA_SSH_PORT` and `PEERIA_TUNNEL_PORT`. Companion mode uses the generated
+`PEERIA_SSH_PORT`, `PEERIA_TUNNEL_PORT`, `PEERIA_HARDEN_SSH`,
+`PEERIA_DEPLOY_USER` and `PEERIA_SSH_KEY_FILE`. Companion mode uses the generated
 `docker-compose.companion.yml` override (sets `PEERIA_COMPANION=1`, disables
 auto-share/backup-all, publishes SSH/tunnel ports). Precedence: CLI flags >
 environment > `.env` > defaults.

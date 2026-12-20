@@ -59,8 +59,12 @@ The script uses `sudo` to install Docker/Compose and dependencies, writes
 `/opt/peeria-node/docker-compose.yml`, `/opt/peeria-node/.env.example` and a
 mode-600 `/opt/peeria-node/.env` with a generated API token, builds the image
 from source, opens UFW/firewalld ports when active, starts the container and
-waits for `/api/health`. Run `./scripts/install-peeria-node.sh --help` for
-options, or `--pull` to use the published Docker Hub image instead of building.
+waits for `/api/health`. On a new VM reached as root with a password, pass
+`--harden-ssh --deploy-user deploy --ssh-key-file /root/your_key.pub` so
+preparatory key-only sudo-user/SSH hardening runs as the first installation
+step (`scripts/harden-peeria-vps.sh` can also be run standalone first). Run
+`./scripts/install-peeria-node.sh --help` for options, or `--pull` to use the
+published Docker Hub image instead of building.
 Pass `--companion --public-host node.example.com` to enable the companion SSH
 gateway (writes `docker-compose.companion.yml`, publishes the SSH/tunnel ports
 and opens them in the firewall). See

@@ -157,6 +157,27 @@ def main() -> int:
 
     subprocess.run(["bash", "-n", str(SCRIPTS / "harden-peeria-vps.sh")],
                    check=True)
+    subprocess.run(["bash", "-n", str(SCRIPTS / "install-peeria-node.sh")],
+                   check=True)
+    installer = (SCRIPTS / "install-peeria-node.sh").read_text(encoding="utf-8")
+    check("--harden-ssh" in installer and "--deploy-user" in installer and
+          "--ssh-key-file" in installer and
+          "harden-peeria-vps.sh" in installer and
+          "PEERIA_HARDEN_SSH" in installer,
+          "install-peeria-node.sh exposes preparatory hardening options")
+    call_line = next((i for i, line in enumerate(installer.splitlines(), 1)
+                      if line.strip() == "harden_vps_if_requested"), None)
+    deps_call_line = next((i for i, line in enumerate(installer.splitlines(), 1)
+                           if line.strip() == "install_dependencies"), None)
+    check(call_line is not None and deps_call_line is not None and
+          call_line < deps_call_line,
+          "installer runs preparatory hardening before package installation")
+    help_text = subprocess.run(
+        [str(SCRIPTS / "install-peeria-node.sh"), "--help"],
+        capture_output=True, text=True, check=True).stdout
+    check("--harden-ssh" in help_text and "FIRST STEP" in help_text,
+          "installer help documents hardening as the first step")
+
     standalone = (SCRIPTS / "harden-peeria-vps.sh").read_text(encoding="utf-8")
     check("00-peeria-hardening.conf" in standalone and
           "PermitRootLogin no" in standalone and
