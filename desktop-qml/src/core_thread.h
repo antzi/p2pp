@@ -51,24 +51,11 @@ signals:
     void catalogChanged();
     void peerConnected(const QString &peerId);
     void peerDisconnected(const QString &peerId);
-    void downloadStarted(const QString &infohash, const QString &name, quint64 total);
-    void downloadProgress(const QString &infohash, size_t downloaded, size_t total);
-    void downloadComplete(const QString &infohash);
     void messageReceived(const QByteArray &senderPk, const QString &msg);
     void errorOccurred(const QString &error);
     void daemonReady();
-    void profilePublished(const QString &magnet);
-    void profileLoaded(const QString &magnet);
-    void identityRegenerated(const QString &newPkHex);
     void contactsLoaded(const QVector<ContactEntry> &contacts);
-    void seedingStatsUpdated(const QString &infohash, const QString &name,
-                             uint64_t totalSize, uint32_t numPieces,
-                             uint64_t bytesServed, int connectedPeers,
-                             int timesCompleted);
     void dhtStatsUpdated(int good, int dubious, int cached, int incoming);
-    void torrentRemoved(const QString &infohash);
-    void torrentAnnounced(const QByteArray &senderPk, const QString &infohash,
-                          const QString &name, quint64 size);
 
 protected:
     void run() override;

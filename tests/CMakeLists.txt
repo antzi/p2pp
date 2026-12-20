@@ -143,14 +143,14 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
         )
         target_include_directories(test_peeria_models PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
         )
         target_link_libraries(test_peeria_models PRIVATE Qt6::Core p2pp_core)
         add_test(NAME test_peeria_models COMMAND test_peeria_models)
 
         add_executable(test_core_thread_catalog
             test_core_thread_catalog.cpp
-            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/src/core_thread.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/core_thread.cpp
         )
         set_target_properties(test_core_thread_catalog PROPERTIES
             AUTOMOC ON
@@ -159,7 +159,7 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
         )
         target_include_directories(test_core_thread_catalog PRIVATE
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
-            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
         )
         target_link_libraries(test_core_thread_catalog PRIVATE
             Qt6::Core peeria_catalog p2pp_core pthread)

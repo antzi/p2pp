@@ -278,55 +278,15 @@ void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
         emit self->peerDisconnected(
             QString::fromLatin1(event->u.peer.peer_id, 20).toUtf8().toHex());
         break;
-    case P2PP_EVENT_DOWNLOAD_STARTED:
-        emit self->downloadStarted(
-            QString::fromUtf8(event->u.dl.infohash),
-            QString::fromUtf8(event->u.dl.name),
-            event->u.dl.total);
-        break;
-    case P2PP_EVENT_DOWNLOAD_COMPLETE:
-        emit self->downloadComplete(
-            QByteArray(reinterpret_cast<const char *>(event->u.progress.infohash), 20).toHex());
-        break;
-    case P2PP_EVENT_DOWNLOAD_PROGRESS:
-        emit self->downloadProgress(
-            QByteArray(reinterpret_cast<const char *>(event->u.progress.infohash), 20).toHex(),
-            event->u.progress.downloaded,
-            event->u.progress.total);
-        break;
     case P2PP_EVENT_MESSAGE_RECEIVED:
         emit self->messageReceived(
             QByteArray(reinterpret_cast<const char *>(event->u.message.sender_pk), 32),
             QString::fromUtf8(event->u.message.msg, event->u.message.msg_len));
         break;
-    case P2PP_EVENT_SEEDING_STATS:
-        emit self->seedingStatsUpdated(
-            QString::fromUtf8(event->u.seeding.infohash),
-            QString::fromUtf8(event->u.seeding.name),
-            event->u.seeding.total_size,
-            event->u.seeding.num_pieces,
-            event->u.seeding.bytes_served,
-            event->u.seeding.connected_peers,
-            event->u.seeding.times_completed);
-        break;
     case P2PP_EVENT_DHT_STATS:
         emit self->dhtStatsUpdated(
             event->u.dht.good, event->u.dht.dubious,
             event->u.dht.cached, event->u.dht.incoming);
-        break;
-    case P2PP_EVENT_TORRENT_REMOVED:
-        emit self->torrentRemoved(
-            QString::fromUtf8(event->u.removed.infohash));
-        break;
-    case P2PP_EVENT_TORRENT_ANNOUNCED:
-        {
-            QByteArray ih(reinterpret_cast<const char *>(event->u.announced.infohash), 20);
-            emit self->torrentAnnounced(
-                QByteArray(reinterpret_cast<const char *>(event->u.announced.sender_pk), 32),
-                QString::fromLatin1(ih.toHex()),
-                QString::fromUtf8(event->u.announced.name),
-                event->u.announced.size);
-        }
         break;
     case P2PP_EVENT_CONTACT_ONLINE:
         if (self->m_catalog && self->m_catalogReady.load()) {

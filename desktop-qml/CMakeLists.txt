@@ -12,12 +12,11 @@ add_executable(peeria_desktop
     src/feed_model.cpp
     src/conversation_model.cpp
     src/theme.h
-    ../desktop/src/core_thread.cpp
+    src/core_thread.cpp
 )
 
 target_include_directories(peeria_desktop PRIVATE
     src
-    ../desktop/src
 )
 
 target_link_libraries(peeria_desktop

@@ -1,9 +1,0 @@
-p2pp (0.1.0-1) noble; urgency=medium
-
-  * Initial release.
-  * BitTorrent DHT file sharing with BEP-5/44/46 support.
-  * Qt6 desktop GUI.
-  * Author authentication with Ed25519 keys.
-  * Censorship resistance: MSE/PE, Tor support, port randomization.
-
- -- antzi <antzi@localhost>  Sat, 19 Jul 2025 00:00:00 +0000

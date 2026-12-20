@@ -336,7 +336,11 @@ Initial implementation scope remains local processes/systemd/containers.
   `cache_quota_mb`), persisted in `contact_auto_download.json`, with legacy
   core contact auto-download disabled at server startup; the desktop
   `AppController` no longer carries legacy post-descriptor signing/verification,
-  post-stats files or `peeria_event` post protocol handling.
+  post-stats files or `peeria_event` post protocol handling. The legacy Qt 6
+  Widgets desktop app (`desktop/`, target `p2pp_desktop`) and its old
+  `build_deb*.sh`/`debian` packaging are removed; the shared daemon/catalog
+  `CoreThread`, `contact_entry` and `p2pp_compat` now live under
+  `desktop-qml/src`.
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

@@ -44,12 +44,12 @@ sudo apt install -y \
 | `libssl-dev` | SHA-1 (BitTorrent wire), big-number math for MSE/PE |
 | `libminiupnpc-dev` | UPnP/NAT port mapping |
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) |
-| `qt6-base-dev` | Qt 6 Widgets GUI (legacy `p2pp_desktop`) |
+| `qt6-base-dev` | Qt 6 base/Widgets modules used by the Quick/QML desktop build |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
 | `qml6-module-qtmultimedia` | inline video/audio playback in the desktop feed and messages |
 | `libqt6svg6` | SVG icon rendering for the QML UI (on releases that split the image plugin, also `qt6-svg-plugins`) |
 | `tor` | optional; Tor-based bootstrap discovery fallback |
-| `docker` | optional; only needed to build `.deb` packages |
+| `docker` | optional; container deployment and worker validation |
 
 > **Note:** libsodium and SQLite can also be fetched/bundled automatically.
 > Only the system packages above are strictly required.
@@ -86,15 +86,13 @@ cmake -S . -B build \
 ```
 
 > If the Peeria QML app is skipped with `Qt6 Quick/QuickControls2 not found`,
-> install `qt6-declarative-dev` and the `qml6-module-qtquick-*` packages above
-> (or pass `-DP2PP_QML_UI=OFF`). If the legacy Widgets app is skipped with
-> `Qt6 Widgets not found`, install `qt6-base-dev`. Pass `-DP2PP_NO_DESKTOP=ON`
-> to build the core and tests without any GUI.
+> install `qt6-base-dev`, `qt6-declarative-dev` and the `qml6-module-qtquick-*`
+> packages above (or pass `-DP2PP_QML_UI=OFF`). Pass `-DP2PP_NO_DESKTOP=ON` to
+> build the core and tests without any GUI.
 
 | Binary | Purpose |
 |--------|---------|
 | `build/desktop-qml/peeria_desktop` | Peeria Qt 6 Quick/QML desktop app (daemon embedded) |
-| `build/desktop/p2pp_desktop` | legacy Qt 6 Widgets desktop app |
 | `build/server/p2ppd` | Peeria Node headless server (no Qt required; JSON HTTP API + Web UI) |
 | `build/tests/test_peeria_models` | QML bridge model unit tests |
 | `build/tests/test_bencode` | unit tests |
@@ -132,18 +130,20 @@ Installs to the prefix configured at configure time (default `/usr/local`).
 > Note: the core library + desktop binary are installed; the `.desktop` entry
 > and icon are installed under `share/` so the app appears in your app menu.
 
-### Option B: Build a `.deb` package (Ubuntu)
-
-Using Docker (builds for Ubuntu 24.04):
+### Option B: Build Linux packages (Ubuntu/Debian)
 
 ```bash
-./build_deb.sh
+# desktop .deb + portable tarball
+./scripts/package-peeria-desktop.sh build dist
+# server .deb + tarball
+./scripts/package-peeria-node.sh build dist
 ```
 
-Produces `dist/p2pp_0.1.0_amd64.deb`. Then install with:
+Produces `dist/peeria_<version>_<arch>.deb` and `dist/peeria-node_<version>_<arch>.deb`.
+Install with:
 
 ```bash
-sudo apt install ./dist/p2pp_0.1.0_amd64.deb
+sudo apt install ./dist/peeria_0.1.0_amd64.deb
 ```
 
 ---
@@ -153,9 +153,6 @@ sudo apt install ./dist/p2pp_0.1.0_amd64.deb
 ```bash
 # Peeria (Qt 6 Quick/QML desktop app)
 ./build/desktop-qml/peeria_desktop
-
-# Legacy Qt 6 Widgets app
-./build/desktop/p2pp_desktop
 ```
 
 On first run the daemon will:

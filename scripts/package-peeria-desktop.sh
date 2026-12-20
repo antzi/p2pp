@@ -91,9 +91,10 @@ Homepage: https://github.com/antzi/p2pp
 Description: Peeria — Your people. Your media. Your network — nobody else's.
  Peeria is an independent, censorship-free peer-to-peer social network,
  media-sharing and messaging desktop application. It combines a social feed
- of posts with inline image/video/audio previews, private messaging, contacts
- and a full BitTorrent client, with no central service provider. Built with a
- C core (libp2pp) and Qt 6 Quick/QML.
+ of signed catalog posts with inline image/video/audio collection previews,
+ private messaging, contacts and Merkle-verified P2P media collections, with
+ no central service provider. Built with a C core (libp2pp) and Qt 6
+ Quick/QML.
 EOF
 
 chmod 0644 "$STAGE/DEBIAN/control"

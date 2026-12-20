@@ -23,32 +23,19 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
     enable_testing()
     add_subdirectory(tests)
 
-    if(NOT P2PP_NO_DESKTOP)
-        find_package(Qt6 QUIET COMPONENTS Widgets)
-        if(TARGET Qt6::Widgets)
-            add_subdirectory(desktop)
+    if(NOT P2PP_NO_DESKTOP AND P2PP_QML_UI)
+        find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml Widgets)
+        if(TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND
+           TARGET Qt6::Qml AND TARGET Qt6::Widgets)
+            add_subdirectory(desktop-qml)
         else()
             message(WARNING
-                "Qt6 Widgets not found - the legacy p2pp Widgets desktop app is skipped. "
-                "Install qt6-base-dev or build without the GUI with -DP2PP_NO_DESKTOP=ON.")
+                "Qt6 Quick/QuickControls2 not found - the Peeria QML desktop app is skipped.\n"
+                "On Debian/Ubuntu install: sudo apt install qt6-base-dev qt6-declarative-dev "
+                "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
+                "qml6-module-qtquick-layouts qml6-module-qtquick-window "
+                "qml6-module-qtquick-templates libqt6svg6")
         endif()
-
-        if(P2PP_QML_UI)
-            find_package(Qt6 QUIET COMPONENTS Quick QuickControls2 Qml)
-            if(TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND TARGET Qt6::Qml)
-                add_subdirectory(desktop-qml)
-            else()
-                message(WARNING
-                    "Qt6 Quick/QuickControls2 not found - the Peeria QML desktop app is skipped.\n"
-                    "On Debian/Ubuntu install: sudo apt install qt6-declarative-dev "
-                    "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
-                    "qml6-module-qtquick-layouts qml6-module-qtquick-window "
-                    "qml6-module-qtquick-templates libqt6svg6")
-            endif()
-        endif()
-
-        install(FILES desktop/p2pp.desktop DESTINATION share/applications)
-        install(FILES desktop/p2pp.svg DESTINATION share/icons/hicolor/scalable/apps)
         if(TARGET peeria_desktop)
             install(FILES desktop-qml/peeria.desktop DESTINATION share/applications)
             install(FILES desktop-qml/peeria.svg DESTINATION share/icons/hicolor/scalable/apps)

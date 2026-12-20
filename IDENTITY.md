@@ -464,7 +464,7 @@ Implemented in `core/include/p2pp/identity.h` / `core/src/identity.c`,
 Implemented in `core/src/identity.c`, `core/src/daemon.c`,
 `server/src/devices.cpp`, `server/src/api.cpp`, `server/src/companion.cpp`,
 `server/src/mailbox.cpp`, `server/src/media.cpp`, `server/web/index.html`,
-`desktop/src/core_thread.cpp`, `desktop-qml/src/app_controller.cpp`,
+`desktop-qml/src/core_thread.cpp`, `desktop-qml/src/app_controller.cpp`,
 `qml/pages/ProfilePage.qml` and `scripts/peeria-device-pair.py`:
 
 - **One-time-code device linking:** primary `POST /api/devices/pair/start`
