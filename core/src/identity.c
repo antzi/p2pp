@@ -1713,6 +1713,88 @@ int p2pp_identity_backup_import(const char *token, const char *passphrase,
     return 0;
 }
 
+/* -------------------------------------------- full identity recovery --- */
+
+char *p2pp_identity_recovery_export(const uint8_t identity_seed[32],
+                                    const uint8_t root_seed[32],
+                                    const char *passphrase)
+{
+    if (!identity_seed || !root_seed || !passphrase || !passphrase[0])
+        return NULL;
+    if (sodium_init() < 0) return NULL;
+    uint8_t salt[crypto_pwhash_SALTBYTES];
+    uint8_t nonce[crypto_secretbox_NONCEBYTES];
+    uint8_t key[crypto_secretbox_KEYBYTES];
+    randombytes_buf(salt, sizeof(salt));
+    randombytes_buf(nonce, sizeof(nonce));
+    if (crypto_pwhash(key, sizeof(key), passphrase, strlen(passphrase),
+                      salt, crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                      crypto_pwhash_MEMLIMIT_INTERACTIVE,
+                      crypto_pwhash_ALG_ARGON2ID13) != 0)
+        return NULL;
+    uint8_t plaintext[64];
+    memcpy(plaintext, identity_seed, 32);
+    memcpy(plaintext + 32, root_seed, 32);
+    uint8_t ciphertext[sizeof(plaintext) + crypto_secretbox_MACBYTES];
+    crypto_secretbox_easy(ciphertext, plaintext, sizeof(plaintext), nonce, key);
+    sodium_memzero(key, sizeof(key));
+    sodium_memzero(plaintext, sizeof(plaintext));
+    uint8_t blob[crypto_pwhash_SALTBYTES + crypto_secretbox_NONCEBYTES +
+                 sizeof(ciphertext)];
+    size_t pos = 0;
+    memcpy(blob + pos, salt, sizeof(salt)); pos += sizeof(salt);
+    memcpy(blob + pos, nonce, sizeof(nonce)); pos += sizeof(nonce);
+    memcpy(blob + pos, ciphertext, sizeof(ciphertext)); pos += sizeof(ciphertext);
+    char *out = token_encode("recovery", "peeria-identity-recovery-v1",
+                             blob, pos);
+    sodium_memzero(blob, sizeof(blob));
+    return out;
+}
+
+int p2pp_identity_recovery_import(const char *token, const char *passphrase,
+                                  uint8_t identity_seed_out[32],
+                                  uint8_t root_seed_out[32])
+{
+    if (!token || !passphrase || !passphrase[0] ||
+        !identity_seed_out || !root_seed_out)
+        return -1;
+    if (sodium_init() < 0) return -1;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0;
+    if (token_decode(token, "peeria-identity-recovery-v1", &bin, &bin_len) != 0)
+        return -1;
+    const size_t expected = crypto_pwhash_SALTBYTES +
+                            crypto_secretbox_NONCEBYTES + 64 +
+                            crypto_secretbox_MACBYTES;
+    if (bin_len != expected) {
+        free(bin);
+        return -1;
+    }
+    const uint8_t *salt = bin;
+    const uint8_t *nonce = bin + crypto_pwhash_SALTBYTES;
+    const uint8_t *ciphertext = nonce + crypto_secretbox_NONCEBYTES;
+    uint8_t key[crypto_secretbox_KEYBYTES];
+    if (crypto_pwhash(key, sizeof(key), passphrase, strlen(passphrase),
+                      salt, crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                      crypto_pwhash_MEMLIMIT_INTERACTIVE,
+                      crypto_pwhash_ALG_ARGON2ID13) != 0) {
+        free(bin);
+        return -1;
+    }
+    uint8_t plaintext[64];
+    int ok = crypto_secretbox_open_easy(plaintext, ciphertext,
+                                        sizeof(plaintext) +
+                                            crypto_secretbox_MACBYTES,
+                                        nonce, key) == 0;
+    sodium_memzero(key, sizeof(key));
+    free(bin);
+    if (!ok) return -1;
+    memcpy(identity_seed_out, plaintext, 32);
+    memcpy(root_seed_out, plaintext + 32, 32);
+    sodium_memzero(plaintext, sizeof(plaintext));
+    return 0;
+}
+
 /* ---------------------------------------------------------- envelopes --- */
 
 int p2pp_envelope_signing_bytes(const char *kind, const char *author_hex,

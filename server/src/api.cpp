@@ -761,6 +761,12 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/identity/backup/shares" && method == "GET")
+        return jsonResponse(200, node.backupSharesJson());
+    if (path == "/api/identity/backup/received" && method == "GET")
+        return jsonResponse(200, node.receivedBackupsJson());
+    if (path == "/api/identity/backup/alerts" && method == "GET")
+        return jsonResponse(200, node.backupAlertsJson());
     if (path == "/api/companion/mirror" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
                                  node.mirrorStatusJson() + "}\n");
@@ -1554,6 +1560,60 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         std::string response, err;
         if (!node.identityBackup(body.getString("passphrase", ""),
                                  response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/devices/emergency-rotate") {
+        std::string response, err;
+        if (!node.deviceEmergencyRotate(body.getString("serial",
+                                        body.getString("lost_serial", "")),
+                                        body.getString("reason", "lost-device"),
+                                        response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/recovery/export") {
+        std::string response, err;
+        if (!node.identityRecoveryBundle(body.getString("passphrase", ""),
+                                         response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/recovery/verify") {
+        std::string response, err;
+        if (!node.identityRecoveryVerify(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/backup/share") {
+        std::string response, err;
+        if (!node.identityBackupShare(
+                body.getString("peer", body.getString("pk", "")),
+                body.getString("passphrase", ""), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/backup/notify-compromise") {
+        std::string response, err;
+        if (!node.identityBackupNotifyCompromise(
+                body.getString("owner", body.getString("owner_pk", "")),
+                body.getString("bundle_id", ""),
+                body.getString("reason", "backup-compromise"),
+                response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/backup/alerts/ack") {
+        std::string response, err;
+        if (!node.backupAlertsAck(body.getString("id", ""),
+                                  body.getBool("all", false),
+                                  response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

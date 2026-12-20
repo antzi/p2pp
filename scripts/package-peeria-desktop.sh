@@ -43,7 +43,8 @@ for helper in \
     scripts/install-peeria-node.sh \
     scripts/peeria-node-preflight.sh \
     scripts/harden-peeria-vps.sh \
-    scripts/peeria_vps_hardening.py
+    scripts/peeria_vps_hardening.py \
+    scripts/peeria-recovery.py
 do
     install -m 0755 "$REPO_ROOT/$helper" "$STAGE/usr/share/peeria/scripts/"
 done
@@ -133,7 +134,8 @@ for helper in \
     scripts/install-peeria-node.sh \
     scripts/peeria-node-preflight.sh \
     scripts/harden-peeria-vps.sh \
-    scripts/peeria_vps_hardening.py
+    scripts/peeria_vps_hardening.py \
+    scripts/peeria-recovery.py
 do
     install -m 0755 "$REPO_ROOT/$helper" "$TARDIR/scripts/"
 done

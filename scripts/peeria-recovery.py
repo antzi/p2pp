@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""Identity recovery, backup sharing and emergency rotation helper.
+
+Examples:
+    PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py export-bundle \
+        --node-url http://127.0.0.1:8787 --output backup.json
+    PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py share-backup \
+        --node-url http://127.0.0.1:8787 --peer <trusted-contact-hex64>
+    peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
+        --owner <owner-hex64> --bundle-id <id> --reason peer-device-lost
+    peeria-recovery.py emergency-rotate --node-url http://127.0.0.1:8787 \
+        --serial <lost-device-serial> --reason device-seized
+    PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py restore-bundle \
+        --bundle backup.json --data-dir /srv/peeria-node
+
+The API token is read from --token or PEERIA_API_TOKEN. The backup passphrase is
+read from PEERIA_BACKUP_PASSPHRASE (or prompted interactively) and never placed
+in argv or printed. Recovery bundles contain only passphrase-encrypted root
+material; sharing stores ciphertext and peers cannot decrypt it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import ctypes
+import ctypes.util
+import getpass
+import hashlib
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+SODIUM_OPSLIMIT_INTERACTIVE = 2
+SODIUM_MEMLIMIT_INTERACTIVE = 67108864
+SODIUM_ALG_ARGON2ID13 = 2
+
+
+def die(message: str, code: int = 1) -> None:
+    print(f"peeria-recovery: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def load_sodium():
+    name = ctypes.util.find_library("sodium") or "libsodium.so.23"
+    try:
+        lib = ctypes.CDLL(name)
+    except OSError as exc:
+        die(f"libsodium runtime required: {exc}")
+    lib.sodium_init()
+    lib.crypto_pwhash.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_char_p, ctypes.c_ulonglong,
+        ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_size_t, ctypes.c_int,
+    ]
+    lib.crypto_pwhash.restype = ctypes.c_int
+    lib.crypto_secretbox_open_easy.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong,
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_secretbox_open_easy.restype = ctypes.c_int
+    lib.crypto_sign_seed_keypair.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_sign_seed_keypair.restype = ctypes.c_int
+    lib.crypto_sign_verify_detached.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_void_p,
+    ]
+    lib.crypto_sign_verify_detached.restype = ctypes.c_int
+    return lib
+
+
+def b64url_decode(text: str) -> bytes:
+    padding = "=" * (-len(text) % 4)
+    return base64.urlsafe_b64decode(text + padding)
+
+
+def b64url_encode(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+
+def public_key_from_seed(lib, seed: bytes) -> bytes:
+    pk = (ctypes.c_ubyte * 32)()
+    sk = (ctypes.c_ubyte * 64)()
+    seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(seed)
+    if lib.crypto_sign_seed_keypair(pk, sk, seed_buf) != 0:
+        die("failed to derive Ed25519 public key")
+    return bytes(pk)
+
+
+def decrypt_recovery_token(lib, token: str, passphrase: str) -> tuple[bytes, bytes]:
+    prefix = "peeria-identity-recovery-v1."
+    if not token.startswith(prefix):
+        die("unsupported recovery token format")
+    try:
+        blob = b64url_decode(token[len(prefix):])
+    except Exception as exc:
+        die(f"invalid recovery token encoding: {exc}")
+    expected = 16 + 24 + 64 + 16
+    if len(blob) != expected:
+        die("recovery token has unexpected length")
+    salt = blob[:16]
+    nonce = blob[16:40]
+    ciphertext = blob[40:]
+    key = (ctypes.c_ubyte * 32)()
+    pass_buf = passphrase.encode("utf-8")
+    if lib.crypto_pwhash(
+            key, 32, pass_buf, len(pass_buf), salt,
+            SODIUM_OPSLIMIT_INTERACTIVE, SODIUM_MEMLIMIT_INTERACTIVE,
+            SODIUM_ALG_ARGON2ID13) != 0:
+        die("failed to derive recovery key")
+    plain = (ctypes.c_ubyte * 64)()
+    c_buf = (ctypes.c_ubyte * len(ciphertext)).from_buffer_copy(ciphertext)
+    if lib.crypto_secretbox_open_easy(
+            plain, c_buf, len(ciphertext), nonce, key) != 0:
+        die("wrong backup passphrase or tampered recovery token")
+    raw = bytes(plain)
+    return raw[:32], raw[32:64]
+
+
+def verify_bundle(bundle: dict, passphrase: str) -> tuple[bytes, bytes]:
+    if not isinstance(bundle, dict):
+        die("recovery bundle must be a JSON object")
+    if bundle.get("format") != "peeria-recovery-bundle-v1" or bundle.get("v") != 1:
+        die("unsupported recovery bundle format")
+    identity_id = str(bundle.get("identity_id", "")).lower()
+    root_pk = str(bundle.get("root_pk", "")).lower()
+    if len(identity_id) != 64 or len(root_pk) != 64:
+        die("recovery bundle has invalid identity/root fields")
+    directory_raw = bundle.get("device_directory", "")
+    if not isinstance(directory_raw, str) or not directory_raw:
+        die("recovery bundle has no device directory")
+    directory_sha = hashlib.sha256(directory_raw.encode("utf-8")).hexdigest()
+    if directory_sha != str(bundle.get("directory_sha256", "")).lower():
+        die("recovery bundle device directory hash mismatch")
+    token = str(bundle.get("recovery_token", ""))
+    lib = load_sodium()
+    identity_seed, root_seed = decrypt_recovery_token(lib, token, passphrase)
+    if public_key_from_seed(lib, identity_seed).hex() != identity_id:
+        die("recovered identity seed does not match bundle identity_id")
+    if public_key_from_seed(lib, root_seed).hex() != root_pk:
+        die("recovered root seed does not match bundle root_pk")
+    # Verify root-signed manifest signature.
+    manifest = (
+        "peeria-recovery-manifest-v1\n"
+        f"bundle_id={str(bundle.get('bundle_id', '')).lower()}\n"
+        f"identity_id={identity_id}\n"
+        f"root_pk={root_pk}\n"
+        f"root_seq={int(bundle.get('root_seq', 0))}\n"
+        f"issued_at={int(bundle.get('issued_at', 0))}\n"
+        f"directory_revision={int(bundle.get('device_directory_revision', 0))}\n"
+        f"recovery_token={token}\n"
+        f"directory_sha256={directory_sha}\n"
+    ).encode("utf-8")
+    try:
+        sig = bytes.fromhex(str(bundle.get("manifest_sig", "")).lower())
+    except ValueError:
+        die("invalid manifest signature encoding")
+    if len(sig) != 64:
+        die("invalid manifest signature length")
+    root_pk_bytes = bytes.fromhex(root_pk)
+    sig_buf = (ctypes.c_ubyte * 64).from_buffer_copy(sig)
+    msg_buf = (ctypes.c_ubyte * len(manifest)).from_buffer_copy(manifest)
+    pk_buf = (ctypes.c_ubyte * 32).from_buffer_copy(root_pk_bytes)
+    if lib.crypto_sign_verify_detached(sig_buf, msg_buf, len(manifest),
+                                       pk_buf) != 0:
+        die("recovery bundle manifest signature invalid")
+    return identity_seed, root_seed
+
+
+def api_call(base_url: str, token: str, method: str, path: str,
+             body: dict | None = None) -> dict:
+    url = base_url.rstrip("/") + path
+    data = None
+    headers = {}
+    if token:
+        headers["X-Peeria-Token"] = token
+    if body is not None:
+        data = json.dumps(body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(detail).get("error", detail)
+        except Exception:
+            pass
+        die(f"HTTP {exc.code} from {path}: {detail}")
+    except urllib.error.URLError as exc:
+        die(f"cannot reach {url}: {exc.reason}")
+    raise AssertionError("unreachable")
+
+
+def get_passphrase() -> str:
+    value = os.environ.get("PEERIA_BACKUP_PASSPHRASE", "")
+    if value:
+        return value
+    if not sys.stdin.isatty():
+        die("set PEERIA_BACKUP_PASSPHRASE for non-interactive backup operations")
+    first = getpass.getpass("Backup passphrase: ")
+    if not first:
+        die("backup passphrase is required")
+    return first
+
+
+def load_bundle_file(path: str) -> dict:
+    try:
+        raw = Path(path).expanduser().read_text(encoding="utf-8")
+    except OSError as exc:
+        die(f"cannot read bundle {path}: {exc}")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        die(f"invalid bundle JSON: {exc}")
+    if isinstance(data, dict) and isinstance(data.get("bundle"), dict):
+        return data["bundle"]
+    return data
+
+
+def cmd_export_bundle(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    passphrase = get_passphrase()
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/recovery/export", {"passphrase": passphrase})
+    bundle = res.get("bundle", {})
+    if not isinstance(bundle, dict) or not bundle:
+        die("server did not return a recovery bundle")
+    if args.output == "-":
+        print(json.dumps(bundle, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "bundle_format": bundle.get("format"),
+            "bundle_id": bundle.get("bundle_id"),
+            "identity_id": bundle.get("identity_id"),
+            "root_seq": bundle.get("root_seq"),
+            "output": str(out),
+        }))
+    return 0
+
+
+def cmd_verify_bundle(args: argparse.Namespace) -> int:
+    bundle = load_bundle_file(args.bundle)
+    passphrase = get_passphrase()
+    identity_seed, root_seed = verify_bundle(bundle, passphrase)
+    print(json.dumps({
+        "ok": True,
+        "valid": True,
+        "bundle_format": bundle.get("format"),
+        "bundle_id": bundle.get("bundle_id"),
+        "identity_id": bundle.get("identity_id"),
+        "root_seq": bundle.get("root_seq"),
+        "identity_seed_len": len(identity_seed),
+        "root_seed_len": len(root_seed),
+    }))
+    return 0
+
+
+def cmd_restore_bundle(args: argparse.Namespace) -> int:
+    bundle = load_bundle_file(args.bundle)
+    passphrase = get_passphrase()
+    identity_seed, root_seed = verify_bundle(bundle, passphrase)
+    data_dir = Path(args.data_dir).expanduser()
+    if (data_dir / "identity.seed").exists() and not args.force:
+        die(f"{data_dir} already contains identity.seed; pass --force to replace")
+    data_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(data_dir, 0o700)
+    except OSError:
+        pass
+
+    def write_private(name: str, data: bytes) -> None:
+        path = data_dir / name
+        path.write_bytes(data)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+
+    write_private("identity.seed", identity_seed)
+    write_private("root.seed", root_seed)
+    chain = bundle.get("root_chain", [])
+    if not isinstance(chain, list):
+        die("bundle root_chain must be a list")
+    (data_dir / "root_chain.json").write_text(
+        json.dumps(chain, indent=2) + "\n", encoding="utf-8")
+    directory_raw = bundle.get("device_directory", "")
+    try:
+        directory_obj = json.loads(directory_raw)
+    except json.JSONDecodeError as exc:
+        die(f"invalid device directory in bundle: {exc}")
+    (data_dir / "devices.json").write_text(
+        directory_raw if directory_raw.endswith("\n") else directory_raw + "\n",
+        encoding="utf-8")
+    identity_hex = str(bundle.get("identity_id", "")).lower()
+    primary_token = ""
+    for dev in directory_obj.get("devices", []) or []:
+        if (isinstance(dev, dict) and not dev.get("revoked") and
+                str(dev.get("device_pk", "")).lower() == identity_hex and
+                dev.get("cert")):
+            primary_token = str(dev["cert"])
+            break
+    if primary_token:
+        write_private("device_cert.json",
+                      json.dumps({"v": 1, "token": primary_token}).encode("utf-8"))
+    print(json.dumps({
+        "ok": True,
+        "restored": True,
+        "data_dir": str(data_dir),
+        "identity_id": identity_hex,
+        "root_pk": bundle.get("root_pk"),
+        "root_seq": bundle.get("root_seq"),
+        "device_directory_revision": bundle.get("device_directory_revision"),
+        "has_device_certificate": bool(primary_token),
+    }))
+    return 0
+
+
+def cmd_share_backup(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    passphrase = get_passphrase()
+    res = api_call(args.node_url, token, "POST", "/api/identity/backup/share",
+                   {"peer": args.peer, "passphrase": passphrase})
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_notify_compromise(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    body = {"owner": args.owner, "reason": args.reason}
+    if args.bundle_id:
+        body["bundle_id"] = args.bundle_id
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/backup/notify-compromise", body)
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_emergency_rotate(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    body = {"serial": args.serial, "reason": args.reason}
+    res = api_call(args.node_url, token, "POST", "/api/devices/emergency-rotate",
+                   body)
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_ack_alert(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    body = {"all": True} if args.all else {"id": args.alert_id}
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/backup/alerts/ack", body)
+    print(json.dumps(res))
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--node-url", default="http://127.0.0.1:8787")
+    common.add_argument("--token", default="")
+
+    p = sub.add_parser("export-bundle", parents=[common])
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_export_bundle)
+
+    p = sub.add_parser("verify-bundle")
+    p.add_argument("--bundle", required=True)
+    p.set_defaults(func=cmd_verify_bundle)
+
+    p = sub.add_parser("restore-bundle")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--data-dir", required=True)
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_restore_bundle)
+
+    p = sub.add_parser("share-backup", parents=[common])
+    p.add_argument("--peer", required=True)
+    p.set_defaults(func=cmd_share_backup)
+
+    p = sub.add_parser("notify-compromise", parents=[common])
+    p.add_argument("--owner", required=True)
+    p.add_argument("--bundle-id", default="")
+    p.add_argument("--reason", default="backup-holder-device-lost")
+    p.set_defaults(func=cmd_notify_compromise)
+
+    p = sub.add_parser("emergency-rotate", parents=[common])
+    p.add_argument("--serial", default="",
+                   help="lost device serial; omit when rotating a restored server "
+                        "after server/backup compromise")
+    p.add_argument("--reason", default="device-lost")
+    p.set_defaults(func=cmd_emergency_rotate)
+
+    p = sub.add_parser("ack-alert", parents=[common])
+    p.add_argument("--alert-id", default="")
+    p.add_argument("--all", action="store_true")
+    p.set_defaults(func=cmd_ack_alert)
+
+    args = parser.parse_args()
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

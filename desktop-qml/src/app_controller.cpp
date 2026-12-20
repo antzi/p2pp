@@ -546,9 +546,10 @@ AppController::AppController(QObject *parent)
         if (!m_workerController || !m_workerController->registerByoWorker(info)) {
             if (m_byoVm) {
                 m_byoVm->reportError(
-                    QStringLiteral("Worker installed, but no primary server is "
-                                   "configured. Add a primary server first, or "
-                                   "connect to it in Expert → Child nodes."));
+                    QStringLiteral("Worker installed, but no server node "
+                                   "controller is configured. Provision/connect "
+                                   "a server node first, or configure it in "
+                                   "Expert → Child nodes."));
             }
         }
     });
@@ -1372,13 +1373,22 @@ void AppController::saveLinkPreviewSettings() const
 void AppController::loadAppPreferences()
 {
     m_expertMode = false;
+    m_identityAnchor = QStringLiteral("devices");
     QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
     if (f.open(QIODevice::ReadOnly)) {
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
-        if (err.error == QJsonParseError::NoError && doc.isObject() &&
-            doc.object().contains(QStringLiteral("expert_mode")))
-            m_expertMode = doc.object().value(QStringLiteral("expert_mode")).toBool(false);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            if (obj.contains(QStringLiteral("expert_mode")))
+                m_expertMode = obj.value(QStringLiteral("expert_mode")).toBool(false);
+            const QString savedAnchor =
+                obj.value(QStringLiteral("identity_anchor")).toString().trimmed().toLower();
+            if (savedAnchor == QLatin1String("server"))
+                m_identityAnchor = QStringLiteral("server");
+            else if (savedAnchor == QLatin1String("devices"))
+                m_identityAnchor = QStringLiteral("devices");
+        }
     }
 }
 
@@ -1387,6 +1397,7 @@ void AppController::saveAppPreferences() const
     QDir().mkpath(m_dataDir);
     QJsonObject obj;
     obj.insert(QStringLiteral("expert_mode"), m_expertMode);
+    obj.insert(QStringLiteral("identity_anchor"), m_identityAnchor);
     QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
@@ -1402,6 +1413,24 @@ void AppController::setExpertMode(bool enabled)
     m_expertMode = enabled;
     saveAppPreferences();
     emit expertModeChanged();
+}
+
+bool AppController::setIdentityAnchor(const QString &anchor)
+{
+    const QString normalized = anchor.trimmed().toLower();
+    // "devices" (My devices — Device-held identity) and "server"
+    // (A dedicated server — Server-held identity) are the only anchors.
+    // Changing anchor requires explicit identity onboarding/migration; this
+    // setter only persists a valid explicit selection for integration code.
+    if (normalized != QLatin1String("devices") &&
+        normalized != QLatin1String("server"))
+        return false;
+    if (m_identityAnchor == normalized)
+        return true;
+    m_identityAnchor = normalized;
+    saveAppPreferences();
+    emit identityAnchorChanged();
+    return true;
 }
 
 QVariantMap AppController::storageStats() const

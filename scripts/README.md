@@ -454,6 +454,48 @@ emergency key rotation (anti store-and-decrypt), separate-threat-domain backup,
 device-held fallback on server loss and self-managed server at-rest/E2E
 encryption design direction.
 
+## Identity recovery, backup sharing and emergency rotation helper
+
+`scripts/peeria-recovery.py` implements the first recovery slice described in
+`IDENTITY.md` §8. It reads API tokens from `PEERIA_API_TOKEN` and backup
+passphrases from `PEERIA_BACKUP_PASSPHRASE` (or prompts interactively), never
+placing secrets in argv or output:
+
+```sh
+# Full signed recovery bundle (identity+root seeds encrypted with Argon2id)
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py export-bundle \
+  --node-url http://127.0.0.1:8787 --output backup.json
+peeria-recovery.py verify-bundle --bundle backup.json
+
+# Share ciphertext with a trusted contact; holder gets signed backup_share
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py share-backup \
+  --node-url http://127.0.0.1:8787 --peer <trusted-contact-hex64>
+
+# Backup holder reports a lost/compromised holder device (signed alert to owner)
+peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
+  --owner <owner-hex64> --bundle-id <id> --reason device-seized
+
+# Owner immediately revokes a lost device and rotates the root generation
+peeria-recovery.py emergency-rotate --node-url http://127.0.0.1:8787 \
+  --serial <lost-device-serial> --reason device-lost
+# Restored server / backup-compromise rotation has no lost delegated serial:
+peeria-recovery.py emergency-rotate --node-url http://127.0.0.1:8787 \
+  --reason server-lost-or-compromised
+
+# Offline restore of a replacement primary data dir from a recovery bundle
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py restore-bundle \
+  --bundle backup.json --data-dir /srv/peeria-node
+```
+
+`restore-bundle` verifies the manifest signature and encrypted seeds, then
+writes mode-0600 `identity.seed`, `root.seed`, `root_chain.json`, `devices.json`
+and the primary `device_cert.json`; a replacement `p2ppd` started on that data
+dir keeps the same `identity_id`/root key (including after rotation).
+Trusted-peer sharing stores only ciphertext; if a holder's device is lost or
+compromised the holder notifies the owner, who treats it like a lost own device
+and runs the emergency revocation/rotation procedure immediately so the old
+encrypted backup/root cannot be used against the rotated identity.
+
 ## Primary-node child-worker controller (parent-app API)
 
 `p2ppd` now embeds a persistent child-node controller so desktop/mobile apps can

@@ -97,6 +97,31 @@ struct ForkWarningItem {
     std::string conflicting_root;
 };
 
+struct BackupShareRecord {
+    std::string bundle_id;
+    std::string peer_pk;
+    uint64_t issued_at = 0;
+    uint64_t root_seq = 0;
+};
+
+struct ReceivedBackupRecord {
+    std::string bundle_id;
+    std::string owner_identity;
+    std::string from_peer;
+    std::string bundle_json;
+    uint64_t received_at = 0;
+    uint64_t root_seq = 0;
+};
+
+struct BackupAlertRecord {
+    std::string id;
+    std::string peer_pk;
+    std::string bundle_id;
+    std::string reason;
+    uint64_t received_at = 0;
+    bool acknowledged = false;
+};
+
 struct MediaItem {
     std::string infohash;
     std::string collection;
@@ -359,6 +384,29 @@ public:
                             std::string &response_json, std::string &error);
     bool identityBackup(const std::string &passphrase,
                         std::string &response_json, std::string &error);
+    bool deviceEmergencyRotate(const std::string &lost_serial,
+                               const std::string &reason,
+                               std::string &response_json, std::string &error);
+    bool identityRecoveryBundle(const std::string &passphrase,
+                                std::string &response_json,
+                                std::string &error);
+    bool identityRecoveryVerify(const std::string &bundle_json,
+                                std::string &response_json,
+                                std::string &error);
+    bool identityBackupShare(const std::string &peer_hex,
+                             const std::string &passphrase,
+                             std::string &response_json,
+                             std::string &error);
+    std::string backupSharesJson();
+    std::string receivedBackupsJson();
+    bool identityBackupNotifyCompromise(const std::string &owner_hex,
+                                        const std::string &bundle_id,
+                                        const std::string &reason,
+                                        std::string &response_json,
+                                        std::string &error);
+    std::string backupAlertsJson();
+    bool backupAlertsAck(const std::string &id, bool all,
+                         std::string &response_json, std::string &error);
 
     std::string mirrorStatusJson();
     bool mirrorUnpinCollections(const std::string &post_id,
@@ -503,6 +551,21 @@ private:
                                const std::string &witness_token);
     bool handleSyncEnvelope(const std::string &author_hex,
                             const std::string &sealed_payload);
+    bool handleBackupShareEnvelope(const std::string &author_hex,
+                                   const std::string &payload);
+    bool handleBackupCompromiseEnvelope(const std::string &author_hex,
+                                        const std::string &payload);
+    bool buildRecoveryBundle(const std::string &passphrase,
+                             std::string &bundle_json,
+                             std::string &bundle_id,
+                             uint64_t &root_seq, std::string &error);
+    void loadBackupShares();
+    void saveBackupShares();
+    void loadReceivedBackups();
+    void saveReceivedBackups();
+    void loadBackupAlerts();
+    void saveBackupAlerts();
+    bool isTrustedContactDirect(const std::string &pk_hex) const;
     std::string buildSyncStateJson();
     void applySyncStateJson(const std::string &json);
     void sendSyncToOwnDevices(const std::string &directory_raw,
@@ -572,6 +635,14 @@ private:
     std::vector<PairingSession> m_pair_sessions;
     std::vector<PairingRequest> m_pair_requests;
     std::vector<std::string> m_root_witnesses;
+
+    mutable std::mutex m_recovery_mutex;
+    std::vector<BackupShareRecord> m_backup_shares;
+    bool m_backup_shares_loaded = false;
+    std::vector<ReceivedBackupRecord> m_received_backups;
+    bool m_received_backups_loaded = false;
+    std::vector<BackupAlertRecord> m_backup_alerts;
+    bool m_backup_alerts_loaded = false;
 
     mutable std::mutex m_sync_mutex;
     std::map<std::string, std::string> m_contact_directory_raw;

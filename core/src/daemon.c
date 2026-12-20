@@ -4265,6 +4265,26 @@ int p2pp_daemon_export_identity_backup(const p2pp_daemon_t *d,
     return 0;
 }
 
+int p2pp_daemon_export_identity_recovery(const p2pp_daemon_t *d,
+                                         const char *passphrase,
+                                         char *out_token, size_t out_cap)
+{
+    if (!d || !passphrase || !passphrase[0] || !out_token || out_cap == 0)
+        return -1;
+    if (!d->has_root_key) return -2;
+    char *token = p2pp_identity_recovery_export(d->identity_seed, d->root_seed,
+                                                passphrase);
+    if (!token) return -3;
+    size_t len = strlen(token);
+    if (len >= out_cap) {
+        free(token);
+        return -4;
+    }
+    memcpy(out_token, token, len + 1);
+    free(token);
+    return 0;
+}
+
 int p2pp_daemon_open_device_sealed(const p2pp_daemon_t *d,
                                    const uint8_t *cipher, size_t cipher_len,
                                    uint8_t **plain_out, size_t *plain_len)

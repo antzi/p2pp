@@ -55,7 +55,7 @@ Item {
         anchors.rightMargin: 28
         anchors.topMargin: 22
         title: "Child nodes"
-        subtitle: "Deploy and manage child worker nodes from this parent app"
+        subtitle: "Manage server nodes and child workers — infrastructure only, independent of your app identity"
 
         AppButton {
             text: "Refresh"
@@ -101,14 +101,14 @@ Item {
                     spacing: 10
 
                     Text {
-                        text: "Primary node controller"
+                        text: "Server node controller"
                         color: theme.text
                         font.pixelSize: 16
                         font.weight: Font.DemiBold
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "The controller API runs on your primary Peeria Node. Provider commands and cloud credentials stay there; this app only sends authenticated worker-management requests."
+                        text: "The controller API runs on a Peeria Node server with primary/controller functionality. Provider commands and cloud credentials stay there; this app only sends authenticated worker-management requests. Managing this controller does not change your identity anchor."
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -120,14 +120,14 @@ Item {
                             id: urlField
                             Layout.fillWidth: true
                             placeholderText: "http://127.0.0.1:8787"
-                            accessibleName: "Primary node controller URL"
+                            accessibleName: "Server node controller URL"
                         }
                         AppTextField {
                             id: tokenField
                             Layout.preferredWidth: 240
                             placeholderText: "API token"
                             echoMode: TextInput.Password
-                            accessibleName: "Primary node API token"
+                            accessibleName: "Server node API token"
                         }
                         AppButton {
                             text: "Save & connect"
@@ -351,7 +351,7 @@ Item {
                     Text {
                         visible: root.instanceCount() === 0
                         Layout.fillWidth: true
-                        text: "No managed child nodes yet. Configure the controller and deploy a worker above."
+                        text: "No managed child nodes yet. Connect a server node controller and deploy a worker above."
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap

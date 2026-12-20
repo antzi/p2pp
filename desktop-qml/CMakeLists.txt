@@ -60,6 +60,7 @@ install(FILES
     ${CMAKE_SOURCE_DIR}/scripts/peeria-node-preflight.sh
     ${CMAKE_SOURCE_DIR}/scripts/harden-peeria-vps.sh
     ${CMAKE_SOURCE_DIR}/scripts/peeria_vps_hardening.py
+    ${CMAKE_SOURCE_DIR}/scripts/peeria-recovery.py
     DESTINATION share/peeria/scripts
     PERMISSIONS OWNER_READ OWNER_WRITE OWNER_EXECUTE
                 GROUP_READ GROUP_EXECUTE WORLD_READ WORLD_EXECUTE)

@@ -305,6 +305,15 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/identity/root/rotate` | `{"reason":"planned"}` | Rotate root key, persist chain, reissue active device certs, return rotation token/chain/devices |
 | POST | `/api/identity/root/witness` | `{"witness":"peeria-rotation-witness-v1.…"}` | Verify and store a contact's countersignature for the latest root rotation |
 | POST | `/api/identity/backup` | `{"passphrase":"…"}` | Export passphrase-encrypted `peeria-identity-backup-v1` root seed backup + chain metadata |
+| POST | `/api/identity/recovery/export` | `{"passphrase":"…"}` | Export signed versioned `peeria-recovery-bundle-v1` containing encrypted genesis identity + current root seeds (`peeria-identity-recovery-v1`), root chain, device directory and Ed25519-signed manifest |
+| POST | `/api/identity/recovery/verify` | raw `peeria-recovery-bundle-v1` JSON body | Verify bundle manifest signature, root chain/current root, directory hash/signature and metadata |
+| POST | `/api/devices/emergency-rotate` | `{"serial":"<lost serial>","reason":"lost-device"}` | Immediately revoke the lost device, rotate the root generation, reissue active device certs, update directory, acknowledge backup compromise alerts and record activity |
+| POST | `/api/identity/backup/share` | `{"peer":"<trusted-contact-hex64>","passphrase":"…"}` | Generate and send an encrypted recovery bundle to a trusted contact via signed `backup_share` envelope; records holder metadata (no secrets) |
+| GET | `/api/identity/backup/shares` | — | Bundles shared with trusted holders (`bundle_id`, `peer_pk`, issued/root seq) |
+| GET | `/api/identity/backup/received` | — | Encrypted recovery bundles received from trusted contacts (stored ciphertext only) |
+| POST | `/api/identity/backup/notify-compromise` | `{"owner":"<hex64>","bundle_id":"…","reason":"…"}` | Signed `backup_compromise` notification from a backup holder whose device was lost/compromised (requires a received backup from that owner) |
+| GET | `/api/identity/backup/alerts` | — | Persisted backup-compromise alerts and unacknowledged count |
+| POST | `/api/identity/backup/alerts/ack` | `{"id":"…"}` or `{"all":true}` | Acknowledge backup compromise alert(s) |
 
 ### Catalog posts, collections and embedded media
 

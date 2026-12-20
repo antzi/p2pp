@@ -241,8 +241,10 @@ def main() -> int:
     server_controller = read("server/src/worker_controller.cpp")
     cmake = read("desktop-qml/CMakeLists.txt")
     check("expertMode" in app_h and "setExpertMode" in app_cpp and
-          "app_preferences.json" in app_cpp and "onExpertModeChanged" in main_qml,
-          "Normal/Expert preference is persisted and exposed to QML")
+          "app_preferences.json" in app_cpp and "onExpertModeChanged" in main_qml and
+          "identityAnchor" in app_h and "setIdentityAnchor" in app_cpp and
+          "identity_anchor" in app_cpp and "identityAnchorChanged" in app_h,
+          "Normal/Expert and identity-anchor preferences are persisted separately")
     check("visibleNavModel" in main_qml and
           "item.advanced || app.expertMode" in main_qml and
           "window.currentPage === 8 && app.expertMode" in main_qml and
@@ -253,13 +255,17 @@ def main() -> int:
           "Advanced diagnostics (Expert)" in settings_qml and
           "visible: app.expertMode" in settings_qml and
           "Load recent log" in settings_qml and "storageStats" in app_cpp and
-          "logTail" in app_cpp,
-          "Settings exposes mode switch and hides diagnostics/log/storage in Normal mode")
+          "logTail" in app_cpp and "Identity anchor" in settings_qml and
+          "Device-held identity" in settings_qml and "Server-held identity" in settings_qml and
+          "Dedicated-server identity onboarding" in settings_qml,
+          "Settings reports identity anchor, exposes mode switch and hides diagnostics/log/storage in Normal mode")
     check("VM address" in deploy_qml and "SSH username" in deploy_qml and
           "Access" in deploy_qml and "One-time SSH password" in deploy_qml and
-          "SSH key" in deploy_qml and "Primary server" in deploy_qml and
-          "Child worker" in deploy_qml and "Accessible." in deploy_qml,
-          "BYO deploy wizard asks for VM address, username, access and role with accessibility metadata")
+          "SSH key" in deploy_qml and "Server node" in deploy_qml and
+          "Child worker" in deploy_qml and "Accessible." in deploy_qml and
+          "does not replace your identity" in deploy_qml and
+          "planned identity-anchor onboarding" in deploy_qml,
+          "BYO deploy wizard provisions a separate server node and clarifies identity on this device is unchanged")
     check("byoVm.probe" in deploy_qml and "byoVm.deploy" in deploy_qml and
           "workerController.configured" in deploy_qml and
           "Deployment overrides (Expert)" in deploy_qml,

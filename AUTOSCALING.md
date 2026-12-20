@@ -283,7 +283,14 @@ command (or the built-in `local` provider).
   identity/controller recovery material and backups must be encrypted and kept
   in separate threat domains now. The current desktop BYO flow remains a
   server-node deployment/controller client until identity-anchor onboarding and
-  same-identity device pairing are implemented.
+  same-identity device pairing are implemented. **Implemented first slice:**
+  persisted `identity_anchor` preference and clarified BYO server-node labels;
+  signed `peeria-recovery-bundle-v1` export/verify/offline restore
+  (`scripts/peeria-recovery.py`), trusted-contact encrypted backup sharing
+  (signed `backup_share` envelopes, ciphertext only on holders), signed
+  `backup_compromise` notifications/alerts, and owner-initiated
+  `/api/devices/emergency-rotate` combining lost-device revocation with
+  immediate root rotation and reissued device certs.
 - **App interface modes:** shared desktop/mobile QML is branched into
   **Normal** (essential feed/messages/contacts/media/transfers, simple BYO-VM
   deploy wizard, basic settings) and **Expert** (all advanced/admin UI:

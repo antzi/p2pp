@@ -14,6 +14,7 @@ add_executable(p2ppd
     src/media.cpp
     src/mailbox.cpp
     src/devices.cpp
+    src/recovery.cpp
     src/sync.cpp
     src/catalog.cpp
     src/content.cpp

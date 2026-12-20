@@ -50,6 +50,7 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
     Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
+    Q_PROPERTY(QString identityAnchor READ identityAnchor NOTIFY identityAnchorChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
@@ -86,6 +87,7 @@ public:
     QVariantList sharedMedia() const { return m_sharedMedia; }
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
     bool expertMode() const { return m_expertMode; }
+    QString identityAnchor() const { return m_identityAnchor; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
@@ -109,6 +111,7 @@ public:
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
+    Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
     Q_INVOKABLE QVariantMap storageStats() const;
     Q_INVOKABLE QString logTail(int maxLines = 80) const;
     WorkerControllerClient *workerController() const { return m_workerController; }
@@ -156,6 +159,7 @@ signals:
     void videoPosterReady(const QString &source, const QString &url);
     void linkPreviewsChanged();
     void expertModeChanged();
+    void identityAnchorChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -212,6 +216,7 @@ private:
     ByoVmClient *m_byoVm = nullptr;
     bool m_linkPreviewsEnabled = true;
     bool m_expertMode = false;
+    QString m_identityAnchor = QStringLiteral("devices");
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QVariantList m_sharedMedia;

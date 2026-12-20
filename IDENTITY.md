@@ -549,6 +549,18 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   also captured, so old keys must be retired/erased where possible, long-lived
   plaintext key retention minimized, recovery keys separated from data keys,
   and encrypted backups re-wrapped immediately after any loss.
+- **Shared encrypted backups with trusted peers:** the owner may give an
+  encrypted recovery bundle to trusted peers/contacts as backup custodians. A
+  holder stores only ciphertext and cannot decrypt or impersonate without the
+  owner's passphrase/keys. If a holder's device is lost, seized or compromised,
+  the holder notifies the owner with a signed compromise notification; the
+  owner records an alert and initiates the same emergency procedure as for a
+  lost own device/server — immediately revoke/rotate the root and affected
+  keys, reissue certificates, update the directory/contacts/companions and
+  re-wrap/re-share fresh backups. The old root/backup is thereby useless for
+  attacking the rotated identity; the holder registry and alerts identify who
+  held which bundle. Holders should notify promptly; any delay is treated as a
+  known exposure risk.
 
 ### 8.4 Encryption at rest (server-held mode)
 
@@ -566,15 +578,45 @@ rotation**, not waiting for the normal renewal/rotation schedule:
 
 ### 8.5 Implementation status / next work
 
-Not yet implemented: first-run identity-anchor onboarding and same-identity
-device pairing, device-to-device seamless recovery and root recovery shares,
-automatic immediate emergency rotation on loss/seizure, cross-threat-domain
-encrypted backup server replication, server-loss fallback to device-held mode,
-automatic server restore flow, and self-managed at-rest encryption/E2E. The
-current desktop BYO `Servers` flow still installs a fresh server-held node and
-stores its controller URL/token; it should be reorganized so server deployment
-remains an independent headless operation and app onboarding links the app as a
-device of the chosen identity rather than introducing a second identity.
+**Implemented in the first recovery slice (current master):**
+
+- Desktop identity-anchor preference (`identity_anchor`: `devices` default or
+  `server`) stored separately from Normal/Expert UI mode and controller
+  connection; Settings reports the active anchor, and the BYO `Servers` flow is
+  relabeled as independent server-node infrastructure whose provisioning does
+  not replace the app identity.
+- `peeria-identity-recovery-v1` core token encrypting genesis identity seed +
+  current root seed (Argon2id + XSodium secretbox); server
+  `peeria-recovery-bundle-v1` signed manifest with root chain, device directory,
+  directory hash and full recovery token (`POST /api/identity/recovery/export`
+  and `/verify`).
+- Offline replacement-primary restore via `scripts/peeria-recovery.py
+  restore-bundle` (verifies manifest/signature and seeds, writes mode-0600
+  `identity.seed`, `root.seed`, `root_chain.json`, `devices.json`,
+  `device_cert.json`); restored node keeps the same `identity_id`/root and can
+  serve after restart, including after root rotation.
+- Encrypted backup sharing with trusted contacts via signed `backup_share`
+  envelopes (`POST /api/identity/backup/share`, `/shares`, `/received`); holders
+  store ciphertext only.
+- Signed `backup_compromise` notifications from trusted backup holders,
+  persisted owner alerts and activity warnings (`/notify-compromise`,
+  `/api/identity/backup/alerts`, `/alerts/ack`).
+- Emergency lost-device revocation + immediate root rotation in one operation
+  (`POST /api/devices/emergency-rotate`, `scripts/peeria-recovery.py
+  emergency-rotate`): revokes the lost device (serial optional when rotating a
+  restored server after server/backup compromise), advances the root
+  generation, reissues active device certs, publishes directory updates,
+  acknowledges alerts and records the warning activity.
+
+**Still next:** first-run identity-anchor onboarding and same-identity device
+pairing/remote delegated app mode, device-to-device seamless restore and
+recovery shares among trusted own devices, automatic detection/triggering of
+emergency rotation (currently owner-initiated through the API/helper), full
+own-device state restoration beyond identity/device directory, cross-threat-
+domain encrypted backup server replication and scheduled replication,
+server-loss fallback to device-held mode with coordinated promotion, explicit
+standalone↔server identity migration, and self-managed server at-rest/E2E
+encryption.
 
 ## 9. Milestones (Phase 7.6)
 

@@ -302,12 +302,35 @@ static void test_identity_backup(void)
     free(backup);
 }
 
+static void test_identity_recovery_backup(void)
+{
+    uint8_t identity_seed[32], root_seed[32], restored_id[32], restored_root[32];
+    memset(identity_seed, 0x11, sizeof(identity_seed));
+    memset(root_seed, 0x22, sizeof(root_seed));
+    char *token = p2pp_identity_recovery_export(
+        identity_seed, root_seed, "recovery passphrase");
+    assert(token != NULL);
+    assert(strncmp(token, "peeria-identity-recovery-v1.", 28) == 0);
+    assert(p2pp_identity_recovery_import(token, "recovery passphrase",
+                                         restored_id, restored_root) == 0);
+    assert(memcmp(identity_seed, restored_id, 32) == 0);
+    assert(memcmp(root_seed, restored_root, 32) == 0);
+    assert(p2pp_identity_recovery_import(token, "wrong passphrase",
+                                         restored_id, restored_root) != 0);
+    size_t len = strlen(token);
+    token[len - 1] = (token[len - 1] == 'A') ? 'B' : 'A';
+    assert(p2pp_identity_recovery_import(token, "recovery passphrase",
+                                         restored_id, restored_root) != 0);
+    free(token);
+}
+
 int main(void)
 {
     assert(sodium_init() >= 0);
     test_device_certs();
     test_root_rotation_and_witness();
     test_identity_backup();
+    test_identity_recovery_backup();
     printf("test_device_identity: all tests passed\n");
     return 0;
 }

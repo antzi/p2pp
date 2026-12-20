@@ -269,7 +269,7 @@ void ByoVmClient::handleLine(const QByteArray &line)
 
     if (role == QLatin1String("primary")) {
         m_step = QStringLiteral("Done");
-        m_status = QStringLiteral("Primary server installed and connected");
+        m_status = QStringLiteral("Server node installed and connected");
         emit statusChanged();
         appendLog(m_status);
         if (!primaryUrl.isEmpty() && !primaryToken.isEmpty())

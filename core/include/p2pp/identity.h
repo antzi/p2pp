@@ -213,6 +213,15 @@ char *p2pp_identity_backup_export(const uint8_t seed[32],
 int p2pp_identity_backup_import(const char *token, const char *passphrase,
                                 uint8_t seed_out[32]);
 
+/* Encrypted full identity recovery (peeria-identity-recovery-v1):
+   encrypts the genesis identity seed and the current root seed together. */
+char *p2pp_identity_recovery_export(const uint8_t identity_seed[32],
+                                    const uint8_t root_seed[32],
+                                    const char *passphrase);
+int p2pp_identity_recovery_import(const char *token, const char *passphrase,
+                                  uint8_t identity_seed_out[32],
+                                  uint8_t root_seed_out[32]);
+
 /* Generic signed envelopes (events/messages/profile v2). */
 int p2pp_envelope_signing_bytes(const char *kind, const char *author_hex,
                                 const char *root_hex, const char *cert_token,

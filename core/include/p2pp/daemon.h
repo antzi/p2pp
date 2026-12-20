@@ -229,6 +229,11 @@ int p2pp_daemon_rotate_root(p2pp_daemon_t *d, uint64_t now,
 int p2pp_daemon_export_identity_backup(const p2pp_daemon_t *d,
                                        const char *passphrase,
                                        char *out_token, size_t out_cap);
+/* Export a passphrase-encrypted full recovery token with genesis identity
+   seed and current root seed together (primary/root mode only). */
+int p2pp_daemon_export_identity_recovery(const p2pp_daemon_t *d,
+                                         const char *passphrase,
+                                         char *out_token, size_t out_cap);
 /* Decrypt a crypto_box_seal ciphertext addressed to this device's enc_pk
    using the device secret key. Caller frees *plain_out with free(). */
 int p2pp_daemon_open_device_sealed(const p2pp_daemon_t *d,

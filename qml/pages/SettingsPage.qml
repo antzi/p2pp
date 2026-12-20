@@ -91,6 +91,70 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                implicitHeight: anchorCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: anchorCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Identity anchor"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        Rectangle {
+                            implicitWidth: anchorPill.implicitWidth + 16
+                            implicitHeight: 22
+                            radius: 11
+                            color: theme.accentSoft
+                            Text {
+                                id: anchorPill
+                                anchors.centerIn: parent
+                                text: (typeof app !== "undefined" && app.identityAnchor === "server")
+                                      ? "A dedicated server" : "My devices"
+                                color: theme.accent
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: (typeof app !== "undefined" && app.identityAnchor === "server")
+                              ? "Server-held identity — your root identity and data live on a dedicated always-on Peeria Node server; desktop and mobile apps link to it as delegated devices."
+                              : "Device-held identity — your root identity and data live on this device; additional devices can be linked as delegated devices of the same identity without a dedicated server."
+                        color: theme.text
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "“Primary” describes server node functionality and is not the identity-anchor option. Provisioning a server node from Servers does not change this anchor or replace your identity on this device. Dedicated-server identity onboarding, migration and recovery flows are planned."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 implicitHeight: modeCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface

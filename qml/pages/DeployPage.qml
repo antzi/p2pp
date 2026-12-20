@@ -92,8 +92,8 @@ Item {
 
     function roleSummary() {
         if (root.role === "worker")
-            return "Installs a hardened child worker and registers it with your primary server. No Docker required.";
-        return "Installs a Peeria primary node. Fresh hosts use native systemd; secondary hosts prefer containers with a native fallback.";
+            return "Installs a hardened child worker and registers it with your server node controller. No Docker required.";
+        return "Installs a Peeria server node (primary/controller functionality) with its own identity. Fresh hosts use native systemd; secondary hosts prefer containers with a native fallback.";
     }
 
     function probeSummary() {
@@ -140,8 +140,8 @@ Item {
         anchors.leftMargin: 28
         anchors.rightMargin: 28
         anchors.topMargin: 22
-        title: "Set up a server"
-        subtitle: "Use your own VM — Peeria connects, hardens, installs and verifies it"
+        title: "Server infrastructure"
+        subtitle: "Provision a Peeria server node on your own VM — independent of your app identity"
 
         Rectangle {
             implicitWidth: modeLabel.implicitWidth + 18
@@ -204,7 +204,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "Create a VM with any provider you like, then enter its address and SSH access. Peeria hardens SSH first (when using password access), installs the node and verifies it before reporting success."
+                        text: "Create a VM with any provider you like, then enter its address and SSH access. Peeria hardens SSH first (when using password access), installs the server node and verifies it before reporting success."
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -342,11 +342,11 @@ Item {
                             font.pixelSize: 12
                         }
                         AppButton {
-                            text: "Primary server"
+                            text: "Server node"
                             iconName: "network"
                             small: true
                             variant: root.role === "primary" ? "primary" : "secondary"
-                            accessibleName: "Install as primary server"
+                            accessibleName: "Install as server node"
                             onClicked: root.role = "primary"
                         }
                         AppButton {
@@ -368,9 +368,18 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         visible: root.role === "worker" && !root.controllerReady
-                        text: "Connect to a primary node first (Expert mode → Child nodes), or deploy a primary server before adding child workers."
+                        text: "Connect to a server node first (Expert mode → Child nodes), or provision a server node before adding child workers."
                         color: theme.amber
                         font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "A server node has its own identity. Provisioning it does not replace your identity on this device; moving your identity to a dedicated server is planned identity-anchor onboarding."
+                        color: theme.textMuted
+                        font.pixelSize: 11
                         wrapMode: Text.Wrap
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
@@ -703,7 +712,7 @@ Item {
                             Layout.fillWidth: true
                             text: byoVm.lastResult.role === "worker"
                                   ? "Child worker installed"
-                                  : "Primary server installed"
+                                  : "Server node installed"
                             color: theme.text
                             font.pixelSize: 16
                             font.weight: Font.DemiBold
@@ -714,10 +723,10 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: byoVm.lastResult.role === "worker"
-                              ? "The hardened worker is installed and is being registered with your primary server. " +
+                              ? "The hardened worker is installed and is being registered with your server node. " +
                                 (typeof workerController !== "undefined"
                                  ? workerController.statusMessage : "")
-                              : "The primary server is healthy and connected to this app as the node controller."
+                              : "The server node is healthy and connected to this app as the controller. It keeps its own identity; your identity on this device is unchanged."
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
@@ -773,7 +782,7 @@ Item {
             Text {
                 Layout.fillWidth: true
                 visible: !root.advanced
-                text: "Switch to Expert mode in Settings for child-node controller details, raw endpoints and ports, deployment overrides, logs and diagnostics."
+                text: "Switch to Expert mode in Settings for server-node controller details, raw endpoints and ports, deployment overrides, logs and diagnostics."
                 color: theme.textMuted
                 font.pixelSize: 11
                 wrapMode: Text.Wrap
