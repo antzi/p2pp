@@ -12,20 +12,21 @@ NAS, Raspberry Pi or a Docker container.
 - Participates in the BitTorrent DHT and LAN discovery with a persistent
   Ed25519 identity in `~/.peeria` (or `/data` in Docker).
 - Runs as a **personal backup / seed node**: auto-shares files from a folder as
-  signed catalog collections and feed posts, mirrors everything contacts share
-  (`backup-all` mode), persists downloads and resumes seeding on restart.
-- Keeps contacts, auto-download settings, profile name/state and the full
-  auto-share folder/dedupe state across restarts.
-- **Social feed of posts, not a file list:** text posts, images, videos, audio
-  and other files are shared as posts. Images render inline with click-to-zoom
-  and wheel zoom controls; videos play inline; audio has player controls; text
-  shares appear as readable posts.
-- **Independent media with embedded references:** media files are seeded as
-  their own torrents and referenced from a small post descriptor
-  (`peeria-post-*.json`). Contacts fetch descriptors automatically and cache the
-  referenced media so previews/playback work in their feed. Chat messages can
-  embed the same media elements (shared independently) and render inside the
-  message bubble for the recipient.
+  signed catalog collections and batched feed entries, keeps pinned/cached
+  collections verifiable with Merkle block roots, and persists state across
+  restarts.
+- Keeps contacts, profile name/catalog profile entry and the full auto-share
+  folder/dedupe state across restarts.
+- **Signed catalog feed:** posts, reactions and profile updates are signed by
+  the author/device and sealed into immutable batched feed segments
+  (`/api/catalog/feed`, cursor pagination) that contacts pull directly. No
+  global feed index, no per-post torrent or descriptor file is created.
+- **Collections with Merkle-verified media:** media files are grouped into
+  immutable signed multi-file collections (`/api/catalog/collections`), with
+  block-level fetch/serve over the content peer extension and HTTP range
+  streaming under `/api/catalog/collections/<id>/files/<path>`. Chat messages
+  embed catalog collection/path references and recipients fetch missing
+  manifests/blocks on demand.
 - Stores a local message log (`messages.log`) of incoming and outgoing chat
   messages (including structured media messages) so you can test messaging with
   the desktop app headlessly.
@@ -189,12 +190,16 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 |---|---|---|---|
 | GET | `/` | — | Embedded Web UI |
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
-| GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, torrents (with `pinned`), contacts, posts (feed), messages, activity, cache quota/usage, endorsements |
+| GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with auto-download flags |
-| GET | `/api/feed` | — | Feed posts with author, text and embedded media (availability/progress) |
-| GET | `/api/files` | — | Files available in the auto-share folder (for the post composer) |
-| GET | `/api/media/<infohash>` | optional `Range` header | Streams a locally seeded media file (`Content-Type` by extension; supports Range for video seeking). If API token auth is on, use `?token=<token>` in `<img>`/`<video>` URLs. |
+| GET | `/api/files` | — | Files available in the auto-share folder (for message attachments) |
+| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`reaction`/`profile`) with cursor pagination and author feed heads |
+| GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
+| GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
+| GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking). If API token auth is on, use `?token=<token>` in media URLs. |
+| GET | `/api/catalog/pins` | — | Pinned collection IDs |
+| GET | `/api/catalog/content/status` | — | Content scheduler diagnostics (pending blocks, provider hints, received/served blocks, retries) |
 | GET | `/api/messages` | `?peer=<hex>` | Local message log with parsed `text` and embedded `media` (optionally filtered) |
 | GET | `/api/activity` | — | Recent activity events |
 | GET | `/api/events` | optional `Last-Event-ID` / `?since=` | Server-Sent Events push stream (`hello`, `activity`, `peer`, `download`, `cache`); works with `EventSource` and `?token=…` auth |
@@ -206,7 +211,14 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/endorsements` | `{"subject":"<hex64>","claims":[{"type":"identity_verified"},{"type":"name","value":"Alice"},{"type":"role","value":"moderator"},{"type":"custom.x","value":"…"}],"note":"…","visibility":"public","expires_days":730}` | Sign and publish an endorsement (root key on primary, or delegated/rotated device cert with `endorse` capability); notifies subject, contacts and linked devices |
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact auto-download |
-| POST | `/api/posts` | `{"text":"…","media":[{"path":"/shared/photo.jpg","name":"…"}]}` | Create a feed post: each media file is seeded independently, then embedded in a post descriptor |
+| POST | `/api/catalog/posts` | `{"text":"…","media":[{"collection":"<64 hex>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}],"repost_of":"<entry id>"}` | Queue a signed catalog post/repost entry (sealed into a feed segment within ~1s) |
+| POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false}` | Queue a signed catalog reaction entry in the author feed |
+| POST | `/api/catalog/profile` | `{"name":"…"}` | Queue a signed catalog profile entry |
+| POST | `/api/catalog/collections/local` | `{"title":"…","files":[{"path":"/shared/photo.jpg","collection_path":"media/photo.jpg"}]}` | Publish a signed local collection from files (Merkle block root + hashes) |
+| POST | `/api/catalog/collections/folder` | `{"folder":"/shared/album","recursive":true,"title":"…","max_files":64,"max_bytes":…}` | Share a folder as bounded signed collections |
+| POST | `/api/catalog/collections` | raw signed collection manifest JSON | Import a signed collection manifest (signature verified) |
+| POST | `/api/catalog/collections/<id>/fetch` | `{"files":["media/photo.jpg"]}` or `{}` | Schedule verified block fetch for selected files (or all blocks) |
+| POST | `/api/catalog/collections/<id>/pin` | `{"pinned":true|false}` | Pin/unpin a collection from cache pruning |
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
@@ -217,10 +229,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant; repeated calls add another parent device key (up to 16) |
 | POST | `/api/companion/unpair` | `{}` | Revoke the parent pairing, clear authorized_keys and terminate active SSH sessions |
 | POST | `/api/companion/devices/revoke` | `{"fingerprint":"<64 hex>"}` or `{"ssh_public_key":"ssh-ed25519 …"}` | Node admin API: revoke one registered parent device key (cannot revoke the last key) and restart sshd |
-| GET | `/api/companion/mirror` | — | Parent-only mirror index: mirrored posts/re-shares, media, bytes used and quota |
-| POST | `/api/companion/mirror/media/<infohash>?name=<file>` | raw file bytes body | Upload parent media to the mirror; verifies content matches `<infohash>` and seeds it |
-| POST | `/api/companion/mirror/posts` | raw signed post descriptor JSON body (v3 with `sig`) | Mirror a parent-authored signed post/re-share after verifying signature, author, media availability and quota |
-| POST | `/api/companion/mirror/unpin` | `{"post_id":"…"}` or `{"infohash":"…"}` or `{"all":true}` | Unpin mirrored post(s) and remove media no longer referenced by any mirrored parent post |
+| GET | `/api/companion/mirror` | — | Parent-only catalog mirror status: parent feed entries, referenced collections, block/completion/pin state, bytes used and quota |
+| POST | `/api/companion/mirror/unpin` | `{"post_id":"<entry id>"}` or `{"collection":"<64 hex>"}` or `{"all":true}` | Unpin and evict mirrored parent collections (persisted exclusion prevents automatic re-fetch) |
 | GET | `/api/companion/mailbox` | — | Presence + encrypted mailbox status/count |
 | GET | `/api/companion/directory` | — | Companion parent-directory status (revision/devices/revoked/root_pk/witness) |
 | POST | `/api/companion/directory` | raw root-signed `peeria-device-directory-v1` JSON | Upload/update the paired parent's device directory; rejects rollback/conflicting revisions, enforces revocations, and automatically returns a `peeria-rotation-witness-v1` for the latest parent rotation when present |
@@ -243,42 +253,46 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/identity/root/witness` | `{"witness":"peeria-rotation-witness-v1.…"}` | Verify and store a contact's countersignature for the latest root rotation |
 | POST | `/api/identity/backup` | `{"passphrase":"…"}` | Export passphrase-encrypted `peeria-identity-backup-v1` root seed backup + chain metadata |
 
-### Feed posts and embedded media
+### Catalog posts, collections and embedded media
 
-A post is a small JSON descriptor torrent named `peeria-post-<id>.json` that
-holds the author, timestamp, post text, and a list of embedded media elements.
-Each media element is a **separate torrent** seeded independently; the post
-descriptor only contains references:
+Feed content lives in the signed catalog plane. Each post, reaction and profile
+update is a signed feed entry in the author's append-only log; pending entries
+are sealed in ~1s maintenance ticks into immutable batched segments (up to 256
+entries/~400 KiB) and pulled by contacts via catalog sync. Media files are
+grouped into signed multi-file **collections** (Merkle block index, verified
+128 KiB transfer chunks, content-addressed storage under
+`<data>/collections/<id>/`). One collection is one swarm identity; blocks can
+be fetched selectively by file/range and served by any peer holding verified
+data.
 
-```json
-{
-  "v": 1, "type": "post", "id": "…", "author": "<pk hex>", "ts": 1797559999,
-  "text": "Check out this photo",
-  "media": [
-    {"infohash":"<40 hex>","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}
-  ]
-}
-```
-
-- Peers automatically fetch descriptors for announced posts (no need to
-  enable auto-download for the whole contact) and then fetch referenced media
-  so thumbnails, videos and audio can be previewed inline.
-- Standalone file shares (like files from an auto-share folder) that are not
-  embedded in a post are also shown as posts: text files render as text posts,
-  images/videos/audio render with previews/players, and other files show as
-  attachment cards.
-- Chat messages with `media` use a structured payload
-  (`{"peeria_message":1,"text":"…","media":[…]}`); recipients auto-fetch the
-  referenced media and render it inside the message bubble, and the media is
-  also seeded in the transfer list.
+- `POST /api/catalog/posts` queues a post/repost; attach media by referencing a
+  collection returned from `POST /api/catalog/collections/local` or
+  `POST /api/catalog/collections/folder`.
+- `POST /api/catalog/reactions` adds/removes a signed reaction entry targeting a
+  post entry id; clients aggregate reactions from the feed.
+- `POST /api/catalog/collections/<id>/fetch` downloads missing blocks (from
+  provider hints/author/contacts) and verifies each against the collection
+  Merkle root before storing; `GET .../files/<path>` serves completed files
+  with Range support.
+- Chat messages with `media` publish single-file catalog collections and carry
+  structured `collection`/`path` references
+  (`{"peeria_message":1,"text":"…","media":[…]}`); recipients request missing
+  collection manifests/block indices via catalog sync and fetch verified blocks
+  on demand.
+- Legacy post descriptors, per-post torrents, `/api/posts`, `/api/posts/react`,
+  `/api/feed` and `/api/media/<infohash>` are retired (no coexistence path).
 
 ```sh
-# Create a post with text and an image on the server (path inside the container)
+# Create a collection from a file on the server, then publish a catalog post
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"text":"Check out this photo","media":[{"path":"/shared/photo.jpg","name":"photo.jpg"}]}' \
-  http://127.0.0.1:8787/api/posts
+  -d '{"title":"photo","files":[{"path":"/shared/photo.jpg","collection_path":"media/photo.jpg"}]}' \
+  http://127.0.0.1:8787/api/catalog/collections/local
+# use the returned id/path/name/size/mime/kind in the post media reference
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"Check out this photo","media":[{"collection":"<id>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}]}' \
+  http://127.0.0.1:8787/api/catalog/posts
 
-# Send a message embedding an image (shared independently as its own torrent)
+# Send a message embedding an image (published as a catalog collection)
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
   -d '{"peer":"<contact-hex64>","text":"Look at this","media":[{"path":"/shared/photo.jpg"}]}' \
   http://127.0.0.1:8787/api/messages
@@ -443,60 +457,38 @@ host key fingerprint, parent presence, sealed mailbox count, parent mirror
 posts with unpin controls, the suggested SSH command, and buttons to create a
 pairing request or unpair/revoke the parent.
 
-### Parent-only signed posts and mirroring (Phase 7.5 M2)
+### Parent-only catalog mirroring (Phase 7.5 M2, catalog redesign)
 
-Post descriptors created by `p2ppd` and the desktop app are **v3 signed**:
-the author signs a deterministic `peeria-post-sign-v3` payload with its
-Ed25519 key and stores the 64-byte signature as hex in `"sig"`. The node
-verifies signatures before displaying/accepting a descriptor; `/api/feed`
-posts expose `"verified": true|false` (legacy unsigned v2 descriptors remain
-readable as unverified).
+Post descriptors and descriptor media torrents are retired. Companion nodes in
+`--companion` mode mirror only their paired parent's **catalog** feed and
+collections:
 
-In companion mode the node stores and re-shares **only signed posts from its
-paired parent**, including parent-authored re-shares (with their embedded
-snapshot/media):
-
-- `backup-all`, auto-share, contact auto-download, `/api/posts` and
-  `/api/settings` are disabled in companion mode.
-- Non-parent post descriptors are not auto-fetched/retained; other contacts’
-  content is not durably pinned, seeded, announced or cached (transient
-  feed/stats processing only).
-- Mirror uploads require the paired `mirror` capability and parent signature:
-  1. Upload each referenced media file (including media referenced by a
-     parent re-share’s `embedded_posts`) to
-     `POST /api/companion/mirror/media/<infohash>?name=<file>` as raw bytes.
-     The node seeds it with the exact name and verifies the resulting
-     infohash matches `<infohash>`.
-  2. Upload the signed descriptor bytes to
-     `POST /api/companion/mirror/posts` (raw body). The node verifies the
-     signature and that `author == paired parent`, requires referenced media
-     to be mirrored, stores the exact descriptor bytes under
-     `<data>/companion/mirror/posts/` and seeds it (same infohash as the
-     parent’s descriptor).
-  3. `GET /api/companion/mirror` lists mirrored posts/media and
-     `bytes_used`/`quota_bytes` (`--mirror-quota-mb`/`PEERIA_MIRROR_QUOTA_MB`,
-     0 = unlimited). Over-quota uploads are rejected with HTTP 413.
-  4. `POST /api/companion/mirror/unpin` removes a post (or all) and any media
-     no longer referenced by remaining mirrored posts; unpinning stops
-     seeding and deletes the mirror files.
-- Mirrored content persists in `mirror.json` and is re-seeded on restart.
-  Seeded descriptors/media are announced to the node’s contacts like any
-  other seed, with author attribution preserved by the parent signature.
+- `backup-all`, auto-share, contact auto-download, `/api/catalog/posts`,
+  `/api/catalog/reactions`, `/api/catalog/profile`, `/api/catalog/collections/...`
+  publishing and `/api/settings` are disabled in companion mode.
+- Catalog sync accepts feed segments only for the paired parent identity and
+  collections referenced by the parent feed (collections may be authored by
+  another identity when referenced by a parent repost/attachment). Feed and
+  collection payloads from other contacts are ignored; requests for cached
+  parent segments/collections may still be served. Segments/collections signed
+  by device certificates revoked in the companion parent directory are dropped.
+- `GET /api/companion/mirror` reports parent feed entries, referenced media
+  collections (`blocks_present`, `block_count`, `complete`, `pinned`),
+  `bytes_used` and `quota_bytes` (`--mirror-quota-mb`/`PEERIA_MIRROR_QUOTA_MB`,
+  0 = unlimited). The companion automatically pins and fetches referenced
+  collections into content-addressed catalog storage (skipping collections
+  that would exceed the mirror quota), so they remain verified and served
+  across restarts and peer requests.
+- `POST /api/companion/mirror/unpin` with `{"post_id":"<entry id>"}`,
+  `{"collection":"<64 hex>"}` or `{"all":true}` unpins and evicts the
+  corresponding collections (persisted in `companion/mirror_unpinned.json`);
+  evicted collections are excluded from automatic mirroring until re-enabled.
 
 ```sh
-# upload media first (raw bytes), then the signed descriptor
 TOKEN=...
-curl -s -X POST -H "X-Peeria-Token: $TOKEN" \
-  --data-binary @own-photo.png \
-  "http://node:8787/api/companion/mirror/media/<40hex>?name=own-photo.png"
-
-curl -s -X POST -H "X-Peeria-Token: $TOKEN" \
-  --data-binary @$HOME/.peeria/posts/peeria-post-<id>.json \
-  http://node:8787/api/companion/mirror/posts
-
 curl -s -H "X-Peeria-Token: $TOKEN" http://node:8787/api/companion/mirror
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"post_id":"<id>"}' http://node:8787/api/companion/mirror/unpin
+  -d '{"post_id":"<parent-entry-id>"}' http://node:8787/api/companion/mirror/unpin
 ```
 
 ### SSH control channel, presence and encrypted offline mailbox (Phase 7.5 M3)
@@ -531,9 +523,9 @@ Presence:
 
 Encrypted mailbox:
 - Incoming chat messages addressed to the companion node (from non-parent
-  senders) and parent-authored post events (`post_seen`, `post_reaction`,
-  `post_reshare`, with updated stats) are queued for the offline parent when
-  the pairing has the `mailbox` capability.
+  senders) and relayed endorsement tokens are queued for the offline parent
+  when the pairing has the `mailbox` capability. (Catalog reactions are signed
+  feed entries and sync through the catalog plane rather than mailbox events.)
 - **End-to-end encryption:** each item’s JSON payload is sealed with
   `libsodium crypto_box_seal` to the parent Ed25519 key converted to X25519.
   The node stores only the sealed envelope (`companion/mailbox.json`); it
@@ -542,8 +534,9 @@ Encrypted mailbox:
 - `POST /api/companion/control/poll` returns unacknowledged sealed items;
   `POST /api/companion/control/ack` removes delivered IDs. Items persist across
   node restarts; TTL (`--mailbox-ttl-hours`, default 72) prunes expired items;
-  quota (`--mailbox-max-items`, default 500) evicts the oldest item; duplicate
-  parent post events are deduplicated while queued. Unpair clears the mailbox.
+  quota (`--mailbox-max-items`, default 500) evicts the oldest item; messages
+  and endorsement relay items are deduplicated by content/dedupe keys while
+  queued. Unpair clears the mailbox.
 - Parent helper:
   ```sh
   scripts/peeria-companion.py heartbeat --node-url http://127.0.0.1:18787
@@ -596,9 +589,10 @@ the same stable `identity_id`:
   key; `p2ppd` auto-generates a root-signed `peeria-device-cert-v1` in
   `<data>/device_cert.json`; rotation state lives in `<data>/root.seed` and
   `<data>/root_chain.json`; the root-signed device directory is persisted in
-  `<data>/devices.json`. Before any root rotation primary devices emit legacy
-  v3 posts/v1 events; after root rotation (or on delegated devices) they emit
-  v4/signed envelopes carrying `root_chain`.
+  `<data>/devices.json`. Primary and delegated devices sign catalog feed
+  entries and collections with device certificates and carry `root_chain`
+  proof; device-signed envelopes carry profile/endorsement/directory/sync
+  control payloads.
 - Delegated: place a 32-byte Ed25519 `device.seed`, root-signed
   `device_cert.json` and optional `root_chain.json` in `<data>` (no
   `identity.seed`). Startup verifies the certificate and root chain and refuses
@@ -623,14 +617,15 @@ the same stable `identity_id`:
   dual-signed `peeria-root-rotation-v1` record, persists `root.seed` +
   `root_chain.json`, reissues active device certificates under the new root,
   and updates the primary certificate/directory. Contacts verify root-chain
-  proofs in v4 descriptors/envelopes and `p2pp_chain` in peer handshakes;
+  proofs in catalog entries/collections/envelopes and `p2pp_chain` in peer handshakes;
   `/api/identity/root/witness` accepts verified `peeria-rotation-witness-v1`
   countersignatures from contacts. `/api/identity/backup` exports the
   passphrase-encrypted `peeria-identity-backup-v1` recovery backup.
 - **Companion:** `POST /api/companion/directory` accepts the root-signed parent
   directory (verified to paired parent identity/chain, monotonic revision,
-  rollback/conflict rejected); mirror uploads reject revoked device
-  certificates. Device-signed control v2 uses headers `X-Peeria-Device-Cert`
+  rollback/conflict rejected); catalog mirror sync drops feed segments and
+  collections signed by device certificates revoked in that directory.
+  Device-signed control v2 uses headers `X-Peeria-Device-Cert`
   and `X-Peeria-Root-Chain` (optional; chain verified to parent, cert needs
   `control`, canonical `peeria-companion-control-v2`), and revoked devices are
   rejected once the parent directory is loaded. Mailbox items include per-device
@@ -651,8 +646,9 @@ the same stable `identity_id`:
   deduplication (including direct/outbox/own-sync duplicates). Linked devices
   exchange encrypted chunked state sync sealed to each device certificate's
   X25519 `enc_pk` inside signed `sync` envelopes: profile name, contacts,
-  messages, read state, own post descriptors, reactions/stats and profile
-  updates (device-local paths/ports/settings excluded). Delegated/rotated
+  messages, read state, endorsements and profile updates (device-local
+  paths/ports/settings excluded); own catalog feed entries sync through the
+  catalog protocol under the shared author identity. Delegated/rotated
   devices publish device-signed `profile` envelopes; primary applies delegated
   updates and republishes its profile record, contacts expose the updated
   `profile_name`, and desktop `AppController` signs/applies profile envelopes.
@@ -693,22 +689,24 @@ the same stable `identity_id`:
   export/import, generic envelope canonicalization and chain verification,
   endorsement/withdrawal canonicalization and verification.
 - Tests: `test_device_identity` and `test_endorsement` (C units) and multi-peer scenarios `device`
-  (`test_multi_device_identity`: delegated v4 post/media, envelopes, legacy v3,
-  pairing/startup/renew/revoke/directory/backup/root rotation/witness/restart/
-  chain handshake/rotated-root post + OpenSSL check), `endorse`
+  (`test_multi_device_identity`: delegated signed catalog post/media/reaction,
+  envelopes, pairing/startup/renew/revoke/directory/backup/root
+  rotation/witness/restart/chain handshake/rotated-root catalog entry +
+  OpenSSL check), `endorse`
   (`test_multi_peer_endorsements`: signed claims, graph-relative trust and
   unendorsed warnings, rotation survival + witnesses, untrusted/Sybil exclusion,
   non-endorser withdrawal rejection, rotated-root withdrawal, device-signed
   endorsement with chain proof, missing `endorse` capability rejection, Web UI
-  surface), `sync` (`test_multi_device_sync`: encrypted own-device sync of messages/contacts/
-  profile/read state/own posts/stats, delegated profile envelopes, automatic
-  directory+witness exchange, fan-out/dedupe, multi-endpoint reconnect after
-  phone restart via cached endpoint + directory renewal, and conflicting
-  root-chain fork warning + Web UI banner), `mirror` (directory
-  upload/revocation/rollback/revoked-post rejection plus automatic companion
-  directory update + rotation witness collection), and `mailbox` (per-device
-  payload decryption, device-signed control v2 accept/replay/revoke, and sealed
-  endorsement mailbox relay).
+  surface), `sync` (`test_multi_device_sync`: encrypted own-device sync of
+  messages/contacts/profile/read state and catalog feed post/reaction entries,
+  delegated profile envelopes, automatic directory+witness exchange,
+  fan-out/dedupe, multi-endpoint reconnect after phone restart via cached
+  endpoint + directory renewal, and conflicting root-chain fork warning + Web
+  UI banner), `mirror` (catalog parent-only mirroring/pin/unpin plus directory
+  upload/revocation/rollback and automatic companion directory update +
+  rotation witness collection), and `mailbox` (per-device payload decryption,
+  device-signed control v2 accept/replay/revoke, and sealed endorsement mailbox
+  relay).
 
 ## Multi-peer test harness
 
@@ -734,20 +732,21 @@ multi-peer testbed in [`tests/multi_peer/`](../tests/multi_peer/README.md):
 It starts several isolated `p2ppd` nodes on unique ports/data directories and
 drives them solely through the HTTP API; roles map to parent, companion node,
 contacts, delegated device and an unconnected observer. The `device` scenario
-tests delegated-device v4 posts/envelopes, legacy compatibility, pairing,
-renewal/revocation, directory, backup export, root rotation/witness and rotated
-content (`test_multi_device_identity`). The `companion` scenario tests managed
-sshd startup, delegated signed pairing, no-open-relay restrictions, parent
-reverse tunnel forwarding, post/media/reaction traffic through the tunnel, and
-unpair revocation. The `mirror` scenario tests signed v3 parent posts/re-shares
-and media uploads, embedded re-share media, companion-mode restrictions,
-non-parent transient/non-retained content, restart persistence, quota wiring
-and unpin cleanup (`test_parent_mirror` when OpenSSH is available). The
-`mailbox` scenario tests SSH-forwarded signed control requests, heartbeat/
-presence, replay/timestamp/identity rejection, sealed mailbox message/event
-envelopes with parent-side libsodium decryption, dedupe/quota/acks, restart
-persistence and unpair clearing (`test_companion_mailbox`). The `hardening`
-scenario tests multi-device pairings, sshd `MaxSessions`/idle config, signed
+tests delegated-device signed catalog posts/media/reactions and envelopes,
+pairing, renewal/revocation, directory, backup export, root rotation/witness
+and rotated catalog content (`test_multi_device_identity`). The `companion` scenario tests
+managed sshd startup, delegated signed pairing, no-open-relay restrictions,
+parent reverse tunnel forwarding, catalog post/collection/reaction traffic
+through the tunnel, and unpair revocation. The `mirror` scenario tests catalog
+parent-only feed/collection mirroring, tampered manifest rejection,
+companion-mode restrictions, non-parent non-retention, restart persistence,
+selective/all unpin eviction and directory/revocation/rotation-witness updates
+(`test_parent_mirror` when OpenSSH is available). The `mailbox` scenario tests
+SSH-forwarded signed control requests, heartbeat/presence,
+replay/timestamp/identity rejection, sealed mailbox message/endorsement relay
+with parent-side libsodium decryption, dedupe/quota/acks, restart persistence
+and unpair clearing (`test_companion_mailbox`). The `hardening` scenario tests
+multi-device pairings, sshd `MaxSessions`/idle config, signed
 control status/fingerprint revocation, admin API revocation, last-device
 rejection, session termination on revoke and unpair cleanup
 (`test_companion_hardening`).
@@ -765,9 +764,9 @@ rejection, session termination on revoke and unpair cleanup
 5. Messages sent from the desktop appear in the node's Messages tab (and are
    written to `/data/messages.log`); messages sent from the Web UI are queued
    and delivered to the desktop contact. Use the Attach button in Feed/Messages
-   (or `media` in the JSON API) to embed media; the media torrent is shared
-   independently and rendered inside the post or message on the recipient's
-   side.
+   (or `media` in the JSON API) to embed media; the media is published as a
+   signed catalog collection and rendered inside the post or message on the
+   recipient's side.
 
 Make sure peer TCP/DHT UDP ports (`6881` by default) are reachable from the
 desktop — on the same LAN discovery works via multicast; across the internet

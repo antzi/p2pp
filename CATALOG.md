@@ -259,13 +259,14 @@ Initial implementation scope remains local processes/systemd/containers.
   maintenance ticks). The `catalog_pex` scenario verifies a star topology where
   Bob caches blocks, the hub Alice goes offline, and Carol learns Bob through
   relayed provider hints, auto-connects to Bob and downloads the collection.
-- **M2 — Server/desktop/companion integration (started):** catalog sync is
+- **M2 — Server/desktop/companion integration (complete):** catalog sync is
   already integrated in `p2ppd` with new `/api/catalog/*` endpoints and the
-  `catalog_sync` scenario; remaining work is switching server/desktop feed/UI
-  and publishing fully to catalog/collections, collection content serving and
-  fetch/pin/cache, SSE catalog events, worker-pool controller and local
-  auto-deployer, and removing legacy descriptor/torrent feed paths and profile
-  torrents. Shared client engine slice: `common/catalog_client.{h,cpp}` owns a
+  `catalog_sync` scenario; this milestone switched server/desktop/companion
+  feed/UI and publishing fully to catalog/collections, added collection content
+  serving and fetch/pin/cache, SSE catalog events, the worker-pool controller
+  and local auto-deployer, and removed legacy descriptor/torrent feed paths,
+  profile torrents and companion mirror upload APIs. Shared client engine
+  slice: `common/catalog_client.{h,cpp}` owns a
   SQLite catalog store, pull sync session, pending-entry sealing, local
   collection publishing, content provider hints/PEX, selective verified block
   fetch/serve and maintenance retries behind transport/crypto callbacks;
@@ -313,9 +314,23 @@ Initial implementation scope remains local processes/systemd/containers.
   message refs remain readable). Server legacy direct-share/download/torrent
   pin/remove HTTP endpoints (`/api/share`, `/api/download`, `/api/torrents*`,
   `/api/pins`) are removed; catalog collection pin/fetch/prune APIs and
-  `/api/cache/prune` remain. Remaining M2 work: retire server legacy backend
-  post/mirror torrent paths (still present for existing companion/legacy API
-  compatibility).
+  `/api/cache/prune` remain. Server legacy post descriptor/feed and companion
+  mirror torrent paths are now retired: `/api/posts`, `/api/posts/react`,
+  `/api/feed`, `/api/media/<infohash>` and `/api/companion/mirror/{posts,media}`
+  are removed, legacy post/descriptor parsing and post-stats event protocol are
+  deleted, and own-device sync no longer ships post descriptors/reaction stats
+  (catalog feed entries sync through the catalog protocol under the shared
+  identity). Companion mirroring uses the catalog plane: only the paired
+  parent's feed entries and collections referenced by them are accepted from
+  catalog sync (other contacts' payloads are ignored while cached parent
+  requests may still be served; revoked-device certificates in the parent
+  directory are rejected), referenced collections are auto-pinned and
+  verified-block fetched within `mirror_quota_mb`, `GET /api/companion/mirror`
+  reports entries/collections/bytes/pins, and `POST
+  /api/companion/mirror/unpin` evicts collections and persists exclusions.
+  Server/Web UI dead legacy feed/mirror code and validation tests were migrated
+  to catalog equivalents (`test_node_api`, multi-peer `social`/`offline`/
+  `companion`/`mirror`/`mailbox`/`device`/`sync` scenarios).
 - **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
   join/leave/drain/failure, revocation, origin-loss/peer-replication
   simulations, high-rate post ingestion, cache quotas, fuzzing/security review.

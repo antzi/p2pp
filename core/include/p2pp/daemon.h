@@ -129,8 +129,6 @@ struct p2pp_config {
     int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
     char advertise_addrs[512]; /* optional comma-separated public host:port list */
     int skip_lan_discovery;   /* non-zero: do not join LAN discovery multicast */
-    uint8_t parent_post_pk[32]; /* companion mirror: only auto-fetch post descriptors from this pk */
-    int parent_post_filter;   /* non-zero: enable parent-post descriptor filter */
 };
 
 p2pp_config_t *p2pp_config_default(void);
@@ -268,11 +266,6 @@ int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d);
 /* Sign arbitrary bytes with this node's Ed25519 identity key (64-byte sig). */
 int p2pp_daemon_sign(p2pp_daemon_t *d, const unsigned char *msg, size_t len,
                      unsigned char sig[64]);
-
-/* Companion-mode post filter: when enabled, automatically fetch feed post
-   descriptors announced only by parent_pk.  Pass enabled=0 to disable. */
-void p2pp_daemon_set_parent_post_filter(p2pp_daemon_t *d,
-                                        const uint8_t parent_pk[32], int enabled);
 
 const char *p2pp_daemon_get_profile_name(const p2pp_daemon_t *d);
 int p2pp_daemon_set_profile_name(p2pp_daemon_t *d, const char *name);

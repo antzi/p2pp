@@ -5,10 +5,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <ctime>
+#include <fstream>
+#include <set>
 #include <sstream>
 
 #include "json.h"
 #include "media.h"
+#include "companion.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -82,6 +85,8 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
                   sender_pk_hex.substr(0, 12).c_str(), error.c_str());
         return;
     }
+    if (!filterCompanionCatalogMessage(lower(sender_pk_hex), incoming))
+        return;
     std::lock_guard<std::mutex> lock(m_catalog_mutex);
     if (!m_catalog_sync || !m_daemon)
         return;
@@ -779,5 +784,481 @@ bool Node::catalogCollectionJson(const std::string &id,
                     ",\"block_count\":" + std::to_string(block_count) +
                     ",\"blocks_present\":" +
                     std::to_string(blocks_present) + "}\n";
+    return true;
+}
+
+bool Node::filterCompanionCatalogMessage(
+    const std::string &sender_pk_hex,
+    peeria::catalog::CatalogSyncMessage &message)
+{
+    if (!m_cfg.companion_enabled)
+        return true;
+    const std::string parent = lower(companionParentPk());
+    if (!cat::isHex(parent, 64))
+        return false;
+    if (sender_pk_hex != parent) {
+        /* A companion mirrors only its paired parent's catalog.  It may still
+           answer direct requests so other peers can fetch cached parent
+           segments/collections, but it ignores feed/collection payloads from
+           other identities. */
+        return message.type == cat::CatalogSyncType::WantSegments ||
+               message.type == cat::CatalogSyncType::WantCollections ||
+               message.type == cat::CatalogSyncType::WantCollectionBlocks;
+    }
+    if (message.type == cat::CatalogSyncType::Segments) {
+        std::vector<std::string> kept;
+        std::string err;
+        for (const std::string &raw : message.items) {
+            cat::FeedSegment segment;
+            if (!cat::parseFeedSegmentJson(raw, segment, err))
+                continue;
+            if (segment.author != parent)
+                continue;
+            std::string reject_error;
+            if (companionDirectoryRejectsCert(segment.auth.device_cert,
+                                              reject_error)) {
+                P2PP_WARN("catalog mirror: dropping segment signed by rejected device: %s",
+                          reject_error.c_str());
+                continue;
+            }
+            kept.push_back(raw);
+        }
+        message.items = std::move(kept);
+        return !message.items.empty();
+    }
+    if (message.type == cat::CatalogSyncType::Collections) {
+        std::vector<std::string> kept;
+        std::string err;
+        for (const std::string &raw : message.items) {
+            cat::CollectionManifest manifest;
+            if (!cat::parseCollectionJson(raw, manifest, err))
+                continue;
+            std::string reject_error;
+            if (companionDirectoryRejectsCert(manifest.auth.device_cert,
+                                              reject_error)) {
+                P2PP_WARN("catalog mirror: dropping collection signed by rejected device: %s",
+                          reject_error.c_str());
+                continue;
+            }
+            kept.push_back(raw);
+        }
+        message.items = std::move(kept);
+        return !message.items.empty();
+    }
+    return true;
+}
+
+void Node::loadMirrorUnpinned()
+{
+    std::lock_guard<std::mutex> lock(m_mirror_mutex);
+    m_mirror_unpinned.clear();
+    m_mirror_unpinned_loaded = true;
+    std::ifstream f(m_cfg.data_dir + "/companion/mirror_unpinned.json");
+    if (!f)
+        return;
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    peeria::json::Value root;
+    if (!peeria::json::parse(ss.str(), root) || !root.isArray())
+        return;
+    for (const peeria::json::Value &v : root.array) {
+        if (v.isString() && cat::isHex(v.string, 64))
+            m_mirror_unpinned.insert(v.string);
+    }
+}
+
+void Node::saveMirrorUnpinnedLocked() const
+{
+    std::error_code ec;
+    const std::string dir = m_cfg.data_dir + "/companion";
+    std::filesystem::create_directories(dir, ec);
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const std::string &id : m_mirror_unpinned) {
+        if (!first) out << ",";
+        first = false;
+        out << quote(id);
+    }
+    out << "]\n";
+    std::ofstream f(dir + "/mirror_unpinned.json",
+                    std::ios::binary | std::ios::trunc);
+    if (f)
+        f << out.str();
+}
+
+void Node::runMirrorMaintenance()
+{
+    if (!m_cfg.companion_enabled || !m_companion || !m_catalog ||
+        !m_catalog_sync || !m_running.load() || m_finished.load())
+        return;
+    if (!m_companion->hasCapability("mirror"))
+        return;
+    const std::string parent = lower(companionParentPk());
+    if (!cat::isHex(parent, 64))
+        return;
+    cat::FeedCursor before;
+    cat::FeedCursor next;
+    std::vector<cat::FeedEntry> entries;
+    std::string error;
+    if (!m_catalog->pageFeed({parent}, 200, before, entries, next, error))
+        return;
+    std::vector<std::string> ids;
+    std::set<std::string> seen;
+    for (const cat::FeedEntry &entry : entries) {
+        for (const cat::FeedMediaRef &media : entry.media) {
+            if (seen.insert(media.collection).second)
+                ids.push_back(media.collection);
+        }
+    }
+    std::set<std::string> unpinned;
+    {
+        std::lock_guard<std::mutex> lock(m_mirror_mutex);
+        if (!m_mirror_unpinned_loaded)
+            loadMirrorUnpinned();
+        unpinned = m_mirror_unpinned;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t projected = 0;
+    std::map<std::string, uint64_t> present_bytes;
+    for (const std::string &id : ids) {
+        cat::CollectionManifest manifest;
+        if (!m_catalog->getCollection(id, manifest, error) ||
+            manifest.block_size == 0 || manifest.total_size == 0)
+            continue;
+        std::vector<uint64_t> blocks;
+        if (!m_catalog->listPresentBlocks(id, blocks, error))
+            continue;
+        uint64_t bytes = 0;
+        const uint64_t block_count =
+            (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+        for (uint64_t block : blocks) {
+            if (block >= block_count)
+                continue;
+            const uint64_t start = block * manifest.block_size;
+            bytes += std::min<uint64_t>(manifest.block_size,
+                                        manifest.total_size - start);
+        }
+        present_bytes[id] = bytes;
+        projected += bytes;
+    }
+    for (const std::string &id : ids) {
+        if (unpinned.count(id))
+            continue;
+        cat::CollectionManifest manifest;
+        if (!m_catalog->getCollection(id, manifest, error) ||
+            manifest.block_size == 0 || manifest.total_size == 0)
+            continue;
+        bool have_hashes = false;
+        if (!m_catalog->hasCollectionBlockHashes(id, have_hashes, error) ||
+            !have_hashes)
+            continue;
+        const uint64_t block_count =
+            (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+        uint64_t present = 0;
+        if (!m_catalog->countPresentBlocks(id, present, error))
+            continue;
+        bool pinned = false;
+        m_catalog->isCollectionPinned(id, pinned, error);
+        bool complete = block_count > 0 && present >= block_count;
+        if (complete) {
+            if (!pinned) {
+                std::string perr;
+                m_catalog->setCollectionPinned(id, true, now, perr);
+            }
+            continue;
+        }
+        if (m_mirror_quota_bytes > 0 &&
+            projected + manifest.total_size > m_mirror_quota_bytes)
+            continue;
+        if (!pinned) {
+            std::string perr;
+            m_catalog->setCollectionPinned(id, true, now, perr);
+        }
+        bool in_flight = false;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            for (const auto &kv : m_pending_blocks) {
+                if (kv.second.collection == id) {
+                    in_flight = true;
+                    break;
+                }
+            }
+        }
+        if (in_flight)
+            continue;
+        std::string response;
+        if (!fetchCatalogCollectionContent(id, {}, response, error))
+            P2PP_DEBUG("catalog mirror: fetch %s pending: %s",
+                       id.substr(0, 12).c_str(), error.c_str());
+        projected += manifest.total_size;
+    }
+}
+
+std::string Node::mirrorStatusJson()
+{
+    const std::string parent = lower(companionParentPk());
+    bool capability = false;
+    if (m_companion && m_cfg.companion_enabled)
+        capability = m_companion->hasCapability("mirror");
+    std::ostringstream out;
+    out << "{\"parent_pk\":" << quote(parent)
+        << ",\"mirror_capability\":" << (capability ? "true" : "false")
+        << ",\"quota_bytes\":" << m_mirror_quota_bytes
+        << ",\"bytes_used\":0,\"posts\":[],\"media\":[],\"collections\":[]}";
+    if (!m_catalog || !cat::isHex(parent, 64))
+        return out.str();
+
+    cat::FeedCursor before;
+    cat::FeedCursor next;
+    std::vector<cat::FeedEntry> entries;
+    std::string error;
+    m_catalog->pageFeed({parent}, 200, before, entries, next, error);
+
+    struct RefView {
+        std::string collection;
+        std::string path;
+        std::string name;
+        uint64_t size = 0;
+        std::string mime;
+        std::string kind;
+        bool available = false;
+    };
+    struct CollectionView {
+        std::string id;
+        std::string author;
+        std::string title;
+        uint64_t total_size = 0;
+        uint64_t block_size = 0;
+        uint64_t block_count = 0;
+        uint64_t blocks_present = 0;
+        bool blocks_known = false;
+        bool complete = false;
+        bool pinned = false;
+        uint64_t present_bytes = 0;
+    };
+    std::map<std::string, CollectionView> collections;
+    std::vector<std::vector<RefView>> entry_media;
+    std::vector<RefView> flat_media;
+    std::set<std::string> flat_keys;
+    for (const cat::FeedEntry &entry : entries) {
+        std::vector<RefView> refs;
+        for (const cat::FeedMediaRef &m : entry.media) {
+            RefView v;
+            v.collection = m.collection;
+            v.path = m.path;
+            v.name = m.name;
+            v.size = m.size;
+            v.mime = m.mime;
+            v.kind = m.kind;
+            if (!collections.count(m.collection)) {
+                CollectionView cv;
+                cv.id = m.collection;
+                cat::CollectionManifest manifest;
+                if (m_catalog->getCollection(m.collection, manifest, error)) {
+                    cv.author = manifest.author;
+                    cv.title = manifest.title;
+                    cv.total_size = manifest.total_size;
+                    cv.block_size = manifest.block_size;
+                    if (manifest.block_size > 0)
+                        cv.block_count = (manifest.total_size +
+                                          manifest.block_size - 1) /
+                                         manifest.block_size;
+                    cv.blocks_known = false;
+                    m_catalog->hasCollectionBlockHashes(m.collection,
+                                                        cv.blocks_known, error);
+                    if (cv.blocks_known)
+                        m_catalog->countPresentBlocks(m.collection,
+                                                      cv.blocks_present, error);
+                    m_catalog->isCollectionPinned(m.collection, cv.pinned,
+                                                  error);
+                    cv.complete = cv.block_count > 0 &&
+                                  cv.blocks_present >= cv.block_count;
+                    std::vector<uint64_t> blocks;
+                    if (m_catalog->listPresentBlocks(m.collection, blocks,
+                                                     error) &&
+                        manifest.block_size > 0) {
+                        for (uint64_t block : blocks) {
+                            if (block >= cv.block_count)
+                                continue;
+                            const uint64_t start = block * manifest.block_size;
+                            cv.present_bytes += std::min<uint64_t>(
+                                manifest.block_size,
+                                manifest.total_size - start);
+                        }
+                    }
+                    v.size = v.size ? v.size : manifest.total_size;
+                }
+                collections[m.collection] = std::move(cv);
+            }
+            std::string local_path, mime;
+            uint64_t file_size = 0;
+            v.available = catalogCollectionFileInfo(m.collection, m.path,
+                                                    local_path, mime,
+                                                    file_size, error);
+            if (v.available) {
+                if (v.size == 0)
+                    v.size = file_size;
+                if (v.mime.empty())
+                    v.mime = mime;
+            }
+            const std::string key = m.collection + ":" + m.path;
+            if (flat_keys.insert(key).second)
+                flat_media.push_back(v);
+            refs.push_back(std::move(v));
+        }
+        entry_media.push_back(std::move(refs));
+    }
+    uint64_t bytes_used = 0;
+    for (const auto &kv : collections)
+        bytes_used += kv.second.present_bytes;
+
+    auto refs_json = [&](const std::vector<RefView> &refs) -> std::string {
+        std::ostringstream r;
+        r << "[";
+        bool first = true;
+        for (const RefView &v : refs) {
+            if (!first) r << ",";
+            first = false;
+            r << "{\"collection\":" << quote(v.collection)
+              << ",\"path\":" << quote(v.path)
+              << ",\"name\":" << quote(v.name)
+              << ",\"size\":" << v.size
+              << ",\"mime\":" << quote(v.mime)
+              << ",\"kind\":" << quote(v.kind)
+              << ",\"available\":" << (v.available ? "true" : "false") << "}";
+        }
+        r << "]";
+        return r.str();
+    };
+
+    out.str("");
+    out.clear();
+    out << "{\"parent_pk\":" << quote(parent)
+        << ",\"mirror_capability\":" << (capability ? "true" : "false")
+        << ",\"quota_bytes\":" << m_mirror_quota_bytes
+        << ",\"bytes_used\":" << bytes_used << ",\"posts\":[";
+    bool first = true;
+    for (size_t i = 0; i < entries.size(); ++i) {
+        if (!first) out << ",";
+        first = false;
+        const cat::FeedEntry &e = entries[i];
+        out << "{\"id\":" << quote(e.id)
+            << ",\"kind\":" << quote(e.kind)
+            << ",\"author_pk\":" << quote(e.author)
+            << ",\"timestamp\":" << e.ts
+            << ",\"text\":" << quote(e.text)
+            << ",\"repost_of\":" << quote(e.repost_of)
+            << ",\"media\":" << refs_json(entry_media[i]) << "}";
+    }
+    out << "],\"media\":" << refs_json(flat_media) << ",\"collections\":[";
+    first = true;
+    for (const auto &kv : collections) {
+        const CollectionView &cv = kv.second;
+        if (!first) out << ",";
+        first = false;
+        out << "{\"id\":" << quote(cv.id)
+            << ",\"author\":" << quote(cv.author)
+            << ",\"title\":" << quote(cv.title)
+            << ",\"total_size\":" << cv.total_size
+            << ",\"block_size\":" << cv.block_size
+            << ",\"block_count\":" << cv.block_count
+            << ",\"blocks_present\":" << cv.blocks_present
+            << ",\"blocks_known\":" << (cv.blocks_known ? "true" : "false")
+            << ",\"complete\":" << (cv.complete ? "true" : "false")
+            << ",\"pinned\":" << (cv.pinned ? "true" : "false") << "}";
+    }
+    out << "]}";
+    return out.str();
+}
+
+bool Node::mirrorUnpinCollections(const std::string &post_id,
+                                  const std::string &collection_id, bool all,
+                                  std::string &error)
+{
+    error.clear();
+    if (!m_cfg.companion_enabled) {
+        error = "companion mode is not enabled";
+        return false;
+    }
+    if (!m_catalog || !m_companion) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string parent = lower(companionParentPk());
+    if (!cat::isHex(parent, 64)) {
+        error = "companion node is not paired with a parent";
+        return false;
+    }
+    if (!m_companion->hasCapability("mirror")) {
+        error = "paired parent grant does not include the mirror capability";
+        return false;
+    }
+    std::set<std::string> targets;
+    if (!collection_id.empty()) {
+        const std::string id = lower(collection_id);
+        if (!cat::isHex(id, 64)) {
+            error = "collection id must be 64 hexadecimal characters";
+            return false;
+        }
+        targets.insert(id);
+    } else {
+        if (post_id.empty() && !all) {
+            error = "post_id, collection or all is required";
+            return false;
+        }
+        cat::FeedCursor before;
+        cat::FeedCursor next;
+        std::vector<cat::FeedEntry> entries;
+        std::string feed_error;
+        if (!m_catalog->pageFeed({parent}, 200, before, entries, next,
+                                 feed_error)) {
+            error = feed_error.empty() ? "cannot read parent catalog" : feed_error;
+            return false;
+        }
+        bool found_post = post_id.empty();
+        for (const cat::FeedEntry &entry : entries) {
+            if (!all && entry.id != post_id)
+                continue;
+            found_post = true;
+            for (const cat::FeedMediaRef &m : entry.media)
+                targets.insert(m.collection);
+        }
+        if (!found_post) {
+            error = "mirrored parent post not found";
+            return false;
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_mirror_mutex);
+        if (!m_mirror_unpinned_loaded)
+            loadMirrorUnpinned();
+        for (const std::string &id : targets)
+            m_mirror_unpinned.insert(id);
+        saveMirrorUnpinnedLocked();
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    for (const std::string &id : targets) {
+        std::string perr;
+        m_catalog->setCollectionPinned(id, false, now, perr);
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            for (auto it = m_pending_blocks.begin();
+                 it != m_pending_blocks.end();) {
+                if (it->second.collection == id)
+                    it = m_pending_blocks.erase(it);
+                else
+                    ++it;
+            }
+        }
+        std::error_code ec;
+        const std::string root =
+            (std::filesystem::path(m_cfg.data_dir) / "collections" / id)
+                .string();
+        std::filesystem::remove_all(root, ec);
+        m_catalog->clearPresentBlocks(id, perr);
+    }
+    addActivity("mirror", all ? "Unpinned all mirrored parent collections"
+                              : "Unpinned mirrored parent collection");
     return true;
 }

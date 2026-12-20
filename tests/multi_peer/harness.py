@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -257,27 +258,161 @@ class PeerNode:
         return int(wait_until(check, timeout=timeout,
                               description=f"{self.name} has >= {minimum} peer(s)"))
 
-    def create_post(self, text: str = "", media: Optional[list[dict[str, Any]]] = None,
-                    attach_media: Optional[list[str]] = None,
-                    attach_posts: Optional[list[str]] = None,
-                    repost_of: str = "") -> dict[str, Any]:
-        body: dict[str, Any] = {"text": text}
+    def catalog_feed(self, limit: int = 200,
+                     authors: Optional[list[str]] = None) -> list[dict[str, Any]]:
+        path = f"/api/catalog/feed?limit={int(limit)}"
+        if authors:
+            path += "&authors=" + ",".join(authors)
+        return self.get(path).get("entries", [])
+
+    def catalog_entry(self, entry_id: str,
+                      timeout: float = 20.0) -> dict[str, Any]:
+        def check():
+            for e in self.catalog_feed():
+                if e.get("id") == entry_id:
+                    return e
+            return None
+        return wait_until(check, timeout=timeout,
+                          description=f"{self.name} has catalog entry {entry_id}")
+
+    def create_collection(self, files: list[dict[str, Any]],
+                          title: str = "") -> dict[str, Any]:
+        return self.post("/api/catalog/collections/local", {
+            "title": title or "test collection",
+            "files": files,
+        })
+
+    def create_post(self, text: str = "",
+                    media: Optional[list[dict[str, Any]]] = None,
+                    media_refs: Optional[list[dict[str, Any]]] = None,
+                    repost_of: str = "", **legacy: Any) -> dict[str, Any]:
+        if legacy:
+            raise PeerError(
+                f"legacy post options are retired: {sorted(legacy.keys())}")
+        refs: list[dict[str, Any]] = list(media_refs or [])
         if media:
-            body["media"] = media
-        if attach_media:
-            body["attach_media"] = list(attach_media)
-        if attach_posts:
-            body["attach_posts"] = list(attach_posts)
+            local_sources = []
+            for i, item in enumerate(media):
+                if isinstance(item, str):
+                    item = {"path": item}
+                if not isinstance(item, dict):
+                    raise PeerError("media entries must be paths or objects")
+                if item.get("collection") and item.get("path"):
+                    refs.append({
+                        "collection": item["collection"],
+                        "path": item["path"],
+                        "name": item.get("name") or item["path"].split("/")[-1],
+                        "size": int(item.get("size", 0)),
+                        "mime": item.get("mime") or "application/octet-stream",
+                        "kind": item.get("kind") or "file",
+                    })
+                    continue
+                source = item.get("path", "")
+                if not source:
+                    raise PeerError("media path is required")
+                name = item.get("name") or os.path.basename(source)
+                cpath = item.get("collection_path") or ("media/" + name)
+                local_sources.append({
+                    "path": source,
+                    "collection_path": cpath,
+                    "name": name,
+                    "mime": item.get("mime", ""),
+                    "kind": item.get("kind", ""),
+                })
+            if local_sources:
+                coll = self.create_collection(
+                    local_sources,
+                    title=text[:48] or "post media")
+                if not coll.get("ok"):
+                    raise PeerError(f"{self.name}: collection publish failed: {coll}")
+                manifest_files = {
+                    f["path"]: f for f in (coll.get("manifest") or {}).get("files", [])
+                }
+                for src in local_sources:
+                    f = manifest_files.get(src["collection_path"])
+                    if f is None:
+                        raise PeerError(
+                            f"{self.name}: manifest missing {src['collection_path']}")
+                    refs.append({
+                        "collection": coll["id"],
+                        "path": f["path"],
+                        "name": f.get("name") or src["name"],
+                        "size": int(f.get("size", 0)),
+                        "mime": f.get("mime") or src.get("mime") or "application/octet-stream",
+                        "kind": f.get("kind") or src.get("kind") or "file",
+                    })
+        body: dict[str, Any] = {"text": text}
+        if refs:
+            body["media"] = refs
         if repost_of:
             body["repost_of"] = repost_of
-        return self.post("/api/posts", body)
+        resp = self.post("/api/catalog/posts", body)
+        entry = resp.get("entry") or {}
+        entry_id = entry.get("id") or resp.get("id", "")
+        return {
+            "ok": resp.get("ok", False),
+            "post_id": entry_id,
+            "id": entry_id,
+            "entry": entry,
+            "media": refs,
+            "pending": resp.get("pending", False),
+        }
 
     def react(self, post_id: str, reaction: str = "❤️", remove: bool = False,
-              infohash: str = "") -> None:
-        body: dict[str, Any] = {"post_id": post_id, "reaction": reaction, "remove": remove}
-        if infohash:
-            body["infohash"] = infohash
-        self.post("/api/posts/react", body)
+              **legacy: Any) -> dict[str, Any]:
+        if legacy:
+            raise PeerError(
+                f"legacy reaction options are retired: {sorted(legacy.keys())}")
+        return self.post("/api/catalog/reactions", {
+            "post_id": post_id, "reaction": reaction, "remove": remove,
+        })
+
+    def collection_status(self, collection_id: str) -> dict[str, Any]:
+        return self.get(f"/api/catalog/collections/{collection_id}")
+
+    def wait_collection_known(self, collection_id: str,
+                              timeout: float = 30.0) -> dict[str, Any]:
+        def check():
+            data = self.collection_status(collection_id)
+            return data if data.get("blocks_known") and data.get("block_count") else None
+        return wait_until(
+            check, timeout=timeout,
+            description=f"{self.name} knows collection {collection_id[:12]}…")
+
+    def fetch_collection(self, collection_id: str,
+                         files: Optional[list[str]] = None) -> dict[str, Any]:
+        return self.post(f"/api/catalog/collections/{collection_id}/fetch",
+                         {"files": list(files or [])})
+
+    def wait_collection_complete(self, collection_id: str,
+                                 timeout: float = 40.0) -> dict[str, Any]:
+        def check():
+            data = self.collection_status(collection_id)
+            if data.get("blocks_known") and data.get("block_count") and \
+                    data.get("blocks_present", 0) >= data.get("block_count", 1):
+                return data
+            return None
+        return wait_until(
+            check, timeout=timeout,
+            description=f"{self.name} completes collection {collection_id[:12]}…")
+
+    def collection_file_bytes(self, collection_id: str,
+                              path: str) -> Optional[bytes]:
+        encoded = "/".join(urllib.parse.quote(part, safe="")
+                           for part in path.split("/"))
+        url = self.base_url + f"/api/catalog/collections/{collection_id}/files/{encoded}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return resp.read()
+        except urllib.error.HTTPError:
+            return None
+
+    def wait_collection_file(self, collection_id: str, path: str,
+                             timeout: float = 30.0) -> bytes:
+        return wait_until(
+            lambda: self.collection_file_bytes(collection_id, path),
+            timeout=timeout,
+            description=f"{self.name} serves {collection_id[:12]}…/{path}")
 
     def send_message(self, peer: "PeerNode" | str, text: str = "",
                      media: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
@@ -287,11 +422,10 @@ class PeerNode:
             body["media"] = media
         return self.post("/api/messages", body)
 
-    def find_post(self, post_id: str, state: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-        st = state if state is not None else self.state()
-        for p in st.get("posts", []):
-            if p.get("id") == post_id:
-                return p
+    def find_post(self, post_id: str) -> Optional[dict[str, Any]]:
+        for e in self.catalog_feed():
+            if e.get("id") == post_id and e.get("kind") in ("post", "repost", ""):
+                return e
         return None
 
     def wait_post(self, post_id: str, timeout: float = 30.0,
@@ -304,7 +438,7 @@ class PeerNode:
                 return p
             return None
         return wait_until(check, timeout=timeout,
-                          description=f"{self.name} has post {post_id}")
+                          description=f"{self.name} has catalog post {post_id}")
 
     def wait_messages(self, predicate: Callable[[list[dict[str, Any]]], Any],
                       timeout: float = 30.0, description: str = "messages"):
@@ -314,15 +448,6 @@ class PeerNode:
             return value if value else None
         return wait_until(check, timeout=timeout, description=f"{self.name}: {description}")
 
-    def wait_seeding(self, infohash: str, timeout: float = 30.0) -> dict[str, Any]:
-        def check():
-            st = self.state()
-            for t in st.get("torrents", []):
-                if t.get("infohash") == infohash and t.get("is_seed"):
-                    return t
-            return None
-        return wait_until(check, timeout=timeout,
-                          description=f"{self.name} is seeding {infohash[:12]}…")
 
 
 class Cluster:

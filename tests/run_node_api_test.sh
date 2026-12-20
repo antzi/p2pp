@@ -72,6 +72,25 @@ json() {
     python3 -c "import json,sys; d=json.load(sys.stdin); $1"
 }
 
+wait_catalog_post() {
+    local text="$1"
+    local i
+    for i in $(seq 1 75); do
+        if curl -fsS "$BASE/api/catalog/feed?limit=200" | python3 -c '
+import json,sys
+text=sys.argv[1]
+d=json.load(sys.stdin)
+raise SystemExit(0 if any(e.get("kind") == "post" and e.get("text") == text
+                          for e in d.get("entries", [])) else 1)
+' "$text"; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "catalog post was not sealed into a feed segment: $text" >&2
+    return 1
+}
+
 stop_node() {
     kill -TERM "$PID"
     for _ in $(seq 1 100); do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done
@@ -127,32 +146,49 @@ grep -q "Profile published" "$SSE_FILE" || { echo "SSE missing profile activity 
 grep -q ": keepalive" "$SSE_FILE" || true
 echo "  ok: profile published, contact stored, SSE event stream works"
 
-echo "[3/7] backup-all, posts, media, messages and sharing"
+echo "[3/7] backup-all, catalog posts, collections/media and messages"
 post /api/settings '{"backup_all":true}' >/dev/null
 json 'assert d["backup_all"] and d["contacts"][0]["auto_download"]' < <(curl -fsS "$BASE/api/state")
 
-# Text-only post
-post /api/posts '{"text":"hello post"}' >/dev/null
-json '
-assert any(p["self"] and p["text"] == "hello post" and p["media"] == [] for p in d["posts"])
-' < <(curl -fsS "$BASE/api/state")
+# Legacy post/feed/media endpoints are retired.
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -d '{"text":"legacy"}' "$BASE/api/posts")
+[ "$CODE" = "404" ] || { echo "expected 404 for legacy /api/posts, got $CODE" >&2; exit 1; }
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -d '{}' "$BASE/api/posts/react")
+[ "$CODE" = "404" ] || { echo "expected 404 for legacy /api/posts/react, got $CODE" >&2; exit 1; }
+CODE=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/feed")
+[ "$CODE" = "405" ] || { echo "expected 405 for legacy GET /api/feed, got $CODE" >&2; exit 1; }
 
-# Post with an independently seeded media attachment
-post /api/posts '{"text":"post with file","media":[{"path":"'"$SHARE"'/sample.txt","name":"sample.txt"}]}' >/dev/null
-MIH=$(curl -fsS "$BASE/api/state" | python3 -c '
-import json,sys
-d=json.load(sys.stdin)
-p=[p for p in d["posts"] if p["text"] == "post with file"][0]
-assert p["media"][0]["kind"] == "text" and p["media"][0]["available"]
-print(p["media"][0]["infohash"])
-')
-curl -fsS "$BASE/api/media/$MIH" | grep -q "peeria node smoke test payload"
+# Text-only catalog post (sealed in <=1s maintenance tick).
+post /api/catalog/posts '{"text":"hello post"}' >/dev/null
+wait_catalog_post "hello post"
+curl -fsS "$BASE/api/catalog/feed?limit=50" | json '
+assert any(e.get("kind") == "post" and e.get("text") == "hello post" and e.get("media") == []
+           for e in d["entries"])
+'
+
+# Catalog post with a locally published collection attachment.
+COLL=$(post /api/catalog/collections/local '{"title":"post with file","files":[{"path":"'"$SHARE"'/sample.txt","collection_path":"media/sample.txt","name":"sample.txt","mime":"text/plain; charset=utf-8","kind":"text"}]}')
+echo "$COLL" | json '
+assert d["ok"] and len(d["id"]) == 64 and d["block_count"] >= 1 and d["files"] == 1
+'
+CID=$(echo "$COLL" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')
+SIZE=$(stat -c%s "$SHARE/sample.txt")
+post /api/catalog/posts '{"text":"post with file","media":[{"collection":"'"$CID"'","path":"media/sample.txt","name":"sample.txt","size":'"$SIZE"',"mime":"text/plain; charset=utf-8","kind":"text"}]}' >/dev/null
+wait_catalog_post "post with file"
+curl -fsS "$BASE/api/catalog/feed?limit=50" | json '
+e = [x for x in d["entries"] if x.get("text") == "post with file"][0]
+assert e["media"][0]["collection"] == "'"$CID"'" and e["media"][0]["path"] == "media/sample.txt", e
+assert e["media"][0]["kind"] == "text" and e["media"][0]["size"] == '"$SIZE"'
+'
+curl -fsS "$BASE/api/catalog/collections/$CID/files/media/sample.txt" | grep -q "peeria node smoke test payload"
 CODE=$(curl -s -o "$TMPDIR/range.bin" -D "$TMPDIR/range.hdr" -w '%{http_code}' \
-    -H 'Range: bytes=0-5' "$BASE/api/media/$MIH")
-[ "$CODE" = "206" ] || { echo "expected 206 for media range, got $CODE" >&2; exit 1; }
+    -H 'Range: bytes=0-5' "$BASE/api/catalog/collections/$CID/files/media/sample.txt")
+[ "$CODE" = "206" ] || { echo "expected 206 for catalog file range, got $CODE" >&2; exit 1; }
 grep -q "Content-Range: bytes 0-5/" "$TMPDIR/range.hdr" || { echo "missing Content-Range" >&2; exit 1; }
 
-# Chat message with embedded media
+# Chat message with embedded catalog media
 post /api/messages '{"peer":"'"$PK"'","text":"look at this","media":[{"path":"'"$SHARE"'/sample.txt"}]}' >/dev/null
 post /api/messages '{"peer":"'"$PK"'","text":"hello from node test"}' >/dev/null
 json '
@@ -162,7 +198,7 @@ assert len(msgs[0]["media"][0].get("collection", "")) == 64 and msgs[0]["media"]
 assert any(m["text"] == "hello from node test" and m["outgoing"] for m in d["messages"])
 ' < <(curl -fsS "$BASE/api/state")
 
-echo "  ok: backup-all, posts, media streaming/range, embedded message media"
+echo "  ok: backup-all, catalog posts/collection media streaming/range, embedded message media"
 
 echo "[4/7] catalog folder share, pins and cache"
 # Catalog folder share: batch files into bounded collections
@@ -216,18 +252,23 @@ assert d["profile_published"] and len(d["profile_entry_id"]) == 64
 assert d["backup_all"] is True
 assert d["auto_share"]["enabled"] and d["auto_share"]["folder"] == "'"$SHARE"'"
 assert len(d["contacts"]) == 1 and d["contacts"][0]["name"] == "Alice"
-assert any(p["self"] and p["text"] == "hello post" for p in d["posts"])
-assert any(p["text"] == "post with file" and p["media"][0]["available"] for p in d["posts"])
 assert any(m["text"] == "look at this" and m["media"][0]["available"] for m in d["messages"])
 assert any(m["text"] == "hello from node test" for m in d["messages"])
 assert d["cache"]["quota_bytes"] == 0
 ' < <(curl -fsS "$BASE/api/state")
+curl -fsS "$BASE/api/catalog/feed?limit=50" | json '
+assert any(e.get("kind") == "post" and e.get("text") == "hello post" and e.get("media") == []
+           for e in d["entries"])
+assert any(e.get("kind") == "post" and e.get("text") == "post with file" and
+           e.get("media") and e["media"][0].get("kind") == "text"
+           for e in d["entries"])
+'
 curl -fsS "$BASE/api/catalog/pins" | json 'assert "'"$CAT_ID"'" in d["pins"]'
 curl -fsS "$BASE/api/catalog/collections?limit=200" | json '
 cols = {c["id"]: c for c in d["collections"]}
 assert cols["'"$CAT_ID"'"]["pinned"] is True and cols["'"$CAT_ID"'"]["complete"]
 '
-echo "  ok: identity, profile, auto-share, backup-all, contacts, posts, messages and catalog pins persisted"
+echo "  ok: identity, profile, auto-share, backup-all, contacts, catalog feed, messages and catalog pins persisted"
 
 echo "[6/7] reject invalid input"
 CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' \

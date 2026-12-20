@@ -400,6 +400,16 @@ Verified non-contact/Sybil endorsements are visible but excluded from
 ## 8. Milestones (Phase 7.6)
 
 ### M1 — Identity core + v4 protocol ✅ COMPLETE
+> **Phase 7.8 update:** The clean-slate catalog redesign retired the legacy
+> v3/v4 post descriptor format, post-stats event envelopes and companion mirror
+> upload API described in the historical M1/M2/M3 notes below. Device
+> certificate/root-chain envelope verification remains the foundation: catalog
+> feed entries and collection manifests are signed via the same device-cert
+> envelope scheme, and companion nodes mirror the paired parent's signed
+> catalog feed/collections. Linked-device catalog entries sync through the
+> catalog protocol under the shared identity instead of shipping post
+> descriptors inside encrypted state sync.
+
 
 Implemented in `core/include/p2pp/identity.h` / `core/src/identity.c`,
 `core/src/daemon.c`, `core/src/bt_wire.c`, `server/src/media.cpp`,
@@ -553,8 +563,9 @@ and `tests/multi_peer/run.py`:
   `crypto_box_seal` payloads (sealed to each device certificate's X25519
   `enc_pk`, inside `sync` signed envelopes, with automatic chunk reassembly for
   large states) covering profile name, contacts, conversations/messages, read
-  state (`POST /api/messages/read`), own post descriptors (seeded on the linked
-  device), reactions/stats and profile updates. Applying is idempotent with
+  state (`POST /api/messages/read`), endorsements and profile updates (catalog
+  feed post/reaction entries sync through the catalog protocol under the shared
+  identity). Applying is idempotent with
   cross-device message deduplication; device-local paths/ports/settings are
   excluded. State changes trigger refreshes to connected linked devices.
 - **Device-signed profile updates:** delegated and rotated devices publish
@@ -577,8 +588,8 @@ and `tests/multi_peer/run.py`:
   are persisted in `fork_warnings.json` while evidence of conflicting root keys
   is retained.
 - **Tests:** new `sync` scenario / CTest `test_multi_device_sync` covers
-  two-way encrypted device sync (messages, contacts, profile, read state, own
-  post descriptor + reactions/stats), delegated profile envelope propagation to
+  two-way encrypted device sync (messages, contacts, profile, read state) plus
+  catalog feed post/reaction sync, delegated profile envelope propagation to
   primary/contact, directory exchange + automatic witness collection, fan-out to
   both devices with dedupe, automatic multi-endpoint reconnect after restart via
   cached endpoint + directory update, and fork detection/rejection with Web UI

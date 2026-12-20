@@ -433,7 +433,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="card-title">Catalog post (new signed feed)</div>
       <textarea id="catalog-post-text" placeholder="Publish a signed post to the catalog feed…"></textarea>
       <div class="row-between" style="margin-top:12px">
-        <div class="hint" style="margin:0">Posts are signed and batched into immutable feed segments. Publishing a catalog post creates no torrent or post descriptor.</div>
+        <div class="hint" style="margin:0">Posts are signed and batched into immutable feed segments and verified collections.</div>
         <button class="btn primary" data-action="create-catalog-post">Publish catalog post</button>
       </div>
     </div>
@@ -598,15 +598,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let refreshing = false;
   let toastTimer = null;
   let lastMessagesKey = "";
-  let lastPostsKey = "";
   let contactAutoInitialized = false;
-  let pendingMedia = [];
-  let pendingAttachMedia = [];
-  let pendingAttachPosts = [];
-  let repostTarget = null;
-  let attachPanelOpen = false;
-  let galleryHoverTimer = null;
-  let lastAttachPanelKey = "";
   let filesFetchedAt = 0;
   let lightboxScale = 1;
   let token = "";
@@ -681,10 +673,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     setTimeout(function () { $("token-input").focus(); }, 30);
   }
 
-  function mediaUrl(ih) {
-    return "/api/media/" + encodeURIComponent(ih) + (token ? "?token=" + encodeURIComponent(token) : "");
-  }
-
   function catalogMediaUrl(collection, path) {
     const encodedPath = String(path || "").split("/").map(encodeURIComponent).join("/");
     return "/api/catalog/collections/" + encodeURIComponent(collection) +
@@ -694,7 +682,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   function mediaUrlFor(m) {
     if (m && m.collection && m.path)
       return catalogMediaUrl(m.collection, m.path);
-    return mediaUrl(m && m.infohash);
+    return "";
   }
 
   async function apiFetch(path, options) {
@@ -862,9 +850,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         ((e.author || "").substring(0, 12) + "…");
       const ts = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
       const media = (e.media || []).map(function (m) {
-        const encodedPath = String(m.path || "").split("/").map(encodeURIComponent).join("/");
-        const url = "/api/catalog/collections/" + encodeURIComponent(m.collection || "") +
-                    "/files/" + encodedPath;
+        const url = catalogMediaUrl(m.collection || "", m.path || "");
         return '<div class="form-row" style="margin-top:8px">' +
           '<a href="' + url + '" target="_blank" rel="noopener">' + esc(m.name || m.path || "file") + '</a>' +
           '<button class="btn small" data-action="catalog-fetch" data-collection="' +
@@ -948,9 +934,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("stat-downloading").textContent = downloadingCount;
     $("stat-listen").textContent = state.listen_port || "";
     $("stat-dhtport").textContent = state.dht_port || "";
-    let uploaded = 0;
-    (state.torrents || []).forEach(function (t) { uploaded += Number(t.bytes_served) || 0; });
-    $("stat-uploaded").textContent = fmtSize(uploaded);
+    $("stat-uploaded").textContent = "—";
     $("stat-backup").textContent = state.backup_all ? "On" : "Off";
 
     const acts = state.activity || [];
@@ -1050,8 +1034,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const fetchButton = m.collection
       ? '<button class="btn small primary" data-action="catalog-fetch" data-collection="' +
         esc(m.collection) + '" data-path="' + esc(m.path || "") + '">Download</button>'
-      : (senderPk ? '<button class="btn small primary" data-action="download-media" data-ih="' + esc(m.infohash) +
-        '" data-name="' + esc(m.name) + '" data-sender="' + esc(senderPk) + '">Download</button>' : '');
+      : '';
     return '<div class="media-tile media-file"><div><div class="item-title">' + esc(m.name) +
       '</div><div class="item-sub">' + esc(fmtSize(m.size)) + '</div></div>' +
       fetchButton + '</div>';
@@ -1061,350 +1044,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!media || !media.length) return "";
     return '<div class="media-grid' + (media.length === 1 ? " single" : "") + '">' +
       media.map(function (m) { return renderMediaItem(m, senderPk); }).join("") + '</div>';
-  }
-
-  function kindFromName(name) {
-    const s = String(name || "").toLowerCase();
-    const i = s.lastIndexOf(".");
-    const ext = i >= 0 ? s.substring(i + 1) : "";
-    if (["jpg", "jpeg", "png", "gif", "webp", "bmp", "avif", "svg"].indexOf(ext) >= 0) return "image";
-    if (["mp4", "m4v", "webm", "ogv", "mov", "mkv"].indexOf(ext) >= 0) return "video";
-    if (["mp3", "m4a", "aac", "wav", "flac", "ogg", "oga", "opus"].indexOf(ext) >= 0) return "audio";
-    if (["txt", "log", "md", "markdown", "csv", "json"].indexOf(ext) >= 0) return "text";
-    return "file";
-  }
-
-  function kindLabel(kind) {
-    if (kind === "image") return "Image";
-    if (kind === "video") return "Video";
-    if (kind === "audio") return "Audio";
-    if (kind === "text") return "Text";
-    return "File";
-  }
-
-  function fileExtLabel(name) {
-    const s = String(name || "");
-    const i = s.lastIndexOf(".");
-    if (i < 0 || i === s.length - 1) return "FILE";
-    return s.substring(i + 1).toUpperCase().substring(0, 4);
-  }
-
-  function attachPreviewHtml(opts) {
-    const kind = opts.kind || "file";
-    const name = opts.name || "";
-    const available = opts.available !== false;
-    const url = opts.url || "";
-    const text = String(opts.textPreview || "").replace(/\s+/g, " ").trim();
-    if (kind === "image" && available && url) {
-      return '<div class="attach-thumb"><img src="' + esc(url) + '" alt="' + esc(name) + '" loading="lazy"></div>';
-    }
-    if (kind === "video" && available && url) {
-      return '<div class="attach-thumb"><video muted preload="metadata" src="' + esc(url) + '"></video><span class="play-badge">▶</span></div>';
-    }
-    if (kind === "text" && available) {
-      const snippet = text.substring(0, 220) || "(empty)";
-      return '<div class="attach-thumb text-preview">' + esc(snippet) + '</div>';
-    }
-    if (kind === "audio") {
-      return '<div class="attach-thumb"><span class="badge-icon">♪</span><span class="badge-sub">Audio</span></div>';
-    }
-    if (kind === "video") {
-      return '<div class="attach-thumb"><span class="badge-icon">▶</span><span class="badge-sub">Video</span></div>';
-    }
-    if (kind === "image") {
-      return '<div class="attach-thumb"><span class="badge-icon">▣</span><span class="badge-sub">Image</span></div>';
-    }
-    return '<div class="attach-thumb"><span class="badge-icon" style="font-size:11px">' +
-      esc(fileExtLabel(name)) + '</span></div>';
-  }
-
-  function attachPreviewForTorrent(t) {
-    const kind = t.kind || kindFromName(t.name);
-    return attachPreviewHtml({
-      kind: kind,
-      name: t.name,
-      url: t.is_seed ? mediaUrl(t.infohash) : "",
-      textPreview: t.text_preview || "",
-      available: !!t.is_seed
-    });
-  }
-
-  function attachPreviewForMedia(m) {
-    const kind = m.kind || kindFromName(m.name);
-    return attachPreviewHtml({
-      kind: kind,
-      name: m.name,
-      url: m.available ? mediaUrlFor(m) : "",
-      textPreview: m.text_preview || "",
-      available: !!m.available
-    });
-  }
-
-  function hideGalleryTooltip() {
-    if (galleryHoverTimer) {
-      clearTimeout(galleryHoverTimer);
-      galleryHoverTimer = null;
-    }
-    const tip = $("gallery-tooltip");
-    if (tip) tip.classList.remove("show");
-  }
-
-  function showGalleryTooltip(tile, t) {
-    const tip = $("gallery-tooltip");
-    if (!tip) return;
-    const kind = t.kind || kindFromName(t.name);
-    const preview = kind === "text" && t.text_preview
-      ? String(t.text_preview).replace(/\s+/g, " ").trim().substring(0, 220) : "";
-    tip.innerHTML = '<div class="tt-name">' + esc(t.name || t.infohash) + '</div>' +
-      '<div class="tt-meta">' + esc(kindLabel(kind) + " · " + fmtSize(t.size) + " · Shared media") + '</div>' +
-      (preview ? '<div class="tt-preview">' + esc(preview) + '</div>' : '');
-    tip.classList.add("show");
-    const r = tile.getBoundingClientRect();
-    const tw = tip.offsetWidth;
-    const th = tip.offsetHeight;
-    let x = r.left + r.width / 2 - tw / 2;
-    x = Math.max(8, Math.min(window.innerWidth - tw - 8, x));
-    let y = r.bottom + 8;
-    if (y + th > window.innerHeight - 8) y = Math.max(8, r.top - th - 8);
-    tip.style.left = x + "px";
-    tip.style.top = y + "px";
-  }
-
-  function bindGalleryHover(tile, t) {
-    function schedule() {
-      if (galleryHoverTimer) clearTimeout(galleryHoverTimer);
-      galleryHoverTimer = setTimeout(function () { showGalleryTooltip(tile, t); }, 550);
-    }
-    tile.addEventListener("mouseenter", schedule);
-    tile.addEventListener("mouseleave", hideGalleryTooltip);
-    tile.addEventListener("focus", schedule);
-    tile.addEventListener("blur", hideGalleryTooltip);
-  }
-
-  function pendingCardHtml(previewHtml, name, sub, snippet, action, index) {
-    return '<div class="pending-card">' + previewHtml +
-      '<div class="attach-meta"><div class="attach-name">' + esc(name) + '</div>' +
-      '<div class="attach-sub">' + esc(sub) + '</div>' +
-      (snippet ? '<div class="attach-text-snippet">' + esc(snippet) + '</div>' : '') +
-      '</div><button type="button" class="chip-remove" data-action="' + action +
-      '" data-index="' + index + '" title="Remove">×</button></div>';
-  }
-
-  function updateAttachToggle() {
-    const btn = $("attach-existing-btn");
-    if (!btn) return;
-    const count = pendingAttachMedia.length + pendingAttachPosts.length;
-    btn.textContent = attachPanelOpen ? "Hide attach list"
-      : (count > 0 ? "Attach existing (" + count + ")" : "Attach existing");
-    btn.classList.toggle("ghost", attachPanelOpen);
-  }
-
-  function renderPostChips() {
-    let html = "";
-    html += pendingMedia.map(function (m, i) {
-      const kind = kindFromName(m.name);
-      const preview = attachPreviewHtml({ kind: kind, name: m.name, available: true });
-      return pendingCardHtml(preview, m.name, kindLabel(kind) + " · new file",
-        "", "remove-pending-media", i);
-    }).join("");
-    html += pendingAttachMedia.map(function (ih, i) {
-      const t = state ? (state.torrents || []).find(function (x) { return x.infohash === ih; }) : null;
-      if (!t) {
-        const preview = attachPreviewHtml({ kind: "file", name: ih });
-        return pendingCardHtml(preview, ih.substring(0, 12) + "…", "Attached media", "",
-          "remove-pending-attach-media", i);
-      }
-      const kind = t.kind || kindFromName(t.name);
-      const preview = attachPreviewForTorrent(t);
-      const snippet = kind === "text" && t.text_preview
-        ? String(t.text_preview).replace(/\s+/g, " ").trim().substring(0, 90) : "";
-      return pendingCardHtml(preview, t.name || ih,
-        kindLabel(kind) + " · " + fmtSize(t.size) + " · attached", snippet,
-        "remove-pending-attach-media", i);
-    }).join("");
-    html += pendingAttachPosts.map(function (pid, i) {
-      const p = state ? (state.posts || []).find(function (x) { return x.id === pid; }) : null;
-      if (!p) {
-        const preview = attachPreviewHtml({ kind: "file", name: pid });
-        return pendingCardHtml(preview, pid, "Attached post", "", "remove-pending-attach-post", i);
-      }
-      const media = p.media || [];
-      const preview = media.length
-        ? attachPreviewForMedia(media[0])
-        : '<div class="attach-thumb"><span class="badge-initial">' +
-          esc((p.author_name || "?").trim().charAt(0).toUpperCase() || "?") + '</span><span class="badge-sub">Post</span></div>';
-      const snippet = String(p.text || p.title || "(media post)").replace(/\s+/g, " ").trim().substring(0, 90);
-      const sub = (media.length ? media.length + " media item" + (media.length === 1 ? "" : "s") : "Text post") + " · attached";
-      return pendingCardHtml(preview, (p.author_name || "Unknown") + " · Post", sub, snippet,
-        "remove-pending-attach-post", i);
-    }).join("");
-    $("post-media-chips").innerHTML = html;
-    updateAttachToggle();
-  }
-
-  function renderRepostBanner() {
-    const el = $("repost-banner");
-    if (!repostTarget) {
-      el.classList.add("hidden");
-      $("repost-banner-text").textContent = "";
-      return;
-    }
-    el.classList.remove("hidden");
-    const preview = repostTarget.text || repostTarget.title || repostTarget.authorName;
-    $("repost-banner-text").textContent = "Sharing " + repostTarget.authorName + "'s post" +
-      (preview ? ": " + (preview.length > 80 ? preview.substring(0, 77) + "…" : preview) : "");
-  }
-
-  function renderAttachPanel() {
-    updateAttachToggle();
-    const panel = $("attach-panel");
-    if (!attachPanelOpen || !state) {
-      panel.classList.add("hidden");
-      hideGalleryTooltip();
-      lastAttachPanelKey = "";
-      return;
-    }
-    const media = (state.torrents || []).filter(function (t) {
-      return t.is_seed && !t.is_profile && !t.is_post;
-    });
-    const posts = state.posts || [];
-    const panelKey = JSON.stringify({
-      media: media.map(function (t) {
-        return [t.infohash, t.name, t.kind, t.size, !!t.is_seed, t.text_preview || ""];
-      }),
-      posts: posts.map(function (p) {
-        return [p.id, p.author_name, p.timestamp, p.text, p.title,
-          (p.media || []).map(function (m) {
-            return [m.infohash, m.name, m.kind, m.size, !!m.available, m.text_preview || ""];
-          })];
-      }),
-      pendingMedia: pendingAttachMedia,
-      pendingPosts: pendingAttachPosts,
-      repost: repostTarget ? repostTarget.id : ""
-    });
-    if (panelKey === lastAttachPanelKey)
-      return;
-    lastAttachPanelKey = panelKey;
-    hideGalleryTooltip();
-    panel.classList.remove("hidden");
-    const mediaEl = $("attach-media-list");
-    if (!media.length) {
-      mediaEl.className = "attach-list";
-      mediaEl.innerHTML = '<div class="hint" style="margin:0">Nothing shared yet. Share a post with media or drop files in the shared folder.</div>';
-    } else {
-      mediaEl.className = "attach-gallery";
-      mediaEl.innerHTML = media.map(function (t) {
-        const attached = pendingAttachMedia.indexOf(t.infohash) >= 0;
-        return '<button type="button" class="gallery-tile' + (attached ? " selected" : "") +
-          '" data-action="attach-existing-media" data-ih="' + esc(t.infohash) +
-          '" aria-label="' + esc(t.name || t.infohash) + '">' +
-          attachPreviewForTorrent(t) +
-          (attached
-            ? '<span class="tile-check">✓</span><span class="tile-state">✓ Attached</span>'
-            : '<span class="tile-hover-label">Click to attach</span>') +
-          '</button>';
-      }).join("");
-      mediaEl.onscroll = hideGalleryTooltip;
-      mediaEl.querySelectorAll(".gallery-tile").forEach(function (tileEl) {
-        const ih = tileEl.getAttribute("data-ih");
-        const t = media.find(function (x) { return x.infohash === ih; });
-        if (t) bindGalleryHover(tileEl, t);
-      });
-    }
-    const postsEl = $("attach-posts-list");
-    if (!posts.length) {
-      postsEl.innerHTML = '<div class="hint" style="margin:0">No posts to attach yet.</div>';
-    } else {
-      postsEl.innerHTML = posts.map(function (p) {
-        const reposting = !!(repostTarget && repostTarget.id === p.id);
-        const attached = pendingAttachPosts.indexOf(p.id) >= 0 || reposting;
-        const pmedia = p.media || [];
-        const preview = pmedia.length
-          ? attachPreviewForMedia(pmedia[0])
-          : '<div class="attach-thumb"><span class="badge-initial">' +
-            esc((p.author_name || "?").trim().charAt(0).toUpperCase() || "?") + '</span><span class="badge-sub">Post</span></div>';
-        const snippet = String(p.text || p.title || "(media post)").replace(/\s+/g, " ").trim().substring(0, 140);
-        const sub = "Post · " +
-          (pmedia.length ? pmedia.length + " media item" + (pmedia.length === 1 ? "" : "s") : "Text") +
-          " · " + fmtDateTime(p.timestamp);
-        return '<div class="attach-row' + (attached ? " selected" : "") + '">' + preview +
-          '<div class="attach-meta">' +
-            '<div class="attach-name">' + esc(p.author_name || "Unknown") + '</div>' +
-            '<div class="attach-sub">' + esc(sub) + '</div>' +
-            '<div class="attach-text-snippet">' + esc(snippet) + '</div>' +
-          '</div>' +
-          '<button class="btn small' + (attached ? " selected" : "") +
-            '" data-action="attach-existing-post" data-id="' + esc(p.id) + '">' +
-            (reposting ? "Sharing ✓" : (attached ? "✓ Attached" : "Attach")) + '</button></div>';
-      }).join("");
-    }
-  }
-
-  function renderFeed() {
-    if (!state) return;
-    const posts = state.posts || [];
-    const key = JSON.stringify(posts);
-    if (key === lastPostsKey) return;
-    lastPostsKey = key;
-    const el = $("feed-list");
-    if (!posts.length) {
-      el.innerHTML = '<div class="card"><div class="empty">Your feed is quiet. Share a post above, or add contacts to see what they share.</div></div>';
-      return;
-    }
-    el.innerHTML = posts.map(function (p) {
-      const name = p.author_name || "Unknown";
-      const initial = (name.trim().charAt(0) || "?").toUpperCase();
-      let media = p.media || [];
-      if (p.text && p.title && media.length === 1 && media[0].kind === "text" && media[0].infohash === p.id)
-        media = [];
-      const mediaHtml = renderMediaGrid(media, p.author_pk);
-      const titleSuffix = (p.title && p.text) ? " · " + esc(p.title) : "";
-      const stats = p.stats || { seen: 0, reacted: 0, reshares: 0, reactions: {}, my_reaction: "" };
-      let embeddedHtml = "";
-      (p.embedded_posts || []).forEach(function (e) {
-        const ename = e.author_name || (e.author_pk ? e.author_pk.substring(0, 8) : "Unknown");
-        const einitial = (ename.trim().charAt(0) || "?").toUpperCase();
-        let emedia = e.media || [];
-        if (e.text && emedia.length === 1 && emedia[0].kind === "text" && emedia[0].infohash === e.id)
-          emedia = [];
-        embeddedHtml += '<div class="embedded-post">' +
-          '<div class="embedded-label">Shared post</div>' +
-          '<div class="post-header"><div class="avatar small">' + esc(einitial) + '</div>' +
-          '<div><div class="post-author">' + esc(ename) + '</div>' +
-          '<div class="post-time">' + esc(fmtDateTime(e.timestamp)) + '</div></div></div>' +
-          (e.text ? '<div class="post-text">' + esc(e.text) + '</div>' : '') +
-          renderMediaGrid(emedia, e.author_pk) +
-          '</div>';
-      });
-      let reactionBreakdown = "";
-      const rkeys = Object.keys(stats.reactions || {});
-      if (rkeys.length) {
-        reactionBreakdown = rkeys.map(function (k) { return esc(k) + " " + (stats.reactions[k] || 0); }).join(" ");
-      }
-      const reacted = !!(stats.my_reaction && stats.my_reaction.length);
-      return '<article class="post">' +
-        '<div class="post-header"><div class="avatar small">' + esc(initial) + '</div>' +
-        '<div><div class="post-author">' + esc(name) +
-          (p.self ? ' <span class="pill accent">You</span>' : '') +
-          (p.repost_of ? ' <span class="pill">Shared post</span>' : '') + '</div>' +
-        '<div class="post-time">' + esc(fmtDateTime(p.timestamp)) + titleSuffix + '</div>' +
-        '</div></div>' +
-        (p.text ? '<div class="post-text">' + esc(p.text) + '</div>' : '') +
-        mediaHtml + embeddedHtml +
-        '<div class="post-actions">' +
-          '<button class="btn small' + (reacted ? " primary" : "") + '" data-action="react-post" data-post-id="' +
-            esc(p.id) + '" data-infohash="' + esc(p.infohash || "") + '" data-reaction="❤️" data-remove="' +
-            (reacted ? "true" : "false") + '">' + (reacted ? "❤️ Reacted" : "❤️ React") + '</button>' +
-          '<button class="btn small" data-action="share-post" data-post-id="' + esc(p.id) + '">Share</button>' +
-          '<div class="post-stats">' +
-            '<span>👁 ' + (stats.seen || 0) + ' seen</span>' +
-            '<span>❤️ ' + (stats.reacted || 0) + ' reacted</span>' +
-            '<span>🔁 ' + (stats.reshares || 0) + ' shared</span>' +
-            (reactionBreakdown ? '<span>' + reactionBreakdown + '</span>' : '') +
-          '</div>' +
-        '</div>' +
-        '</article>';
-    }).join("");
   }
 
   function conversationPeers() {
@@ -1878,24 +1517,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "save-profile") {
       const name = $("settings-name").value.trim();
       await perform("/api/profile", { name: name }, "Display name saved");
-    } else if (action === "download-magnet") {
-      const input = $("magnet-input");
-      const magnet = input.value.trim();
-      if (!magnet) { showToast("Paste a magnet link or infohash first", true); return; }
-      const res = await perform("/api/download", { magnet: magnet }, "Download added");
-      if (res) input.value = "";
-    } else if (action === "share-file") {
-      const path = $("share-path").value.trim();
-      const name = $("share-name").value.trim();
-      if (!path) { showToast("Enter a file path on the server", true); return; }
-      try {
-        const res = await postJson("/api/share", { path: path, name: name });
-        $("share-magnet").textContent = res.magnet || "";
-        $("share-result").classList.toggle("hidden", !res.magnet);
-        $("share-name").value = "";
-        showToast("File is now being shared");
-        await refresh();
-      } catch (e) { showToast(e.message || "Share failed", true); }
     } else if (action === "add-contact") {
       const pk = $("contact-pk").value.trim().toLowerCase();
       const name = $("contact-name").value.trim();
@@ -1966,116 +1587,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       selectedPeer = el.getAttribute("data-pk");
       lastMessagesKey = "";
       renderMessages();
-    } else if (action === "post-add-media") {
-      const input = $("post-media-path");
-      const path = input.value.trim();
-      if (!path) return;
-      const name = path.split("/").pop() || path;
-      pendingMedia.push({ path: path, name: name });
-      input.value = "";
-      renderPostChips();
-    } else if (action === "remove-pending-media") {
-      const idx = Number(el.getAttribute("data-index"));
-      if (idx >= 0 && idx < pendingMedia.length) {
-        pendingMedia.splice(idx, 1);
-        renderPostChips();
-      }
-    } else if (action === "remove-pending-attach-media") {
-      const idx = Number(el.getAttribute("data-index"));
-      if (idx >= 0 && idx < pendingAttachMedia.length) {
-        pendingAttachMedia.splice(idx, 1);
-        renderPostChips();
-        renderAttachPanel();
-      }
-    } else if (action === "remove-pending-attach-post") {
-      const idx = Number(el.getAttribute("data-index"));
-      if (idx >= 0 && idx < pendingAttachPosts.length) {
-        pendingAttachPosts.splice(idx, 1);
-        renderPostChips();
-        renderAttachPanel();
-      }
-    } else if (action === "toggle-attach-panel") {
-      attachPanelOpen = !attachPanelOpen;
-      renderAttachPanel();
-    } else if (action === "attach-existing-media") {
-      const ih = el.getAttribute("data-ih");
-      if (ih) {
-        const idx = pendingAttachMedia.indexOf(ih);
-        if (idx >= 0) pendingAttachMedia.splice(idx, 1);
-        else pendingAttachMedia.push(ih);
-        renderPostChips();
-        renderAttachPanel();
-      }
-    } else if (action === "attach-existing-post") {
-      const id = el.getAttribute("data-id");
-      if (id && !(repostTarget && repostTarget.id === id)) {
-        const idx = pendingAttachPosts.indexOf(id);
-        if (idx >= 0) pendingAttachPosts.splice(idx, 1);
-        else pendingAttachPosts.push(id);
-        renderPostChips();
-        renderAttachPanel();
-      }
-    } else if (action === "share-post") {
-      const postId = el.getAttribute("data-post-id");
-      const post = (state && state.posts || []).find(function (x) { return x.id === postId; });
-      if (!post) return;
-      repostTarget = {
-        id: post.id,
-        infohash: post.infohash || "",
-        authorName: post.author_name || "Unknown",
-        text: post.text || "",
-        title: post.title || ""
-      };
-      attachPanelOpen = false;
-      renderRepostBanner();
-      renderAttachPanel();
-      showToast("Sharing post — add optional text or media and press Post");
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    } else if (action === "cancel-repost") {
-      repostTarget = null;
-      renderRepostBanner();
-      renderAttachPanel();
-    } else if (action === "react-post") {
-      const postId = el.getAttribute("data-post-id");
-      const infohash = el.getAttribute("data-infohash");
-      const reaction = el.getAttribute("data-reaction") || "❤️";
-      const remove = el.getAttribute("data-remove") === "true";
-      try {
-        await postJson("/api/posts/react", {
-          post_id: postId, infohash: infohash, reaction: reaction, remove: remove
-        });
-        showToast(remove ? "Reaction removed" : "Reaction sent");
-        await refresh();
-      } catch (e) { showToast(e.message || "Reaction failed", true); }
-    } else if (action === "create-post") {
-      const text = $("post-text").value.trim();
-      if (!text && pendingMedia.length === 0 && pendingAttachMedia.length === 0 &&
-          pendingAttachPosts.length === 0 && !repostTarget) {
-        showToast("Write something, attach media or share/attach an existing item first", true);
-        return;
-      }
-      const body = {
-        text: text,
-        media: pendingMedia.map(function (m) { return { path: m.path, name: m.name }; }),
-        attach_media: pendingAttachMedia.slice(),
-        attach_posts: pendingAttachPosts.slice()
-      };
-      if (repostTarget) {
-        body.repost_of = repostTarget.id;
-        if (repostTarget.infohash) body.repost_infohash = repostTarget.infohash;
-      }
-      const res = await perform("/api/posts", body, repostTarget ? "Post shared" : "Post shared");
-      if (res) {
-        $("post-text").value = "";
-        pendingMedia = [];
-        pendingAttachMedia = [];
-        pendingAttachPosts = [];
-        repostTarget = null;
-        attachPanelOpen = false;
-        renderPostChips();
-        renderRepostBanner();
-        renderAttachPanel();
-      }
     } else if (action === "create-catalog-post") {
       const text = ($("catalog-post-text") && $("catalog-post-text").value || "").trim();
       if (!text) { showToast("Write something to publish", true); return; }
@@ -2135,25 +1646,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(pinned ? "Collection pinned" : "Collection unpinned");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Pin failed", true); }
-    } else if (action === "download-media") {
-      const ih = el.getAttribute("data-ih");
-      const name = el.getAttribute("data-name");
-      const sender = el.getAttribute("data-sender");
-      await perform("/api/download", { infohash: ih, name: name, sender_pk: sender }, "Download added");
-    } else if (action === "zoom-image") {
-      openLightbox(el.getAttribute("data-src"), el.getAttribute("data-name"));
-    } else if (action === "feed-download") {
-      const ih = el.getAttribute("data-ih");
-      await perform("/api/download", { infohash: ih, name: el.getAttribute("data-name") || "",
-        sender_pk: el.getAttribute("data-sender") || "" }, "Download added");
-    } else if (action === "torrent-pin") {
-      const ih = el.getAttribute("data-ih");
-      const pinned = el.getAttribute("data-pinned") !== "1";
-      try {
-        await postJson("/api/torrents/pin", { infohash: ih, pinned: pinned });
-        showToast(pinned ? "Transfer pinned" : "Transfer unpinned");
-        await refresh();
-      } catch (e) { showToast(e.message || "Pin failed", true); }
     } else if (action === "save-cache-quota") {
       const raw = ($("cache-quota") && $("cache-quota").value || "").trim();
       const quota = raw === "" ? 0 : Math.max(0, Math.min(1048576, Math.round(Number(raw) || 0)));
@@ -2169,11 +1661,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Pruned " + (res.removed || 0) + " item(s), freed " + fmtSize(Number(res.freed_bytes) || 0));
         await refresh();
       } catch (e) { showToast(e.message || "Prune failed", true); }
-    } else if (action === "remove-torrent") {
-      const ih = el.getAttribute("data-ih");
-      if (confirm("Remove this transfer?")) {
-        await perform("/api/torrents/remove", { infohash: ih }, "Transfer removed");
-      }
     } else if (action === "save-autoshare") {
       const enabled = $("autoshare-enabled").checked;
       const folder = $("autoshare-folder").value.trim();

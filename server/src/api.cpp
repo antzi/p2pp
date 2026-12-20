@@ -15,10 +15,6 @@
 #include "media.h"
 #include "web_ui_embedded.h"
 
-extern "C" {
-#include "p2pp/bt_metadata.h"
-}
-
 #ifndef PEERIA_VERSION
 #define PEERIA_VERSION "0.1.0"
 #endif
@@ -177,17 +173,6 @@ std::string progressText(double v)
     return buf;
 }
 
-std::string torrentStatus(const TorrentItem &t)
-{
-    if (t.is_seed)
-        return "seeding";
-    if (t.total_size > 0 && t.downloaded >= t.total_size)
-        return "complete";
-    if (t.downloaded > 0)
-        return "downloading";
-    return "waiting";
-}
-
 std::string senderNameFor(const NodeSnapshot &snap, const std::string &pk_hex)
 {
     if (pk_hex == snap.identity_pk_hex)
@@ -197,15 +182,6 @@ std::string senderNameFor(const NodeSnapshot &snap, const std::string &pk_hex)
             return c.name;
     }
     return pk_hex.substr(0, 8);
-}
-
-const TorrentItem *findTorrent(const NodeSnapshot &snap, const std::string &ih)
-{
-    for (const TorrentItem &t : snap.torrents) {
-        if (t.infohash == ih)
-            return &t;
-    }
-    return nullptr;
 }
 
 std::string mediaFieldsJson(const MediaItem &m)
@@ -225,20 +201,6 @@ std::string mediaFieldsJson(const MediaItem &m)
     if (m.kind == "text" && !m.text_preview.empty())
         out << ",\"text_preview\":" << quote(m.text_preview);
     out << "}";
-    return out.str();
-}
-
-std::string mediaItemsJson(const std::vector<MediaItem> &media)
-{
-    std::ostringstream out;
-    out << "[";
-    bool first = true;
-    for (const MediaItem &m : media) {
-        if (!first) out << ",";
-        first = false;
-        out << mediaFieldsJson(m);
-    }
-    out << "]";
     return out.str();
 }
 
@@ -284,59 +246,8 @@ std::string mediaRefsJson(const std::vector<MediaRef> &refs, const NodeSnapshot 
                         static_cast<double>(m.size) * m.progress);
                 }
             }
-        } else if (const TorrentItem *t = findTorrent(snap, mr.infohash)) {
-            m.available = t->is_seed;
-            m.downloaded = t->downloaded;
-            if (m.size == 0)
-                m.size = t->total_size;
-            m.progress = t->is_seed
-                ? 1.0
-                : (t->total_size > 0
-                       ? std::min(1.0, static_cast<double>(t->downloaded) /
-                                           static_cast<double>(t->total_size))
-                       : 0.0);
-            if (t->is_seed && m.kind == "text" && !t->filepath.empty())
-                m.text_preview = readTextFileLimited(t->filepath, 8192);
         }
         out << mediaFieldsJson(m);
-    }
-    out << "]";
-    return out.str();
-}
-
-std::string torrentsJson(const NodeSnapshot &snap)
-{
-    std::ostringstream out;
-    out << "[";
-    bool first = true;
-    for (const TorrentItem &t : snap.torrents) {
-        if (!first) out << ",";
-        first = false;
-        double progress = t.is_seed ? 1.0
-            : (t.total_size > 0 ? std::min(1.0, static_cast<double>(t.downloaded) /
-                                                   static_cast<double>(t.total_size)) : 0.0);
-        const bool is_post = t.name.rfind("peeria-post-", 0) == 0;
-        const std::string kind = mediaKind(t.name);
-        out << "{\"infohash\":" << quote(t.infohash)
-            << ",\"name\":" << quote(t.name)
-            << ",\"availability\":" << t.availability
-            << ",\"size\":" << t.total_size
-            << ",\"downloaded\":" << t.downloaded
-            << ",\"progress\":" << progressText(progress)
-            << ",\"progress_percent\":" << static_cast<int>(progress * 100.0)
-            << ",\"status\":" << quote(torrentStatus(t))
-            << ",\"is_seed\":" << (t.is_seed ? "true" : "false")
-            << ",\"is_profile\":" << (t.is_profile ? "true" : "false")
-            << ",\"is_post\":" << (is_post ? "true" : "false")
-            << ",\"pinned\":" << (t.pinned ? "true" : "false")
-            << ",\"mime\":" << quote(mediaMime(t.name))
-            << ",\"kind\":" << quote(kind);
-        if (t.is_seed && kind == "text" && !t.filepath.empty())
-            out << ",\"text_preview\":" << quote(readTextFileLimited(t.filepath, 1200));
-        out << ",\"bytes_served\":" << t.bytes_served
-            << ",\"peers\":" << t.connected_peers
-            << ",\"times_completed\":" << t.times_completed
-            << "}";
     }
     out << "]";
     return out.str();
@@ -379,58 +290,6 @@ std::string contactsJson(const NodeSnapshot &snap)
                 << "}";
         }
         out << "]}";
-    }
-    out << "]";
-    return out.str();
-}
-
-std::string postsJson(const NodeSnapshot &snap)
-{
-    std::ostringstream out;
-    out << "[";
-    bool first = true;
-    for (const PostItem &p : snap.posts) {
-        if (!first) out << ",";
-        first = false;
-        out << "{\"id\":" << quote(p.id)
-            << ",\"infohash\":" << quote(p.descriptor_infohash)
-            << ",\"author_pk\":" << quote(p.author_pk_hex)
-            << ",\"author_name\":" << quote(p.author_name)
-            << ",\"self\":" << (p.self ? "true" : "false")
-            << ",\"verified\":" << (p.verified ? "true" : "false")
-            << ",\"timestamp\":" << p.timestamp
-            << ",\"text\":" << quote(p.text)
-            << ",\"title\":" << quote(p.title)
-            << ",\"repost_of\":" << quote(p.repost_of)
-            << ",\"repost_infohash\":" << quote(p.repost_infohash)
-            << ",\"media\":" << mediaItemsJson(p.media)
-            << ",\"embedded_posts\":[";
-        bool efirst = true;
-        for (const EmbeddedPostItem &e : p.embedded) {
-            if (!efirst) out << ",";
-            efirst = false;
-            out << "{\"id\":" << quote(e.id)
-                << ",\"infohash\":" << quote(e.infohash)
-                << ",\"author_pk\":" << quote(e.author_pk_hex)
-                << ",\"author_name\":" << quote(e.author_name)
-                << ",\"timestamp\":" << e.timestamp
-                << ",\"text\":" << quote(e.text)
-                << ",\"media\":" << mediaItemsJson(e.media)
-                << "}";
-        }
-        out << "],\"stats\":{\"seen\":" << p.stats.seen
-            << ",\"reacted\":" << p.stats.reacted
-            << ",\"reshares\":" << p.stats.reshares
-            << ",\"reactions\":{";
-        bool rfirst = true;
-        for (const auto &r : p.stats.reactions) {
-            if (!rfirst) out << ",";
-            rfirst = false;
-            out << quote(r.first) << ":" << r.second;
-        }
-        out << "},\"my_reaction\":" << quote(p.stats.my_reaction)
-            << ",\"reshared_by_me\":" << (p.stats.reshared_by_me ? "true" : "false")
-            << "}}";
     }
     out << "]";
     return out.str();
@@ -665,21 +524,20 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"api_token_required\":" << (!cfg.api_token.empty() ? "true" : "false")
         << ",\"companion\":" << (companion_json.empty() ? "{\"enabled\":false,\"paired\":false}"
                                                         : companion_json)
-        << ",\"mirror\":" << (mirror_json.empty() ? "{\"posts\":[],\"media\":[]}"
-                                                  : mirror_json)
+        << ",\"mirror\":" << (mirror_json.empty()
+                                     ? "{\"posts\":[],\"media\":[],\"collections\":[]}"
+                                     : mirror_json)
         << ",\"presence\":" << (presence_json.empty() ? "{\"online\":false}"
                                                       : presence_json)
         << ",\"mailbox\":" << (mailbox_json.empty() ? "{\"count\":0}"
                                                     : mailbox_json)
         << ",\"devices\":" << (devices_json.empty() ? "{}" : devices_json)
-        << ",\"torrents\":" << torrentsJson(snap)
         << ",\"contacts\":" << contactsJson(snap)
         << ",\"read_state\":" << readStateJson(snap)
         << ",\"fork_warnings\":" << forkWarningsJson(snap)
         << ",\"endorsements\":" << endorsementsArrayJson(snap, "", false)
         << ",\"endorsement_summary\":"
-        << endorsementSummaryJson(snap, snap.identity_pk_hex)
-        << ",\"posts\":" << postsJson(snap);
+        << endorsementSummaryJson(snap, snap.identity_pk_hex);
     if (full) {
         out << ",\"messages\":" << messagesJson(snap, 300)
             << ",\"activity\":" << activityJson(snap);
@@ -763,78 +621,6 @@ bool parseMediaInputs(const Value &body, std::vector<MediaInput> &out,
         out.push_back(std::move(in));
     }
     return true;
-}
-
-bool createMediaTorrents(p2pp_daemon_t *d, const std::vector<MediaInput> &inputs,
-                         std::vector<MediaRef> &refs)
-{
-    refs.clear();
-    for (const MediaInput &in : inputs) {
-        char magnet[512] = {0};
-        if (p2pp_torrent_create(d, in.path.c_str(), in.name.c_str(),
-                                magnet, sizeof(magnet)) != 0 || !magnet[0])
-            return false;
-        uint8_t ih[20] = {0};
-        char parsed_name[256] = {0};
-        if (p2pp_parse_magnet(magnet, ih, parsed_name, sizeof(parsed_name)) != 0)
-            return false;
-        MediaRef ref;
-        ref.infohash = hexEncode(ih, 20);
-        ref.name = in.name;
-        ref.mime = in.mime;
-        ref.kind = in.kind;
-        ref.size = in.size;
-        refs.push_back(std::move(ref));
-    }
-    return true;
-}
-
-std::vector<std::string> parseFieldStringList(const Value &body,
-                                               const std::string &field,
-                                               const std::string &object_key = "")
-{
-    std::vector<std::string> out;
-    const Value *v = body.get(field);
-    if (!v)
-        return out;
-    if (v->isString()) {
-        out.push_back(v->string);
-    } else if (v->isArray()) {
-        for (const Value &item : v->array) {
-            if (item.isString()) {
-                if (!item.string.empty())
-                    out.push_back(item.string);
-            } else if (item.isObject()) {
-                std::string s = item.getString(object_key, "");
-                if (s.empty() && object_key != "id")
-                    s = item.getString("id", "");
-                if (!s.empty())
-                    out.push_back(s);
-            }
-        }
-    }
-    return out;
-}
-
-EmbeddedPostRef snapshotEmbedded(const PostItem &p)
-{
-    EmbeddedPostRef e;
-    e.id = p.id;
-    e.infohash = p.descriptor_infohash;
-    e.author_pk_hex = p.author_pk_hex;
-    e.author_name = p.self ? std::string() : p.author_name;
-    e.timestamp = p.timestamp;
-    e.text = p.text;
-    for (const MediaItem &m : p.media) {
-        MediaRef r;
-        r.infohash = m.infohash;
-        r.name = m.name;
-        r.mime = m.mime;
-        r.kind = m.kind;
-        r.size = m.size;
-        e.media.push_back(std::move(r));
-    }
-    return e;
 }
 
 } // namespace
@@ -1040,11 +826,6 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, "{\"ok\":true,\"contacts\":" + contactsJson(snap) +
                                  ",\"fork_warnings\":" + forkWarningsJson(snap) + "}\n");
     }
-    if (path == "/api/feed" && method == "GET") {
-        NodeSnapshot snap = node.snapshot();
-        if (!snap.ok) return jsonError(503, snap.error);
-        return jsonResponse(200, "{\"ok\":true,\"posts\":" + postsJson(snap) + "}\n");
-    }
     if (path == "/api/catalog/feed" && method == "GET") {
         size_t limit = 50;
         uint64_t before_ts = 0;
@@ -1155,11 +936,58 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             if (!node.catalogCollectionFileInfo(id, file_path, local_path,
                                                 mime, size, err))
                 return jsonError(404, err);
+            uint64_t start = 0;
+            uint64_t end = size > 0 ? size - 1 : 0;
+            bool partial = false;
+            auto rit = req.headers.find("range");
+            if (rit != req.headers.end() && size > 0) {
+                const std::string &range = rit->second;
+                if (range.rfind("bytes=", 0) == 0) {
+                    std::string spec = range.substr(6);
+                    size_t comma = spec.find(',');
+                    if (comma != std::string::npos)
+                        spec = spec.substr(0, comma);
+                    size_t dash = spec.find('-');
+                    if (dash != std::string::npos) {
+                        const std::string a = spec.substr(0, dash);
+                        const std::string b = spec.substr(dash + 1);
+                        try {
+                            if (a.empty() && !b.empty()) {
+                                uint64_t suffix = std::stoull(b);
+                                if (suffix > size) suffix = size;
+                                start = size - suffix;
+                                end = size - 1;
+                                partial = true;
+                            } else if (!a.empty()) {
+                                start = std::stoull(a);
+                                if (start < size) {
+                                    end = b.empty() ? size - 1
+                                                    : std::min<uint64_t>(
+                                                          size - 1, std::stoull(b));
+                                    if (end >= start) partial = true;
+                                }
+                            }
+                        } catch (...) {
+                            partial = false;
+                        }
+                    }
+                }
+            }
+            if (partial && (start >= size || end < start))
+                return jsonError(416, "range not satisfiable");
             HttpResponse resp;
-            resp.status = 200;
+            resp.status = partial ? 206 : 200;
             resp.contentType = mime;
             resp.filePath = local_path;
-            resp.fileLength = size;
+            resp.fileOffset = partial ? start : 0;
+            resp.fileLength = partial ? (end - start + 1) : size;
+            resp.headers.emplace_back("Accept-Ranges", "bytes");
+            if (partial) {
+                resp.headers.emplace_back(
+                    "Content-Range", "bytes " + std::to_string(start) +
+                                         "-" + std::to_string(end) +
+                                         "/" + std::to_string(size));
+            }
             if (method == "HEAD")
                 resp.suppressBody = true;
             return resp;
@@ -1248,101 +1076,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, out.str());
     }
 
-    if (path.rfind("/api/media/", 0) == 0 && (method == "GET" || method == "HEAD")) {
-        const std::string ih_hex = lower(path.substr(std::string("/api/media/").size()));
-        if (!looksLikeHex(ih_hex, 40))
-            return jsonError(404, "media not found");
-        NodeSnapshot snap = node.snapshot();
-        if (!snap.ok)
-            return jsonError(503, snap.error);
-        const TorrentItem *t = findTorrent(snap, ih_hex);
-        if (!t || !t->is_seed || t->filepath.empty())
-            return jsonError(404, "media not available yet");
-        std::error_code ec;
-        const uint64_t total = static_cast<uint64_t>(
-            std::filesystem::file_size(t->filepath, ec));
-        if (ec)
-            return jsonError(404, "media file missing");
-        uint64_t start = 0, end = total > 0 ? total - 1 : 0;
-        bool partial = false;
-        auto rit = req.headers.find("range");
-        if (rit != req.headers.end() && total > 0) {
-            const std::string &range = rit->second;
-            if (range.rfind("bytes=", 0) == 0) {
-                std::string spec = range.substr(6);
-                size_t comma = spec.find(',');
-                if (comma != std::string::npos)
-                    spec = spec.substr(0, comma);
-                size_t dash = spec.find('-');
-                if (dash != std::string::npos) {
-                    const std::string a = spec.substr(0, dash);
-                    const std::string b = spec.substr(dash + 1);
-                    try {
-                        if (a.empty() && !b.empty()) {
-                            uint64_t suffix = std::stoull(b);
-                            if (suffix > total) suffix = total;
-                            start = total - suffix;
-                            end = total - 1;
-                            partial = true;
-                        } else if (!a.empty()) {
-                            start = std::stoull(a);
-                            if (start < total) {
-                                end = b.empty() ? total - 1
-                                                : std::min<uint64_t>(total - 1, std::stoull(b));
-                                if (end >= start) partial = true;
-                            }
-                        }
-                    } catch (...) {
-                        partial = false;
-                    }
-                }
-            }
-        }
-        if (partial && (start >= total || end < start))
-            return jsonError(416, "range not satisfiable");
-        HttpResponse resp;
-        resp.status = partial ? 206 : 200;
-        resp.contentType = mediaMime(t->name);
-        resp.filePath = t->filepath;
-        resp.fileOffset = partial ? start : 0;
-        resp.fileLength = partial ? (end - start + 1) : total;
-        resp.headers.emplace_back("Accept-Ranges", "bytes");
-        if (partial) {
-            resp.headers.emplace_back("Content-Range",
-                "bytes " + std::to_string(start) + "-" + std::to_string(end) +
-                "/" + std::to_string(total));
-        }
-        if (method == "HEAD")
-            resp.suppressBody = true;
-        return resp;
-    }
-
     if (method != "POST")
         return jsonError(405, "method not allowed");
-
-    /* Raw binary media upload for the parent-only mirror. */
-    if (path.rfind("/api/companion/mirror/media/", 0) == 0) {
-        const std::string ih = lower(path.substr(std::string("/api/companion/mirror/media/").size()));
-        std::string name;
-        auto it = req.query.find("name");
-        if (it != req.query.end())
-            name = it->second;
-        std::string fields, err;
-        if (!node.mirrorUploadMedia(ih, name, req.body, fields, err)) {
-            if (err.find("quota") != std::string::npos)
-                return jsonError(413, err);
-            return jsonError(400, err);
-        }
-        return jsonOk(fields);
-    }
-
-    /* Raw signed post descriptor upload for the parent-only mirror. */
-    if (path == "/api/companion/mirror/posts") {
-        std::string fields, err;
-        if (!node.mirrorUploadPost(req.body, fields, err))
-            return jsonError(400, err);
-        return jsonOk(fields);
-    }
 
     /* Raw root-signed parent device directory upload (Phase 7.6 M2). */
     if (path == "/api/companion/directory") {
@@ -1518,10 +1253,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
 
     if (path == "/api/companion/mirror/unpin") {
         const std::string post_id = body.getString("post_id", "");
-        const std::string infohash = lower(body.getString("infohash", ""));
+        const std::string collection = lower(body.getString("collection", ""));
         const bool all = body.getBool("all", false);
         std::string err;
-        if (!node.mirrorUnpin(post_id, infohash, all, err))
+        if (!node.mirrorUnpinCollections(post_id, collection, all, err))
             return jsonError(400, err);
         return jsonOk();
     }
@@ -1770,34 +1505,6 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
-    if (path == "/api/posts/react") {
-        const std::string post_id = body.getString("post_id", "");
-        const std::string post_ih = lower(body.getString("infohash",
-                                        body.getString("post_infohash", "")));
-        if (post_id.empty() && post_ih.empty())
-            return jsonError(400, "post_id or infohash is required");
-        NodeSnapshot snap = node.snapshot();
-        if (!snap.ok)
-            return jsonError(503, snap.error);
-        const PostItem *target = nullptr;
-        for (const PostItem &p : snap.posts) {
-            if ((!post_id.empty() && (p.id == post_id || p.descriptor_infohash == post_id)) ||
-                (!post_ih.empty() && p.descriptor_infohash == post_ih)) {
-                target = &p;
-                break;
-            }
-        }
-        if (!target)
-            return jsonError(404, "post not found");
-        const std::string reaction = body.getString("reaction", "");
-        const bool remove = body.getBool("remove", false);
-        std::string err;
-        if (!node.reactToPost(target->id.empty() ? target->descriptor_infohash : target->id,
-                              target->author_pk_hex, reaction, remove, err))
-            return jsonError(503, err);
-        return jsonOk();
-    }
-
     if (path == "/api/workers" && method == "POST") {
         Value wbody;
         std::string wparse_error;
@@ -2015,216 +1722,6 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!node.publishCatalogCollectionLocal(title, sources, response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
-    }
-
-    if (path == "/api/posts") {
-        if (cfg.companion_enabled)
-            return jsonError(403, "companion mode only mirrors signed posts from its paired parent; use /api/companion/mirror/posts");
-        const std::string text = body.getString("text", "");
-        std::vector<MediaInput> media_inputs;
-        if (!parseMediaInputs(body, media_inputs, parse_error))
-            return jsonError(400, parse_error);
-        const std::vector<std::string> attach_media =
-            parseFieldStringList(body, "attach_media", "infohash");
-        const std::vector<std::string> attach_posts =
-            parseFieldStringList(body, "attach_posts", "id");
-        const std::string repost_of = body.getString("repost_of", "");
-        std::string repost_infohash = lower(body.getString("repost_infohash", ""));
-        const bool needs_snapshot = !attach_posts.empty() || !repost_of.empty();
-
-        NodeSnapshot snap;
-        if (needs_snapshot) {
-            snap = node.snapshot();
-            if (!snap.ok)
-                return jsonError(503, snap.error);
-        }
-        auto findPost = [&](const std::string &ref) -> const PostItem * {
-            const std::string low = lower(ref);
-            for (const PostItem &p : snap.posts) {
-                if (p.id == ref || lower(p.id) == low ||
-                    p.descriptor_infohash == ref || p.descriptor_infohash == low)
-                    return &p;
-            }
-            return nullptr;
-        };
-        std::vector<EmbeddedPostRef> embedded;
-        const PostItem *repost_target = nullptr;
-        if (!repost_of.empty()) {
-            repost_target = findPost(repost_of);
-            if (!repost_target)
-                return jsonError(400, "repost_of post not found");
-            if (repost_infohash.empty())
-                repost_infohash = repost_target->descriptor_infohash;
-            embedded.push_back(snapshotEmbedded(*repost_target));
-        }
-        for (const std::string &ref : attach_posts) {
-            const PostItem *p = findPost(ref);
-            if (!p)
-                return jsonError(400, "attached post not found: " + ref);
-            bool dup = false;
-            for (const EmbeddedPostRef &e : embedded) {
-                if ((!e.infohash.empty() && e.infohash == p->descriptor_infohash) ||
-                    (!e.id.empty() && e.id == p->id)) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup)
-                embedded.push_back(snapshotEmbedded(*p));
-        }
-        if (text.empty() && media_inputs.empty() && attach_media.empty() && embedded.empty())
-            return jsonError(400, "text, media or attached items are required");
-
-        bool created_ok = true;
-        std::string created_error;
-        std::string post_id;
-        std::string descriptor_infohash;
-        std::string descriptor_magnet;
-        const std::string author_pk_hex = node.identityPkHex();
-
-        bool ok = node.callSync([&](p2pp_daemon_t *d) {
-            std::vector<MediaRef> refs;
-            if (!createMediaTorrents(d, media_inputs, refs)) {
-                created_ok = false;
-                created_error = "failed to seed one of the media files";
-                return;
-            }
-            if (!attach_media.empty()) {
-                p2pp_torrent_info_t tors[128];
-                int nt = 0;
-                if (p2pp_daemon_list_torrents(d, tors, 128, &nt) != 0)
-                    nt = 0;
-                for (const std::string &raw_ih : attach_media) {
-                    const std::string ih = lower(raw_ih);
-                    if (!looksLikeHex(ih, 40)) {
-                        created_ok = false;
-                        created_error = "invalid attached media infohash";
-                        return;
-                    }
-                    bool dup = false;
-                    for (const MediaRef &r : refs)
-                        if (r.infohash == ih) dup = true;
-                    if (dup)
-                        continue;
-                    const p2pp_torrent_info_t *found = nullptr;
-                    for (int i = 0; i < nt; ++i) {
-                        if (hexEncode(tors[i].infohash, 20) == ih) {
-                            found = &tors[i];
-                            break;
-                        }
-                    }
-                    if (!found || !found->is_seed || found->is_profile) {
-                        created_ok = false;
-                        created_error = "attached media is not available/seeding: " + ih;
-                        return;
-                    }
-                    MediaRef ref;
-                    ref.infohash = ih;
-                    ref.name = found->name;
-                    ref.mime = mediaMime(ref.name);
-                    ref.kind = mediaKind(ref.name);
-                    ref.size = found->total_size;
-                    refs.push_back(std::move(ref));
-                }
-            }
-            ParsedPost post;
-            post.id = makePostId();
-            post.author_pk_hex = author_pk_hex;
-            post.root_pk_hex = author_pk_hex;
-            post.timestamp = static_cast<uint64_t>(std::time(nullptr));
-            post.text = text;
-            post.media = refs;
-            post.repost_of = repost_of;
-            post.repost_infohash = repost_infohash;
-            post.embedded = embedded;
-            std::string signing_bytes;
-            if (p2pp_daemon_should_sign_v4(d)) {
-                const uint8_t *dev_pk = p2pp_daemon_get_device_pk(d);
-                const uint8_t *root_pk = p2pp_daemon_get_root_pk(d);
-                char cert_token[1024] = {0};
-                if (!dev_pk || !root_pk ||
-                    p2pp_daemon_get_device_cert_token(d, cert_token,
-                                                      sizeof(cert_token)) != 0) {
-                    created_ok = false;
-                    created_error = "device certificate unavailable";
-                    return;
-                }
-                post.version = 4;
-                post.root_pk_hex = hexEncode(root_pk, 32);
-                post.device_pk_hex = hexEncode(dev_pk, 32);
-                post.device_cert_token = cert_token;
-                const size_t chain_count = p2pp_daemon_root_chain_count(d);
-                for (size_t i = 0; i < chain_count; i++) {
-                    char tok[1024] = {0};
-                    if (p2pp_daemon_root_chain_token(d, i, tok, sizeof(tok)) == 0)
-                        post.root_chain_tokens.emplace_back(tok);
-                }
-                signing_bytes = postSigningBytesV4(post);
-            } else {
-                post.version = 3;
-                signing_bytes = postSigningBytes(post);
-            }
-            uint8_t signature[64] = {0};
-            if (p2pp_daemon_sign(d,
-                                 reinterpret_cast<const unsigned char *>(signing_bytes.data()),
-                                 signing_bytes.size(), signature) != 0) {
-                created_ok = false;
-                created_error = "failed to sign post descriptor";
-                return;
-            }
-            post.sig_hex = hexEncode(signature, sizeof(signature));
-            const std::string descriptor = buildPostJson(post);
-
-            std::error_code ec;
-            const std::string posts_dir = cfg.data_dir + "/posts";
-            std::filesystem::create_directories(posts_dir, ec);
-            const std::string filename = "peeria-post-" + post.id + ".json";
-            const std::string filepath = posts_dir + "/" + filename;
-            {
-                std::ofstream f(filepath, std::ios::binary | std::ios::trunc);
-                if (!f) {
-                    created_ok = false;
-                    created_error = "cannot write post descriptor";
-                    return;
-                }
-                f << descriptor;
-            }
-            char magnet[512] = {0};
-            if (p2pp_torrent_create(d, filepath.c_str(), filename.c_str(),
-                                    magnet, sizeof(magnet)) != 0 || !magnet[0]) {
-                created_ok = false;
-                created_error = "failed to seed post descriptor";
-                return;
-            }
-            uint8_t ih[20] = {0};
-            char pname[256] = {0};
-            if (p2pp_parse_magnet(magnet, ih, pname, sizeof(pname)) != 0) {
-                created_ok = false;
-                created_error = "invalid post magnet";
-                return;
-            }
-            post_id = post.id;
-            descriptor_infohash = hexEncode(ih, 20);
-            descriptor_magnet = magnet;
-        });
-        if (!ok)
-            return jsonError(503, "daemon unavailable");
-        if (!created_ok)
-            return jsonError(400, created_error);
-        if (repost_target) {
-            node.notePostReshare(repost_target->id.empty()
-                                     ? repost_target->descriptor_infohash
-                                     : repost_target->id,
-                                 repost_target->author_pk_hex, descriptor_infohash);
-        }
-        node.addActivity("post", repost_target ? "Shared a post"
-                                               : (text.empty()
-                                                      ? "New post shared"
-                                                      : "New post: " + text.substr(0, 60)));
-        node.syncOwnDevices();
-        return jsonOk("\"post_id\":" + quote(post_id) +
-                      ",\"infohash\":" + quote(descriptor_infohash) +
-                      ",\"magnet\":" + quote(descriptor_magnet));
     }
 
     if (path == "/api/cache/prune") {

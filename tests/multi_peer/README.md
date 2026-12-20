@@ -27,32 +27,34 @@ Scenarios:
 - `smoke` — two peers connect, exchange a post and a message, reject invalid
   contacts, restart with persisted identity/contacts.
 - `social` — 5 nodes: parent, companion, contact-a, contact-b and an
-  unconnected observer; image post fetch, seen/reaction/reshare stats,
-  reshare with embedded post + attached existing media, message with embedded
-  media, protocol-event filtering.
-- `offline` — node stops/restarts cleanly, message queued while a peer is
-  offline is delivered after reconnect, posts persist across restart.
+  unconnected observer; signed catalog post with media collection
+  sync/fetch/serve, catalog reaction entry delivery, repost with existing
+  collection reference, contact-b fetching the shared collection from
+  companion, message with embedded catalog media, protocol-event filtering.
+- `offline` — node stops/restarts cleanly, message and catalog post queued
+  while a peer is offline are delivered after reconnect, posts persist across
+  restart.
 - `device` — Phase 7.6 M1+M2: delegated secondary device (`device.seed` +
-  root-signed `device_cert.json`) under the primary root identity; primary v3
-  post compatibility; v4 phone post/media verified under the same root author;
-  independent OpenSSL verification of v4 canonical bytes; signed reaction and
-  message envelopes both directions; restart persistence; tampered device
-  certificate startup rejection. M2 lifecycle on the primary: pairing
+  root-signed `device_cert.json`) under the primary root identity; root-signed
+  catalog feed entry; phone catalog post/collection/reaction verified under the
+  same root author; independent OpenSSL verification of catalog entry canonical
+  bytes; message envelopes both directions; restart persistence; tampered
+  device certificate startup rejection. M2 lifecycle on the primary: pairing
   start/request/approve, paired second device startup, certificate renewal with
   expiry warning, revocation, root-signed directory contents, encrypted recovery
   backup export, root-key rotation with reissued primary certificate, contact
   witness acceptance/tamper rejection, persisted rotation chain across restart,
-  chain-carrying peer handshake reconnect, rotated-root v4 post verification and
-  OpenSSL canonical check. CMake registers this as `test_multi_device_identity`
-  (no `sshd` required).
+  chain-carrying peer handshake reconnect, rotated-root catalog entry
+  verification and OpenSSL canonical check. CMake registers this as
+  `test_multi_device_identity` (no `sshd` required).
 - `sync` — Phase 7.6 M3: linked device encrypted own-device state sync
-  (profile, contacts, messages, read state, own post descriptor, reactions/
-  stats), delegated device-signed profile update propagated to primary and
-  contact, automatic directory + root-rotation witness exchange, message
-  fan-out to both linked devices with dedupe, automatic multi-endpoint contact
-  reconnect after a phone restart via cached handshake endpoint + directory
-  renewal, and conflicting root-chain fork detection/rejection with persisted
-  warning and Web UI fork-banner check. CMake registers this as
+  (profile, contacts, messages, read state), own catalog feed post and reaction
+  entry sync across devices, delegated device-signed profile update propagated
+  to primary and contact, automatic directory + root-rotation witness exchange,
+  message fan-out to both linked devices with dedupe, automatic multi-endpoint
+  contact reconnect after a phone restart via cached handshake endpoint +
+  directory renewal, and conflicting root-chain fork detection/rejection with
+  persisted warning and Web UI fork-banner check. CMake registers this as
   `test_multi_device_sync` (no `sshd` required).
 - `endorse` — Phase 7.6 M4: signed endorsement with multiple claims and
   graph-relative trusted-contact summary, unendorsed→endorsed warning state,
@@ -64,33 +66,28 @@ Scenarios:
   `test_multi_peer_endorsements` (no `sshd` required).
 - `companion` — Phase 7.5 M1: managed OpenSSH gateway, signed parent pairing,
   restricted `authorized_keys` (`permitlisten`), parent reverse tunnel, contact
-  connecting through the tunnel to fetch post/media and send a reaction,
-  no-open-relay negative tests (rogue key, extra port, shell denied), and
-  unpair terminating the active tunnel. Requires `sshd`/`openssh-server`,
+  connecting through the tunnel to sync a catalog post, fetch its collection
+  media and send a signed reaction entry, no-open-relay negative tests (rogue
+  key, extra port, shell denied), and unpair terminating the active tunnel. Requires `sshd`/`openssh-server`,
   `ssh-keygen`, `ssh` and `openssl`; pass `--sshd-bin PATH` if `sshd` is not in
   a standard location (CMake registers this as `test_companion_ssh` when
   `sshd`/`ssh` are found).
-- `mirror` — Phase 7.5 M2: signed v3 post/re-share mirroring and media upload,
-  parent re-share of another contact's post (embedded snapshot/media retained),
-  non-parent posts not durably fetched/retained/reshared, companion mode
-  restriction checks, tampered signature/mismatched media rejection, mirror
-  index persistence across restart, selective unpin and unpin-all cleanup
-  (CMake registers this as `test_parent_mirror` when OpenSSH is found). Also
-  covers Phase 7.6 v4 parent-device content: a simulated delegated phone linked
-  via the pairing API uploads a v4 post accepted/verified under the paired
-  parent root, tampered v4 signatures/certificates are rejected, then the
-  root-signed parent directory is uploaded/status-checked, revocation propagated,
-  stale-directory rollback rejected, and posts signed by the revoked device
-  certificate rejected. M3 adds automatic companion directory upload from the
-  parent (`--companion-url`), automatic companion rotation witness creation/
-  status after root rotation, and automatic parent witness collection.
+- `mirror` — catalog parent-only mirroring: parent feed entries and
+  collections referenced by them (including parent reposts of another
+  contact's media) auto-sync/pin/fetch under the companion, non-parent feed
+  entries/collections are not retained, legacy `/api/posts`, `/api/share` and
+  mirror upload endpoints are rejected, tampered collection manifests are
+  rejected, mirror state persists across restart, selective/all unpin evicts
+  and excludes collections from re-fetch, and Phase 7.6 parent device
+  directory upload/revocation/rollback plus M3 automatic companion directory
+  update and rotation witness collection work (CMake registers this as
+  `test_parent_mirror` when OpenSSH is found).
 - `mailbox` — Phase 7.5 M3: signed control API through an SSH local forward,
   heartbeat/presence, replay/stale-timestamp/wrong-identity rejection, E2E
   sealed mailbox envelopes decrypted by the parent seed (ctypes libsodium),
-  encrypted message and parent post reaction/stats events, dedupe, quota
-  eviction, partial acks, restart persistence, and unpair clearing presence/
-  mailbox (CMake registers this as `test_companion_mailbox` when OpenSSH is
-  found). M2 additions cover directory-mediated per-device sealed mailbox
+  encrypted messages and endorsement relay, dedupe, quota eviction, partial
+  acks, restart persistence, and unpair clearing presence/mailbox (CMake
+  registers this as `test_companion_mailbox` when OpenSSH is found). M2 additions cover directory-mediated per-device sealed mailbox
   payloads (decrypted with the delegated phone seed), device-signed control v2
   through the SSH local forward, replay rejection, and rejection of a revoked
   device's control request after directory revocation. M4 adds sealed
@@ -134,8 +131,10 @@ Useful helpers on `PeerNode`:
 - `state()`, `get()`, `post()`, `identity_pk()`
 - `add_contact()`, `connect_mutual()`, `wait_peers()`
 - `create_post()`, `react()`, `find_post()`, `wait_post()`
+- `catalog_feed()`, `catalog_entry()`, `create_collection()`
+- `collection_status()`, `wait_collection_known()`, `fetch_collection()`,
+  `wait_collection_complete()`, `collection_file_bytes()`, `wait_collection_file()`
 - `send_message()`, `wait_messages()`
-- `wait_seeding()`
 - `log_tail()` — printed automatically on scenario failure
 
 `Cluster` cleans up child processes and temporary workspaces on exit; pass
@@ -155,13 +154,13 @@ The harness roles map directly to the Phase 7.5 companion-node tests:
 - **parent** — runs with `--no-lan-discovery` and `--advertise-addrs`, so the
   only path from contact to parent is through the companion tunnel
 - **companion** — runs `--companion` with managed sshd, a restricted
-  `permitlisten` reverse-tunnel port, parent-only signed post mirroring
-  (`mirror` scenario) including re-shares and v4 linked-parent-device content,
-  encrypted offline mailbox/control channel (`mailbox` scenario) and
-  multi-device SSH limits/revocation (`hardening` scenario)
+  `permitlisten` reverse-tunnel port, parent-only catalog feed/collection
+  mirroring (`mirror` scenario), encrypted offline mailbox/control channel
+  (`mailbox` scenario) and multi-device SSH limits/revocation (`hardening`
+  scenario)
 - **delegated device** — `device` scenario: a secondary `p2ppd` running with
-  `device.seed` + `device_cert.json` under a parent root identity signs v4
-  posts/envelopes while contacts see the same person; simulated phone tests
+  `device.seed` + `device_cert.json` under a parent root identity signs catalog
+  entries/envelopes while contacts see the same person; simulated phone tests
   keep desktop/mobile API paths verified headlessly
 - **contact-a / contact-b** — direct peers; in `companion`, the contact uses
   `POST /api/peers/connect` to reach the parent via the tunnel endpoint

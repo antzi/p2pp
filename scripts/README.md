@@ -33,7 +33,7 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 # --unix-socket /run/peeria-node/peeria.sock : local HTTP API socket
 # --cache-quota-mb 4096                      : prune oldest unpinned cached media
 # GET /api/events                            : SSE push stream (Web UI subscribes)
-# POST /api/torrents/pin                     : keep/pin transfers
+# POST /api/catalog/collections/<id>/pin    : keep/pin catalog collections
 
 # after building build/server/p2ppd
 ./scripts/run-multi-peer-tests.sh                       # all scenarios
@@ -42,23 +42,25 @@ the desktop/QML UI. See [`tests/multi_peer/README.md`](../tests/multi_peer/READM
 ```
 
 Scenarios currently cover: `smoke` (two peers), `social` (five nodes with a
-media post, reactions/stats, re-share, message media and observer isolation),
-`offline` (queued message delivery after reconnect + restart persistence),
-`device` (delegated device under root identity, v4 posts/events/messages,
-legacy v3 compatibility, tampered cert rejection and OpenSSL v4 cross-check;
-needs `openssl` + libsodium runtime via ctypes but no `sshd`), `sync` (linked
-devices: encrypted own-device state sync, delegated signed profile updates,
-automatic directory/witness exchange, fan-out/dedupe, multi-endpoint reconnect
-and fork warnings), `endorse` (signed endorsements/withdrawals, claims,
-graph-relative trusted-contact trust, untrusted/Sybil exclusion, rotation
-survival, device-signed endorsement and Web UI surface),
-`companion` (managed OpenSSH gateway, signed parent pairing, reverse tunnel,
-post/media/reaction traffic through the tunnel, no-open-relay restrictions and
-unpair revocation), `mirror` (signed parent-only post/re-share mirroring,
-media uploads, unpin cleanup, non-parent non-retention), `mailbox` (SSH
-control channel, presence heartbeat, encrypted offline mailbox with decrypt/
-ack) and `hardening` (multi-device parent keys, sshd session/idle limits,
-fingerprint/device revocation, last-key rejection). `companion`, `mirror`,
+catalog post/collection media, reactions, repost, message media and observer
+isolation), `offline` (queued message + catalog post delivery after reconnect
+and restart persistence), `device` (delegated device under root identity,
+signed catalog post/media/reaction, messages, tampered cert rejection and
+OpenSSL catalog-entry cross-check; needs `openssl` + libsodium runtime via
+ctypes but no `sshd`), `sync` (linked devices: encrypted own-device state sync,
+catalog feed post/reaction sync, delegated signed profile updates, automatic
+directory/witness exchange, fan-out/dedupe, multi-endpoint reconnect and fork
+warnings), `endorse` (signed endorsements/withdrawals, claims, graph-relative
+trusted-contact trust, untrusted/Sybil exclusion, rotation survival,
+device-signed endorsement and Web UI surface), `companion` (managed OpenSSH
+gateway, signed parent pairing, reverse tunnel, catalog post/collection/reaction
+traffic through the tunnel, no-open-relay restrictions and unpair revocation),
+`mirror` (parent-only catalog feed/collection mirroring, auto-pin/fetch,
+quota, selective/all unpin, non-parent non-retention, directory/revocation/
+rotation-witness updates), `mailbox` (SSH control channel, presence heartbeat,
+encrypted offline mailbox with decrypt/ack, endorsement relay) and `hardening`
+(multi-device parent keys, sshd session/idle limits, fingerprint/device
+revocation, last-key rejection). `companion`, `mirror`,
 `mailbox` and `hardening` require `openssh-server`/`sshd` + `ssh` client +
 `openssl` (mailbox decrypt uses the libsodium runtime via ctypes).
 

@@ -121,16 +121,6 @@ std::string sanitizeProfileName(const std::string &raw)
     return out;
 }
 
-bool safePostId(const std::string &id)
-{
-    if (id.empty() || id.size() > 96) return false;
-    for (unsigned char c : id) {
-        if (!(std::isalnum(c) || c == '-' || c == '_'))
-            return false;
-    }
-    return true;
-}
-
 /* Minimal HTTP/1.1 POST helper for parent -> companion directory updates. */
 bool httpPostJson(const std::string &base_url, const std::string &token,
                   const std::string &path, const std::string &body,
@@ -611,9 +601,7 @@ bool Node::markMessagesRead(const std::string &peer_hex, uint64_t timestamp)
 std::string Node::buildSyncStateJson()
 {
     if (!m_daemon) return std::string();
-    const uint8_t *identity = p2pp_daemon_get_identity_pk(m_daemon);
     const uint8_t *device = p2pp_daemon_get_device_pk(m_daemon);
-    const std::string own_identity = identity ? hexOf(identity, 32) : "";
     const std::string device_hex = device ? hexOf(device, 32) : "";
     const char *profile = p2pp_daemon_get_profile_name(m_daemon);
     p2pp_contact_t contacts[128];
@@ -637,11 +625,6 @@ std::string Node::buildSyncStateJson()
         read_state = m_read_state;
         contact_profiles = m_contact_profile_names;
     }
-    std::map<std::string, PostStatsRecord> stats_copy;
-    {
-        std::lock_guard<std::mutex> lock(m_state_mutex);
-        stats_copy = m_postStats;
-    }
     std::vector<std::pair<std::string, std::string>> synced_endorsements;
     {
         std::lock_guard<std::mutex> elock(m_endorsements_mutex);
@@ -650,36 +633,6 @@ std::string Node::buildSyncStateJson()
                 continue;
             synced_endorsements.emplace_back(kv.second.token,
                                              kv.second.withdrawal_token);
-        }
-    }
-    std::vector<std::string> own_posts;
-    {
-        std::error_code ec;
-        const std::string posts_dir = m_cfg.data_dir + "/posts";
-        std::vector<std::filesystem::path> files;
-        if (std::filesystem::is_directory(posts_dir, ec)) {
-            for (const auto &entry : std::filesystem::directory_iterator(posts_dir, ec)) {
-                if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                const std::string name = entry.path().filename().string();
-                if (name.rfind("peeria-post-", 0) == 0 &&
-                    name.size() > 5 && name.substr(name.size() - 5) == ".json")
-                    files.push_back(entry.path());
-            }
-        }
-        std::sort(files.begin(), files.end(),
-                  [](const std::filesystem::path &a, const std::filesystem::path &b) {
-                      return a.filename().string() > b.filename().string();
-                  });
-        if (files.size() > 50) files.resize(50);
-        for (const auto &p : files) {
-            std::string raw = readTextFile(p.string());
-            if (raw.empty() || raw.size() > 128 * 1024) continue;
-            ParsedPost pp;
-            if (!parsePostJson(raw, pp)) continue;
-            if (lower(pp.author_pk_hex) != own_identity) continue;
-            if (!pp.sig_hex.empty() && !verifyPostSignature(pp)) continue;
-            own_posts.push_back(raw);
         }
     }
     /* The primary/root device owns the profile name; delegated devices apply
@@ -723,54 +676,13 @@ std::string Node::buildSyncStateJson()
             << ",\"text\":" << quote(m.text)
             << ",\"outgoing\":" << (m.outgoing ? "true" : "false") << "}";
     }
-    out << "],\"post_stats\":{";
-    first = true;
-    for (const auto &kv : stats_copy) {
-        if (!first) out << ",";
-        first = false;
-        const PostStatsRecord &rec = kv.second;
-        out << quote(kv.first) << ":{\"author\":" << quote(rec.author_pk)
-            << ",\"infohash\":" << quote(rec.infohash)
-            << ",\"seen\":[";
-        bool f2 = true;
-        for (const std::string &pk : rec.seen) {
-            if (!f2) out << ",";
-            f2 = false;
-            out << quote(pk);
-        }
-        out << "],\"reactions\":{";
-        f2 = true;
-        for (const auto &r : rec.reactions) {
-            if (!f2) out << ",";
-            f2 = false;
-            out << quote(r.first) << ":" << quote(r.second);
-        }
-        out << "},\"reshares\":[";
-        f2 = true;
-        for (const std::string &pk : rec.reshares) {
-            if (!f2) out << ",";
-            f2 = false;
-            out << quote(pk);
-        }
-        out << "],\"my_reaction\":" << quote(rec.my_reaction)
-            << ",\"seen_sent\":" << (rec.seen_sent ? "true" : "false")
-            << ",\"reshared_by_me\":" << (rec.reshared_by_me ? "true" : "false")
-            << "}";
-    }
-    out << "},\"endorsements\":[";
+    out << "],\"endorsements\":[";
     first = true;
     for (const auto &rec : synced_endorsements) {
         if (!first) out << ",";
         first = false;
         out << "{\"token\":" << quote(rec.first)
             << ",\"withdrawal_token\":" << quote(rec.second) << "}";
-    }
-    out << "],\"own_posts\":[";
-    first = true;
-    for (const std::string &raw : own_posts) {
-        if (!first) out << ",";
-        first = false;
-        out << quote(raw);
     }
     out << "]}";
     return out.str();
@@ -883,79 +795,6 @@ void Node::applySyncStateJson(const std::string &json)
             }
         }
     }
-    if (const Value *ps = root.get("post_stats")) {
-        if (ps->isObject()) {
-            bool changed = false;
-            {
-                std::lock_guard<std::mutex> lock(m_state_mutex);
-                for (const auto &kv : ps->object) {
-                    if (!kv.second.isObject()) continue;
-                    const Value &o = kv.second;
-                    const std::string post_id = kv.first;
-                    if (post_id.empty()) continue;
-                    PostStatsRecord &rec = m_postStats[post_id];
-                    const std::string author = lower(o.getString("author", ""));
-                    const std::string ih = lower(o.getString("infohash", ""));
-                    if (!author.empty()) rec.author_pk = author;
-                    if (!ih.empty()) rec.infohash = ih;
-                    if (const Value *arr = o.get("seen")) {
-                        if (arr->isArray())
-                            for (const auto &v : arr->array)
-                                if (v.isString() && !v.string.empty() &&
-                                    rec.seen.insert(v.string).second)
-                                    changed = true;
-                    }
-                    if (const Value *arr = o.get("reshares")) {
-                        if (arr->isArray())
-                            for (const auto &v : arr->array)
-                                if (v.isString() && !v.string.empty() &&
-                                    rec.reshares.insert(v.string).second)
-                                    changed = true;
-                    }
-                    const std::string my_reaction = o.getString("my_reaction", "");
-                    if (const Value *rr = o.get("reactions")) {
-                        if (rr->isObject()) {
-                            for (const auto &rv : rr->object) {
-                                if (!rv.second.isString() ||
-                                    rv.second.string.empty())
-                                    continue;
-                                const std::string who = lower(rv.first);
-                                if (who == own_identity) {
-                                    if (!my_reaction.empty()) {
-                                        rec.reactions[who] = my_reaction;
-                                        changed = true;
-                                    }
-                                } else if (rec.reactions[who] != rv.second.string) {
-                                    rec.reactions[who] = rv.second.string;
-                                    changed = true;
-                                }
-                            }
-                        }
-                    }
-                    if (!my_reaction.empty() && rec.my_reaction != my_reaction) {
-                        rec.my_reaction = my_reaction;
-                        rec.reactions[own_identity] = my_reaction;
-                        changed = true;
-                    } else if (my_reaction.empty() && !rec.my_reaction.empty() &&
-                               o.has("my_reaction")) {
-                        rec.reactions.erase(own_identity);
-                        rec.my_reaction.clear();
-                        changed = true;
-                    }
-                    if (o.getBool("seen_sent", false) && !rec.seen_sent) {
-                        rec.seen_sent = true;
-                        changed = true;
-                    }
-                    if (o.getBool("reshared_by_me", false) && !rec.reshared_by_me) {
-                        rec.reshared_by_me = true;
-                        changed = true;
-                    }
-                }
-            }
-            if (changed)
-                savePostStats();
-        }
-    }
     if (const Value *endorsements = root.get("endorsements")) {
         if (endorsements->isArray()) {
             bool changed = false;
@@ -971,45 +810,6 @@ void Node::applySyncStateJson(const std::string &json)
             }
             if (changed)
                 saveEndorsementsLocked();
-        }
-    }
-    if (const Value *posts = root.get("own_posts")) {
-        if (posts->isArray()) {
-            std::error_code ec;
-            const std::string posts_dir = m_cfg.data_dir + "/posts";
-            std::filesystem::create_directories(posts_dir, ec);
-            p2pp_torrent_info_t tors[128];
-            int nt = 0;
-            if (p2pp_daemon_list_torrents(m_daemon, tors, 128, &nt) != 0)
-                nt = 0;
-            std::set<std::string> active_names;
-            for (int i = 0; i < nt; i++)
-                active_names.insert(tors[i].name);
-            for (const Value &pv : posts->array) {
-                if (!pv.isString() || pv.string.empty() ||
-                    pv.string.size() > 128 * 1024)
-                    continue;
-                ParsedPost pp;
-                if (!parsePostJson(pv.string, pp)) continue;
-                if (lower(pp.author_pk_hex) != own_identity) continue;
-                if (!safePostId(pp.id)) continue;
-                if (!pp.sig_hex.empty() && !verifyPostSignature(pp)) continue;
-                const std::string filename = "peeria-post-" + pp.id + ".json";
-                if (active_names.count(filename)) continue;
-                const std::string filepath = posts_dir + "/" + filename;
-                if (readTextFile(filepath).empty()) {
-                    std::ofstream f(filepath, std::ios::binary | std::ios::trunc);
-                    if (!f) continue;
-                    f << pv.string;
-                    if (!f) continue;
-                }
-                char magnet[512] = {0};
-                if (p2pp_torrent_create(m_daemon, filepath.c_str(),
-                                        filename.c_str(), magnet,
-                                        sizeof(magnet)) == 0) {
-                    active_names.insert(filename);
-                }
-            }
         }
     }
     addActivity("sync", "Synced encrypted state from linked device");

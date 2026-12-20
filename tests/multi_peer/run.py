@@ -67,6 +67,28 @@ def check(condition: Any, message: str) -> None:
     print(f"  ok: {message}", flush=True)
 
 
+def entry_extra(entry: dict[str, Any]) -> dict[str, Any]:
+    raw = entry.get("extra", "")
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
+def wait_catalog_entry(node: PeerNode, predicate, timeout: float = 30.0,
+                       description: str = "catalog entry") -> dict[str, Any]:
+    def check():
+        for e in node.catalog_feed():
+            if predicate(e):
+                return e
+        return None
+    return wait_until(check, timeout=timeout,
+                      description=f"{node.name}: {description}")
+
+
 def expect_api_error(node: PeerNode, method: str, path: str, body: dict[str, Any] | None,
                      status: int, description: str) -> None:
     try:
@@ -197,40 +219,37 @@ def _sign_field(value: str) -> bytes:
     return str(len(data)).encode("ascii") + b":" + data + b"\n"
 
 
-def v4_post_signing_bytes(desc: dict[str, Any]) -> bytes:
-    out = bytearray(b"peeria-post-sign-v4\n")
-    cert = str(desc.get("device_cert", ""))
-    out += _sign_field(hashlib.sha256(cert.encode("utf-8")).hexdigest())
-    out += _sign_field(str(desc.get("root_pk", desc.get("author", ""))))
-    out += _sign_field(str(desc.get("device_pk", "")))
-    out += _sign_field(str(desc.get("id", "")))
-    out += _sign_field(str(desc.get("author", "")))
-    out += _sign_field(str(int(desc.get("ts", 0))))
-    out += _sign_field(str(desc.get("text", "")))
+def _len_field(value: Any) -> bytes:
+    data = value if isinstance(value, bytes) else str(value).encode("utf-8")
+    return str(len(data)).encode("ascii") + b":" + data + b"\n"
 
-    def add_media(media: list[dict[str, Any]]) -> None:
-        nonlocal out
-        out += _sign_field(str(len(media)))
-        for m in media:
-            out += _sign_field(str(m.get("infohash", "")))
-            out += _sign_field(str(m.get("name", "")))
-            out += _sign_field(str(int(m.get("size", 0))))
-            out += _sign_field(str(m.get("mime", "")))
-            out += _sign_field(str(m.get("kind", "")))
 
-    add_media(list(desc.get("media", [])))
-    out += _sign_field(str(desc.get("repost_of", "")))
-    out += _sign_field(str(desc.get("repost_infohash", "")))
-    embedded = list(desc.get("embedded_posts", []))
-    out += _sign_field(str(len(embedded)))
-    for e in embedded:
-        out += _sign_field(str(e.get("id", "")))
-        out += _sign_field(str(e.get("infohash", "")))
-        out += _sign_field(str(e.get("author", "")))
-        out += _sign_field(str(e.get("author_name", "")))
-        out += _sign_field(str(int(e.get("ts", 0))))
-        out += _sign_field(str(e.get("text", "")))
-        add_media(list(e.get("media", [])))
+def feed_entry_signing_bytes(entry: dict[str, Any]) -> bytes:
+    """Canonical bytes signed by a catalog feed entry (peeria-feed-entry-v1)."""
+    payload = bytearray(b"peeria-feed-entry-v1\n")
+    payload += _len_field(entry.get("v", 1))
+    payload += _len_field(entry.get("kind", ""))
+    payload += _len_field(entry.get("author", ""))
+    payload += _len_field(entry.get("seq", 0))
+    payload += _len_field(entry.get("ts", 0))
+    payload += _len_field(entry.get("text", ""))
+    media = list(entry.get("media", []))
+    payload += _len_field(len(media))
+    for m in media:
+        payload += _len_field(m.get("collection", ""))
+        payload += _len_field(m.get("path", ""))
+        payload += _len_field(m.get("name", ""))
+        payload += _len_field(m.get("size", 0))
+        payload += _len_field(m.get("mime", ""))
+        payload += _len_field(m.get("kind", ""))
+    payload += _len_field(entry.get("repost_of", ""))
+    payload += _len_field(entry.get("extra", ""))
+    out = bytearray(b"peeria-envelope-sign-v1\n")
+    out += _len_field("peeria-feed-entry-v1")
+    out += _len_field(entry.get("author", ""))
+    out += _len_field(entry.get("root_pk", ""))
+    out += _len_field(entry.get("device_cert", ""))
+    out += _len_field(bytes(payload))
     return bytes(out)
 
 
@@ -688,21 +707,33 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
             media=[{"path": str(photo), "name": "tunnel-photo.png"}],
         )
         post_id = created["post_id"]
+        media_ref = created["media"][0]
+        collection_id = media_ref["collection"]
+        contact_pk = contact.identity_pk()
+        parent.add_contact(contact_pk, "Tunnel-Contact")
+        contact.add_contact(parent_pk, "Tunnel-Parent")
         contact.connect_contact_addr(parent_pk, "127.0.0.1", tunnel_port)
         contact.wait_peers(1, timeout=25)
         parent.wait_peers(1, timeout=25)
         post_on_contact = contact.wait_post(post_id, timeout=35)
-        media_ih = post_on_contact["media"][0]["infohash"]
-        contact.wait_seeding(media_ih, timeout=40)
-        check(True, "contact fetched parent post and media through SSH tunnel")
+        check(post_on_contact["media"][0]["collection"] == collection_id,
+              "contact synced parent catalog post through SSH tunnel")
+        contact.wait_collection_known(collection_id, timeout=30)
+        contact.fetch_collection(collection_id)
+        contact.wait_collection_complete(collection_id, timeout=40)
+        check(contact.collection_file_bytes(collection_id, media_ref["path"]) ==
+              photo.read_bytes(),
+              "contact fetched verified collection media through SSH tunnel")
 
         contact.react(post_id, "❤️")
-        def parent_stats():
-            p = parent.find_post(post_id)
-            return p if p and p["stats"]["reacted"] >= 1 else None
-        wait_until(parent_stats, timeout=30,
-                   description="parent receives reaction through tunnel")
-        check(True, "reaction event travels back through the tunnel")
+        wait_catalog_entry(
+            parent,
+            lambda e: e.get("kind") == "reaction" and
+            e.get("author") == contact_pk and
+            entry_extra(e).get("post_id") == post_id and
+            entry_extra(e).get("reaction") == "❤️",
+            timeout=30, description="reaction entry through SSH tunnel")
+        check(True, "signed reaction entry travels back through the tunnel")
 
         # Pairing revocation closes the tunnel and blocks new sessions.
         companion.post("/api/companion/unpair", {})
@@ -743,8 +774,11 @@ def scenario_smoke(cluster: Cluster) -> None:
 
     created = alice.create_post("hello multi-peer world")
     post_id = created["post_id"]
-    bob.wait_post(post_id, timeout=30)
-    check(True, "text post propagated from Alice to Bob")
+    bob_post = bob.wait_post(post_id, timeout=30)
+    check(bob_post.get("kind") == "post" and
+          bob_post.get("author") == pk_a and
+          bob_post.get("text") == "hello multi-peer world",
+          "signed catalog post propagated from Alice to Bob")
 
     alice.send_message(bob, "hello Bob")
     bob.wait_messages(lambda ms: any(m.get("text") == "hello Bob" and not m.get("outgoing")
@@ -765,16 +799,17 @@ def scenario_smoke(cluster: Cluster) -> None:
 
 
 def scenario_social(cluster: Cluster) -> None:
-    print("[scenario: social] 5 nodes / 4-peer contact graph: media post, reactions/stats, reshare, messages", flush=True)
+    print("[scenario: social] 5 nodes / 4-peer contact graph: catalog media post, reactions, repost, messages", flush=True)
     fixtures = cluster.root / "fixtures"
     fixtures.mkdir(parents=True, exist_ok=True)
     photo = fixtures / "photo.png"
     notes = fixtures / "notes.txt"
     make_png(photo)
     notes.write_text("Multi-peer notes\nsecond line\n", encoding="utf-8")
+    photo_bytes = photo.read_bytes()
 
     # Graph: parent <-> companion, parent <-> contact-a, companion <-> contact-b
-    # Observer has no contacts and must not receive posts.
+    # Observer has no contacts and must not receive catalog entries.
     parent = cluster.add_node("Parent", role="parent")
     companion = cluster.add_node("Companion", role="companion")
     contact_a = cluster.add_node("Contact-A", role="contact")
@@ -798,74 +833,75 @@ def scenario_social(cluster: Cluster) -> None:
         media=[{"path": str(photo), "name": "photo.png"}],
     )
     post_id = created["post_id"]
-    post_ih = created["infohash"]
+    media_ref = created["media"][0]
+    collection_id = media_ref["collection"]
+    media_path = media_ref["path"]
+    check(len(post_id) == 64 and len(collection_id) == 64 and
+          media_ref["name"] == "photo.png",
+          "catalog post created with signed media collection reference")
+
     p_comp = companion.wait_post(post_id, timeout=35)
     contact_a.wait_post(post_id, timeout=35)
     time.sleep(0.5)
-    check(not observer.state().get("posts"),
-          "posts did not reach an unconnected observer node")
+    check(not observer.catalog_feed(),
+          "catalog entries did not reach an unconnected observer node")
+    check(p_comp["media"][0]["collection"] == collection_id and
+          p_comp["media"][0]["path"] == media_path and
+          p_comp["media"][0]["name"] == "photo.png",
+          "post media metadata propagated from parent to companion")
 
-    media_ih = p_comp["media"][0]["infohash"]
-    media_name = p_comp["media"][0]["name"]
-    check(media_name == "photo.png", "post media metadata propagated")
-    companion.wait_seeding(media_ih, timeout=40)
-    check(True, "companion auto-fetched and seeded post media")
+    companion.wait_collection_known(collection_id, timeout=30)
+    companion.fetch_collection(collection_id)
+    companion.wait_collection_complete(collection_id, timeout=40)
+    check(companion.collection_file_bytes(collection_id, media_path) == photo_bytes,
+          "companion fetched verified collection blocks and serves post media")
 
-    # Seeing the post should notify parent (seen event) and reacting should
-    # reach parent's stats.
-    def seen_stats():
-        p = parent.find_post(post_id)
-        return p if p and p["stats"]["seen"] >= 1 else None
-    wait_until(seen_stats, timeout=30, description="parent sees post_seen stats")
-    check(True, "seen event reached original author")
-
+    # Catalog reactions are signed feed entries in the reactor's feed.
     contact_a.react(post_id, "❤️")
-    def reacted_stats(node: PeerNode):
-        def check_post():
-            p = node.find_post(post_id)
-            return p if p and p["stats"]["reacted"] >= 1 else None
-        return wait_until(check_post, timeout=30,
-                          description=f"{node.name} sees reacted stats")
-    reacted_parent = reacted_stats(parent)
-    reacted_companion = reacted_stats(companion)
-    check(reacted_parent["stats"]["reactions"].get("❤️", 0) >= 1,
-          "reaction delivered to original author stats")
-    check(reacted_companion["stats"]["reactions"].get("❤️", 0) >= 1,
-          "author broadcast post_stats to its contacts")
+    reaction = wait_catalog_entry(
+        parent,
+        lambda e: e.get("kind") == "reaction" and
+        e.get("author") == contact_a.identity_pk() and
+        entry_extra(e).get("post_id") == post_id and
+        entry_extra(e).get("reaction") == "❤️" and
+        entry_extra(e).get("remove") is False,
+        timeout=30, description="reaction entry from contact-a")
+    check(reaction.get("kind") == "reaction",
+          "signed catalog reaction delivered to the original author")
 
-    # Companion re-shares parent's post, with own text and attached existing media.
+    # Companion reposts parent's post and attaches the existing media reference.
     reshare = companion.create_post(
-        text="Companion reshare comment",
+        text="Companion repost comment",
         repost_of=post_id,
-        attach_media=[media_ih],
+        media_refs=[media_ref],
     )
     reshare_id = reshare["post_id"]
     reshare_on_parent = parent.wait_post(reshare_id, timeout=35)
     check(reshare_on_parent.get("repost_of") == post_id and
-          len(reshare_on_parent.get("embedded_posts", [])) == 1,
-          "parent received companion re-share with embedded original post")
-    check(len(reshare_on_parent.get("media", [])) == 1 and
-          reshare_on_parent["media"][0]["infohash"] == media_ih,
-          "re-share carries attached existing media")
-
+          reshare_on_parent["media"][0]["collection"] == collection_id and
+          reshare_on_parent["media"][0]["path"] == media_path,
+          "parent received companion repost with original id and existing media reference")
     reshare_on_b = contact_b.wait_post(reshare_id, timeout=35)
     check(reshare_on_b.get("repost_of") == post_id,
-          "contact-b received the re-share from companion")
+          "contact-b received the repost from companion")
 
-    def reshare_stats():
-        p = parent.find_post(post_id)
-        return p if p and p["stats"]["reshares"] >= 1 else None
-    wait_until(reshare_stats, timeout=30, description="parent sees post_reshare stats")
-    check(True, "re-share event reached original author stats")
+    # Contact-b learns the collection from the repost and downloads it from companion.
+    contact_b.wait_collection_known(collection_id, timeout=30)
+    contact_b.fetch_collection(collection_id)
+    contact_b.wait_collection_complete(collection_id, timeout=40)
+    check(contact_b.collection_file_bytes(collection_id, media_path) == photo_bytes,
+          "contact-b fetched the shared collection from companion")
 
-    # Reaction on the re-share goes to companion.
+    # Reaction on the repost propagates to companion through its feed.
     contact_b.react(reshare_id, "👍")
-    def reshare_reacted():
-        p = companion.find_post(reshare_id)
-        return p if p and p["stats"]["reactions"].get("👍", 0) >= 1 else None
-    wait_until(reshare_reacted, timeout=30,
-               description="companion sees reaction on its re-share")
-    check(True, "reaction on re-share delivered to its author")
+    wait_catalog_entry(
+        companion,
+        lambda e: e.get("kind") == "reaction" and
+        e.get("author") == contact_b.identity_pk() and
+        entry_extra(e).get("post_id") == reshare_id and
+        entry_extra(e).get("reaction") == "👍",
+        timeout=30, description="reaction on repost from contact-b")
+    check(True, "reaction on repost delivered to its author through catalog feed")
 
     # Chat message with embedded media from parent to companion.
     parent.send_message(companion, "look at this photo",
@@ -878,7 +914,8 @@ def scenario_social(cluster: Cluster) -> None:
         return None
     msg = companion.wait_messages(got_msg, timeout=40,
                                   description="message with media from parent")
-    check(len(msg["media"]) == 1, "message embedded media propagated")
+    check(len(msg["media"]) == 1 and len(msg["media"][0].get("collection", "")) == 64,
+          "message embedded catalog media propagated")
 
     # Protocol events must not pollute chat logs.
     for node in (parent, companion, contact_a, contact_b, observer):
@@ -886,9 +923,8 @@ def scenario_social(cluster: Cluster) -> None:
                 if str(m.get("text", "")).startswith('{"peeria_event"')]
         check(not msgs, f"{node.name}: no protocol events in chat messages")
 
-    # An explicit remote protocol event check: none of the raw logs contain
-    # a peeria_event JSON message.
-    check(post_ih == created["infohash"], "post descriptor infohash stable")
+    check(not parent.state().get("torrents"),
+          "catalog posts create no legacy torrent slots")
 
 
 def scenario_offline(cluster: Cluster) -> None:
@@ -906,7 +942,9 @@ def scenario_offline(cluster: Cluster) -> None:
     check(contact.stop() == 0, "contact stops cleanly")
 
     companion.send_message(contact_pk, "queued while offline")
-    companion.post("/api/posts", {"text": "Companion post before contact returns"})
+    comp_post = companion.create_post("Companion post before contact returns")
+    comp_post_id = comp_post["post_id"]
+    companion.wait_post(comp_post_id, timeout=30)
 
     contact.restart()
     contact.wait_healthy()
@@ -916,18 +954,19 @@ def scenario_offline(cluster: Cluster) -> None:
         lambda ms: any(m.get("text") == "queued while offline" and not m.get("outgoing")
                        for m in ms),
         timeout=40, description="queued message delivered after reconnect")
-    check(True, "queued message delivered after reconnect")
+    contact.wait_post(comp_post_id, timeout=35)
+    check(True, "queued message and catalog post delivered after reconnect")
 
     # Confirm companion post persisted across its own restart too.
-    comp_posts = [p for p in companion.state()["posts"] if p.get("self")]
-    check(len(comp_posts) >= 1, "companion has a self post")
     companion.restart()
-    check(len([p for p in companion.state()["posts"] if p.get("self")]) >= 1,
-          "posts persisted on node restart")
+    persisted = companion.wait_post(comp_post_id, timeout=30)
+    check(persisted["author"] == companion.identity_pk() and
+          persisted["text"] == "Companion post before contact returns",
+          "signed catalog post persisted on node restart")
 
 
 def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
-    print("[scenario: mirror] signed parent-only mirroring/re-share and unpin", flush=True)
+    print("[scenario: mirror] catalog parent-only mirroring, pin/unpin and directory/witness", flush=True)
     sshd_bin = sshd_bin or find_executable("sshd", [
         "/usr/sbin/sshd", "/usr/local/sbin/sshd", "/sbin/sshd"])
     if not sshd_bin or not os.access(sshd_bin, os.X_OK):
@@ -939,6 +978,8 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
     other_photo = fixtures / "other-photo.png"
     make_png(own_photo)
     make_png(other_photo, 32, 20)
+    own_bytes = own_photo.read_bytes()
+    other_bytes = other_photo.read_bytes()
 
     ssh_port = cluster.alloc_tcp_port()
     tunnel_port = cluster.alloc_tcp_port()
@@ -963,26 +1004,24 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
                              extra_args=["--no-lan-discovery"])
     cluster.start_all()
 
-    # Companion mode rejects local publishing / legacy mirroring settings.
-    try:
-        companion.post("/api/posts", {"text": "should fail"})
-        raise PeerError("companion mode accepted /api/posts")
-    except ApiError as exc:
-        check(exc.status == 403, "companion rejects local /api/posts")
-    try:
-        companion.post("/api/settings", {"backup_all": True})
-        raise PeerError("companion mode accepted backup_all")
-    except ApiError as exc:
-        check(exc.status == 400, "companion rejects backup-all settings")
-    try:
-        companion.post("/api/share", {"path": str(own_photo)})
-        raise PeerError("legacy /api/share endpoint still present")
-    except ApiError as exc:
-        check(exc.status == 404, "legacy /api/share endpoint removed")
+    # Companion mode rejects local publishing / legacy mirroring endpoints.
+    expect_api_error(companion, "POST", "/api/posts", {"text": "should fail"},
+                     404, "legacy /api/posts endpoint removed")
+    expect_api_error(companion, "POST", "/api/settings", {"backup_all": True},
+                     400, "companion rejects backup-all settings")
+    expect_api_error(companion, "POST", "/api/share", {"path": str(own_photo)},
+                     404, "legacy /api/share endpoint removed")
+    expect_api_error(companion, "POST", "/api/companion/mirror/posts", {},
+                     404, "legacy mirror descriptor upload endpoint removed")
+    expect_api_error(
+        companion, "POST",
+        "/api/companion/mirror/media/" + ("0" * 40) + "?name=x.png", {},
+        404, "legacy mirror media upload endpoint removed")
 
     # Pair the companion with the parent identity (mirror + tunnel capabilities).
     parent_pk = parent.identity_pk()
-    node_pk = companion.identity_pk()
+    companion_pk = companion.identity_pk()
+    node_pk = companion_pk
     _, ssh_pub = generate_ssh_key(cluster.root / "mirror-ssh")
     start_resp = companion.post("/api/companion/pair/start", {})["pairing"]
     nonce = start_resp["nonce"]
@@ -1010,8 +1049,9 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
     check(paired["paired"] and "mirror" in paired["capabilities"],
           "companion paired with mirror capability")
     mirror0 = companion.get("/api/companion/mirror")["mirror"]
-    check(not mirror0["posts"] and not mirror0["media"],
-          "fresh companion mirror is empty")
+    check(not mirror0["posts"] and not mirror0["media"] and
+          not mirror0["collections"],
+          "fresh companion catalog mirror is empty")
 
     other_pk = other.identity_pk()
     other_post = other.create_post(
@@ -1019,171 +1059,151 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
         media=[{"path": str(other_photo), "name": "other-photo.png"}],
     )
     other_post_id = other_post["post_id"]
-    other_ih = other_post["infohash"]
-    other_media_ih = other.find_post(other_post_id)["media"][0]["infohash"]
-    check(other.find_post(other_post_id)["verified"],
-          "other node created a signed v3 post")
+    other_media_ref = other_post["media"][0]
+    other_collection_id = other_media_ref["collection"]
+    other.wait_post(other_post_id, timeout=30)
 
-    # Companion connects to the non-parent contact: it must not fetch/retain
-    # the other contact's post descriptor or media.
+    # Companion connects to the non-parent contact: it must not retain that
+    # contact's catalog feed entries or collections.
     companion.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
     companion.wait_peers(1, timeout=25)
     time.sleep(2.0)
-    comp_state = companion.state()
-    comp_torrent_ihs = {t["infohash"] for t in comp_state["torrents"]}
-    comp_torrent_names = {t["name"] for t in comp_state["torrents"]}
+    comp_cols = companion.get("/api/catalog/collections?limit=200")["collections"]
     check(companion.find_post(other_post_id) is None and
-          other_ih not in comp_torrent_ihs and
-          other_media_ih not in comp_torrent_ihs and
-          "other-photo.png" not in comp_torrent_names,
-          "companion does not durably fetch/retain a non-parent post or media")
-    try:
-        companion.raw_post("/api/companion/mirror/posts",
-                           (other.data_dir / "posts" /
-                            f"peeria-post-{other_post_id}.json").read_bytes(),
-                           "application/json")
-        raise PeerError("mirror accepted a non-parent post")
-    except ApiError as exc:
-        check(exc.status == 400, "mirror rejects a signed post from a non-parent author")
+          not any(c["id"] == other_collection_id for c in comp_cols),
+          "companion does not durably retain a non-parent post or collection")
 
-    # Parent connects to other, fetches its post, and creates a signed re-share.
+    # Parent connects to companion and other, receives other's post and media.
+    parent.add_contact(companion_pk, "Mirror-Companion")
+    companion.add_contact(parent_pk, "Mirror-Parent")
+    parent.connect_contact_addr(companion_pk, "127.0.0.1", companion.listen_port)
+    parent.add_contact(other_pk, "Mirror-Other")
     parent.connect_contact_addr(other_pk, "127.0.0.1", other.listen_port)
-    parent.wait_peers(1, timeout=25)
+    parent.wait_peers(2, timeout=25)
+    companion.wait_peers(2, timeout=25)
     parent.wait_post(other_post_id, timeout=35)
-    check(True, "parent received other contact's post for re-sharing")
+    parent.wait_collection_known(other_collection_id, timeout=30)
+    parent.fetch_collection(other_collection_id)
+    parent.wait_collection_complete(other_collection_id, timeout=40)
+    check(parent.collection_file_bytes(other_collection_id,
+                                       other_media_ref["path"]) == other_bytes,
+          "parent received other contact's post and fetched its collection")
 
-    # Parent own media post -> upload signed descriptor + media to mirror.
+    # Parent own media post and a parent repost attaching the other's media.
     parent_post = parent.create_post(
         text="Parent own photo post",
         media=[{"path": str(own_photo), "name": "own-photo.png"}],
     )
     parent_post_id = parent_post["post_id"]
-    parent_post_ih = parent_post["infohash"]
-    parent_post_media_ih = parent.find_post(parent_post_id)["media"][0]["infohash"]
-    check(parent.find_post(parent_post_id)["verified"],
-          "parent created a signed v3 post")
-
-    # Bad media hash and tampered descriptor are rejected and not retained.
-    try:
-        companion.raw_post(
-            "/api/companion/mirror/media/" + ("0" * 40) +
-            "?name=" + urllib.parse.quote("bogus.png"),
-            other_photo.read_bytes())
-        raise PeerError("mirror accepted media with mismatched infohash")
-    except ApiError as exc:
-        check(exc.status == 400, "mirror rejects media whose content mismatches infohash")
-
-    own_desc_path = parent.data_dir / "posts" / f"peeria-post-{parent_post_id}.json"
-    own_desc = own_desc_path.read_bytes()
-    tampered = json.loads(own_desc)
-    tampered["sig"] = ("0" if tampered["sig"][0] != "0" else "1") + tampered["sig"][1:]
-    try:
-        companion.raw_post("/api/companion/mirror/posts",
-                           json.dumps(tampered).encode(), "application/json")
-        raise PeerError("mirror accepted a tampered post signature")
-    except ApiError as exc:
-        check(exc.status == 400, "mirror rejects a tampered post signature")
-
-    media_resp = companion.raw_post(
-        f"/api/companion/mirror/media/{parent_post_media_ih}?name=own-photo.png",
-        own_photo.read_bytes())
-    check(media_resp.get("ok") and media_resp.get("infohash") == parent_post_media_ih,
-          "parent media uploaded to mirror with matching infohash")
-    post_resp = companion.raw_post("/api/companion/mirror/posts", own_desc,
-                                   "application/json")
-    check(post_resp.get("ok") and post_resp.get("id") == parent_post_id and
-          post_resp.get("infohash") == parent_post_ih,
-          "parent signed post descriptor mirrored with matching infohash")
-
-    mirrored_parent_post = companion.wait_post(
-        parent_post_id, timeout=15,
-        predicate=lambda p: p.get("verified") and p.get("author_pk") == parent_pk and
-        p.get("media") and p["media"][0].get("available"))
-    check(True, "mirrored parent post is verified and media is available")
-    companion.wait_seeding(parent_post_media_ih, timeout=15)
-    companion.wait_seeding(parent_post_ih, timeout=15)
-    check(True, "mirror seeds parent post descriptor and media")
-
-    # Parent re-share of the other contact's post: embedded snapshot + media
-    # are mirrored as part of the parent re-share, without mirroring the
-    # other contact's original post as a standalone post.
-    repost = parent.create_post(text="Parent re-share of other contact",
-                                repost_of=other_post_id)
+    parent_media_ref = parent_post["media"][0]
+    parent_collection_id = parent_media_ref["collection"]
+    repost = parent.create_post(
+        text="Parent repost of other contact",
+        repost_of=other_post_id,
+        media_refs=[other_media_ref],
+    )
     repost_id = repost["post_id"]
-    repost_ih = repost["infohash"]
-    repost_desc_path = parent.data_dir / "posts" / f"peeria-post-{repost_id}.json"
-    repost_desc = repost_desc_path.read_bytes()
-    repost_obj = json.loads(repost_desc)
-    check(repost_obj.get("repost_of") == other_post_id and
-          repost_obj.get("embedded_posts") and
-          repost_obj["embedded_posts"][0]["author"] == other_pk,
-          "parent re-share descriptor embeds the other author's post snapshot")
+    parent.wait_post(parent_post_id, timeout=30)
+    parent.wait_post(repost_id, timeout=30)
 
-    other_media_resp = companion.raw_post(
-        f"/api/companion/mirror/media/{other_media_ih}?name=other-photo.png",
-        other_photo.read_bytes())
-    check(other_media_resp.get("ok") and
-          other_media_resp.get("infohash") == other_media_ih,
-          "embedded re-share media uploaded to mirror")
-    repost_resp = companion.raw_post("/api/companion/mirror/posts", repost_desc,
-                                     "application/json")
-    check(repost_resp.get("ok") and repost_resp.get("id") == repost_id and
-          repost_resp.get("infohash") == repost_ih,
-          "parent re-share descriptor mirrored with matching infohash")
+    # Companion syncs only the parent feed, requests referenced manifests,
+    # pins and auto-fetches the collections.
+    def mirror_ready():
+        m = companion.get("/api/companion/mirror")["mirror"]
+        posts = {p["id"]: p for p in m.get("posts", [])}
+        cols = {c["id"]: c for c in m.get("collections", [])}
+        if (parent_post_id in posts and repost_id in posts and
+                len(posts) == 2 and
+                parent_collection_id in cols and other_collection_id in cols and
+                all(cols[cid]["complete"] and cols[cid]["pinned"]
+                    for cid in (parent_collection_id, other_collection_id)) and
+                m.get("bytes_used", 0) > 0):
+            return m
+        return None
 
-    mirrored_repost = companion.wait_post(
-        repost_id, timeout=15,
-        predicate=lambda p: p.get("verified") and p.get("repost_of") == other_post_id and
-        p.get("embedded_posts") and
-        p["embedded_posts"][0].get("media") and
-        p["embedded_posts"][0]["media"][0].get("available"))
-    check(mirrored_repost["author_pk"] == parent_pk,
-          "mirrored re-share is authored and verified as parent")
-    check(companion.find_post(other_post_id) is None,
-          "other author's original post is not separately mirrored")
-    companion.wait_seeding(other_media_ih, timeout=15)
+    mirror1 = wait_until(mirror_ready, timeout=50,
+                         description="companion mirrors parent catalog and collections")
+    check(all(p["author_pk"] == parent_pk for p in mirror1["posts"]),
+          "mirror index contains only parent-authored feed entries")
+    check(len(mirror1["media"]) == 2 and
+          all(item["available"] for item in mirror1["media"]),
+          "mirror index tracks parent post/repost media references")
+    companion_feed = companion.catalog_feed()
+    check(not any(e.get("author") == other_pk for e in companion_feed) and
+          companion.find_post(other_post_id) is None,
+          "other author's original feed entry is not separately mirrored")
+    check(companion.collection_file_bytes(parent_collection_id,
+                                          parent_media_ref["path"]) == own_bytes,
+          "companion serves mirrored parent media")
+    check(companion.collection_file_bytes(other_collection_id,
+                                          other_media_ref["path"]) == other_bytes,
+          "companion serves media referenced by a parent repost")
 
-    mirror1 = companion.get("/api/companion/mirror")["mirror"]
-    check(len(mirror1["posts"]) == 2 and len(mirror1["media"]) == 2 and
-          mirror1["bytes_used"] > 0,
-          "mirror index tracks parent post, re-share and both media items")
+    # Tampered collection manifest rejected by the signed catalog import API.
+    raw_manifest = json.loads(json.dumps(
+        parent.collection_status(parent_collection_id)["collection"]))
+    raw_manifest["sig"] = ("0" if raw_manifest["sig"][0] != "0" else "1") + \
+        raw_manifest["sig"][1:]
+    expect_api_error(
+        companion, "POST", "/api/catalog/collections",
+        raw_manifest, 400, "companion rejects a tampered collection manifest")
 
-    # Restart companion: mirrored content and index persist/re-seed.
+    # Restart companion: mirrored feed/collections persist and remain served.
     companion.restart()
-    mirror2 = companion.get("/api/companion/mirror")["mirror"]
-    check(len(mirror2["posts"]) == 2 and len(mirror2["media"]) == 2,
-          "mirror index persists across node restart")
-    mirror2_post = companion.wait_post(parent_post_id, timeout=20,
-                                       predicate=lambda p: p.get("verified"))
-    check(mirror2_post["author_pk"] == parent_pk,
-          "mirrored posts are still served after restart")
+    def mirror_persisted():
+        m = companion.get("/api/companion/mirror")["mirror"]
+        cols = {c["id"]: c for c in m.get("collections", [])}
+        if (len(m.get("collections", [])) == 2 and
+                all(cols[cid]["complete"] and cols[cid]["pinned"]
+                    for cid in (parent_collection_id, other_collection_id)) and
+                m.get("bytes_used", 0) > 0):
+            return m
+        return None
+    mirror2 = wait_until(mirror_persisted, timeout=35,
+                         description="mirror state persists across restart")
+    check(companion.wait_post(parent_post_id, timeout=20)["author"] == parent_pk and
+          companion.collection_file_bytes(parent_collection_id,
+                                          parent_media_ref["path"]) == own_bytes,
+          "mirrored parent post and collection remain available after restart")
 
-    # Unpin own post: its post + media are removed; re-share media stays.
+    # Selective unpin: evicts only the post's collection while the repost
+    # media collection stays pinned and served.
     companion.post("/api/companion/mirror/unpin", {"post_id": parent_post_id})
     mirror3 = companion.get("/api/companion/mirror")["mirror"]
-    check([p["id"] for p in mirror3["posts"]] == [repost_id] and
-          [m["infohash"] for m in mirror3["media"]] == [other_media_ih],
-          "unpin removes parent post and unreferenced media only")
-    check(companion.find_post(parent_post_id) is None,
-          "unpinned post no longer appears in companion feed")
-    comp_torrent_ihs = {t["infohash"] for t in companion.state()["torrents"]}
-    check(parent_post_ih not in comp_torrent_ihs and
-          parent_post_media_ih not in comp_torrent_ihs and
-          other_media_ih in comp_torrent_ihs,
-          "unpinned torrents stop seeding while re-share media remains seeded")
+    cols3 = {c["id"]: c for c in mirror3["collections"]}
+    check(cols3[parent_collection_id]["blocks_present"] == 0 and
+          not cols3[parent_collection_id]["pinned"] and
+          cols3[other_collection_id]["complete"] and
+          cols3[other_collection_id]["pinned"],
+          "unpin evicts only the selected parent collection")
+    check(companion.collection_file_bytes(parent_collection_id,
+                                          parent_media_ref["path"]) is None and
+          companion.collection_file_bytes(other_collection_id,
+                                          other_media_ref["path"]) == other_bytes,
+          "unpinned collection stops serving while repost media remains")
+    time.sleep(2.0)
+    cols_after = {c["id"]: c for c in
+                  companion.get("/api/companion/mirror")["mirror"]["collections"]}
+    check(cols_after[parent_collection_id]["blocks_present"] == 0 and
+          not cols_after[parent_collection_id]["pinned"],
+          "selectively unpinned collection is not automatically re-fetched")
 
-    # Unpin all: mirror becomes empty and no mirrored torrents remain.
+    # Unpin all: mirrored collections are evicted and stay unmirrored.
     companion.post("/api/companion/mirror/unpin", {"all": True})
     mirror4 = companion.get("/api/companion/mirror")["mirror"]
-    check(not mirror4["posts"] and not mirror4["media"],
-          "unpin all clears the mirror index")
-    comp_torrent_ihs = {t["infohash"] for t in companion.state()["torrents"]}
-    check(repost_ih not in comp_torrent_ihs and other_media_ih not in comp_torrent_ihs,
-          "unpin all stops seeding mirrored content")
+    check(mirror4["bytes_used"] == 0 and
+          all(c["blocks_present"] == 0 and not c["pinned"]
+              for c in mirror4["collections"]),
+          "unpin all clears mirrored collection data and pins")
+    time.sleep(2.0)
+    mirror5 = companion.get("/api/companion/mirror")["mirror"]
+    check(mirror5["bytes_used"] == 0 and
+          companion.collection_file_bytes(other_collection_id,
+                                          other_media_ref["path"]) is None,
+          "unpinned mirrored collections are not automatically re-fetched")
 
-    # Phase 7.6: a delegated parent device (simulated phone) linked via the
-    # primary pairing API can create v4 content that the companion mirror
-    # verifies under the paired parent root.
+    # Phase 7.6 M2: parent device directory upload, revocation and rollback
+    # protection on the companion node.
     phone_seed = secrets.token_bytes(32)
     phone_pk, _ = device_key_info(phone_seed)
     pair_start = parent.post("/api/devices/pair/start", {})
@@ -1197,86 +1217,6 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
         "request_id": pair_req["request_id"],
     })
     dev = approved["device"]
-    token = dev["cert"]
-    meta = {
-        "v": 1,
-        "token": token,
-        "root_pk": parent_pk,
-        "device_pk": phone_pk,
-        "kind": dev["kind"],
-        "name": dev["name"],
-        "issued_at": dev["issued_at"],
-        "expires_at": dev["expires_at"],
-        "serial": dev["serial"],
-    }
-    phone = cluster.add_node("Mirror-Phone", role="device",
-                             extra_args=["--no-lan-discovery"])
-    write_device_identity(phone, phone_seed, meta)
-    (phone.data_dir / "root_chain.json").write_text("[]\n", encoding="utf-8")
-    phone.start()
-    phone_post = phone.create_post(
-        text="Phone-signed post for mirror",
-        media=[{"path": str(own_photo), "name": "phone-mirror-photo.png"}],
-    )
-    phone_post_id = phone_post["post_id"]
-    phone_post_ih = phone_post["infohash"]
-    phone_state = phone.state()
-    check(phone_state["identity_pk"] == parent_pk and
-          phone_state["delegated_device"] is True and
-          phone_state["device_pk"] != parent_pk,
-          "mirror phone runs as delegated device under parent root")
-    phone_post_info = phone.find_post(phone_post_id)
-    phone_media_ih = phone_post_info["media"][0]["infohash"]
-    phone_desc_path = (phone.data_dir / "posts" /
-                       f"peeria-post-{phone_post_id}.json")
-    phone_desc = phone_desc_path.read_bytes()
-    phone_desc_obj = json.loads(phone_desc)
-    check(phone_desc_obj.get("v") == 4 and
-          phone_desc_obj.get("author") == parent_pk and
-          phone_desc_obj.get("device_pk") == meta["device_pk"] and
-          str(phone_desc_obj.get("device_cert", "")).startswith(
-              "peeria-device-cert-v1."),
-          "phone post descriptor is signed v4 with device certificate")
-
-    media_resp = companion.raw_post(
-        f"/api/companion/mirror/media/{phone_media_ih}?name=phone-mirror-photo.png",
-        own_photo.read_bytes())
-    check(media_resp.get("ok"), "phone-created media uploaded to mirror")
-    post_resp = companion.raw_post("/api/companion/mirror/posts", phone_desc,
-                                   "application/json")
-    check(post_resp.get("ok") and post_resp.get("id") == phone_post_id and
-          post_resp.get("infohash") == phone_post_ih,
-          "mirror accepts v4 parent-device post signed by linked phone")
-    mirrored_phone = companion.wait_post(
-        phone_post_id, timeout=15,
-        predicate=lambda p: p.get("verified") and p.get("author_pk") == parent_pk)
-    check(mirrored_phone["verified"] is True and
-          mirrored_phone["author_pk"] == parent_pk,
-          "mirrored phone post verifies under the paired parent identity")
-
-    tampered_phone = dict(phone_desc_obj)
-    tampered_phone["sig"] = ("0" if tampered_phone["sig"][0] != "0" else "1") + \
-        tampered_phone["sig"][1:]
-    try:
-        companion.raw_post("/api/companion/mirror/posts",
-                           json.dumps(tampered_phone).encode("utf-8"),
-                           "application/json")
-        raise PeerError("mirror accepted a tampered v4 phone signature")
-    except ApiError as exc:
-        check(exc.status == 400, "mirror rejects tampered v4 phone signature")
-    bad_cert_phone = dict(phone_desc_obj)
-    bad_cert_phone["id"] = "tampered-cert-phone"
-    bad_cert_phone["device_cert"] = str(bad_cert_phone["device_cert"])[:-1] + "A"
-    try:
-        companion.raw_post("/api/companion/mirror/posts",
-                           json.dumps(bad_cert_phone).encode("utf-8"),
-                           "application/json")
-        raise PeerError("mirror accepted a phone post with tampered certificate")
-    except ApiError as exc:
-        check(exc.status == 400, "mirror rejects phone post with tampered certificate")
-
-    # Phase 7.6 M2: parent device directory upload, revocation and rollback
-    # protection on the companion node.
     dir1 = parent.get("/api/devices/directory")
     check(dir1.get("revision", 0) >= 1 and
           dir1.get("identity_pk") == parent_pk and
@@ -1316,19 +1256,6 @@ def scenario_mirror(cluster: Cluster, sshd_bin: str) -> None:
         raise PeerError("companion accepted a stale device directory rollback")
     except ApiError as exc:
         check(exc.status == 400, "companion rejects stale device directory rollback")
-
-    revoked_phone_post = phone.create_post("phone post after revocation")
-    revoked_post_id = revoked_phone_post["post_id"]
-    revoked_desc = (phone.data_dir / "posts" /
-                    f"peeria-post-{revoked_post_id}.json").read_bytes()
-    try:
-        companion.raw_post("/api/companion/mirror/posts", revoked_desc,
-                           "application/json")
-        raise PeerError("mirror accepted a post from a revoked device")
-    except ApiError as exc:
-        check(exc.status == 400 and "revoked" in exc.body,
-              "mirror rejects v4 post signed by revoked parent device certificate")
-
 
     # Phase 7.6 M3: parent automatically uploads directory updates to the
     # paired companion; companion auto-witnesses the parent root rotation and
@@ -1599,50 +1526,16 @@ def scenario_mailbox(cluster: Cluster, sshd_bin: str) -> None:
         check(end_ack.get("acked") == 1 and end_ack["mailbox"]["count"] == 0,
               "endorsement mailbox item acknowledged")
 
-        # Parent-authored post event is queued (and deduplicated), with stats.
-        parent_post = parent.create_post("mailbox test post")
-        parent_post_id = parent_post["post_id"]
-        parent_post_ih = parent_post["infohash"]
-        event = {
-            "peeria_event": 1,
-            "event": "post_reaction",
-            "post_id": parent_post_id,
-            "post_infohash": parent_post_ih,
-            "author": parent_pk,
-            "reaction": "like",
-            "remove": False,
-        }
-        event_raw = json.dumps(event, separators=(",", ":"))
-        contact.send_message(companion, event_raw)
-        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 1,
-                   timeout=25, description="post event enqueued in companion mailbox")
-        contact.send_message(companion, event_raw)
-        time.sleep(0.6)
-        check(companion.get("/api/companion/status")["mailbox"]["count"] == 1,
-              "duplicate parent post event deduplicated in mailbox")
-        poll_event, _, _ = signed_control_request(
-            cluster, companion, control_base, parent,
-            "/api/companion/control/poll", {"limit": 50})
-        ev_items = poll_event["mailbox"]["items"]
-        check(len(ev_items) == 1 and ev_items[0]["kind"] == "post_reaction",
-              "poll returns queued post reaction event")
-        check("like" not in json.dumps(poll_event),
-              "reaction payload sealed in mailbox response")
-        ev_plain = json.loads(seal.open(ev_items[0]["payload"]))
-        check(ev_plain.get("event") == "post_reaction" and
-              ev_plain.get("sender_pk") == contact_pk and
-              ev_plain.get("reaction") == "like" and
-              ev_plain.get("stats", {}).get("reacted", 0) >= 1,
-              "parent decrypts reaction event with updated stats")
-
-        # Quota: max_items=3; adding 3 messages evicts the oldest reaction.
+        # Quota: max_items=3; adding 3 messages evicts the oldest item.
         contact.send_message(companion, "quota message 2")
-        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 2,
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 1,
                    timeout=25, description="second mailbox message queued")
         contact.send_message(companion, "quota message 3")
-        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 3,
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 2,
                    timeout=25, description="third mailbox message queued")
         contact.send_message(companion, "quota message 4")
+        wait_until(lambda: companion.get("/api/companion/status")["mailbox"]["count"] >= 3,
+                   timeout=25, description="mailbox reaches quota of three items")
 
         def quota_poll():
             resp, _, _ = signed_control_request(
@@ -1965,14 +1858,16 @@ def scenario_device(cluster: Cluster) -> None:
     root.wait_peers(1, timeout=25)
     contact.wait_peers(1, timeout=25)
 
-    # Legacy v3 post from the primary root keeps verifying.
-    legacy = root.create_post("legacy v3 post from root")
-    legacy_id = legacy["post_id"]
-    contact.wait_post(legacy_id, predicate=lambda p: p.get("verified"))
-    legacy_post = contact.find_post(legacy_id)
-    check(legacy_post is not None and legacy_post["verified"] is True and
-          legacy_post["author_pk"] == root_pk,
-          "legacy v3 root-signed post verifies on contact")
+    # Root-signed catalog entry from the primary root.
+    root_post = root.create_post("root catalog post")
+    root_post_id = root_post["post_id"]
+    root_entry = contact.wait_post(
+        root_post_id, timeout=30,
+        predicate=lambda p: p.get("kind") == "post" and p.get("author") == root_pk)
+    check(root_entry.get("device_pk") == root_pk and
+          str(root_entry.get("device_cert", "")).startswith(
+              "peeria-device-cert-v1."),
+          "root primary publishes signed catalog feed entry")
 
     root_seed = root.identity_seed()
     root.stop()
@@ -2001,43 +1896,61 @@ def scenario_device(cluster: Cluster) -> None:
     phone.wait_peers(1, timeout=25)
     contact.wait_peers(1, timeout=25)
 
-    # Phone post is signed v4 and contact verifies it as the same root person.
+    # Phone synchronizes the root feed first so it continues the same feed log.
+    phone.catalog_entry(root_post_id, timeout=30)
+
+    # Phone post is signed by the delegated device under the same root person.
     phone_post = phone.create_post("hello from the phone",
                                    media=[{"path": str(photo),
                                            "name": "phone-photo.png"}])
     phone_post_id = phone_post["post_id"]
-    seen = contact.wait_post(phone_post_id,
-                             predicate=lambda p: p.get("verified") and
-                             p.get("media") and p["media"][0].get("available"))
-    check(seen["author_pk"] == root_pk and seen["verified"] is True and
-          seen["self"] is False,
-          "contact verifies v4 phone post under the same root identity and fetches media")
-    own_phone_post = phone.wait_post(phone_post_id, predicate=lambda p: p.get("verified"))
-    check(own_phone_post["author_pk"] == root_pk and own_phone_post["self"] is True,
-          "phone recognizes its delegated v4 post as its own root identity")
+    phone_media_ref = phone_post["media"][0]
+    phone_collection_id = phone_media_ref["collection"]
+    seen = contact.wait_post(phone_post_id, timeout=35)
+    check(seen["author"] == root_pk and
+          seen["device_pk"] == meta["device_pk"] and
+          seen["media"][0]["collection"] == phone_collection_id,
+          "contact verifies delegated catalog post under the root identity")
+    contact.wait_collection_known(phone_collection_id, timeout=30)
+    contact.fetch_collection(phone_collection_id)
+    contact.wait_collection_complete(phone_collection_id, timeout=40)
+    check(contact.collection_file_bytes(phone_collection_id,
+                                        phone_media_ref["path"]) == photo.read_bytes(),
+          "contact fetched verified media for the phone post")
+    own_phone_post = phone.wait_post(phone_post_id)
+    check(own_phone_post["author"] == root_pk and
+          own_phone_post["device_pk"] == meta["device_pk"],
+          "phone recognizes its delegated catalog post as its own root identity")
 
-    # Independent canonical cross-check with OpenSSL for the v4 post bytes.
-    phone_desc = phone.data_dir / "posts" / f"peeria-post-{phone_post_id}.json"
-    desc_obj = json.loads(phone_desc.read_text(encoding="utf-8"))
-    check(desc_obj.get("v") == 4 and desc_obj.get("author") == root_pk and
-          desc_obj.get("root_pk") == root_pk and
-          desc_obj.get("device_pk") == meta["device_pk"] and
-          str(desc_obj.get("device_cert", "")).startswith("peeria-device-cert-v1."),
-          "phone wrote v4 post descriptor with root/device certificate fields")
+    # Independent canonical cross-check with OpenSSL for the catalog entry.
+    phone_entry = phone.catalog_entry(phone_post_id)
+    check(phone_entry.get("author") == root_pk and
+          phone_entry.get("root_pk") == root_pk and
+          phone_entry.get("device_pk") == meta["device_pk"] and
+          str(phone_entry.get("device_cert", "")).startswith(
+              "peeria-device-cert-v1.") and
+          int(phone_entry.get("seq", 0)) == 2,
+          "phone catalog entry carries root/device certificate fields")
     check(verify_ed25519_openssl(
-        meta["device_pk"], v4_post_signing_bytes(desc_obj),
-        desc_obj["sig"], cluster.root / "v4-openssl-check"),
-        "independent OpenSSL verification of v4 post canonical bytes succeeds")
+        meta["device_pk"], feed_entry_signing_bytes(phone_entry),
+        phone_entry["sig"], cluster.root / "v4-openssl-check"),
+        "independent OpenSSL verification of catalog entry canonical bytes succeeds")
 
-    # Contact posts; phone reacts with a signed v4 event envelope.
+    # Contact posts; phone reacts with a signed catalog reaction entry.
     contact_post = contact.create_post("contact post for phone reaction")
     contact_post_id = contact_post["post_id"]
     phone.wait_post(contact_post_id, timeout=30)
     phone.react(contact_post_id, "👍")
-    reacted = contact.wait_post(contact_post_id,
-                                predicate=lambda p: p.get("stats", {}).get("reacted", 0) >= 1)
-    check(reacted["stats"]["reacted"] >= 1,
-          "phone signed reaction event accepted and attributed to root identity")
+    reaction = wait_catalog_entry(
+        contact,
+        lambda e: e.get("kind") == "reaction" and
+        e.get("author") == root_pk and
+        e.get("device_pk") == meta["device_pk"] and
+        entry_extra(e).get("post_id") == contact_post_id and
+        entry_extra(e).get("reaction") == "👍",
+        timeout=30, description="delegated device reaction entry")
+    check(reaction.get("author") == root_pk,
+          "phone signed catalog reaction accepted and attributed to root identity")
 
     # Signed message envelopes work both ways and store inner payloads.
     phone.send_message(contact_pk, "hello from the phone")
@@ -2209,24 +2122,29 @@ def scenario_device(cluster: Cluster) -> None:
     contact.wait_peers(1, timeout=25)
     check(True, "rotated primary reconnects using certificate-chain handshake")
 
+    # Primary synchronizes the delegated device's feed entries from contact
+    # before continuing the shared author feed log.
+    root.catalog_entry(phone_post_id, timeout=30)
     rotated_post = root.create_post("post after root rotation")
     rp_id = rotated_post["post_id"]
-    rp_info = contact.wait_post(rp_id, predicate=lambda p: p.get("verified"))
-    check(rp_info["author_pk"] == root_pk and rp_info["verified"] is True,
-          "contact verifies v4 post signed under rotated root chain as same identity")
-    rp_desc = json.loads(
-        (root.data_dir / "posts" / f"peeria-post-{rp_id}.json").read_text(encoding="utf-8"))
-    check(rp_desc.get("v") == 4 and
-          rp_desc.get("author") == root_pk and
-          rp_desc.get("root_pk") == new_root_pk and
-          rp_desc.get("device_pk") == restarted["device_pk"] and
-          len(rp_desc.get("root_chain", [])) == 1 and
-          rp_desc["root_chain"][0] == rotation["rotation"],
-          "rotated-root post descriptor embeds root rotation chain proof")
+    rp_info = contact.wait_post(rp_id, timeout=35)
+    check(rp_info["author"] == root_pk and
+          rp_info["root_pk"] == new_root_pk and
+          rp_info["device_pk"] == restarted["device_pk"],
+          "contact verifies post signed under rotated root chain as same identity")
+    check(int(rp_info.get("seq", 0)) > int(phone_entry.get("seq", 0)),
+          "primary continues the shared feed after syncing delegated entries")
+    rp_entry = root.catalog_entry(rp_id)
+    check(rp_entry.get("author") == root_pk and
+          rp_entry.get("root_pk") == new_root_pk and
+          rp_entry.get("device_pk") == restarted["device_pk"] and
+          len(rp_entry.get("root_chain", [])) == 1 and
+          rp_entry["root_chain"][0] == rotation["rotation"],
+          "rotated-root catalog entry embeds root rotation chain proof")
     check(verify_ed25519_openssl(
-        restarted["device_pk"], v4_post_signing_bytes(rp_desc),
-        rp_desc["sig"], cluster.root / "rotated-v4-openssl"),
-        "OpenSSL verifies rotated-root v4 post canonical bytes")
+        restarted["device_pk"], feed_entry_signing_bytes(rp_entry),
+        rp_entry["sig"], cluster.root / "rotated-v4-openssl"),
+        "OpenSSL verifies rotated-root catalog entry canonical bytes")
 
 
 def scenario_sync(cluster: Cluster) -> None:
@@ -2284,8 +2202,8 @@ def scenario_sync(cluster: Cluster) -> None:
           new_root_pk != primary_pk and len(rotation["root_chain"]) == 1,
           "primary rotated root before sync/directory exchange")
 
-    # Own post + own reaction before sync, to exercise encrypted own-device
-    # state sync of own post descriptors and reactions/stats.
+    # Own catalog post + own reaction before sync, to exercise catalog feed
+    # replication between linked devices under the same identity.
     synced_post = primary.create_post("primary own synced post")
     synced_post_id = synced_post["post_id"]
     primary.react(synced_post_id, "🔥")
@@ -2308,18 +2226,17 @@ def scenario_sync(cluster: Cluster) -> None:
     check(int(phone_state.get("read_state", {}).get(contact_pk, 0)) > 0,
           "conversation read state syncs to linked device")
 
-    def phone_own_post():
-        p = phone.find_post(synced_post_id)
-        if not p:
-            return None
-        if p.get("stats", {}).get("reactions", {}).get("🔥", 0) < 1:
-            return None
-        return p
-    synced_on_phone = wait_until(phone_own_post, timeout=30,
-                                 description="phone receives synced own post + reaction stats")
-    check(synced_on_phone.get("self") is True and
-          synced_on_phone.get("stats", {}).get("my_reaction") == "🔥",
-          "own post descriptor and own reaction/stats sync across devices")
+    synced_on_phone = phone.wait_post(synced_post_id, timeout=30)
+    phone_reaction = wait_catalog_entry(
+        phone,
+        lambda e: e.get("kind") == "reaction" and
+        e.get("author") == primary_pk and
+        entry_extra(e).get("post_id") == synced_post_id and
+        entry_extra(e).get("reaction") == "🔥",
+        timeout=30, description="synced own reaction entry")
+    check(synced_on_phone.get("author") == primary_pk and
+          phone_reaction.get("author") == primary_pk,
+          "own catalog post and reaction entries sync across devices")
 
     wait_until(lambda: any(
         m.get("text") == "queued from phone"

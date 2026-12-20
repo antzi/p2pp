@@ -21,33 +21,6 @@ struct MediaRef {
     uint64_t size = 0;
 };
 
-struct EmbeddedPostRef {
-    std::string id;
-    std::string infohash;
-    std::string author_pk_hex;
-    std::string author_name;
-    uint64_t timestamp = 0;
-    std::string text;
-    std::vector<MediaRef> media;
-};
-
-struct ParsedPost {
-    int version = 2;
-    std::string id;
-    std::string author_pk_hex; /* stable identity_id */
-    std::string root_pk_hex;   /* current root key (v4) */
-    std::string device_pk_hex; /* signing device key (v4) */
-    std::string device_cert_token; /* peeria-device-cert-v1 token (v4) */
-    std::vector<std::string> root_chain_tokens; /* peeria-root-rotation-v1 tokens */
-    uint64_t timestamp = 0;
-    std::string text;
-    std::vector<MediaRef> media;
-    std::string repost_of;
-    std::string repost_infohash;
-    std::vector<EmbeddedPostRef> embedded;
-    std::string sig_hex;
-};
-
 struct SignedEnvelope {
     int version = 1;
     std::string kind;
@@ -90,23 +63,8 @@ std::string mediaMime(const std::string &name);
 std::string mediaKind(const std::string &name);
 bool looksLikeHex(const std::string &text, size_t hex_chars);
 
-std::string makePostId();
-std::string buildPostJson(const ParsedPost &post);
-bool parsePostJson(const std::string &text, ParsedPost &out);
-/* Deterministic v3 post signature payload (without the sig field). */
-std::string postSigningBytes(const ParsedPost &post);
-/* Deterministic v4 post signature payload (delegated device signature). */
-std::string postSigningBytesV4(const ParsedPost &post);
-/* Sign a post descriptor with the author's Ed25519 secret key (v3). */
-bool signPostDescriptor(ParsedPost &post, const uint8_t sk[64]);
-/* Sign a v4 descriptor with the delegated device key. Caller fills
-   author_pk_hex/root_pk_hex/device_pk_hex/device_cert_token first. */
-bool signPostDescriptorV4(ParsedPost &post, const uint8_t device_sk[64]);
-/* Verify the descriptor signature (v3 direct or v4 device certificate chain). */
-bool verifyPostSignature(const ParsedPost &post);
-
-/* Signed v2 envelopes (`peeria_event`/`peeria_message`/profile payloads)
-   used when operating as a delegated device. */
+/* Signed envelopes (`peeria_message`/profile/directory/sync/endorsement
+   payloads) used when operating as a delegated device. */
 std::string buildSignedEnvelopeJson(p2pp_daemon_t *d,
                                     const std::string &kind,
                                     const std::string &author_root_hex,

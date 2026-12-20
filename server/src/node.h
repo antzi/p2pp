@@ -34,23 +34,6 @@ struct Value;
 }
 }
 
-struct TorrentItem {
-    std::string infohash;
-    std::string name;
-    std::string filepath; /* internal only, never exposed over HTTP */
-    uint64_t total_size = 0;
-    uint64_t downloaded = 0;
-    uint64_t bytes_served = 0;
-    uint64_t added_at = 0;
-    uint32_t num_pieces = 0;
-    int connected_peers = 0;
-    int availability = 0;
-    int times_completed = 0;
-    bool is_seed = false;
-    bool is_profile = false;
-    bool pinned = false;
-};
-
 struct ContactDeviceItem {
     std::string name;
     std::string kind;
@@ -112,14 +95,6 @@ struct ForkWarningItem {
     std::string conflicting_root;
 };
 
-struct AnnouncedItem {
-    std::string infohash;
-    std::string name;
-    std::string sender_pk_hex;
-    uint64_t size = 0;
-    uint64_t last_seen = 0;
-};
-
 struct MediaItem {
     std::string infohash;
     std::string collection;
@@ -132,42 +107,6 @@ struct MediaItem {
     double progress = 0.0;
     bool available = false;
     std::string text_preview;
-};
-
-struct PostStatsInfo {
-    int seen = 0;
-    int reacted = 0;
-    int reshares = 0;
-    std::map<std::string, int> reactions; /* emoji -> count */
-    std::string my_reaction;
-    bool reshared_by_me = false;
-};
-
-struct EmbeddedPostItem {
-    std::string id;
-    std::string infohash;
-    std::string author_pk_hex;
-    std::string author_name;
-    uint64_t timestamp = 0;
-    std::string text;
-    std::vector<MediaItem> media;
-};
-
-struct PostItem {
-    std::string id;
-    std::string descriptor_infohash;
-    std::string author_pk_hex;
-    std::string author_name;
-    bool self = false;
-    uint64_t timestamp = 0;
-    std::string text;
-    std::string title;
-    std::string repost_of;
-    std::string repost_infohash;
-    bool verified = false; /* valid v3 author signature */
-    std::vector<MediaItem> media;
-    std::vector<EmbeddedPostItem> embedded;
-    PostStatsInfo stats;
 };
 
 struct MessageItem {
@@ -217,10 +156,7 @@ struct NodeSnapshot {
     int dht_cached = 0;
     int dht_incoming = 0;
     int peers = 0;
-    std::vector<TorrentItem> torrents;
     std::vector<ContactItem> contacts;
-    std::vector<AnnouncedItem> announced;
-    std::vector<PostItem> posts;
     std::vector<MessageItem> messages;
     std::vector<ActivityItem> activity;
     std::map<std::string, uint64_t> read_state;
@@ -323,11 +259,6 @@ public:
                                  int max_workers, std::string &response_json,
                                  std::string &error);
 
-    bool reactToPost(const std::string &post_id, const std::string &post_author_pk,
-                     const std::string &reaction, bool remove, std::string &error);
-    bool notePostReshare(const std::string &post_id, const std::string &post_author_pk,
-                         const std::string &new_post_infohash);
-
     bool backupAll();
     bool setBackupAll(bool enabled);
     bool setAutoShare(bool enabled, const std::string &folder,
@@ -394,13 +325,9 @@ public:
                         std::string &response_json, std::string &error);
 
     std::string mirrorStatusJson();
-    bool mirrorUploadMedia(const std::string &infohash, const std::string &name,
-                           const std::string &data, std::string &response_fields,
-                           std::string &error);
-    bool mirrorUploadPost(const std::string &descriptor_raw,
-                          std::string &response_fields, std::string &error);
-    bool mirrorUnpin(const std::string &post_id, const std::string &infohash,
-                     bool all, std::string &error);
+    bool mirrorUnpinCollections(const std::string &post_id,
+                                const std::string &collection_id, bool all,
+                                std::string &error);
 
     /* Phase 7.7: realtime events, storage pins and cache policy. */
     uint64_t streamSeq() const;
@@ -408,10 +335,6 @@ public:
                                               uint64_t &current_seq);
     void publishStreamEvent(const std::string &type,
                             const std::string &data_json);
-    bool setTorrentPinned(const std::string &infohash, bool pinned,
-                          std::string &response_json, std::string &error);
-    bool isTorrentPinned(const std::string &infohash) const;
-    std::string pinsJson() const;
     bool setCacheQuotaMb(int quota_mb, std::string &error);
     bool pruneCache(std::string &response_json, std::string &error);
 
@@ -449,69 +372,24 @@ private:
     void threadMain();
     void onEvent(const p2pp_event_t *event);
 
-    struct PostStatsRecord {
-        std::string author_pk;
-        std::string infohash;
-        std::set<std::string> seen;
-        std::map<std::string, std::string> reactions; /* user pk -> emoji */
-        std::set<std::string> reshares;
-        int remote_seen = 0;
-        int remote_reacted = 0;
-        int remote_reshares = 0;
-        std::map<std::string, int> remote_reactions;
-        bool has_remote = false;
-        std::string my_reaction;
-        bool seen_sent = false;
-        bool reshared_by_me = false;
-    };
-
     void loadMessages();
     void appendMessageFile(const MessageItem &msg);
     void storeMessage(const MessageItem &msg);
     bool hasRecentIncomingMessage(const std::string &peer_pk_hex,
                                   const std::string &text,
                                   uint64_t timestamp) const;
-    void loadPostStats();
-    void savePostStats() const;
-    bool handlePostEvent(const std::string &sender_pk_hex, const std::string &raw);
-    void sendEventTo(p2pp_daemon_t *d, const std::string &peer_pk_hex,
-                     const std::string &event_json);
-    void broadcastPostStats(p2pp_daemon_t *d, const std::string &post_id);
-    void fillPostStats(PostItem &post, p2pp_daemon_t *d);
-    std::string statsBroadcastJson(const std::string &post_id) const;
-
-    struct MirrorMediaRecord {
-        std::string infohash;
-        std::string name;
-        uint64_t size = 0;
-        uint64_t added_at = 0;
-    };
-    struct MirrorPostRecord {
-        std::string id;
-        std::string infohash;
-        std::string author_pk;
-        uint64_t timestamp = 0;
-        uint64_t size = 0;
-        std::vector<std::string> media_ihs;
-    };
-    std::string mirrorDir() const;
-    std::string mirrorPostsDir() const;
-    std::string mirrorMediaDir() const;
-    std::string mirrorPostPath(const std::string &id) const;
-    std::string mirrorMediaPath(const std::string &infohash,
-                                const std::string &name) const;
-    bool loadMirrorLocked();
     void loadAutoShare();
     void saveAutoShare() const;
     void scanAutoShareFolder();
     void enqueueMessageMediaFetch(const std::string &sender_pk_hex,
                                   const std::string &raw_message);
     void processPendingMessageMediaFetches();
-    void saveMirrorLocked() const;
-    uint64_t mirrorUsedBytesLocked() const;
-    bool mirrorParentAllowedLocked(std::string &parent_pk, std::string &error) const;
-    void ensureMirrorSeeded();
-    void applyCompanionPostFilter();
+    bool filterCompanionCatalogMessage(
+        const std::string &sender_pk_hex,
+        peeria::catalog::CatalogSyncMessage &message);
+    void runMirrorMaintenance();
+    void loadMirrorUnpinned();
+    void saveMirrorUnpinnedLocked() const;
     void enqueueMailbox(const std::string &kind, const std::string &payload,
                         const std::string &dedupe_key);
     void resetCompanionPresence();
@@ -602,10 +480,7 @@ private:
                                    const std::string &payload,
                                    bool from_daemon_thread);
     void loadEndorsements();
-    void loadPins();
-    void savePinsLocked() const;
-    bool isPinned(const std::string &infohash) const;
-    int pruneCacheOnDaemon(p2pp_daemon_t *d, uint64_t *freed_out);
+    int pruneCacheOnDaemon(uint64_t *freed_out);
     void saveEndorsementsLocked();
     void sendEndorsementEnvelope(const std::string &kind,
                                  const std::string &payload,
@@ -646,8 +521,6 @@ private:
     std::vector<std::string> m_root_chain_tokens;
     bool m_delegated_device = false;
     bool m_has_root_key = false;
-    std::unordered_set<std::string> m_requested_media;
-    std::map<std::string, PostStatsRecord> m_postStats;
     std::unique_ptr<Companion> m_companion;
 
     mutable std::mutex m_devices_mutex;
@@ -691,7 +564,6 @@ private:
     std::deque<StreamEvent> m_stream_events;
     uint64_t m_stream_seq = 0;
     mutable std::mutex m_pins_mutex;
-    std::set<std::string> m_pins;
     uint64_t m_cache_quota_bytes = 0;
     mutable std::mutex m_auto_share_mutex;
     bool m_auto_share_loaded = false;
@@ -703,9 +575,8 @@ private:
     uint64_t m_auto_share_last_scan = 0;
 
     mutable std::mutex m_mirror_mutex;
-    std::map<std::string, MirrorPostRecord> m_mirror_posts;
-    std::map<std::string, MirrorMediaRecord> m_mirror_media;
-    bool m_mirror_loaded = false;
+    std::set<std::string> m_mirror_unpinned;
+    bool m_mirror_unpinned_loaded = false;
     uint64_t m_mirror_quota_bytes = 0;
     mutable std::mutex m_companion_directory_mutex;
     DeviceDirectory m_companion_directory;

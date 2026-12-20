@@ -627,6 +627,8 @@ void Node::contentMaintenanceLoop()
                 addActivity("error", "Profile republish failed: " + profile_error);
         }
         flushPendingCatalog();
+        if (m_cfg.companion_enabled)
+            runMirrorMaintenance();
     }
 }
 
@@ -923,6 +925,13 @@ bool Node::setCatalogCollectionPinned(const std::string &id, bool pinned,
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     if (!m_catalog->setCollectionPinned(id, pinned, now, error))
         return false;
+    if (pinned && m_cfg.companion_enabled) {
+        std::lock_guard<std::mutex> lock(m_mirror_mutex);
+        if (!m_mirror_unpinned_loaded)
+            loadMirrorUnpinned();
+        if (m_mirror_unpinned.erase(id) > 0 || !m_mirror_unpinned_loaded)
+            saveMirrorUnpinnedLocked();
+    }
     addActivity("cache", std::string(pinned ? "Pinned collection " : "Unpinned collection ") +
                             id.substr(0, 12));
     response_json = "{\"ok\":true,\"id\":" + quote(id) +
