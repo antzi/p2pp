@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -123,15 +125,70 @@ class Primary:
                 pass
 
 
-def make_provider_args(record_file: Path, env_file: Path):
-    return [
-        "--worker-provider",
-        f"mock={sys.executable} {MOCK_PROVISIONER.resolve()} "
+def make_provider_args(record_file: Path, env_file: Path, issue_token: bool = True):
+    command = (
+        f"{sys.executable} {MOCK_PROVISIONER.resolve()} "
         f"--placement-provider testcloud --placement-host host-a "
-        f"--placement-region reg1 --record-env PEERIA_PROVIDER_SECRET={record_file}",
+        f"--placement-region reg1 --record-env PEERIA_PROVIDER_SECRET={record_file}")
+    if issue_token:
+        command += " --issue-token"
+    return [
+        "--worker-provider", f"mock={command}",
         "--worker-provisioner-env-file", str(env_file),
         "--worker-primary-host", "127.0.0.1",
     ]
+
+
+def state_file(data_dir) -> Path:
+    return Path(data_dir) / "worker_controller.json"
+
+
+def read_state(data_dir):
+    path = state_file(data_dir)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def instance_tokens(data_dir):
+    state = read_state(data_dir)
+    return {inst.get("id", ""): inst.get("worker_api_token", "")
+            for inst in state.get("instances", [])}
+
+
+def state_permissions(data_dir) -> int:
+    return stat.S_IMODE(state_file(data_dir).stat().st_mode)
+
+
+def worker_http_status(url: str, token: str = "") -> tuple[int, dict]:
+    headers = {"X-Peeria-Token": token} if token else {}
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            raw = resp.read()
+            return resp.status, json.loads(raw or b"{}")
+    except urllib.error.HTTPError as exc:
+        raw = exc.read()
+        try:
+            body = json.loads(raw or b"{}")
+        except Exception:
+            body = {}
+        return exc.code, body
+
+
+def pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def wait_pid_dead(pid: int, timeout: float = 10.0) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if not pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not pid_alive(pid)
 
 
 def main():
@@ -144,6 +201,8 @@ def main():
     primary = None
     budget_primary = None
     local_primary = None
+    health_primary = None
+    extra_pids: list[int] = []
     try:
         data1 = root / "primary1"
         os.makedirs(data1, exist_ok=True)
@@ -224,13 +283,30 @@ def main():
               "instance records provider, placement failure domain and ready state")
         check(collection_id in worker.get("assigned_collections", []),
               "collection assignment is recorded for managed worker")
+        tokens = instance_tokens(data1)
+        worker_token = tokens.get("worker-1", "")
+        check(state_permissions(data1) == 0o600,
+              "controller state file containing worker tokens is mode 0600")
+        check(bool(re.fullmatch(r"[0-9a-f]{32,128}", worker_token)) and
+              worker_token not in json.dumps(insts) and
+              worker_token not in json.dumps(job) and
+              worker_token not in json.dumps(providers),
+              "per-worker token is stored internally and not exposed by APIs")
+        state_code, _ = worker_http_status(worker["http_url"] + "/api/state")
+        auth_code, _ = worker_http_status(
+            worker["http_url"] + "/api/state", worker_token)
+        health_code, _ = worker_http_status(worker["http_url"] + "/api/health")
+        check(state_code == 401 and auth_code == 200 and health_code == 200,
+              "controller calls worker APIs with per-worker token; health is exempt")
         deadline = time.time() + 30
         fetched = False
         while time.time() < deadline:
             try:
-                with urllib.request.urlopen(
-                        worker["http_url"] + f"/api/catalog/collections/{collection_id}",
-                        timeout=5) as resp:
+                req = urllib.request.Request(
+                    worker["http_url"] +
+                    f"/api/catalog/collections/{collection_id}",
+                    headers={"X-Peeria-Token": worker_token})
+                with urllib.request.urlopen(req, timeout=5) as resp:
                     info = json.load(resp)
                 if (info.get("blocks_known") and
                         info.get("blocks_present", 0) >= info.get("block_count", 1)):
@@ -248,8 +324,9 @@ def main():
         status, audit = primary.req("/api/workers/audit?limit=100")
         audit_text = json.dumps(audit)
         check("provisioned" in audit_text and "enrolled" in audit_text and
-              "connected" in audit_text and SECRET not in audit_text,
-              "audit records deployment lifecycle without provider secrets")
+              "connected" in audit_text and SECRET not in audit_text and
+              worker_token not in audit_text,
+              "audit records deployment lifecycle without provider or worker secrets")
 
         status, removed = primary.req(
             "/api/workers/instances/worker-1/remove", {})
@@ -257,6 +334,9 @@ def main():
               "remove API destroys and unregisters managed worker")
         status, insts = primary.req("/api/workers/instances")
         check(insts["instances"] == [], "removed instance disappears")
+        check("worker-1" not in instance_tokens(data1) and
+              worker_token not in state_file(data1).read_text(encoding="utf-8"),
+              "removed worker token is dropped from controller state")
         status, enrolled = primary.req("/api/workers")
         check(not any(w["id"] == "worker-1" for w in enrolled.get("workers", [])),
               "removed worker is dropped from signed worker directory")
@@ -268,6 +348,8 @@ def main():
         status, insts = primary.req("/api/workers/instances")
         persisted_worker = insts["instances"][0]
         persisted_url = persisted_worker["http_url"]
+        persisted_token = instance_tokens(data1).get(
+            persisted_worker["id"], "")
         primary.stop()
 
         primary = Primary(p2ppd, str(data1), make_provider_args(record_file, env_file))
@@ -277,9 +359,18 @@ def main():
               insts["instances"][0]["id"] == persisted_worker["id"] and
               insts["instances"][0]["state"] == "ready",
               "desired instances persist across primary restart")
+        check(state_permissions(data1) == 0o600 and
+              instance_tokens(data1).get(persisted_worker["id"]) == persisted_token and
+              persisted_token not in json.dumps(insts),
+              "persisted worker token survives restart in mode-0600 state, hidden from API")
+        auth_code, _ = worker_http_status(
+            persisted_worker["http_url"] + "/api/state", persisted_token)
+        check(auth_code == 200,
+              "persisted worker token still authenticates after primary restart")
         status, audit = primary.req("/api/workers/audit?limit=200")
-        check(any(e.get("event") == "controller_stop" for e in audit["events"]),
-              "audit log persists across restarts")
+        check(any(e.get("event") == "controller_stop" for e in audit["events"]) and
+              persisted_token not in json.dumps(audit),
+              "audit log persists across restarts without worker token")
         status, removed = primary.req(
             f"/api/workers/instances/{persisted_worker['id']}/remove", {})
         check(status == 200,
@@ -312,10 +403,12 @@ def main():
         primary.stop()
         primary = None
 
-        # Daily provision budget across deploy and scale jobs.
+        # Daily provision budget across deploy and scale jobs. This provider
+        # result intentionally carries no worker token (backward compatibility).
         data2 = root / "primary2"
         os.makedirs(data2, exist_ok=True)
-        budget_args = make_provider_args(root / "recorded2.txt", env_file) + [
+        budget_args = make_provider_args(
+            root / "recorded2.txt", env_file, issue_token=False) + [
             "--worker-daily-provision-limit", "1"]
         budget_primary = Primary(p2ppd, str(data2), budget_args)
         budget_primary.start()
@@ -326,6 +419,9 @@ def main():
         check(job["status"] == "failed" and "budget" in job.get("error", "") and
               len(insts) == 1,
               "daily provision limit caps deploy job provisioning")
+        check(not instance_tokens(data2).get(insts[0]["id"]) and
+              state_permissions(data2) == 0o600,
+              "backward-compatible provider result without token still works")
         status, sc = budget_primary.req("/api/workers/scale", {
             "provider": "mock", "count": 2})
         job = budget_primary.wait_job(sc["job"]["id"])
@@ -359,15 +455,140 @@ def main():
         child_dirs = [Path(data3) / "worker-nodes" / i["id"] / "data" for i in insts]
         check(len(set(child_dirs)) == 2 and all(p.exists() for p in child_dirs),
               "local child workers use separate per-worker data directories")
+        local_tokens = instance_tokens(data3)
+        local_state = read_state(data3)
+        local_token_ok = True
+        local_env_only = True
+        local_pids = {}
+        for inst in insts:
+            token = local_tokens.get(inst["id"], "")
+            if not re.fullmatch(r"[0-9a-f]{32,128}", token):
+                local_token_ok = False
+            if token in json.dumps(insts):
+                local_token_ok = False
+            code, _ = worker_http_status(inst["http_url"] + "/api/state")
+            auth_code, _ = worker_http_status(
+                inst["http_url"] + "/api/state", token)
+            if code != 401 or auth_code != 200:
+                local_token_ok = False
+            entry = next((e for e in local_state.get("instances", [])
+                          if e.get("id") == inst["id"]), {})
+            pid = int(entry.get("pid") or
+                      (entry.get("instance") or {}).get("pid", 0))
+            local_pids[inst["id"]] = pid
+            if pid <= 0:
+                local_env_only = False
+                continue
+            try:
+                cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")
+                child_env = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                cmd_text = " ".join(part.decode(errors="replace")
+                                    for part in cmdline if part)
+                if token in cmd_text:
+                    local_env_only = False
+                if f"PEERIA_API_TOKEN={token}".encode() not in child_env:
+                    local_env_only = False
+            except OSError:
+                local_env_only = False
+        check(state_permissions(data3) == 0o600 and local_token_ok,
+              "local provider generates per-worker tokens, hidden from API and mode-0600 state")
+        check(local_env_only,
+              "local provider passes per-worker token via child env, not argv")
         for inst in insts:
             local_primary.req(
                 f"/api/workers/instances/{inst['id']}/remove", {})
+        check(all(not pid_alive(local_pids.get(inst["id"], 0))
+                  for inst in insts),
+              "removed local child workers are terminated")
         local_primary.stop()
         local_primary = None
 
+        # Health reconciliation: a stopped worker becomes unreachable (without
+        # being auto-destroyed) and returns to ready when healthy again.
+        data4 = root / "primary4"
+        os.makedirs(data4, exist_ok=True)
+        health_primary = Primary(
+            p2ppd, str(data4),
+            make_provider_args(root / "recorded4.txt", env_file))
+        health_primary.start()
+        status, dep = health_primary.req("/api/workers/deploy", {
+            "provider": "mock", "count": 1})
+        job = health_primary.wait_job(dep["job"]["id"])
+        check(job["status"] == "completed", "health-test worker deployed")
+        health_insts = health_primary.req(
+            "/api/workers/instances")[1]["instances"]
+        hworker = health_insts[0]
+        htoken = instance_tokens(data4).get(hworker["id"], "")
+        hstate = read_state(data4)
+        hentry = next(e for e in hstate["instances"]
+                      if e.get("id") == hworker["id"])
+        hpid = int(hentry.get("pid") or
+                   (hentry.get("instance") or {}).get("pid", 0))
+        hcmd_parts = Path(f"/proc/{hpid}/cmdline").read_bytes().split(b"\0")
+        hcmd = [p.decode() for p in hcmd_parts if p]
+        henv = Path(f"/proc/{hpid}/environ").read_bytes().split(b"\0")
+        check(hpid > 0 and htoken not in " ".join(hcmd) and
+              f"PEERIA_API_TOKEN={htoken}".encode() in henv,
+              "mock provider worker token is passed via env, not argv")
+        os.kill(hpid, signal.SIGTERM)
+        check(wait_pid_dead(hpid), "stop worker process for health transition")
+        deadline = time.time() + 25
+        became_unreachable = False
+        while time.time() < deadline:
+            status, cur = health_primary.req("/api/workers/instances")
+            items = cur.get("instances", [])
+            if len(items) == 1 and items[0].get("state") == "unreachable":
+                became_unreachable = True
+                break
+            time.sleep(0.3)
+        status, cur = health_primary.req("/api/workers/instances")
+        check(became_unreachable and len(cur.get("instances", [])) == 1,
+              "stopped worker is marked unreachable and not auto-destroyed")
+        replacement = subprocess.Popen(
+            hcmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "PEERIA_API_TOKEN": htoken},
+            start_new_session=True)
+        extra_pids.append(replacement.pid)
+        deadline = time.time() + 25
+        recovered = False
+        while time.time() < deadline:
+            status, cur = health_primary.req("/api/workers/instances")
+            items = cur.get("instances", [])
+            if len(items) == 1 and items[0].get("state") == "ready":
+                recovered = True
+                break
+            time.sleep(0.3)
+        check(recovered,
+              "healthy worker recovers from unreachable to ready after restart")
+        status, removed = health_primary.req(
+            f"/api/workers/instances/{hworker['id']}/remove", {})
+        check(status == 200, "recovered worker can still be removed")
+        if replacement.poll() is None:
+            replacement.terminate()
+            try:
+                replacement.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                replacement.kill()
+                replacement.wait(timeout=5)
+        health_primary.stop()
+        health_primary = None
+
         print("test_worker_controller_api: all checks passed")
     finally:
-        for node in [primary, budget_primary, local_primary]:
+        for pid in extra_pids:
+            if pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                wait_pid_dead(pid, timeout=5)
+            if pid_alive(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        for node in [primary, budget_primary, local_primary, health_primary]:
             if node is not None:
                 try:
                     node.cleanup_worker_pids()

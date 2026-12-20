@@ -6,14 +6,21 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+try:
+    import yaml  # type: ignore
+except Exception:
+    yaml = None
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from harness import Cluster, PeerError, wait_until  # noqa: E402
@@ -118,6 +125,9 @@ def main() -> int:
             wdir = state_dir / name
             data_dir = wdir / "data"
             data_dir.mkdir(parents=True, exist_ok=True)
+            token_match = re.search(
+                r"PEERIA_API_TOKEN=([0-9a-fA-F]+)", body.get("user_data", ""))
+            worker_token = token_match.group(1) if token_match else ""
             cmd = [
                 str(cluster.p2ppd),
                 "--data-dir", str(data_dir),
@@ -130,10 +140,14 @@ def main() -> int:
                 "--no-upnp",
                 "--no-lan-discovery",
             ]
+            env = os.environ.copy()
+            if worker_token:
+                env["PEERIA_API_TOKEN"] = worker_token
             log = open(wdir / "p2ppd.log", "ab")
             try:
                 proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, start_new_session=True)
+                                        stdin=subprocess.DEVNULL, start_new_session=True,
+                                        env=env)
             finally:
                 log.close()
             with lock:
@@ -149,6 +163,7 @@ def main() -> int:
                     "tags": tags,
                     "ports": ports,
                     "user_data": body.get("user_data"),
+                    "worker_token": worker_token,
                 }
                 created_requests.append(body)
             self._json(202, {"droplet": {
@@ -285,17 +300,39 @@ def main() -> int:
               all(w["endpoints"][0].startswith("tcp://127.0.0.1:")
                   for w in summary["workers"]),
               "DigitalOcean provisioner created two mock droplets via env-file token")
+        tokens = []
         with lock:
             check(len(droplets) == 2 and len(created_requests) == 2,
                   "mock DigitalOcean API received two authenticated droplet creates")
-            check(all("systemd-run" in req.get("user_data", "") and
+            for req in created_requests:
+                match = re.search(r"PEERIA_API_TOKEN=([0-9a-fA-F]+)",
+                                  req.get("user_data", ""))
+                tokens.append(match.group(1) if match else "")
+            check(all("systemd-run" not in req.get("user_data", "") and
+                      "/etc/systemd/system/peeria-worker-worker-" in req.get("user_data", "") and
+                      "DynamicUser=yes" in req.get("user_data", "") and
+                      "NoNewPrivileges=true" in req.get("user_data", "") and
+                      "ProtectSystem=strict" in req.get("user_data", "") and
+                      "ProtectHome=true" in req.get("user_data", "") and
+                      "Restart=on-failure" in req.get("user_data", "") and
+                      "EnvironmentFile=/etc/peeria-worker-worker-" in req.get("user_data", "") and
+                      "ExecStart=/usr/bin/p2ppd" in req.get("user_data", "") and
+                      "--token" not in req.get("user_data", "") and
+                      "systemctl enable --now" in req.get("user_data", "") and
                       "--listen-port" in req.get("user_data", "") and
                       req.get("region") == "nyc3" and
                       req.get("size") == "s-1vcpu-1gb" and
                       req.get("image") == "ubuntu-24-04-x64" and
                       "peeria-worker" in (req.get("tags") or [])
                       for req in created_requests),
-                  "DigitalOcean requests carry cloud-init bootstrap, tags and region/size/image")
+                  "DigitalOcean requests carry hardened persistent unit cloud-init, tags and region/size/image")
+            check(all(bool(re.fullmatch(r"[0-9a-f]{32,128}", token)) for token in tokens) and
+                  len(set(tokens)) == len(tokens) and
+                  all(f"PEERIA_API_TOKEN={token}" in req.get("user_data", "") and
+                      token not in next((line for line in req.get("user_data", "").splitlines()
+                                         if "ExecStart=" in line), "")
+                      for token, req in zip(tokens, created_requests)),
+                  "DigitalOcean cloud-init injects unique per-worker token in env file, not argv")
             check(all("00-peeria-hardening.conf" in req.get("user_data", "") and
                       "PermitRootLogin no" in req.get("user_data", "") and
                       "PasswordAuthentication no" in req.get("user_data", "") and
@@ -306,10 +343,49 @@ def main() -> int:
                       for req in created_requests),
                   "DigitalOcean provisioning injects key-only sudo-user SSH hardening and resolves provider SSH keys")
             check(all("peeria worker preflight" in req.get("user_data", "") and
-                      'systemd-run --unit="$unit"' in req.get("user_data", "") and
                       "data_dir=/var/lib/peeria-worker-worker-" in req.get("user_data", "")
                       for req in created_requests),
                   "DigitalOcean cloud-init uses per-worker unit/data dir and fail-fast port preflight")
+            if yaml is not None:
+                parsed_docs = [yaml.safe_load(req.get("user_data", ""))
+                               for req in created_requests]
+                check(all(isinstance(doc, dict) and isinstance(doc.get("runcmd"), list)
+                          and doc.get("ssh_pwauth") is False for doc in parsed_docs),
+                      "DigitalOcean cloud-init is valid YAML with hardening and runcmd")
+        log_text = log_path.read_text(errors="replace")
+        check(all(token and token not in log_text for token in tokens),
+              "DigitalOcean worker tokens never appear in supervisor logs")
+
+        tokens_by_worker = {}
+        with lock:
+            for d in droplets.values():
+                for tag in d.get("tags") or []:
+                    if isinstance(tag, str) and tag.startswith("peeria-worker-id-"):
+                        tokens_by_worker[tag[len("peeria-worker-id-"):]] = \
+                            d.get("worker_token", "")
+        unauthenticated_denied = True
+        authenticated_ok = True
+        for worker in summary["workers"]:
+            token = tokens_by_worker.get(worker["id"], "")
+            try:
+                urllib.request.urlopen(worker["http_url"] + "/api/state", timeout=3)
+                unauthenticated_denied = False
+            except urllib.error.HTTPError as exc:
+                if exc.code != 401:
+                    unauthenticated_denied = False
+            except Exception:
+                unauthenticated_denied = False
+            req = urllib.request.Request(
+                worker["http_url"] + "/api/state",
+                headers={"X-Peeria-Token": token} if token else {})
+            try:
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    if resp.status != 200:
+                        authenticated_ok = False
+            except Exception:
+                authenticated_ok = False
+        check(unauthenticated_denied and authenticated_ok,
+              "DigitalOcean worker HTTP API rejects missing token and accepts per-worker token")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "DigitalOcean workers enrolled in primary directory")
@@ -332,9 +408,12 @@ def main() -> int:
               "DigitalOcean droplets form distinct failure domains for placement")
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
-            coll = json.loads(urllib.request.urlopen(
+            token = tokens_by_worker.get(worker["id"], "")
+            req = urllib.request.Request(
                 worker["http_url"] + f"/api/catalog/collections/{cid}",
-                timeout=5).read().decode("utf-8"))
+                headers={"X-Peeria-Token": token} if token else {})
+            coll = json.loads(urllib.request.urlopen(
+                req, timeout=5).read().decode("utf-8"))
             if not (coll.get("blocks_known") and
                     coll.get("blocks_present", 0) >= coll.get("block_count", 1)):
                 raise PeerError("DigitalOcean mock worker did not fetch collection")
@@ -356,8 +435,9 @@ def main() -> int:
                 pass
         audit_text = audit_path.read_text(encoding="utf-8")
         check("test-do-token" not in audit_text and
+              all(token not in audit_text for token in tokens) and
               '"event": "worker_destroyed"' in audit_text,
-              "DigitalOcean token stays out of audit log and shutdown is audited")
+              "DigitalOcean and worker API tokens stay out of audit log and shutdown is audited")
         print("validation_provider_digitalocean: all checks passed", flush=True)
         return 0
     finally:

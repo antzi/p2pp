@@ -63,6 +63,7 @@ private:
         std::string state;
         std::string http_url;
         std::string endpoint;
+        std::string worker_api_token; /* internal only; never exposed via API/audit */
         std::string identity_pk;
         std::string device_pk;
         std::string device_cert;
@@ -75,6 +76,7 @@ private:
         int64_t pid = 0;
         int64_t created_at = 0;
         int64_t updated_at = 0;
+        int64_t last_health_at = 0;
     };
     struct Job {
         std::string id;
@@ -138,6 +140,8 @@ private:
                         std::string &error);
     void syncAndAssign(const std::vector<std::string> &worker_ids);
     void maybeAutoScale();
+    bool probeWorkerHealth(const Instance &inst, std::string &error) const;
+    void healthCheckTick();
     std::string nextWorkerIdLocked();
     Job *findJobLocked(const std::string &id);
     Instance *findInstanceLocked(const std::string &id);
@@ -152,6 +156,7 @@ private:
     bool m_started = false;
     std::thread m_thread;
     State m_state;
+    size_t m_health_cursor = 0;
     std::vector<Provider> m_providers;
     std::string m_state_path;
     std::string m_audit_path;

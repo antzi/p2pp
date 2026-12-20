@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import signal
 import subprocess
 import sys
@@ -26,7 +27,7 @@ def alive(pid: int) -> bool:
         return False
 
 
-def provision(spec: dict) -> dict:
+def provision(spec: dict, issue_token: bool = False) -> dict:
     wid = spec["worker_id"]
     data_dir = Path(spec["data_dir"])
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -44,18 +45,27 @@ def provision(spec: dict) -> dict:
         "--no-upnp",
         "--no-lan-discovery",
     ]
+    token = secrets.token_hex(32) if issue_token else ""
+    env = None
+    if token:
+        env = os.environ.copy()
+        env["PEERIA_API_TOKEN"] = token
     log = open(log_path, "ab")
     try:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=env)
     finally:
         log.close()
-    return {
+    result = {
         "ok": True,
         "http_url": f"http://127.0.0.1:{spec['http_port']}",
         "endpoint": f"tcp://127.0.0.1:{spec['listen_port']}",
         "instance": {"worker_id": wid, "pid": proc.pid},
     }
+    if token:
+        result["worker_api_token"] = token
+    return result
 
 
 def destroy(instance: dict) -> dict:
@@ -95,12 +105,14 @@ def main() -> int:
     parser.add_argument("--record-env", action="append", default=[],
                         metavar="KEY=FILE",
                         help="append the environment value for KEY to FILE on provision (test only)")
+    parser.add_argument("--issue-token", action="store_true",
+                        help="generate a per-worker API token, pass it via child env and return worker_api_token (test only)")
     args = parser.parse_args()
     payload = json.loads(sys.stdin.read())
     action = payload.get("action")
     if action == "provision":
         spec = payload.get("spec") or {}
-        result = provision(spec)
+        result = provision(spec, issue_token=args.issue_token)
         for item in args.record_env:
             if "=" not in item:
                 continue

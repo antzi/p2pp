@@ -76,6 +76,41 @@ bool validProviderId(const std::string &id)
     return true;
 }
 
+std::string redactTokenFields(std::string text)
+{
+    const std::string key = "\"worker_api_token\"";
+    size_t pos = 0;
+    while ((pos = text.find(key, pos)) != std::string::npos) {
+        size_t colon = pos + key.size();
+        while (colon < text.size() &&
+               std::isspace(static_cast<unsigned char>(text[colon])))
+            ++colon;
+        if (colon >= text.size() || text[colon] != ':')
+            break;
+        ++colon;
+        while (colon < text.size() &&
+               std::isspace(static_cast<unsigned char>(text[colon])))
+            ++colon;
+        if (colon >= text.size() || text[colon] != '"')
+            break;
+        size_t end = colon + 1;
+        while (end < text.size()) {
+            if (text[end] == '\\' && end + 1 < text.size()) {
+                end += 2;
+                continue;
+            }
+            if (text[end] == '"')
+                break;
+            ++end;
+        }
+        if (end >= text.size())
+            break;
+        text.replace(colon + 1, end - colon - 1, "[redacted]");
+        pos = colon + 1 + std::string("[redacted]").size();
+    }
+    return text;
+}
+
 std::string jsonString(const Value &v)
 {
     switch (v.type) {
@@ -208,16 +243,85 @@ std::string readFileText(const std::string &path)
 
 bool writeFileAtomic(const std::string &path, const std::string &data)
 {
+    /* State and budget files may contain worker API tokens: create the
+       temporary file mode 0600 from the start and require 0600 for the
+       final file as well. */
     const std::string tmp = path + ".tmp";
-    {
-        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f)
-            return false;
-        f << data;
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return false;
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        unlink(tmp.c_str());
+        return false;
     }
-    std::error_code ec;
-    std::filesystem::rename(tmp, path, ec);
-    return !ec;
+    size_t offset = 0;
+    while (offset < data.size()) {
+        ssize_t n = write(fd, data.data() + offset, data.size() - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            unlink(tmp.c_str());
+            return false;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    (void)fsync(fd);
+    if (close(fd) != 0) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    if (rename(tmp.c_str(), path.c_str()) != 0) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    (void)chmod(path.c_str(), 0600);
+    return true;
+}
+
+bool generateWorkerToken(std::string &token)
+{
+    unsigned char bytes[32];
+    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    size_t offset = 0;
+    while (offset < sizeof(bytes)) {
+        ssize_t n = read(fd, bytes + offset, sizeof(bytes) - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return false;
+        }
+        if (n == 0) {
+            close(fd);
+            return false;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    close(fd);
+    static const char hex[] = "0123456789abcdef";
+    token.clear();
+    token.reserve(sizeof(bytes) * 2);
+    for (unsigned char b : bytes) {
+        token.push_back(hex[b >> 4]);
+        token.push_back(hex[b & 0x0f]);
+    }
+    return true;
+}
+
+void stripSensitiveInstanceFields(Value &v)
+{
+    if (v.isObject()) {
+        v.object.erase("worker_api_token");
+        v.object.erase("worker_token");
+        v.object.erase("api_token");
+        for (auto &kv : v.object)
+            stripSensitiveInstanceFields(kv.second);
+    } else if (v.isArray()) {
+        for (Value &item : v.array)
+            stripSensitiveInstanceFields(item);
+    }
 }
 
 bool readEnvFile(const std::string &path, std::map<std::string, std::string> &out,
@@ -284,7 +388,8 @@ bool httpRequest(const std::string &method, const std::string &url,
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curlWrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT,
+                     std::min<long>(10L, std::max<long>(1L, timeout_sec)));
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, timeout_sec);
     curl_easy_setopt(curl, CURLOPT_NOPROXY, "*");
 #if LIBCURL_VERSION_NUM >= 0x075500
@@ -465,6 +570,7 @@ void WorkerController::loadState()
                 inst.state = getStr(iv, "state");
                 inst.http_url = getStr(iv, "http_url");
                 inst.endpoint = getStr(iv, "endpoint");
+                inst.worker_api_token = getStr(iv, "worker_api_token");
                 inst.identity_pk = getStr(iv, "identity_pk");
                 inst.device_pk = getStr(iv, "device_pk");
                 inst.device_cert = getStr(iv, "device_cert");
@@ -475,8 +581,11 @@ void WorkerController::loadState()
                 inst.pid = iv.getInt("pid", 0);
                 inst.created_at = iv.getInt("created_at", 0);
                 inst.updated_at = iv.getInt("updated_at", 0);
-                if (const Value *pi = iv.get("instance"))
+                inst.last_health_at = iv.getInt("last_health_at", 0);
+                if (const Value *pi = iv.get("instance")) {
                     inst.provider_instance = *pi;
+                    stripSensitiveInstanceFields(inst.provider_instance);
+                }
                 if (inst.id.empty() || inst.provider.empty())
                     continue;
                 m_state.instances.push_back(std::move(inst));
@@ -555,6 +664,8 @@ void WorkerController::saveStateLocked() const
         setString(iv, "state", inst.state);
         setString(iv, "http_url", inst.http_url);
         setString(iv, "endpoint", inst.endpoint);
+        if (!inst.worker_api_token.empty())
+            setString(iv, "worker_api_token", inst.worker_api_token);
         setString(iv, "identity_pk", inst.identity_pk);
         setString(iv, "device_pk", inst.device_pk);
         setString(iv, "device_cert", inst.device_cert);
@@ -565,6 +676,7 @@ void WorkerController::saveStateLocked() const
         setNumber(iv, "pid", static_cast<double>(inst.pid));
         setNumber(iv, "created_at", static_cast<double>(inst.created_at));
         setNumber(iv, "updated_at", static_cast<double>(inst.updated_at));
+        setNumber(iv, "last_health_at", static_cast<double>(inst.last_health_at));
         setField(iv, "instance", inst.provider_instance);
         instances.array.push_back(std::move(iv));
     }
@@ -817,18 +929,19 @@ bool WorkerController::runProvider(const Provider &provider,
         const int code = exited && WIFEXITED(wait_status)
             ? WEXITSTATUS(wait_status) : -1;
         error = "provisioner command failed (" + std::to_string(code) + "): " +
-                stderr_text.substr(0, 400);
+                redactTokenFields(stderr_text.substr(0, 400));
         return false;
     }
     std::string parse_error;
     if (!peeria::json::parse(stdout_text, result, &parse_error) ||
         !result.isObject()) {
         error = "provisioner returned invalid JSON: " +
-                stdout_text.substr(0, 300);
+                redactTokenFields(stdout_text.substr(0, 300));
         return false;
     }
     if (result.has("ok") && !result.getBool("ok", false)) {
-        error = result.getString("error", "provisioner returned ok=false");
+        error = redactTokenFields(
+            result.getString("error", "provisioner returned ok=false"));
         return false;
     }
     return true;
@@ -883,6 +996,11 @@ bool WorkerController::provisionLocal(const std::string &worker_id,
         return false;
     }
     const std::string exe = selfExePath();
+    std::string worker_token;
+    if (!generateWorkerToken(worker_token)) {
+        error = "cannot generate local worker API token";
+        return false;
+    }
     int log_fd = open(log_path.c_str(), O_CREAT | O_WRONLY | O_APPEND, 0644);
     if (log_fd < 0) {
         error = "cannot open local worker log";
@@ -919,12 +1037,15 @@ bool WorkerController::provisionLocal(const std::string &worker_id,
         dup2(log_fd, STDOUT_FILENO);
         dup2(log_fd, STDERR_FILENO);
         if (log_fd > 2) close(log_fd);
+        /* Pass the per-worker API token through the environment, never argv. */
+        setenv("PEERIA_API_TOKEN", worker_token.c_str(), 1);
         execv(exe.c_str(), argv.data());
         _exit(127);
     }
     close(log_fd);
     result = objectValue();
     setBool(result, "ok", true);
+    setString(result, "worker_api_token", worker_token);
     setString(result, "http_url", "http://127.0.0.1:" + std::to_string(http_port));
     setString(result, "endpoint", "tcp://127.0.0.1:" + std::to_string(listen_port));
     Value inst = objectValue();
@@ -1000,6 +1121,7 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
     out.state = "provisioning";
     out.http_url = result.getString("http_url", "");
     out.endpoint = result.getString("endpoint", "");
+    out.worker_api_token = result.getString("worker_api_token", "");
     if (out.http_url.empty())
         out.http_url = "http://127.0.0.1:" + std::to_string(http_port);
     if (out.endpoint.empty()) {
@@ -1007,8 +1129,12 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
         out.endpoint = "tcp://127.0.0.1:" +
             std::to_string(embedded ? result.getInt("listen_port") : listen_port);
     }
-    if (const Value *inst = result.get("instance"))
+    if (const Value *inst = result.get("instance")) {
         out.provider_instance = *inst;
+        /* Tokens are stored internally on the instance, never forwarded back
+           to providers in destroy payloads or persisted as provider metadata. */
+        stripSensitiveInstanceFields(out.provider_instance);
+    }
     if (out.provider_instance.isObject()) {
         if (const Value *pid = out.provider_instance.get("pid"))
             if (pid->isNumber()) out.pid = static_cast<int64_t>(pid->number);
@@ -1042,7 +1168,7 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
         long status = 0;
         std::string response, herr;
         if (!httpRequest("GET", out.http_url + "/api/health", "",
-                         m_cfg.api_token, status, response, herr, 5))
+                         out.worker_api_token, status, response, herr, 5))
             return false;
         if (status < 200 || status >= 300)
             return false;
@@ -1058,7 +1184,7 @@ bool WorkerController::provisionOne(const Job &job, const std::string &worker_id
         long status = 0;
         std::string response, herr;
         if (!httpRequest("GET", out.http_url + "/api/state", "",
-                         m_cfg.api_token, status, response, herr, 10) ||
+                         out.worker_api_token, status, response, herr, 10) ||
             status < 200 || status >= 300 ||
             !peeria::json::parse(response, state)) {
             error = "cannot read worker state";
@@ -1112,7 +1238,7 @@ bool WorkerController::connectOne(Instance &inst, std::string &error)
         long status = 0;
         std::string response, werr;
         if (!httpRequest("POST", inst.http_url + path, jsonString(payload),
-                         m_cfg.api_token, status, response, werr, 15) ||
+                         inst.worker_api_token, status, response, werr, 15) ||
             status < 200 || status >= 300 ||
             !peeria::json::parse(response, out)) {
             error = "worker API " + path + " failed: " +
@@ -1153,7 +1279,7 @@ bool WorkerController::connectOne(Instance &inst, std::string &error)
         long status = 0;
         std::string response, werr;
         if (!httpRequest("GET", inst.http_url + "/api/state", "",
-                         m_cfg.api_token, status, response, werr, 5) ||
+                         inst.worker_api_token, status, response, werr, 5) ||
             status < 200 || status >= 300)
             return false;
         Value st;
@@ -1183,16 +1309,37 @@ bool WorkerController::destroyLocal(const Instance &inst, std::string &error)
         pid = inst.provider_instance.getInt("pid", 0);
     if (pid <= 0)
         return true;
-    if (kill(static_cast<pid_t>(pid), 0) != 0)
+    const pid_t child = static_cast<pid_t>(pid);
+    auto process_gone = [&]() -> bool {
+        int wait_status = 0;
+        const pid_t reaped = waitpid(child, &wait_status, WNOHANG);
+        if (reaped == child)
+            return true;
+        if (kill(child, 0) != 0)
+            return true;
+        /* A direct child that exited but was not reaped yet (or a zombie
+           orphan) is effectively gone for cleanup purposes. */
+        std::ifstream stat_file("/proc/" + std::to_string(child) + "/stat");
+        std::string stat_line;
+        if (!std::getline(stat_file, stat_line))
+            return true;
+        const size_t rparen = stat_line.rfind(')');
+        if (rparen != std::string::npos && rparen + 2 < stat_line.size() &&
+            stat_line[rparen + 2] == 'Z')
+            return true;
+        return false;
+    };
+    if (process_gone())
         return true;
-    kill(static_cast<pid_t>(pid), SIGTERM);
+    kill(child, SIGTERM);
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
     while (std::chrono::steady_clock::now() < deadline) {
-        if (kill(static_cast<pid_t>(pid), 0) != 0)
+        if (process_gone())
             return true;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    kill(static_cast<pid_t>(pid), SIGKILL);
+    kill(child, SIGKILL);
+    process_gone();
     return true;
 }
 
@@ -1213,6 +1360,7 @@ bool WorkerController::destroyProvider(const Instance &inst, std::string &error)
     setString(payload, "action", "destroy");
     Value instance = inst.provider_instance.isObject()
         ? inst.provider_instance : objectValue();
+    stripSensitiveInstanceFields(instance);
     setField(payload, "instance", instance);
     Value result;
     if (!runProvider(*provider, payload, result, error))
@@ -1574,7 +1722,8 @@ void WorkerController::syncAndAssign(const std::vector<std::string> &worker_ids)
                 long status = 0;
                 std::string response, werr;
                 if (!httpRequest("GET", inst.http_url + "/api/catalog/feed?limit=1",
-                                 "", m_cfg.api_token, status, response, werr, 5) ||
+                                 "", inst.worker_api_token,
+                                 status, response, werr, 5) ||
                     status < 200 || status >= 300)
                     return false;
                 Value f;
@@ -1659,7 +1808,8 @@ void WorkerController::syncAndAssign(const std::vector<std::string> &worker_ids)
             long status = 0;
             std::string response, werr;
             if (httpRequest("POST", inst.http_url + "/api/catalog/collections/" +
-                            cid + "/fetch", jsonString(body), m_cfg.api_token,
+                            cid + "/fetch", jsonString(body),
+                            inst.worker_api_token,
                             status, response, werr, 30) &&
                 status >= 200 && status < 300) {
                 appendAudit("assigned", {{"collection", cid}, {"worker_id", wid}});
@@ -1798,13 +1948,105 @@ bool WorkerController::removeInstance(const std::string &id, bool drain_only,
     return true;
 }
 
+bool WorkerController::probeWorkerHealth(const Instance &inst,
+                                         std::string &error) const
+{
+    error.clear();
+    if (inst.http_url.empty()) {
+        error = "instance has no http_url";
+        return false;
+    }
+    long status = 0;
+    std::string response;
+    if (!httpRequest("GET", inst.http_url + "/api/health", "",
+                     inst.worker_api_token, status, response, error, 2))
+        return false;
+    if (status < 200 || status >= 300) {
+        error = "health HTTP " + std::to_string(status);
+        return false;
+    }
+    Value health;
+    if (!peeria::json::parse(response, health) ||
+        !health.getBool("ok", false)) {
+        error = "invalid health response";
+        return false;
+    }
+    return true;
+}
+
+void WorkerController::healthCheckTick()
+{
+    if (m_stop.load())
+        return;
+    Instance target;
+    bool have_target = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<Instance> candidates;
+        for (const Instance &inst : m_state.instances) {
+            if ((inst.state == "ready" || inst.state == "unreachable") &&
+                !inst.http_url.empty())
+                candidates.push_back(inst);
+        }
+        if (candidates.empty()) {
+            m_health_cursor = 0;
+            return;
+        }
+        if (m_health_cursor >= candidates.size())
+            m_health_cursor = 0;
+        target = candidates[m_health_cursor];
+        m_health_cursor = (m_health_cursor + 1) % candidates.size();
+        have_target = true;
+    }
+    if (!have_target)
+        return;
+    std::string health_error;
+    const bool healthy = probeWorkerHealth(target, health_error);
+    if (m_stop.load())
+        return;
+    bool became_unreachable = false;
+    bool became_ready = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Instance *cur = findInstanceLocked(target.id);
+        if (!cur)
+            return;
+        if (cur->state != "ready" && cur->state != "unreachable")
+            return;
+        const int64_t now = nowSec();
+        cur->last_health_at = now;
+        if (!healthy && cur->state == "ready") {
+            cur->state = "unreachable";
+            cur->updated_at = now;
+            became_unreachable = true;
+        } else if (healthy && cur->state == "unreachable") {
+            cur->state = "ready";
+            cur->updated_at = now;
+            became_ready = true;
+        }
+        if (became_unreachable || became_ready)
+            saveStateLocked();
+    }
+    if (became_unreachable) {
+        appendAudit("worker_unreachable", {
+            {"worker_id", target.id},
+            {"error", health_error.substr(0, 200)}});
+    } else if (became_ready) {
+        appendAudit("worker_recovered", {{"worker_id", target.id}});
+        if (!m_stop.load())
+            syncAndAssign({target.id});
+    }
+}
+
 void WorkerController::run()
 {
     auto next_autoscale = std::chrono::steady_clock::now() +
                           std::chrono::seconds(2);
+    auto next_health = std::chrono::steady_clock::now();
     while (!m_stop.load()) {
         std::string job_id;
         std::string action;
+        bool run_housekeeping = false;
         {
             std::unique_lock<std::mutex> lock(m_mutex);
             Job *found = nullptr;
@@ -1824,6 +2066,14 @@ void WorkerController::run()
                 m_cv.wait_for(lock, std::chrono::milliseconds(300),
                               [&]() { return m_stop.load() || m_wake; });
                 m_wake = false;
+                bool busy = false;
+                for (const Job &j : m_state.jobs) {
+                    if (j.status == "queued" || j.status == "running") {
+                        busy = true;
+                        break;
+                    }
+                }
+                run_housekeeping = !busy;
             }
         }
         if (!job_id.empty()) {
@@ -1833,10 +2083,16 @@ void WorkerController::run()
                 processDeployJob(job_id);
             continue;
         }
-        if (std::chrono::steady_clock::now() >= next_autoscale) {
-            next_autoscale = std::chrono::steady_clock::now() +
-                             std::chrono::seconds(2);
+        if (!run_housekeeping)
+            continue;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= next_autoscale) {
+            next_autoscale = now + std::chrono::seconds(2);
             maybeAutoScale();
+        }
+        if (!m_stop.load() && now >= next_health) {
+            next_health = now + std::chrono::seconds(2);
+            healthCheckTick();
         }
     }
 }
@@ -1892,6 +2148,7 @@ bool WorkerController::instancesJson(std::string &response_json,
         setString(iv, "job_id", inst.job_id);
         setNumber(iv, "created_at", static_cast<double>(inst.created_at));
         setNumber(iv, "updated_at", static_cast<double>(inst.updated_at));
+        setNumber(iv, "last_health_at", static_cast<double>(inst.last_health_at));
         std::vector<std::string> assigned;
         for (const auto &kv : m_state.assignments) {
             if (std::find(kv.second.begin(), kv.second.end(), inst.id) !=

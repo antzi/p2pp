@@ -25,8 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
-import shlex
+import secrets
 import sys
 import time
 import urllib.error
@@ -38,6 +37,7 @@ from peeria_vps_hardening import (
     load_public_key_files,
     merge_public_keys,
     render_cloud_init_hardening,
+    render_worker_bootstrap_script,
 )
 
 
@@ -102,7 +102,10 @@ def fetch_provider_public_keys(args, token: str) -> list[str]:
 
 def render_user_data(args, spec: dict, worker_id: str, http_port: int,
                      listen_port: int, dht_port: int, name: str,
-                     public_keys: list[str] | None = None) -> str:
+                     public_keys: list[str] | None = None,
+                     worker_api_token: str = "") -> str:
+    if not worker_api_token:
+        worker_api_token = secrets.token_hex(32)
     user_data_file = getattr(args, "user_data_file", "")
     if user_data_file:
         with open(user_data_file, encoding="utf-8") as f:
@@ -114,63 +117,21 @@ def render_user_data(args, spec: dict, worker_id: str, http_port: int,
             parts.append(render_cloud_init_hardening(
                 getattr(args, "deploy_user", "deploy"), public_keys or []))
         parts.append("package_update: true\nruncmd:\n")
-        safe_id = re.sub(r"[^A-Za-z0-9_.-]", "-", worker_id)[:48] or "worker"
-        unit = f"peeria-worker-{safe_id}"
-        data_dir = f"/var/lib/peeria-worker-{safe_id}"
         if harden:
             parts.append("  - " + json.dumps(SSHD_RELOAD_COMMAND) + "\n")
-        parts.append(
-            "  - |\n"
-            "    set -eu\n"
-            f"    unit={shlex.quote(unit)}\n"
-            f"    data_dir={shlex.quote(data_dir)}\n"
-            f"    http_port={http_port}\n"
-            f"    listen_port={listen_port}\n"
-            f"    dht_port={dht_port}\n"
-            "    if [ -e \"$data_dir\" ]; then\n"
-            "      echo \"peeria worker preflight: data dir already exists: $data_dir\" >&2\n"
-            "      exit 1\n"
-            "    fi\n"
-            "    if systemctl list-unit-files \"$unit.service\" 2>/dev/null | grep -q \"$unit\"; then\n"
-            "      echo \"peeria worker preflight: systemd unit already exists: $unit\" >&2\n"
-            "      exit 1\n"
-            "    fi\n"
-            "    check_port() {\n"
-            "      proto=\"$1\"; port=\"$2\"\n"
-            "      if command -v ss >/dev/null 2>&1; then\n"
-            "        if [ \"$proto\" = udp ]; then flag=-lun; else flag=-ltn; fi\n"
-            "        if ss -H \"$flag\" 2>/dev/null | awk -v p=\"$port\" '{ n=split($4,a,\":\"); if (a[n]==p) f=1 } END { exit(f ? 0 : 1) }'; then\n"
-            "          return 1\n"
-            "        fi\n"
-            "        return 0\n"
-            "      fi\n"
-            "      hex=$(printf '%04X' \"$port\")\n"
-            "      files=\"/proc/net/tcp /proc/net/tcp6\"\n"
-            "      [ \"$proto\" = udp ] && files=\"/proc/net/udp /proc/net/udp6\"\n"
-            "      for f in $files; do\n"
-            "        [ -r \"$f\" ] || continue\n"
-            "        if awk -v h=\"$hex\" -v proto=\"$proto\" 'NR>1 { split($2,a,\":\"); if (a[2]==h && (proto==\"udp\" || $4==\"0A\")) f=1 } END { exit(f ? 0 : 1) }' \"$f\"; then\n"
-            "          return 1\n"
-            "        fi\n"
-            "      done\n"
-            "      return 0\n"
-            "    }\n"
-            "    check_port tcp \"$http_port\" || { echo \"peeria worker preflight: HTTP port $http_port is busy\" >&2; exit 1; }\n"
-            "    check_port tcp \"$listen_port\" || { echo \"peeria worker preflight: listen port $listen_port is busy\" >&2; exit 1; }\n"
-            "    check_port udp \"$dht_port\" || { echo \"peeria worker preflight: DHT port $dht_port is busy\" >&2; exit 1; }\n"
-            "    conf_ports=$(grep -hE '^(http_port|listen_port|dht_port)=' /etc/peeria-node/node.conf /etc/peeria-node-*/node.conf 2>/dev/null | cut -d= -f2 || true)\n"
-            "    env_ports=$(grep -hE '^PEERIA_(HTTP|LISTEN|DHT)_PORT=' /opt/peeria-node*/.env 2>/dev/null | cut -d= -f2 || true)\n"
-            "    for used in $conf_ports $env_ports; do\n"
-            "      if [ \"$used\" = \"$http_port\" ] || [ \"$used\" = \"$listen_port\" ] || [ \"$used\" = \"$dht_port\" ]; then\n"
-            "        echo \"peeria worker preflight: requested port $used conflicts with an existing Peeria Node config\" >&2\n"
-            "        exit 1\n"
-            "      fi\n"
-            "    done\n"
-            f"    curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(args.node_deb_url)}\n"
-            "    apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)\n"
-            "    install -d -m 0755 \"$data_dir\"\n"
-            f"    systemd-run --unit=\"$unit\" --collect {shlex.quote(args.remote_p2ppd)} --data-dir \"$data_dir\" --listen-port \"$listen_port\" --dht-port \"$dht_port\" --http-bind 0.0.0.0 --http-port \"$http_port\" --name {shlex.quote(name)} --log-level info --no-upnp --no-lan-discovery\n"
+        script = render_worker_bootstrap_script(
+            worker_id,
+            node_deb_url=args.node_deb_url,
+            remote_p2ppd=args.remote_p2ppd,
+            http_port=http_port,
+            listen_port=listen_port,
+            dht_port=dht_port,
+            name=name,
+            worker_api_token=worker_api_token,
         )
+        parts.append("  - |\n")
+        for line in script.rstrip("\n").splitlines():
+            parts.append("    " + line + "\n")
         text = "".join(parts)
     else:
         raise RuntimeError("provide --node-deb-url or --user-data-file")
@@ -180,6 +141,7 @@ def render_user_data(args, spec: dict, worker_id: str, http_port: int,
         "__LISTEN_PORT__": str(listen_port),
         "__DHT_PORT__": str(dht_port),
         "__NAME__": name,
+        "__WORKER_API_TOKEN__": worker_api_token,
     }
     for key, value in replacements.items():
         text = text.replace(key, value)
@@ -201,8 +163,10 @@ def provision(args, spec: dict, token: str) -> dict:
         provider_keys = fetch_provider_public_keys(args, token)
         repo_keys = load_public_key_files(getattr(args, "deploy_public_key_file", []))
         public_keys = merge_public_keys(provider_keys, repo_keys)
+    worker_api_token = secrets.token_hex(32)
     user_data = render_user_data(args, spec, worker_id, http_port,
-                                 listen_port, dht_port, name, public_keys)
+                                 listen_port, dht_port, name, public_keys,
+                                 worker_api_token=worker_api_token)
     payload = {
         "name": server_name,
         "server_type": args.server_type,
@@ -248,6 +212,7 @@ def provision(args, spec: dict, token: str) -> dict:
         "ok": True,
         "http_url": f"http://{controller_host}:{http_port}",
         "endpoint": f"tcp://{advertise_host}:{listen_port}",
+        "worker_api_token": worker_api_token,
         "placement": {
             "host": str(server_id),
             "provider": "hetzner",

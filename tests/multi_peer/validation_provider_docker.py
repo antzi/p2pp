@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -87,6 +90,62 @@ def main() -> int:
               all(w["endpoints"][0].startswith("tcp://127.0.0.1:")
                   for w in summary["workers"]),
               "docker provisioner started two worker containers")
+        docker_bin = shlex.split(os.environ.get("PEERIA_DOCKER_BIN", "docker"))
+        tokens_by_worker = {}
+        args_by_worker = {}
+        for worker in summary["workers"]:
+            ps = subprocess.run(
+                docker_bin + ["ps", "-q", "--filter",
+                              f"label=peeria.worker_id={worker['id']}"],
+                capture_output=True, text=True, timeout=30)
+            cid = next((line.strip() for line in ps.stdout.splitlines()
+                        if line.strip()), "")
+            token = ""
+            args_json = ""
+            if cid:
+                inspect = subprocess.run(
+                    docker_bin + ["inspect", "--format",
+                                  "{{json .Config.Env}}", cid],
+                    capture_output=True, text=True, timeout=30)
+                try:
+                    for entry in json.loads(inspect.stdout or "[]"):
+                        if isinstance(entry, str) and entry.startswith("PEERIA_API_TOKEN="):
+                            token = entry.split("=", 1)[1]
+                except Exception:
+                    token = ""
+                args_proc = subprocess.run(
+                    docker_bin + ["inspect", "--format", "{{json .Args}}", cid],
+                    capture_output=True, text=True, timeout=30)
+                args_json = args_proc.stdout
+            tokens_by_worker[worker["id"]] = token
+            args_by_worker[worker["id"]] = args_json
+        check(all(bool(tokens_by_worker.get(w["id"])) and
+                  tokens_by_worker[w["id"]] not in args_by_worker.get(w["id"], "")
+                  for w in summary["workers"]),
+              "docker worker containers receive per-worker token via env, not argv")
+        unauth_denied = True
+        auth_ok = True
+        for worker in summary["workers"]:
+            token = tokens_by_worker.get(worker["id"], "")
+            try:
+                urllib.request.urlopen(worker["http_url"] + "/api/state", timeout=3)
+                unauth_denied = False
+            except urllib.error.HTTPError as exc:
+                if exc.code != 401:
+                    unauth_denied = False
+            except Exception:
+                unauth_denied = False
+            req = urllib.request.Request(
+                worker["http_url"] + "/api/state",
+                headers={"X-Peeria-Token": token} if token else {})
+            try:
+                with urllib.request.urlopen(req, timeout=3) as resp:
+                    if resp.status != 200:
+                        auth_ok = False
+            except Exception:
+                auth_ok = False
+        check(unauth_denied and auth_ok,
+              "docker worker HTTP API rejects missing token and accepts per-worker token")
         status = primary.get("/api/workers")
         check(len(status["workers"]) == 2,
               "docker workers enrolled in primary directory")
@@ -98,9 +157,11 @@ def main() -> int:
               "signed worker directory records Docker provider and host failure domain")
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
-            body = urllib.request.urlopen(
+            token = tokens_by_worker.get(worker["id"], "")
+            req = urllib.request.Request(
                 worker["http_url"] + f"/api/catalog/collections/{cid}",
-                timeout=5).read()
+                headers={"X-Peeria-Token": token} if token else {})
+            body = urllib.request.urlopen(req, timeout=5).read()
             coll = json.loads(body.decode("utf-8"))
             if not (coll.get("blocks_known") and
                     coll.get("blocks_present", 0) >= coll.get("block_count", 1)):

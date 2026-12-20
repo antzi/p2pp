@@ -107,23 +107,30 @@ Lifecycle:
    revoked on drain.
 
 Security rules: provider credentials stay in the primary controller; cloud-init
-receives only a one-time/bounded join token; worker process runs unprivileged
-with per-worker data dirs/cache quota; worker certificates are restricted
-(serve-content/catalog) or independent identities authorized by the signed
-directory; no root/identity seed on rented hosts. VPS provider cloud-init also
-performs preparatory host hardening before the worker starts: it creates a
+receives only a one-time/bounded per-worker API token; worker process runs
+unprivileged with per-worker data dirs/cache quota; worker certificates are
+restricted (serve-content/catalog) or independent identities authorized by the
+signed directory; no root/identity seed on rented hosts. VPS provider cloud-init
+also performs preparatory host hardening before the worker starts: it creates a
 regular sudo user (`deploy` by default, locked password with NOPASSWD sudo),
 installs resolved provider SSH public keys (`--ssh-keys`) and/or local
 `--deploy-public-key-file` keys for that user, writes
 `/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`,
 `PasswordAuthentication no`, `KbdInteractiveAuthentication no`,
-`AllowUsers deploy`), and validates/reloads sshd (`sshd -t`). This runs before
-the node package install/worker launch in the same cloud-init and is enabled by
-default for generated Hetzner/DigitalOcean user-data; use `--deploy-user`,
-`--no-hardening`, or a custom `--user-data-file` (passed through verbatim) as
-needed. For an existing manually created VPS,
-`scripts/harden-peeria-vps.sh --user deploy --ssh-key-file <pubkey>` applies the
-same drop-in and only then should deployment proceed.
+`AllowUsers deploy`), and validates/reloads sshd (`sshd -t`). It then installs
+and enables a persistent hardened systemd unit per worker
+(`/etc/systemd/system/peeria-worker-<safe-id>.service`: `DynamicUser=yes`,
+`StateDirectory=peeria-worker-<safe-id>`, `NoNewPrivileges=true`,
+`ProtectSystem=strict`, `ProtectHome=true`, `Restart=on-failure`) running
+`/usr/bin/p2ppd` with the per-worker token supplied only through a mode-0600
+`EnvironmentFile` (`PEERIA_API_TOKEN=...`, returned to the controller as
+`worker_api_token`), never `--token` on argv. This runs before the node package
+install/worker launch in the same cloud-init and is enabled by default for
+generated Hetzner/DigitalOcean user-data; use `--deploy-user`,
+`--no-hardening`, or a custom `--user-data-file` (with optional
+`__WORKER_API_TOKEN__` substitution) as needed. For an existing manually
+created VPS, `scripts/harden-peeria-vps.sh --user deploy --ssh-key-file <pubkey>`
+applies the same drop-in and only then should deployment proceed.
 
 ## Phased integration recommendation
 
@@ -162,13 +169,24 @@ command (or the built-in `local` provider).
   environment; they are never returned by APIs, written to argv or audit logs.
   The built-in `local` provider spawns child `p2ppd` processes on the
   controller host with unique per-worker data dirs and ports that avoid the
-  primary’s configured ports. Generated Hetzner/DigitalOcean cloud-init
+  primary’s configured ports; it generates a per-worker API token and passes it
+  through the child environment only. Generated Hetzner/DigitalOcean cloud-init
   performs preparatory VPS hardening (key-only sudo deploy user, root/password
-  SSH disabled, sshd validated), names systemd units `/var/lib` data dirs per
-  worker (`peeria-worker-<id>`), and preflights requested TCP/UDP ports,
-  data dir and unit against existing Peeria Node configs before installing or
-  starting the worker; busy resources fail the cloud-init bootstrap clearly.
-  The Docker provider preflights container names and host ports likewise.
+  SSH disabled, sshd validated), installs a persistent hardened per-worker
+  systemd unit (`peeria-worker-<id>`, `DynamicUser=yes`,
+  `StateDirectory=peeria-worker-<id>`, `NoNewPrivileges=true`,
+  `ProtectSystem=strict`, `ProtectHome=true`, `Restart=on-failure`) with a
+  mode-0600 `EnvironmentFile` carrying the generated `PEERIA_API_TOKEN`, and
+  preflights requested TCP/UDP ports, data dir and unit against existing Peeria
+  Node configs before installing or starting the worker; busy resources fail
+  the cloud-init bootstrap clearly. The controller stores worker tokens only in
+  its mode-0600 state file, sends `X-Peeria-Token` on worker API calls
+  (`/api/health` exempt), never exposes tokens via APIs/audit/logs, and probes
+  managed workers after restart and periodically (marking `unreachable` without
+  auto-destroy, recovering to `ready` and refreshing assignments when healthy).
+  The Docker provider preflights container names and host ports likewise and
+  passes its generated token through container env (`-e PEERIA_API_TOKEN`, never
+  argv).
 - **Authenticated control API on the primary node** (uses the primary
   `--token` / API token; safe to expose through the existing companion tunnel
   for mobile/remote desktop clients):
@@ -177,8 +195,9 @@ command (or the built-in `local` provider).
     endpoint and daily provision limit.
   - `GET /api/workers/instances` — managed instances with provider,
     placement/failure-domain metadata, state (`provisioning`, `connecting`,
-    `ready`, `draining`), endpoints, identity, assigned collections,
-    auto-scale settings and assignment map.
+    `ready`, `unreachable`, `draining`), endpoints, identity, assigned
+    collections, auto-scale settings and assignment map (worker tokens are
+    never exposed).
   - `POST /api/workers/deploy` — `{provider, count, name_prefix?, dry_run?}`;
     queues an asynchronous job provisioning workers, waiting for health,
     enrolling each in the signed worker directory, connecting it to the
@@ -247,10 +266,11 @@ command (or the built-in `local` provider).
 - Implemented Hetzner Cloud VPS provider command
   (`scripts/provisioner-hetzner.py`): token from `HCLOUD_TOKEN` environment
   only (never argv/logs), `POST /servers` with labels (worker id/ports),
-  cloud-init install from `--node-deb-url` + `systemd-run` worker or custom
-  `--user-data-file` placeholders, poll until running IPv4, return endpoints,
-  destroy via `DELETE /servers/{id}`; validated end-to-end against an
-  authenticated mock API that launches local workers
+  cloud-init install from `--node-deb-url` + persistent hardened per-worker
+  systemd unit with env-file worker API token (returned as `worker_api_token`)
+  or custom `--user-data-file` placeholders, poll until running IPv4, return
+  endpoints, destroy via `DELETE /servers/{id}`; validated end-to-end against an
+  authenticated mock API that launches local token-protected workers
   (`tests/multi_peer/validation_provider_hetzner.py`).
 - Implemented preparatory VPS SSH hardening for auto-provisioned VPS workers:
   Hetzner and DigitalOcean generated cloud-init now creates a regular key-only
@@ -267,8 +287,11 @@ command (or the built-in `local` provider).
 - Implemented the primary-node persistent child-worker controller and app
   integration: authenticated `/api/workers/providers|instances|deploy|jobs|
   scale|drain|remove|audit` endpoints, command-provider protocol with
-  env-file-only secrets and daily provision budget, built-in `local` provider,
-  durable instances/jobs/assignments/audit, cloud-init hardening reuse,
+  env-file-only provider secrets, per-worker API tokens stored only in
+  mode-0600 controller state and sent via `X-Peeria-Token`, worker
+  health/reconciliation (`unreachable`/`ready`), daily provision budget,
+  built-in `local` provider with env-only generated token, durable
+  instances/jobs/assignments/audit, cloud-init hardening reuse,
   desktop/shared-QML `Child nodes` page and controller client, validated by
   `test_worker_controller_api` and static UI checks.
 - Implemented provider operations hardening in `scripts/peeria-worker-pool.py`:
@@ -284,10 +307,11 @@ command (or the built-in `local` provider).
   (`scripts/provisioner-digitalocean.py`): token only from
   `DIGITALOCEAN_TOKEN` (env-file compatible), `POST /droplets` with region/size/
   image, tags (worker id and ports), cloud-init install from `--node-deb-url` +
-  `systemd-run` worker or custom `--user-data-file`, poll until active IPv4,
-  return endpoints and destroy via `DELETE /droplets/{id}`; validated
-  end-to-end against an authenticated mock API that launches local workers and
-  verifies failure-domain metadata/placement
+  persistent hardened per-worker systemd unit with env-file worker API token
+  (returned as `worker_api_token`) or custom `--user-data-file`, poll until
+  active IPv4, return endpoints and destroy via `DELETE /droplets/{id}`;
+  validated end-to-end against an authenticated mock API that launches local
+  token-protected workers and verifies failure-domain metadata/placement
   (`tests/multi_peer/validation_provider_digitalocean.py`).
 - Provider credential rotation is supported through the env file:
   `EnvFileTracker` re-reads `--provisioner-env-file` on every provision/destroy

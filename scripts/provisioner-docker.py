@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shlex
 import glob
 import socket
@@ -25,8 +26,10 @@ import sys
 import uuid
 
 
-def run_docker(docker_bin: list[str], args: list[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(docker_bin + args, capture_output=True, text=True, timeout=120)
+def run_docker(docker_bin: list[str], args: list[str],
+               env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(docker_bin + args, capture_output=True, text=True,
+                          timeout=120, env=env)
 
 
 def _port_available(proto: str, host: str, port: int) -> bool:
@@ -113,6 +116,7 @@ def provision(args, spec: dict) -> dict:
     publish_host = args.publish_host
     http_bind_host = args.http_publish_host
     host_network = args.network == "host"
+    worker_api_token = secrets.token_hex(32)
     cmd = [
         "run", "-d",
         "--name", name,
@@ -121,6 +125,7 @@ def provision(args, spec: dict) -> dict:
         "--label", f"peeria.worker_id={worker_id}",
         "--user", f"{os.getuid()}:{os.getgid()}",
         "-v", f"{data_dir}:/data",
+        "-e", "PEERIA_API_TOKEN",
     ]
     if not host_network:
         cmd += [
@@ -145,15 +150,19 @@ def provision(args, spec: dict) -> dict:
     if args.cpus:
         cmd[1:1] = ["--cpus", args.cpus]
     docker_bin = shlex.split(args.docker)
-    proc = run_docker(docker_bin, cmd)
+    run_env = os.environ.copy()
+    run_env["PEERIA_API_TOKEN"] = worker_api_token
+    proc = run_docker(docker_bin, cmd, env=run_env)
     if proc.returncode != 0:
-        raise RuntimeError("docker run failed: " +
-                           (proc.stderr or proc.stdout).strip()[:500])
+        err = (proc.stderr or proc.stdout).strip().replace(
+            worker_api_token, "[redacted]")
+        raise RuntimeError("docker run failed: " + err[:500])
     container_id = proc.stdout.strip().splitlines()[-1].strip()
     return {
         "ok": True,
         "http_url": f"http://{args.controller_http_host}:{http_port}",
         "endpoint": f"tcp://{args.advertise_host}:{listen_port}",
+        "worker_api_token": worker_api_token,
         "placement": {
             "host": args.placement_host or socket.gethostname() or "docker",
             "provider": args.placement_provider,

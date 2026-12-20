@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,7 @@ def main() -> int:
           "empty key list still restricts SSH login to deploy")
 
     # Verify both VPS providers embed the preparatory hardening step by default.
+    worker_token = "0123456789abcdef" * 4
     for script_name in ["provisioner-hetzner.py", "provisioner-digitalocean.py"]:
         mod = load_script(script_name)
         args = SimpleNamespace(
@@ -110,7 +112,8 @@ def main() -> int:
             deploy_user="deploy",
         )
         text = mod.render_user_data(
-            args, {}, "w-1", 18081, 16881, 16882, "Test Worker", [KEY_A])
+            args, {}, "w-1", 18081, 16881, 16882, "Test Worker", [KEY_A],
+            worker_api_token=worker_token)
         check(text.startswith("#cloud-config\n"), f"{script_name} emits cloud-config")
         check("00-peeria-hardening.conf" in text and
               "PasswordAuthentication no" in text and
@@ -120,16 +123,34 @@ def main() -> int:
               KEY_A in text,
               f"{script_name} injects key-only deploy-user SSH hardening")
         safe_id = "w-1"
+        exec_line = next((line for line in text.splitlines()
+                          if line.strip().startswith("ExecStart=")), "")
         check(f"unit=peeria-worker-{safe_id}" in text and
               f"data_dir=/var/lib/peeria-worker-{safe_id}" in text and
               "http_port=18081" in text and "listen_port=16881" in text and
               "dht_port=16882" in text and
-              'systemd-run --unit="$unit"' in text and
-              "--listen-port \"$listen_port\"" in text and
-              "--dht-port \"$dht_port\"" in text and
-              "--http-port \"$http_port\"" in text and
+              "--listen-port 16881" in exec_line and
+              "--dht-port 16882" in exec_line and
+              "--http-port 18081" in exec_line and
+              "--name \"Test Worker\"" in exec_line and
+              "ExecStart=/usr/bin/p2ppd" in exec_line and
               "Test Worker" in text,
-              f"{script_name} preserves worker bootstrap with per-worker unit/data dir and ports")
+              f"{script_name} runs p2ppd via persistent per-worker unit and data dir/ports")
+        check(f"/etc/systemd/system/peeria-worker-{safe_id}.service" in text and
+              f"StateDirectory=peeria-worker-{safe_id}" in text and
+              "DynamicUser=yes" in text and
+              "NoNewPrivileges=true" in text and
+              "ProtectSystem=strict" in text and
+              "ProtectHome=true" in text and
+              "Restart=on-failure" in text and
+              f"EnvironmentFile=/etc/peeria-worker-{safe_id}.env" in text and
+              f"PEERIA_API_TOKEN={worker_token}" in text and
+              "systemctl daemon-reload" in text and
+              'systemctl enable --now "$unit.service"' in text and
+              "systemd-run" not in text,
+              f"{script_name} writes hardened persistent systemd unit with env-file token")
+        check(worker_token not in exec_line and "--token" not in text,
+              f"{script_name} passes worker token through EnvironmentFile, not argv")
         check("peeria worker preflight" in text and "check_port()" in text and
               "data dir already exists" in text and
               "systemctl list-unit-files" in text and
@@ -145,13 +166,186 @@ def main() -> int:
                   parsed.get("disable_root") is True and
                   parsed.get("users", [{}])[0].get("name") == "deploy",
                   f"{script_name} generated cloud-config is valid YAML")
+            runcmd = parsed.get("runcmd") if isinstance(parsed, dict) else None
+            script = next((entry for entry in (runcmd or [])
+                           if isinstance(entry, str) and "set -eu" in entry), "")
+            bash_check = subprocess.run(
+                ["bash", "-n"], input=script, text=True,
+                capture_output=True)
+            check(bool(script) and bash_check.returncode == 0,
+                  f"{script_name} bootstrap shell script passes bash -n")
         args.no_hardening = True
         plain = mod.render_user_data(
-            args, {}, "w-1", 18081, 16881, 16882, "Test Worker", [KEY_A])
+            args, {}, "w-1", 18081, 16881, 16882, "Test Worker", [KEY_A],
+            worker_api_token=worker_token)
         check("00-peeria-hardening.conf" not in plain and
               "ssh_pwauth" not in plain and
-              'systemd-run --unit="$unit"' in plain,
+              "DynamicUser=yes" in plain and
+              f"EnvironmentFile=/etc/peeria-worker-{safe_id}.env" in plain and
+              "systemd-run" not in plain,
               f"{script_name} supports --no-hardening opt-out")
+        with tempfile.TemporaryDirectory() as td:
+            tpl = Path(td) / "user-data.tpl"
+            tpl.write_text("#cloud-config\n# __WORKER_API_TOKEN__\n",
+                           encoding="utf-8")
+            custom_args = SimpleNamespace(
+                user_data_file=str(tpl),
+                node_deb_url="",
+                no_hardening=True,
+            )
+            custom = mod.render_user_data(
+                custom_args, {}, "w-1", 18081, 16881, 16882, "Test Worker",
+                [KEY_A], worker_api_token=worker_token)
+            check(custom == f"#cloud-config\n# {worker_token}\n",
+                  f"{script_name} substitutes __WORKER_API_TOKEN__ in custom user-data")
+
+    # Direct provisioner checks: generated per-worker tokens are returned and
+    # never embedded in provider instance/destroy metadata.
+    hetzner = load_script("provisioner-hetzner.py")
+    hetzner_calls = []
+
+    def hetzner_api(base, token, method, path, body=None):
+        hetzner_calls.append((method, path, body))
+        if method == "POST" and path == "/servers":
+            return 201, {"server": {
+                "id": 42, "status": "running",
+                "public_net": {"ipv4": {"ip": "127.0.0.1"}},
+                "datacenter": {"location": {"name": "fsn1"}},
+            }}
+        return 200, {}
+
+    hetzner.api_call = hetzner_api
+    hetzner_args = SimpleNamespace(
+        api_base="http://mock", name_prefix="peeria-worker-",
+        server_type="cx22", image="ubuntu-24.04", location="fsn1",
+        ssh_keys="", no_hardening=True, user_data_file="",
+        node_deb_url="https://example.invalid/peeria-node.deb",
+        remote_p2ppd="/usr/bin/p2ppd", create_timeout=5.0,
+        poll_interval=0.01, advertise_host="127.0.0.1",
+        controller_http_host="127.0.0.1", deploy_user="deploy",
+        deploy_public_key_file=[],
+    )
+    spec = {"worker_id": "w-1", "listen_port": 16881, "dht_port": 16882,
+            "http_port": 18081, "name": "Test Worker"}
+    hetzner_result = hetzner.provision(hetzner_args, spec, "provider-token")
+    htoken = hetzner_result.get("worker_api_token", "")
+    huser_data = next(body["user_data"] for method, path, body in hetzner_calls
+                      if method == "POST")
+    check(bool(re.fullmatch(r"[0-9a-f]{32,128}", htoken)) and
+          f"PEERIA_API_TOKEN={htoken}" in huser_data and
+          "DynamicUser=yes" in huser_data,
+          "Hetzner provisioner generates/returns per-worker token injected into env file")
+    hetzner_result2 = hetzner.provision(hetzner_args, spec, "provider-token")
+    htoken2 = hetzner_result2.get("worker_api_token", "")
+    huser_data2 = [body["user_data"] for method, path, body in hetzner_calls
+                   if method == "POST"][-1]
+    check(htoken2 != htoken and
+          bool(re.fullmatch(r"[0-9a-f]{32,128}", htoken2)) and
+          f"PEERIA_API_TOKEN={htoken2}" in huser_data2,
+          "Hetzner provisioner generates a fresh token per worker")
+
+    digitalocean = load_script("provisioner-digitalocean.py")
+    do_calls = []
+
+    def do_api(base, token, method, path, body=None):
+        do_calls.append((method, path, body))
+        if method == "POST" and path == "/droplets":
+            return 202, {"droplet": {
+                "id": 77, "status": "new", "region": {"slug": "nyc3"},
+                "networks": {"v4": []},
+            }}
+        if method == "GET" and path == "/droplets/77":
+            return 200, {"droplet": {
+                "id": 77, "status": "active", "region": {"slug": "nyc3"},
+                "networks": {"v4": [{"ip_address": "127.0.0.1",
+                                     "type": "public"}]},
+            }}
+        if method == "DELETE":
+            return 204, {}
+        return 200, {}
+
+    digitalocean.api_call = do_api
+    do_args = SimpleNamespace(
+        api_base="http://mock", name_prefix="peeria-worker-",
+        region="nyc3", size="s-1vcpu-1gb", image="ubuntu-24-04-x64",
+        ssh_keys="", no_hardening=True, user_data_file="", ipv6=False,
+        monitoring=False, node_deb_url="https://example.invalid/peeria-node.deb",
+        remote_p2ppd="/usr/bin/p2ppd", create_timeout=5.0,
+        poll_interval=0.01, advertise_host="127.0.0.1",
+        controller_http_host="127.0.0.1", deploy_user="deploy",
+        deploy_public_key_file=[],
+    )
+    do_result = digitalocean.provision(do_args, spec, "provider-token")
+    dotoken = do_result.get("worker_api_token", "")
+    doud = next(body["user_data"] for method, path, body in do_calls
+                if method == "POST")
+    check(bool(re.fullmatch(r"[0-9a-f]{32,128}", dotoken)) and
+          f"PEERIA_API_TOKEN={dotoken}" in doud and
+          "DynamicUser=yes" in doud,
+          "DigitalOcean provisioner generates/returns per-worker token injected into env file")
+    do_destroy = digitalocean.destroy(
+        do_args, do_result.get("instance", {}), "provider-token")
+    check(dotoken not in json.dumps(do_result.get("instance", {})) and
+          dotoken not in json.dumps(do_destroy) and
+          do_destroy.get("ok") is True,
+          "DigitalOcean destroy payload/result carries no worker token")
+    hetzner_destroy = hetzner.destroy(
+        hetzner_args, hetzner_result.get("instance", {}), "provider-token")
+    check(htoken not in json.dumps(hetzner_result.get("instance", {})) and
+          htoken not in json.dumps(hetzner_destroy) and
+          hetzner_destroy.get("ok") is True,
+          "Hetzner destroy payload/result carries no worker token")
+
+    # Docker provider: token is generated, passed via process env + `-e VAR`
+    # (never argv), returned in the result, and redacted from errors.
+    docker_mod = load_script("provisioner-docker.py")
+    docker_args = SimpleNamespace(
+        docker="docker", image="peeria-worker:test", network="host",
+        publish_host="127.0.0.1", http_publish_host="127.0.0.1",
+        controller_http_host="127.0.0.1", advertise_host="127.0.0.1",
+        placement_host="", placement_provider="docker", placement_region="",
+        placement_asn="", name_prefix="peeria-worker-", log_level="info",
+        memory="", cpus="",
+    )
+    docker_mod.check_conflicts = lambda *a, **k: None
+    docker_calls = []
+
+    def fake_docker(docker_bin, cmd, env=None):
+        docker_calls.append((list(cmd), dict(env) if env else None))
+        return subprocess.CompletedProcess(docker_bin + cmd, 0,
+                                           "container-123\n", "")
+
+    docker_mod.run_docker = fake_docker
+    with tempfile.TemporaryDirectory() as td:
+        docker_spec = dict(spec)
+        docker_spec["data_dir"] = td
+        dresult = docker_mod.provision(docker_args, docker_spec)
+        dtoken = dresult.get("worker_api_token", "")
+        run_cmd, run_env = next((cmd, env) for cmd, env in docker_calls
+                                if cmd and cmd[0] == "run")
+        check(bool(re.fullmatch(r"[0-9a-f]{32,128}", dtoken)) and
+              dtoken == (run_env or {}).get("PEERIA_API_TOKEN") and
+              "PEERIA_API_TOKEN" in run_cmd and
+              dtoken not in " ".join(run_cmd) and
+              dtoken not in json.dumps(dresult.get("instance", {})),
+              "Docker provider passes/returns worker token via env, not argv")
+
+        leaked = {}
+
+        def failing_docker(docker_bin, cmd, env=None):
+            token = (env or {}).get("PEERIA_API_TOKEN", "")
+            leaked["token"] = token
+            return subprocess.CompletedProcess(
+                docker_bin + cmd, 1, "", f"docker failure token={token}")
+
+        docker_mod.run_docker = failing_docker
+        try:
+            docker_mod.provision(docker_args, docker_spec)
+            raise SystemExit("FAIL: docker failure was not raised")
+        except RuntimeError as exc:
+            check(bool(leaked.get("token")) and
+                  leaked["token"] not in str(exc) and "[redacted]" in str(exc),
+                  "Docker provider redacts token from failure errors")
 
     with tempfile.TemporaryDirectory() as td:
         key_path = Path(td) / "pub"

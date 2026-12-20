@@ -402,26 +402,42 @@ p2ppd --worker-provider "hetzner=python3 /opt/peeria/scripts/provisioner-hetzner
 ```
 
 Generated cloud-init for the built-in VPS providers performs the preparatory
-SSH/user hardening first, uses per-worker systemd unit/data dir names
-(`peeria-worker-<id>`) and preflights ports/data dir/unit against existing
-Peeria Node configs so workers can coexist with a primary or siblings. A
-built-in `local` provider spawns child `p2ppd` processes on the primary host
-with separate per-worker data dirs and free ports avoiding the primary’s
-configured ports; the Docker provider preflights container names and host ports
-against existing configs. Desired state, instances, jobs, assignments, audit
-events and the daily budget persist under the primary data directory; stopping
-the primary/app client does not destroy managed instances.
+SSH/user hardening first, then installs a persistent hardened per-worker
+systemd unit (`/etc/systemd/system/peeria-worker-<safe-id>.service`) with
+`DynamicUser=yes`, `StateDirectory=peeria-worker-<safe-id>`,
+`NoNewPrivileges=true`, `ProtectSystem=strict`, `ProtectHome=true`,
+`Restart=on-failure`, preflights ports/data dir/unit against existing Peeria
+Node configs so workers can coexist with a primary or siblings, and runs
+`/usr/bin/p2ppd` with unique ports/data dir. Each provider generates a random
+per-worker API token (`secrets.token_hex`), writes it only to a mode-0600
+`EnvironmentFile` (`/etc/peeria-worker-<safe-id>.env`, `PEERIA_API_TOKEN=...`)
+and returns it as `worker_api_token`; the unit's `ExecStart` never carries
+`--token`. The controller stores the token internally in its mode-0600 state
+file (`<data-dir>/worker_controller.json`), sends `X-Peeria-Token` for worker
+API calls (`/api/health` stays exempt), and never exposes tokens in
+instances/jobs/providers/audit APIs or logs. A built-in `local` provider spawns
+child `p2ppd` processes on the primary host with separate per-worker data dirs
+and free ports avoiding the primary’s configured ports, passing its generated
+per-worker token through the child environment only; the Docker provider
+preflights container names and host ports and passes its token via container
+env (`-e PEERIA_API_TOKEN`, not argv). Desired state, instances, jobs,
+assignments, audit events and the daily budget persist under the primary data
+directory; stopping the primary/app client does not destroy managed instances.
+After restart and periodically while idle, the controller probes managed
+workers' `/api/health`; unreachable workers transition to state `unreachable`
+(never auto-destroyed), recover to `ready` when healthy again, and refresh
+assignments on recovery.
 
 | Method | Path | Body / Query | Description |
 |---|---|---|---|
 | GET | `/api/workers/providers` | — | Configured provider IDs/builtin flags/credential-file readiness, primary worker-connect host/port and daily limit (no secret values) |
-| GET | `/api/workers/instances` | — | Managed instances, states, placement/failure-domain metadata, endpoints, assigned collections, auto-scale settings and assignment map |
+| GET | `/api/workers/instances` | — | Managed instances, states (`provisioning`, `connecting`, `ready`, `unreachable`, `draining`), placement/failure-domain metadata, endpoints, assigned collections, auto-scale settings and assignment map (no tokens) |
 | POST | `/api/workers/deploy` | `{"provider":"local|ID","count":1,"name_prefix":"worker-","dry_run":false,"options":{...}}` | Queue asynchronous provisioning: provider command -> health -> signed worker enrollment -> primary connection -> catalog sync/assignment; returns job id |
 | GET | `/api/workers/jobs/<id>` | — | Persistent job status, completed count, worker/removed ids and error |
 | POST | `/api/workers/scale` | `{"count":3}` or `{"auto_scale":true,"min_workers":1,"max_workers":4,"collections_per_worker":4}` | Scale managed workers to an explicit target or enable persistent autoscaling from the primary autoscale plan |
 | POST | `/api/workers/instances/<id>/drain` | `{}` | Remove assignments and signed-directory entry while keeping the instance |
 | POST | `/api/workers/instances/<id>/remove` | `{}` | Destroy through the originating provider/local process manager and unregister the worker |
-| GET | `/api/workers/audit` | `?limit=N` | Sanitized lifecycle, budget and assignment audit events (never provider secrets) |
+| GET | `/api/workers/audit` | `?limit=N` | Sanitized lifecycle, budget, health and assignment audit events (never provider or worker secrets) |
 
 All endpoints require the primary API token when configured. The desktop app's
 **Child nodes** page (`qml/pages/NodesPage.qml`) connects to this API via

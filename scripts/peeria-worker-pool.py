@@ -29,6 +29,7 @@ import json
 import math
 from datetime import datetime, timezone
 import os
+import re
 import shlex
 import signal
 import socket
@@ -42,15 +43,22 @@ from pathlib import Path
 STOP = False
 
 
+def redact_worker_tokens(text: str) -> str:
+    return re.sub(r'("worker_api_token"\s*:\s*")[^"]*(")',
+                  r'\1[redacted]\2', text)
+
+
 def handle_signal(signum, frame):
     global STOP
     STOP = True
 
 
 def http_json(url: str, method: str = "GET", body: dict | None = None,
-              timeout: float = 8.0) -> dict:
+              timeout: float = 8.0, token: str = "") -> dict:
     data = None
     headers = {}
+    if token:
+        headers["X-Peeria-Token"] = token
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -111,6 +119,7 @@ class Worker:
         self.provider = ""
         self.asn = ""
         self.region = ""
+        self.api_token = ""  # per-worker token; never logged or included in summaries
 
     def log_tail(self) -> str:
         try:
@@ -281,12 +290,15 @@ class CommandProvisioner:
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=120, env=self._environment())
         if proc.returncode != 0:
-            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            err = redact_worker_tokens(
+                proc.stderr.decode("utf-8", errors="replace").strip())
             raise RuntimeError(f"provisioner command failed ({proc.returncode}): {err[:400]}")
         try:
             result = json.loads(proc.stdout.decode("utf-8"))
         except Exception as exc:  # noqa: BLE001
-            raise RuntimeError(f"provisioner returned invalid JSON: {proc.stdout[:300]!r}") from exc
+            preview = redact_worker_tokens(
+                proc.stdout[:300].decode("utf-8", errors="replace"))
+            raise RuntimeError(f"provisioner returned invalid JSON: {preview!r}") from exc
         if not isinstance(result, dict):
             raise RuntimeError("provisioner response must be a JSON object")
         return result
@@ -390,6 +402,7 @@ def start_worker_process(args, wid: str, used_ports: set[int],
             worker.listen_port = int(result["listen_port"])
             worker.endpoint = f"tcp://127.0.0.1:{worker.listen_port}"
         worker.instance = result.get("instance") or {}
+        worker.api_token = str(result.get("worker_api_token") or "")
         placement = result.get("placement") or {}
         instance = worker.instance
         worker.provider = str(
@@ -406,11 +419,12 @@ def start_worker_process(args, wid: str, used_ports: set[int],
     def healthy():
         if worker.proc is not None and worker.proc.poll() is not None:
             raise RuntimeError(f"{wid} exited early:\n{worker.log_tail()}")
-        data = http_json(worker.url + "/api/health", timeout=1.0)
+        data = http_json(worker.url + "/api/health", timeout=1.0,
+                         token=worker.api_token)
         return bool(data.get("ok"))
 
     wait_until(healthy, timeout=45, description=f"{wid} health")
-    state = http_json(worker.url + "/api/state")
+    state = http_json(worker.url + "/api/state", token=worker.api_token)
     worker.identity_pk = state["identity_pk"]
     worker.device_pk = state["device_pk"]
     worker.device_cert = state["device_cert"]
@@ -519,17 +533,17 @@ class WorkerPool:
         try:
             http_json(worker.url + "/api/contacts", "POST", {
                 "pk": self.primary_pk, "name": "Primary", "auto_download": False,
-            })
+            }, token=worker.api_token)
             http_json(self.primary_url + "/api/contacts", "POST", {
                 "pk": worker.identity_pk, "name": wid, "auto_download": False,
             })
             http_json(worker.url + "/api/peers/connect", "POST", {
                 "pk": self.primary_pk, "host": "127.0.0.1",
                 "port": self.primary_port,
-            })
+            }, token=worker.api_token)
 
             def connected():
-                st = http_json(worker.url + "/api/state")
+                st = http_json(worker.url + "/api/state", token=worker.api_token)
                 return int(st.get("network", {}).get("peers", 0)) >= 1
 
             wait_until(connected, timeout=30, description=f"{wid} connects to primary")
@@ -557,7 +571,8 @@ class WorkerPool:
             return
 
         def synced():
-            feed = http_json(worker.url + "/api/catalog/feed?limit=1")
+            feed = http_json(worker.url + "/api/catalog/feed?limit=1",
+                             token=worker.api_token)
             return any(h.get("author") == self.primary_pk and
                        int(h.get("head_seq", 0)) >= seq
                        for h in feed.get("heads", []))
@@ -571,17 +586,20 @@ class WorkerPool:
 
         def has_manifest():
             try:
-                d = http_json(worker.url + f"/api/catalog/collections/{cid}")
+                d = http_json(worker.url + f"/api/catalog/collections/{cid}",
+                              token=worker.api_token)
                 return d.get("blocks_known")
             except Exception:
                 return False
 
         wait_until(has_manifest, timeout=30,
                    description=f"{wid} collection metadata")
-        http_json(worker.url + f"/api/catalog/collections/{cid}/fetch", "POST", {})
+        http_json(worker.url + f"/api/catalog/collections/{cid}/fetch", "POST", {},
+                  token=worker.api_token)
 
         def fetched():
-            d = http_json(worker.url + f"/api/catalog/collections/{cid}")
+            d = http_json(worker.url + f"/api/catalog/collections/{cid}",
+                          token=worker.api_token)
             return (d.get("blocks_known") and
                     d.get("blocks_present", 0) >= d.get("block_count", 1))
 

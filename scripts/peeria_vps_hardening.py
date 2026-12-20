@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shlex
 import sys
 from pathlib import Path
 from typing import Iterable
@@ -39,6 +40,7 @@ _KEY_TYPE_RE = re.compile(
     r"sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)$"
 )
 _BASE64_RE = re.compile(r"^[A-Za-z0-9+/]+={0,2}$")
+_WORKER_TOKEN_RE = re.compile(r"^[A-Za-z0-9._-]{1,256}$")
 _RESERVED_USERS = {"root", "daemon", "bin", "sys", "sync", "games", "man", "lp", "mail", "news", "uucp", "proxy", "www-data", "backup", "list", "irc", "nobody"}
 
 
@@ -114,6 +116,144 @@ def sshd_config_text(user: str) -> str:
         f"AllowUsers {user}",
         "",
     ])
+
+
+def validate_worker_token(token: str) -> str:
+    value = str(token or "")
+    if not _WORKER_TOKEN_RE.match(value):
+        raise HardeningError(
+            "worker API token must be a non-empty single-line token "
+            "without whitespace (1-256 chars)")
+    return value
+
+
+def render_worker_env_file(token: str) -> str:
+    return f"PEERIA_API_TOKEN={validate_worker_token(token)}\n"
+
+
+def _systemd_quote(value: str) -> str:
+    escaped = (str(value).replace("%", "%%")
+               .replace("\\", "\\\\").replace('"', '\\"'))
+    return f'"{escaped}"'
+
+
+def render_worker_unit(unit: str, state_directory: str, data_dir: str,
+                       env_file: str, p2ppd: str, http_port: int,
+                       listen_port: int, dht_port: int, name: str) -> str:
+    """Render a persistent hardened systemd unit for one child worker."""
+    lines = [
+        "[Unit]",
+        f"Description=Peeria Worker {unit}",
+        "After=network-online.target",
+        "Wants=network-online.target",
+        "",
+        "[Service]",
+        "Type=simple",
+        "DynamicUser=yes",
+        f"StateDirectory={state_directory}",
+        "StateDirectoryMode=0700",
+        "NoNewPrivileges=true",
+        "ProtectSystem=strict",
+        "ProtectHome=true",
+        "PrivateTmp=true",
+        "Restart=on-failure",
+        "RestartSec=5",
+        f"EnvironmentFile={env_file}",
+        (f"ExecStart={p2ppd} --data-dir {data_dir} "
+         f"--listen-port {int(listen_port)} --dht-port {int(dht_port)} "
+         f"--http-bind 0.0.0.0 --http-port {int(http_port)} "
+         f"--name {_systemd_quote(name)} --log-level info --no-upnp "
+         "--no-lan-discovery"),
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def render_worker_bootstrap_script(worker_id: str, *, node_deb_url: str,
+                                   remote_p2ppd: str, http_port: int,
+                                   listen_port: int, dht_port: int, name: str,
+                                   worker_api_token: str) -> str:
+    """Render the cloud-init runcmd shell script installing/starting a worker.
+
+    The per-worker API token is written only to the root-owned mode-0600
+    systemd EnvironmentFile; the unit's ExecStart never receives --token.
+    """
+    safe_id = re.sub(r"[^A-Za-z0-9_.-]", "-", worker_id)[:48] or "worker"
+    unit = f"peeria-worker-{safe_id}"
+    state_directory = f"peeria-worker-{safe_id}"
+    data_dir = f"/var/lib/{state_directory}"
+    env_file = f"/etc/{unit}.env"
+    unit_path = f"/etc/systemd/system/{unit}.service"
+    token = validate_worker_token(worker_api_token)
+    unit_text = render_worker_unit(
+        unit, state_directory, data_dir, env_file, remote_p2ppd,
+        http_port, listen_port, dht_port, name)
+    lines = [
+        "set -eu",
+        f"unit={shlex.quote(unit)}",
+        f"data_dir={shlex.quote(data_dir)}",
+        f"env_file={shlex.quote(env_file)}",
+        f"unit_path={shlex.quote(unit_path)}",
+        f"http_port={int(http_port)}",
+        f"listen_port={int(listen_port)}",
+        f"dht_port={int(dht_port)}",
+        "if [ -e \"$data_dir\" ]; then",
+        "  echo \"peeria worker preflight: data dir already exists: $data_dir\" >&2",
+        "  exit 1",
+        "fi",
+        "if systemctl list-unit-files \"$unit.service\" 2>/dev/null | grep -q \"$unit\"; then",
+        "  echo \"peeria worker preflight: systemd unit already exists: $unit\" >&2",
+        "  exit 1",
+        "fi",
+        "check_port() {",
+        "  proto=\"$1\"; port=\"$2\"",
+        "  if command -v ss >/dev/null 2>&1; then",
+        "    if [ \"$proto\" = udp ]; then flag=-lun; else flag=-ltn; fi",
+        "    if ss -H \"$flag\" 2>/dev/null | awk -v p=\"$port\" '{ n=split($4,a,\":\"); if (a[n]==p) f=1 } END { exit(f ? 0 : 1) }'; then",
+        "      return 1",
+        "    fi",
+        "    return 0",
+        "  fi",
+        "  hex=$(printf '%04X' \"$port\")",
+        "  files=\"/proc/net/tcp /proc/net/tcp6\"",
+        "  [ \"$proto\" = udp ] && files=\"/proc/net/udp /proc/net/udp6\"",
+        "  for f in $files; do",
+        "    [ -r \"$f\" ] || continue",
+        "    if awk -v h=\"$hex\" -v proto=\"$proto\" 'NR>1 { split($2,a,\":\"); if (a[2]==h && (proto==\"udp\" || $4==\"0A\")) f=1 } END { exit(f ? 0 : 1) }' \"$f\"; then",
+        "      return 1",
+        "    fi",
+        "  done",
+        "  return 0",
+        "}",
+        "check_port tcp \"$http_port\" || { echo \"peeria worker preflight: HTTP port $http_port is busy\" >&2; exit 1; }",
+        "check_port tcp \"$listen_port\" || { echo \"peeria worker preflight: listen port $listen_port is busy\" >&2; exit 1; }",
+        "check_port udp \"$dht_port\" || { echo \"peeria worker preflight: DHT port $dht_port is busy\" >&2; exit 1; }",
+        "conf_ports=$(grep -hE '^(http_port|listen_port|dht_port)=' /etc/peeria-node/node.conf /etc/peeria-node-*/node.conf 2>/dev/null | cut -d= -f2 || true)",
+        "env_ports=$(grep -hE '^PEERIA_(HTTP|LISTEN|DHT)_PORT=' /opt/peeria-node*/.env 2>/dev/null | cut -d= -f2 || true)",
+        "for used in $conf_ports $env_ports; do",
+        "  if [ \"$used\" = \"$http_port\" ] || [ \"$used\" = \"$listen_port\" ] || [ \"$used\" = \"$dht_port\" ]; then",
+        "    echo \"peeria worker preflight: requested port $used conflicts with an existing Peeria Node config\" >&2",
+        "    exit 1",
+        "  fi",
+        "done",
+        f"curl -fsSL -o /tmp/peeria-node.deb {shlex.quote(node_deb_url)}",
+        "apt-get install -y /tmp/peeria-node.deb || (apt-get update && apt-get install -y /tmp/peeria-node.deb)",
+        "umask 077",
+        "cat > \"$env_file\" <<'PEERIA_WORKER_ENV_EOF'",
+        render_worker_env_file(token).rstrip("\n"),
+        "PEERIA_WORKER_ENV_EOF",
+        "chmod 0600 \"$env_file\"",
+        "cat > \"$unit_path\" <<'PEERIA_WORKER_UNIT_EOF'",
+        *unit_text.rstrip("\n").splitlines(),
+        "PEERIA_WORKER_UNIT_EOF",
+        "chmod 0644 \"$unit_path\"",
+        "systemctl daemon-reload",
+        "systemctl enable --now \"$unit.service\"",
+    ]
+    return "\n".join(lines) + "\n"
 
 
 def render_cloud_init_hardening(user: str, public_keys: Iterable[str] = ()) -> str:
