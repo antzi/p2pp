@@ -198,9 +198,15 @@ REPO_ROOT="${OPT_SOURCE:-$DEFAULT_REPO_ROOT}"
 # ------------------------------------------------------------- helpers ------
 conf_value() {
     local file="$1" key="$2" default="${3:-}"
-    [ -r "$file" ] || { printf '%s' "$default"; return 0; }
+    local content=""
+    if [ -r "$file" ]; then
+        content="$(cat "$file" 2>/dev/null || true)"
+    elif [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null 2>&1; then
+        content="$(sudo cat "$file" 2>/dev/null || true)"
+    fi
+    [ -n "$content" ] || { printf '%s' "$default"; return 0; }
     local value
-    value="$(awk -v key="$key" '
+    value="$(printf '%s\n' "$content" | awk -v key="$key" '
         /^[[:space:]]*#/ { next }
         {
             line=$0
@@ -215,10 +221,9 @@ conf_value() {
                 print val
                 exit
             }
-        }' "$file")"
+        }')"
     printf '%s' "${value:-$default}"
 }
-
 set_conf_key() {
     local file="$1" key="$2" value="$3"
     local tmp
