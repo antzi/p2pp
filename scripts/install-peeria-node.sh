@@ -1181,18 +1181,37 @@ install_container() {
     fi
     have_docker_access() { command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; }
     docker_cmd() { if have_docker_access; then docker "$@"; else run_root docker "$@"; fi; }
+    standalone_compose_version() {
+        command -v docker-compose >/dev/null 2>&1 || return 1
+        local out=""
+        if have_docker_access; then
+            out="$(docker-compose version 2>&1 || true)"
+        else
+            out="$(run_root docker-compose version 2>&1 || true)"
+        fi
+        case "$out" in
+            *"Compose version v2"*|*"Compose version 2"*|*"compose version v2"*|*"compose version 2"*) return 0 ;;
+        esac
+        return 1
+    }
+    compose_v2_available() {
+        docker_cmd compose version >/dev/null 2>&1 && return 0
+        standalone_compose_version
+    }
     for _ in $(seq 1 20); do
         if have_docker_access || run_root docker info >/dev/null 2>&1; then break; fi
         sleep 0.5
     done
-    if ! docker_cmd compose version >/dev/null 2>&1; then
-        echo "==> Installing Docker Compose v2 plugin..."
-        for pkg in docker-compose-v2 docker-compose-plugin; do
-            if run_root apt-get install -y --no-install-recommends "$pkg" >/dev/null 2>&1; then break; fi
+    if ! compose_v2_available; then
+        echo "==> Installing Docker Compose v2..."
+        for pkg in docker-compose-v2 docker-compose-plugin docker-compose; do
+            if run_root apt-get install -y --no-install-recommends "$pkg" >/dev/null 2>&1; then
+                if compose_v2_available; then break; fi
+            fi
         done
     fi
-    if ! docker_cmd compose version >/dev/null 2>&1; then
-        echo "Error: Docker Compose v2 ('docker compose') is not available." >&2
+    if ! compose_v2_available; then
+        echo "Error: Docker Compose v2 ('docker compose' or 'docker-compose' v2) is not available." >&2
         exit 1
     fi
     if [ "$(id -u)" -ne 0 ] && id -u "$TARGET_USER" >/dev/null 2>&1; then
@@ -1346,9 +1365,19 @@ EOF
         COMPOSE_FILES+=(-f "$INSTALL_DIR/docker-compose.companion.yml")
     fi
     compose_run() {
-        docker_cmd compose -p "$INSTANCE_NAME" "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" "$@"
+        if docker_cmd compose version >/dev/null 2>&1; then
+            docker_cmd compose -p "$INSTANCE_NAME" "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" "$@"
+        elif have_docker_access; then
+            docker-compose -p "$INSTANCE_NAME" "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" "$@"
+        else
+            run_root docker-compose -p "$INSTANCE_NAME" "${COMPOSE_FILES[@]}" --env-file "$ENV_FILE" "$@"
+        fi
     }
-    COMPOSE_DISPLAY="sudo docker compose -p $INSTANCE_NAME ${COMPOSE_FILES[*]} --env-file $ENV_FILE"
+    if docker_cmd compose version >/dev/null 2>&1; then
+        COMPOSE_DISPLAY="sudo docker compose -p $INSTANCE_NAME ${COMPOSE_FILES[*]} --env-file $ENV_FILE"
+    else
+        COMPOSE_DISPLAY="sudo docker-compose -p $INSTANCE_NAME ${COMPOSE_FILES[*]} --env-file $ENV_FILE"
+    fi
 
     if [ "$do_build" -eq 1 ]; then
         echo "==> Building container image $IMAGE from $REPO_ROOT"
