@@ -78,23 +78,22 @@ static int discover(p2pp_upnp_t *ctx)
                                            ctx->external_ip, sizeof(ctx->external_ip));
         P2PP_DEBUG("UPnP: GetValidIGD returned %d, lanaddr=%s", igd_status, ctx->lanaddr);
 
-        switch (igd_status) {
-        case UPNP_CONNECTED_IGD:
-        case UPNP_PRIVATEIP_IGD:
-        case UPNP_DISCONNECTED_IGD:
+        /* UPNP_GetValidIGD returns 1 (connected), 2 (valid connected IGD
+           with reserved/non-routable IP), 3 (valid IGD not connected) or
+           4 (UPnP device not recognized as IGD). Older miniupnpc headers
+           defined UPNP_* enum names for these, but 2.2.8+ only documents
+           the numeric return values, so avoid version-specific symbols. */
+        if (igd_status >= 1 && igd_status <= 3) {
             ctx->discovered = 1;
             P2PP_INFO("UPnP: IGD found (status=%d, lan=%s, ext=%s, control=%s, service=%s)",
                       igd_status, ctx->lanaddr, ctx->external_ip,
                       ctx->urls.controlURL, ctx->data.first.servicetype);
             freeUPNPDevlist(devlist);
             return 0;
-
-        case UPNP_UNKNOWN_DEVICE:
+        } else if (igd_status == 4) {
             P2PP_WARN("UPnP: device found but not recognized as IGD");
-            break;
-        default:
+        } else {
             P2PP_WARN("UPnP: no valid IGD found (status=%d)", igd_status);
-            break;
         }
 #else
         int igd_status = UPNP_GetValidIGD(devlist, &ctx->urls, &ctx->data,
