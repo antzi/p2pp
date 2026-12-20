@@ -51,6 +51,10 @@ add_executable(test_catalog_client test_catalog_client.cpp)
 target_link_libraries(test_catalog_client PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog_client COMMAND test_catalog_client)
 
+# Redesign-only parser fuzz/security harness (run via scripts/validate-redesign.sh).
+add_executable(test_catalog_fuzz test_catalog_fuzz.cpp)
+target_link_libraries(test_catalog_fuzz PRIVATE peeria_catalog sodium)
+
 add_executable(test_sharing test_sharing.c)
 target_link_libraries(test_sharing PRIVATE p2pp_core pthread)
 

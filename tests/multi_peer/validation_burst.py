@@ -32,7 +32,16 @@ def main() -> int:
     try:
         node = cluster.add_node("Burst-Node", role="author",
                                 extra_args=["--no-lan-discovery"])
-        node.start()
+        follower = cluster.add_node("Burst-Follower", role="follower",
+                                    extra_args=["--no-lan-discovery"])
+        cluster.start_all()
+        node_pk = node.identity_pk()
+        follower_pk = follower.identity_pk()
+        node.connect_mutual(follower)
+        node.connect_contact_addr(follower_pk, "127.0.0.1", follower.listen_port)
+        follower.connect_contact_addr(node_pk, "127.0.0.1", node.listen_port)
+        node.wait_peers(1, timeout=30)
+        follower.wait_peers(1, timeout=30)
         started = time.time()
         for i in range(count):
             node.post("/api/catalog/posts", {"text": f"burst catalog post {i}"})
@@ -65,6 +74,31 @@ def main() -> int:
         check(len(entries) == count, f"pagination returned all {count} entries")
         check(len({e.get("id") for e in entries}) == count,
               "paginated catalog entries have unique content ids")
+
+        # A connected follower catches up on the batched burst via sync.
+        ingest_started = time.time()
+        wait_until(
+            lambda: (lambda f: any(h.get("author") == node_pk and
+                                   h.get("head_seq", 0) == count
+                                   for h in f.get("heads", [])))(
+                follower.get("/api/catalog/feed?limit=1")),
+            timeout=30, description="follower ingests burst feed head")
+        follower_entries = []
+        cursor = None
+        while True:
+            path = "/api/catalog/feed?limit=50"
+            if cursor:
+                path += f"&before_ts={cursor['ts']}&before_id={cursor['id']}"
+            page = follower.get(path)
+            follower_entries.extend(page.get("entries", []))
+            cursor = page.get("next")
+            if not cursor:
+                break
+        ingest_elapsed = time.time() - ingest_started
+        check(len(follower_entries) == count and
+              {e.get("id") for e in follower_entries} ==
+              {e.get("id") for e in entries},
+              f"follower ingested all {count} burst entries in {ingest_elapsed:.2f}s")
         feed = node.get("/api/catalog/feed?limit=1")
         check(feed["heads"] and feed["heads"][0]["head_seq"] == count,
               "catalog head advances to expected sequence")

@@ -141,6 +141,17 @@ Useful helpers on `PeerNode`:
 `Cluster` cleans up child processes and temporary workspaces on exit; pass
 `--keep` to preserve logs and data directories for inspection.
 
+## Redesign-only validation suite
+
+`scripts/validate-redesign.sh` (not part of routine CTest) runs the
+redesign/scale checks in this directory: worker lifecycle/failure/drain
+(`validation_worker_lifecycle.py`), cache-quota pressure
+(`validation_cache_pressure.py`), API security/traversal/range validation
+(`validation_security.py`), companion mirror quota + revoked-device catalog
+sync (`validation_companion_limits.py`), burst catalog ingestion
+(`validation_burst.py`), local worker auto-deploy/auto-scale, provider
+backends and the deterministic parser fuzz binary (`tests/test_catalog_fuzz`).
+
 ## Adding scenarios
 
 Add a function `scenario_<name>(cluster: Cluster)` in `run.py`, register it in

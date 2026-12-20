@@ -305,7 +305,7 @@ cd peeria-node-0.1.0-linux-x86_64
 
 ## Redesign validation (run only during protocol/infrastructure redesign)
 
-`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, local worker auto-deploy (`scripts/peeria-worker-pool.py`), worker directory enrollment/placement, and a 150-post catalog burst/pagination/persistence/zero-torrent check.
+`scripts/validate-redesign.sh [build/server/p2ppd]` runs the redesign-only checks (intentionally not part of routine CI): catalog sync with offline/takedown/reshare/failover/cache scenarios, provider PEX/auto-connect, local worker auto-deploy (`scripts/peeria-worker-pool.py`), worker directory enrollment/placement, multi-worker join/failure failover/drain/leave, cache-quota pressure and authored-collection protection, a 150-post catalog burst with follower ingestion/pagination/persistence/zero-torrent checks, deterministic parser fuzzing (`tests/test_catalog_fuzz`), API traversal/range/input security validation, companion mirror quota and revoked-device catalog sync rejection (`PEERIA_SSHD_BIN` enables the sshd-backed companion check), auto-scaling and provider backends. The fuzz target is built with the test targets (`cmake --build build`).
 
 ## Local worker-pool auto-deployer
 

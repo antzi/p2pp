@@ -1,7 +1,8 @@
 #!/bin/bash
 # Redesign-only validation suite (not part of routine CI).
-# Covers catalog/collection teardown resilience, worker directory controls and
-# burst catalog publishing without post torrents.
+# Covers catalog/collection teardown resilience, worker lifecycle/failure and
+# placement, parser fuzzing/security, cache-quota pressure, companion mirror
+# quota/revocation, burst ingestion and provisioning backend checks.
 # Usage: scripts/validate-redesign.sh [path/to/p2ppd]
 set -euo pipefail
 
@@ -74,6 +75,28 @@ python3 "$REPO_ROOT/tests/multi_peer/validation_workers_autoscale.py" \
 
 echo "== redesign validation: catalog burst scale =="
 python3 "$REPO_ROOT/tests/multi_peer/validation_burst.py" --p2ppd "$P2PPD" --posts 150
+
+echo "== redesign validation: catalog/worker lifecycle & failure =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_worker_lifecycle.py" --p2ppd "$P2PPD"
+
+echo "== redesign validation: cache-quota pressure =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_cache_pressure.py" --p2ppd "$P2PPD"
+
+echo "== redesign validation: API security validation =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_security.py" --p2ppd "$P2PPD"
+
+echo "== redesign validation: parser fuzzing =="
+BUILD_ROOT="$(cd "$(dirname "$P2PPD")/.." && pwd)"
+FUZZ_BIN="$BUILD_ROOT/tests/test_catalog_fuzz"
+if [ ! -x "$FUZZ_BIN" ]; then
+    echo "missing $FUZZ_BIN (build all test targets first: cmake --build <build>)" >&2
+    exit 2
+fi
+"$FUZZ_BIN"
+
+echo "== redesign validation: companion mirror quota & revoked-device sync =="
+python3 "$REPO_ROOT/tests/multi_peer/validation_companion_limits.py" \
+    --p2ppd "$P2PPD" --sshd-bin "${PEERIA_SSHD_BIN:-}"
 
 if command -v docker >/dev/null 2>&1 && \
    docker image inspect "${PEERIA_WORKER_IMAGE:-peeria-worker:validation}" >/dev/null 2>&1; then

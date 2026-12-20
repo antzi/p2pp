@@ -939,6 +939,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             uint64_t start = 0;
             uint64_t end = size > 0 ? size - 1 : 0;
             bool partial = false;
+            bool unsatisfiable = false;
             auto rit = req.headers.find("range");
             if (rit != req.headers.end() && size > 0) {
                 const std::string &range = rit->second;
@@ -954,17 +955,24 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                         try {
                             if (a.empty() && !b.empty()) {
                                 uint64_t suffix = std::stoull(b);
-                                if (suffix > size) suffix = size;
-                                start = size - suffix;
-                                end = size - 1;
-                                partial = true;
+                                if (suffix == 0) {
+                                    unsatisfiable = true;
+                                } else {
+                                    if (suffix > size) suffix = size;
+                                    start = size - suffix;
+                                    end = size - 1;
+                                    partial = true;
+                                }
                             } else if (!a.empty()) {
                                 start = std::stoull(a);
-                                if (start < size) {
+                                if (start >= size) {
+                                    unsatisfiable = true;
+                                } else {
                                     end = b.empty() ? size - 1
                                                     : std::min<uint64_t>(
                                                           size - 1, std::stoull(b));
                                     if (end >= start) partial = true;
+                                    else unsatisfiable = true;
                                 }
                             }
                         } catch (...) {
@@ -973,7 +981,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                     }
                 }
             }
-            if (partial && (start >= size || end < start))
+            if (unsatisfiable || (partial && (start >= size || end < start)))
                 return jsonError(416, "range not satisfiable");
             HttpResponse resp;
             resp.status = partial ? 206 : 200;

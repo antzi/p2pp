@@ -341,6 +341,22 @@ Initial implementation scope remains local processes/systemd/containers.
   `build_deb*.sh`/`debian` packaging are removed; the shared daemon/catalog
   `CoreThread`, `contact_entry` and `p2pp_compat` now live under
   `desktop-qml/src`.
-- **M3 — Resilience/scale validation (redesign-only tests):** multi-worker
-  join/leave/drain/failure, revocation, origin-loss/peer-replication
-  simulations, high-rate post ingestion, cache quotas, fuzzing/security review.
+- **M3 — Resilience/scale validation (complete; redesign-only tests):**
+  `scripts/validate-redesign.sh` runs the full redesign-only suite (not routine
+  CI). Coverage now includes: catalog sync/offline catch-up/selective fetch/
+  independent peer seeding/provider failover/timeout retry/pins/cache pruning
+  (`catalog_sync`), provider relay and auto-connect after hub loss
+  (`catalog_pex`), worker directory enrollment/placement/removal
+  (`worker_pool`), auto-deployed workers serving after origin stop
+  (`validation_workers.py`), multi-worker join/failure failover/drain/leave
+  (`validation_worker_lifecycle.py`), multi-collection cache-quota pressure
+  and authored-collection protection (`validation_cache_pressure.py`), burst
+  catalog posting with connected follower ingestion/pagination/persistence/
+  zero-torrent-slot checks (`validation_burst.py`), deterministic malformed
+  frame/JSON/manifest parser fuzzing (`tests/test_catalog_fuzz.cpp`), API
+  malformed-input/traversal/range/worker-enrollment security validation
+  (`validation_security.py`), companion mirror quota skip/release and
+  revoked-device catalog sync rejection (`validation_companion_limits.py`),
+  auto-scaling and multi-provider/credential-rotation/budget provisioner
+  validations. Device revocation remains covered by `device`/`mirror` mailbox
+  and directory scenarios.
