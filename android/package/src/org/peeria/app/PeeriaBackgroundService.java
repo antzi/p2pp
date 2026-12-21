@@ -13,6 +13,9 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
 import android.os.IBinder;
+import android.provider.Settings;
+import android.net.Uri;
+import android.util.Log;
 
 /**
  * Foreground service that keeps the Peeria process alive while the Qt
@@ -122,6 +125,42 @@ public class PeeriaBackgroundService extends Service {
             context.startForegroundService(intent);
         else
             context.startService(intent);
+    }
+
+    /** Open Android's app-details page (battery optimization, permissions, etc.). */
+    public static void openAppSettings(Activity activity) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + activity.getPackageName()));
+                activity.startActivity(intent);
+            } catch (Exception exc) {
+                Log.w("PeeriaBackgroundService", "Could not open app settings", exc);
+            }
+        });
+    }
+
+    /** Open this app's notification settings (channel/importance controls). */
+    public static void openNotificationSettings(Activity activity) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent intent;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                    intent.putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+                } else {
+                    intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:" + activity.getPackageName()));
+                }
+                activity.startActivity(intent);
+            } catch (Exception exc) {
+                Log.w("PeeriaBackgroundService", "Could not open notification settings", exc);
+            }
+        });
     }
 
     /** Ask for Android 13+ notification permission so the FGS notification is visible. */

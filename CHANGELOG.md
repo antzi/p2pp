@@ -60,7 +60,11 @@ recommends upgrading when the latest published version is newer.
   dialog with camera capture (`MediaStore.ACTION_IMAGE_CAPTURE` + FileProvider
   URI grants), trimmed Qt's default CAMERA/RECORD_AUDIO/storage permissions
   from the Android manifest, and moved SAF/camera/notification launches onto
-  the Android UI thread.
+  the Android UI thread. Added mobile touch-height buttons, a Settings
+  "Background sync" card linking to Android notification and app/battery
+  settings, and `scripts/test-android-emulator.sh` for automated debug-APK
+  emulator smoke checks (launch, foreground service, onboarding, encrypted
+  seeds, daemon startup).
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

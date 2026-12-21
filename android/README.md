@@ -108,9 +108,17 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
+- Mobile Settings polish: touch-height buttons on mobile, keyboard-shortcut
+  card hidden on Android, and a "Background sync" card with shortcuts to the
+  app's Android notification settings and app/battery settings (so users can
+  keep background sync/notification permissions enabled).
 - Emulator compatibility: the Android emulator's SwiftShader OpenGL path
   mis-renders Qt Quick content, so the entry point selects the software scene
   graph on `ranchu` emulators only; physical devices keep the normal GPU path.
+- Smoke script: `scripts/test-android-emulator.sh --apk PATH` installs a debug
+  APK on a connected emulator, checks activity + foreground service launch,
+  runs first-run onboarding, and verifies encrypted seed files, daemon startup
+  and absence of fatal crashes.
 
 ## Known limitations / next steps
 

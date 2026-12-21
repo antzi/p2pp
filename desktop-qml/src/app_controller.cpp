@@ -3615,6 +3615,42 @@ void AppController::captureMediaPhoto(const QString &purpose)
 #endif
 }
 
+void AppController::openAndroidAppSettings()
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Android settings require the activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaBackgroundService",
+        "openAppSettings",
+        "(Landroid/app/Activity;)V",
+        context);
+#else
+    toast(QStringLiteral("Android app settings are only available in the Android app"));
+#endif
+}
+
+void AppController::openAndroidNotificationSettings()
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Android notification settings require the activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaBackgroundService",
+        "openNotificationSettings",
+        "(Landroid/app/Activity;)V",
+        context);
+#else
+    toast(QStringLiteral("Android notification settings are only available in the Android app"));
+#endif
+}
+
 void AppController::onAndroidFilePicked(int purpose, bool ok,
                                         const QString &path,
                                         const QString &name,

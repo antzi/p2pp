@@ -9,9 +9,11 @@ Item {
     property bool small: false
     property string accessibleName: ""
     property string accessibleDescription: ""
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     signal clicked()
 
-    implicitHeight: small ? 32 : 38
+    implicitHeight: mobilePlatform ? (small ? 40 : 46) : (small ? 32 : 38)
     implicitWidth: contentRow.implicitWidth + (small ? 20 : 28)
     opacity: enabled ? 1.0 : 0.45
     activeFocusOnTab: true
@@ -65,7 +67,8 @@ Item {
             text: root.text
             color: root.variant === "primary" ? theme.onAccent
                    : (root.variant === "danger" ? theme.red : theme.text)
-            font.pixelSize: root.small ? 12 : 13
+            font.pixelSize: root.mobilePlatform ? (root.small ? 13 : 14)
+                                                : (root.small ? 12 : 13)
             font.weight: Font.Medium
         }
     }

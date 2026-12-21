@@ -130,6 +130,8 @@ public:
                                         const QString &repostOfId);
     Q_INVOKABLE void pickMediaFile(const QString &purpose);
     Q_INVOKABLE void captureMediaPhoto(const QString &purpose);
+    Q_INVOKABLE void openAndroidAppSettings();
+    Q_INVOKABLE void openAndroidNotificationSettings();
     Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
                                  const QString &authorPk, const QString &reaction,
                                  bool remove);

@@ -15,6 +15,7 @@ scripts/
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
 ├── build-android.sh            Build the Qt 6 Quick Android developer APK
 ├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
+├── test-android-emulator.sh    Smoke-test a debug APK on a connected Android emulator
 ├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
 ├── peeria-device-pair.py       Link a new delegated device using a one-time pairing code
 ├── peeria-node.service         Standalone systemd unit template for p2ppd
@@ -45,9 +46,16 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
-known limitations (background-service policy hardening and folder-tree auto-share
-selection are still pending). Signed release APK/AAB builds use `--release`/`--aab`.
-with `PEERIA_ANDROID_KEYSTORE_*` variables.
+known limitations (background-service policy hardening and folder-tree
+auto-share selection are still pending). Signed release APK/AAB builds use
+`--release`/`--aab` with `PEERIA_ANDROID_KEYSTORE_*` variables.
+
+Smoke-test a debug APK on a connected emulator (KVM-accelerated AVD):
+
+```sh
+./scripts/test-android-emulator.sh \
+  --apk build-android/android/android-build/build/outputs/apk/debug/android-build-debug.apk
+```
 
 ## Multi-peer test harness
 

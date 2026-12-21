@@ -673,6 +673,7 @@ Item {
             }
 
             Rectangle {
+                visible: !root.mobilePlatform
                 Layout.fillWidth: true
                 implicitHeight: shortcutsCol.implicitHeight + 44
                 radius: 14
@@ -951,6 +952,60 @@ Item {
                                     modelData.scope, modelData.id,
                                     "{\"clear\":true}")
                             }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                visible: root.mobilePlatform
+                Layout.fillWidth: true
+                implicitHeight: mobileBackgroundCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: mobileBackgroundCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 8
+
+                    Text {
+                        text: "Background sync"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Peeria keeps a foreground notification while syncing, receiving messages and sharing retained media in the background. Allow notifications and exclude Peeria from aggressive battery optimization if your phone stops background sync."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            Layout.fillWidth: true
+                            text: "Notifications"
+                            iconName: "messages"
+                            small: true
+                            accessibleName: "Open Android notification settings for Peeria"
+                            onClicked: app.openAndroidNotificationSettings()
+                        }
+                        AppButton {
+                            Layout.fillWidth: true
+                            text: "App & battery"
+                            iconName: "settings"
+                            variant: "secondary"
+                            small: true
+                            accessibleName: "Open Android app and battery settings for Peeria"
+                            onClicked: app.openAndroidAppSettings()
                         }
                     }
                 }

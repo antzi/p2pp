@@ -400,6 +400,18 @@ def main() -> int:
           "mediaAttachDialog" in read("qml/dialogs/ShareDialog.qml") and
           "captureMediaPhoto(\"post\")" in read("qml/pages/FeedPage.qml") and
           "camera capture" in android_readme.lower() and
+          "openAppSettings" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "openNotificationSettings" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "openAndroidAppSettings" in app_h and "openAndroidAppSettings" in app_cpp and
+          "openAndroidNotificationSettings" in app_h and
+          "Background sync" in settings_qml and
+          "openAndroidNotificationSettings()" in settings_qml and
+          "openAndroidAppSettings()" in settings_qml and
+          "mobilePlatform" in read("qml/components/AppButton.qml") and
+          (ROOT / "scripts/test-android-emulator.sh").is_file() and
+          "test-android-emulator.sh" in read("scripts/README.md") and
+          "Android emulator smoke test passed" in read("scripts/test-android-emulator.sh") and
+          "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and
