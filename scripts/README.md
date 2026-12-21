@@ -483,6 +483,15 @@ peeria-recovery.py export-device-share --node-url http://127.0.0.1:8787 \
 # (defaults to <data-dir>/own_recovery_share.json) while the app/node is stopped
 peeria-recovery.py promote-device --data-dir ~/.peeria
 
+# Offsite backup vault replication (vault token via PEERIA_BACKUP_VAULT_TOKEN)
+PEERIA_BACKUP_VAULT_TOKEN=... peeria-recovery.py add-replica \
+  --node-url http://127.0.0.1:8787 --backup-url http://vault-host:8787 \
+  --label "Offsite Vault"
+peeria-recovery.py list-replicas --node-url http://127.0.0.1:8787
+peeria-recovery.py push-replica --node-url http://127.0.0.1:8787
+peeria-recovery.py fetch-vault --node-url http://vault-host:8787 \
+  --owner <owner-hex64> --output recovered-from-vault.json
+
 # Backup holder reports a lost/compromised holder device (signed alert to owner)
 peeria-recovery.py notify-compromise --node-url http://127.0.0.1:8787 \
   --owner <owner-hex64> --bundle-id <id> --reason device-seized
@@ -533,6 +542,16 @@ writes primary `identity.seed`/`root.seed`/`root_chain.json`/`devices.json`,
 updates desktop anchor/onboarding metadata to `devices`, and lets the same
 `identity_id` continue as a device-held primary after server loss; running
 serial-less `emergency-rotate` on it immediately rotates the root.
+
+Offsite backup vaults are independent Peeria Nodes in another threat domain.
+The primary caches the latest exported/shared recovery bundle ciphertext in
+mode-0600 `latest_recovery_bundle.json` and pushes it to every configured
+replica target (`backup_replica_targets.json`, mode 0600; vault tokens are
+never returned by list APIs or logged) via `POST /api/backup/vault/store`.
+Pushes retry automatically every few seconds while the vault is unreachable.
+The vault validates the root-signed bundle manifest and stores ciphertext
+only; `fetch-vault` returns the newest bundle by root sequence, which restores
+offline with `restore-bundle` (including rotated root generations).
 
 ## Primary-node child-worker controller (parent-app API)
 

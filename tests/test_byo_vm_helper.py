@@ -315,6 +315,26 @@ def main() -> int:
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
           "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
     server_recovery = read("server/src/recovery.cpp")
+    check("identity/backup/replicas" in server_api and
+          "backup/vault/store" in server_api and
+          "backup/vault/backups" in server_api and
+          "identityReplicaTargetAdd" in server_recovery and
+          "pushReplicaBundleToTargets" in server_recovery and
+          "vaultStoreBackup" in server_recovery and
+          "maybeReplicateRecoveryBundles" in read("server/src/content.cpp") and
+          "fetch-vault" in recovery_script and
+          "add-replica" in recovery_script and
+          "PEERIA_BACKUP_VAULT_TOKEN" in recovery_script,
+          "offsite backup vault replication, scheduled retry and fetch-vault are wired")
+    check("auto_rotate_on_compromise" in server_api and
+          "auto_rotate_on_compromise" in server_web and
+          "save-auto-rotate" in server_web and
+          "Auto-rotate on signed backup-compromise alerts" in server_web and
+          "m_auto_rotation_pending" in read("server/src/node.h") and
+          "Automatic emergency rotation completed" in read("server/src/content.cpp") and
+          "setAutoRotateOnCompromise" in read("server/src/node.cpp") and
+          "m_auto_rotation_pending.store(true)" in server_recovery,
+          "opt-in automatic emergency rotation on backup compromise is wired")
     check("identity/recovery/device-share" in server_api and
           "identityOwnDeviceShare" in server_recovery and
           "peeria-own-device-share-v1" in server_recovery and

@@ -520,6 +520,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"dht_incoming\":" << snap.dht_incoming
         << ",\"peers\":" << snap.peers << "}"
         << ",\"backup_all\":" << (snap.backup_all ? "true" : "false")
+        << ",\"auto_rotate_on_compromise\":"
+        << (snap.auto_rotate_on_compromise ? "true" : "false")
         << ",\"link_previews_enabled\":" << (snap.link_previews_enabled ? "true" : "false")
         << ",\"auto_share\":" << autoShareJson(snap)
         << ",\"cache\":{\"quota_bytes\":" << snap.cache_quota_bytes
@@ -767,6 +769,20 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, node.receivedBackupsJson());
     if (path == "/api/identity/backup/alerts" && method == "GET")
         return jsonResponse(200, node.backupAlertsJson());
+    if (path == "/api/identity/backup/replicas" && method == "GET")
+        return jsonResponse(200, node.backupReplicasJson());
+    if (path == "/api/backup/vault/backups" && method == "GET") {
+        auto queryValue = [&](const std::string &key) -> std::string {
+            auto it = req.query.find(key);
+            return it == req.query.end() ? std::string() : it->second;
+        };
+        std::string err;
+        std::string response = node.vaultBackupsJson(
+            queryValue("owner"), queryValue("bundle_id"), err);
+        if (response.empty())
+            return jsonError(400, err.empty() ? "invalid backup vault query" : err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/companion/mirror" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
                                  node.mirrorStatusJson() + "}\n");
@@ -1597,6 +1613,39 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, response);
     }
 
+    if (path == "/api/identity/backup/replicas/targets") {
+        std::string response, err;
+        if (!node.identityReplicaTargetAdd(
+                body.getString("url", ""), body.getString("token", ""),
+                body.getString("label", ""), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/backup/replicas/targets/remove") {
+        std::string response, err;
+        if (!node.identityReplicaTargetRemove(body.getString("id", ""),
+                                              response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/identity/backup/replicas/push") {
+        std::string response, err;
+        if (!node.identityReplicaPush(body.getString("id", ""),
+                                      body.getBool("force", false),
+                                      response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/backup/vault/store") {
+        std::string response, err;
+        if (!node.vaultStoreBackup(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
     if (path == "/api/identity/backup/share") {
         std::string response, err;
         if (!node.identityBackupShare(
@@ -2109,6 +2158,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (body.has("backup_all")) {
             if (!node.setBackupAll(body.getBool("backup_all", false)))
                 return jsonError(503, "daemon unavailable");
+            changed = true;
+        }
+        if (body.has("auto_rotate_on_compromise")) {
+            node.setAutoRotateOnCompromise(
+                body.getBool("auto_rotate_on_compromise", false));
             changed = true;
         }
         int pruned = 0;

@@ -143,12 +143,14 @@ def wait_until(predicate, timeout=30, description="condition"):
     raise RuntimeError(f"timed out waiting for {description}: {last}")
 
 
-def run_recovery(args, passphrase="", token=""):
+def run_recovery(args, passphrase="", token="", extra_env=None):
     env = os.environ.copy()
     if passphrase:
         env["PEERIA_BACKUP_PASSPHRASE"] = passphrase
     if token:
         env["PEERIA_API_TOKEN"] = token
+    if extra_env:
+        env.update(extra_env)
     proc = subprocess.run([sys.executable, str(RECOVERY_SCRIPT)] + args,
                           env=env, text=True, capture_output=True, timeout=60)
     return proc
@@ -164,6 +166,11 @@ def main() -> int:
     restored_holder = Node(p2ppd, root / "restored-holder", "restored-holder-token")
     fallback = Node(p2ppd, root / "fallback-device", "fallback-token")
     promoted = Node(p2ppd, root / "promoted-device", "promoted-token")
+    vault = Node(p2ppd, root / "vault", "vault-token")
+    latevault = Node(p2ppd, root / "latevault", "latevault-token")
+    vault_restored = Node(p2ppd, root / "vault-restored", "vault-restored-token")
+    auto_owner = Node(p2ppd, root / "auto-owner", "auto-owner-token")
+    auto_holder = Node(p2ppd, root / "auto-holder", "auto-holder-token")
     try:
         owner.start()
         peer.start()
@@ -310,6 +317,91 @@ def main() -> int:
         check(restored_holder.state()["identity_pk"] == owner_pk and
               restored_holder.state()["root_pk"] == old_root,
               "restored primary from holder backup keeps owner identity and root")
+
+        # Offsite backup vault in a separate threat domain: configure replica
+        # targets via the helper (vault tokens stay in env/storage only), let
+        # the primary automatically replicate the encrypted bundle, and fetch
+        # it back for offline restore. A second vault is initially down to
+        # exercise scheduled retry after connectivity returns.
+        vault.start()
+        proc = run_recovery([
+            "add-replica", "--node-url", owner.base,
+            "--backup-url", vault.base, "--label", "Offsite Vault",
+        ], token=owner.token, extra_env={"PEERIA_BACKUP_VAULT_TOKEN": vault.token})
+        check(proc.returncode == 0 and
+              json.loads(proc.stdout).get("target", {}).get("url") == vault.base and
+              vault.token not in proc.stdout + proc.stderr,
+              "owner configures offsite backup vault target without echoing vault token")
+        proc = run_recovery([
+            "add-replica", "--node-url", owner.base,
+            "--backup-url", latevault.base, "--label", "Late Vault",
+        ], token=owner.token, extra_env={"PEERIA_BACKUP_VAULT_TOKEN": latevault.token})
+        check(proc.returncode == 0, "owner configures second vault target")
+        proc = run_recovery(["list-replicas", "--node-url", owner.base],
+                            token=owner.token)
+        replicas = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        replica_rows = replicas.get("targets", [])
+        latest_replica_bundle_id = replicas.get("latest_bundle_id", "")
+        check(proc.returncode == 0 and len(replica_rows) == 2 and
+              all("token" not in r for r in replica_rows) and
+              vault.token not in proc.stdout and latevault.token not in proc.stdout and
+              len(latest_replica_bundle_id) == 64,
+              "replica target listing reports state without secret tokens")
+        status, target_state = owner.get("/api/identity/backup/replicas")
+        check(status == 200 and
+              all("token" not in r for r in target_state.get("targets", [])),
+              "replica API never exposes vault tokens")
+        status, vault_rx = wait_until(
+            lambda: (lambda r: r if any(
+                b.get("bundle_id") == latest_replica_bundle_id
+                for b in r[1].get("backups", [])) else None)(
+                    vault.get(f"/api/backup/vault/backups?owner={owner_pk}")),
+            timeout=30, description="primary replicates encrypted bundle to backup vault")
+        vault_row = next(b for b in vault_rx["backups"]
+                         if b.get("bundle_id") == latest_replica_bundle_id)
+        check(vault_row.get("owner_identity") == owner_pk and
+              vault_row.get("bundle", {}).get("format") == "peeria-recovery-bundle-v1" and
+              vault_row.get("bundle", {}).get("recovery_token", "").startswith(
+                  "peeria-identity-recovery-v1.") and
+              passphrase not in json.dumps(vault_rx),
+              "offsite vault stores encrypted bundle ciphertext only")
+        status, activity = owner.get("/api/activity")
+        check(any("Replicated encrypted recovery bundle to backup server" in
+                  str(a.get("text", "")) for a in activity.get("activity", [])) and
+              vault.token not in json.dumps(activity) and
+              latevault.token not in json.dumps(activity),
+              "owner activity records replication without vault tokens")
+        fetched_vault_path = root / "fetched-from-vault.json"
+        proc = run_recovery(["fetch-vault", "--node-url", vault.base,
+                             "--owner", owner_pk,
+                             "--output", str(fetched_vault_path)],
+                            token=vault.token)
+        check(proc.returncode == 0 and
+              json.loads(proc.stdout).get("bundle_id") == latest_replica_bundle_id,
+              "owner can fetch encrypted recovery bundle from offsite vault")
+        proc = run_recovery(["restore-bundle", "--bundle", str(fetched_vault_path),
+                             "--data-dir", str(vault_restored.data_dir)],
+                            passphrase=passphrase)
+        check(proc.returncode == 0, "fetched offsite vault backup restores offline")
+        vault_restored.start()
+        check(vault_restored.state()["identity_pk"] == owner_pk and
+              vault_restored.state()["root_pk"] == old_root,
+              "offsite-vault restore keeps owner identity and root key")
+        vault_restored.stop()
+
+        # The second vault was down: the target records an error and retries
+        # automatically once the vault comes online.
+        wait_until(lambda: any(
+            t.get("label") == "Late Vault" and t.get("last_error") and
+            not t.get("last_bundle_id")
+            for t in owner.get("/api/identity/backup/replicas")[1].get("targets", [])),
+            timeout=20, description="failed replication attempt recorded")
+        latevault.start()
+        wait_until(lambda: any(
+            b.get("bundle_id") == latest_replica_bundle_id
+            for b in latevault.get(f"/api/backup/vault/backups?owner={owner_pk}")[1].get("backups", [])),
+            timeout=30, description="scheduled replication retry reaches late vault")
+        check(True, "scheduled replication retries after backup vault recovers")
 
         # Own-device recovery share: pair a real delegated device, let it
         # connect, and verify the primary automatically delivers an encrypted
@@ -470,6 +562,26 @@ def main() -> int:
               restored2.state()["root_pk"] == new_root and
               len(restored2.state().get("root_chain", [])) >= len(new_chain),
               "replacement primary after rotation restores same identity and new root")
+        wait_until(lambda: any(
+            b.get("bundle_id") == bundle2.get("bundle_id")
+            for b in vault.get(f"/api/backup/vault/backups?owner={owner_pk}")[1].get("backups", [])),
+            timeout=30, description="rotated bundle replicates to backup vault")
+        fetched_rotated = root / "fetched-rotated-vault.json"
+        proc = run_recovery(["fetch-vault", "--node-url", vault.base,
+                             "--owner", owner_pk,
+                             "--output", str(fetched_rotated)],
+                            token=vault.token)
+        fetched_rotated_obj = (json.loads(fetched_rotated.read_text(encoding="utf-8"))
+                               if fetched_rotated.is_file() else {})
+        check(proc.returncode == 0 and
+              fetched_rotated_obj.get("bundle_id") == bundle2.get("bundle_id") and
+              fetched_rotated_obj.get("root_pk") == new_root and
+              fetched_rotated_obj.get("root_seq") == len(new_chain),
+              "fetch-vault selects the newest rotated root generation")
+        wait_until(lambda: any(
+            b.get("bundle_id") == bundle2.get("bundle_id")
+            for b in latevault.get(f"/api/backup/vault/backups?owner={owner_pk}")[1].get("backups", [])),
+            timeout=30, description="rotated bundle replicates to late vault")
 
         # Server-loss/compromise path: restore a primary from backup and rotate
         # the root generation without a lost delegated serial.
@@ -489,6 +601,64 @@ def main() -> int:
               len(server_rotated.get("rotation", {}).get("root_chain", [])),
               "server-loss emergency rotation persists new root chain")
 
+        # Automatic emergency rotation: opt-in setting triggers immediate
+        # root rotation when a trusted backup holder reports compromise.
+        auto_owner.start()
+        auto_holder.start()
+        auto_owner_pk = auto_owner.state()["identity_pk"]
+        auto_holder_pk = auto_holder.state()["identity_pk"]
+        auto_old_root = auto_owner.state()["root_pk"]
+        check(auto_owner.state().get("auto_rotate_on_compromise") is False,
+              "automatic rotation on compromise is off by default")
+        status, _ = auto_owner.post("/api/settings", {
+            "auto_rotate_on_compromise": True,
+        })
+        check(status == 200 and
+              auto_owner.state().get("auto_rotate_on_compromise") is True,
+              "owner enables automatic emergency rotation on compromise")
+        auto_owner.post("/api/contacts", {"pk": auto_holder_pk, "name": "Auto Holder"})
+        auto_holder.post("/api/contacts", {"pk": auto_owner_pk, "name": "Auto Owner"})
+        auto_owner.post("/api/peers/connect", {"pk": auto_holder_pk,
+                                              "host": "127.0.0.1", "port": auto_holder.tcp})
+        auto_holder.post("/api/peers/connect", {"pk": auto_owner_pk,
+                                               "host": "127.0.0.1", "port": auto_owner.tcp})
+        wait_until(lambda: int(auto_owner.state().get("network", {}).get("peers", 0)) >= 1 and
+                   int(auto_holder.state().get("network", {}).get("peers", 0)) >= 1,
+                   description="auto-rotation test peers connected")
+        status, auto_shared = auto_owner.post("/api/identity/backup/share", {
+            "peer": auto_holder_pk, "passphrase": passphrase,
+        })
+        auto_bundle_id = auto_shared.get("bundle_id", "")
+        wait_until(lambda: any(
+            r.get("bundle_id") == auto_bundle_id
+            for r in auto_holder.get("/api/identity/backup/received")[1].get("backups", [])),
+            description="auto-rotation holder receives backup share")
+        status, notified = auto_holder.post("/api/identity/backup/notify-compromise", {
+            "owner": auto_owner_pk, "bundle_id": auto_bundle_id,
+            "reason": "holder-device-seized-auto-rotate",
+        })
+        check(status == 200 and notified.get("ok"),
+              "holder sends signed compromise notification for auto-rotation")
+        wait_until(lambda: auto_owner.state().get("root_pk") != auto_old_root,
+                   timeout=20, description="automatic emergency root rotation")
+        auto_state = auto_owner.state()
+        status, auto_root = auto_owner.get("/api/identity/root")
+        check(auto_state["root_pk"] != auto_old_root and
+              auto_root.get("root_pk") == auto_state["root_pk"] and
+              len(auto_state.get("root_chain", [])) >= 1 and
+              auto_state["identity_pk"] == auto_owner_pk,
+              "signed compromise alert automatically rotates root under the same identity")
+        status, auto_alerts = auto_owner.get("/api/identity/backup/alerts")
+        check(all(a.get("acknowledged") for a in auto_alerts.get("alerts", [])) and
+              auto_alerts.get("alerts"),
+              "automatic rotation acknowledges the compromise alert")
+        status, auto_activity = auto_owner.get("/api/activity")
+        check(any("Automatic emergency rotation completed" in str(a.get("text", ""))
+                  for a in auto_activity.get("activity", [])),
+              "owner activity records automatic emergency rotation")
+        auto_holder.stop()
+        auto_owner.stop()
+
         # Bundle helper errors on wrong passphrase without echoing it.
         wrong = "wrong-passphrase-should-not-leak"
         proc = run_recovery(["verify-bundle", "--bundle", str(bundle_path)],
@@ -499,7 +669,9 @@ def main() -> int:
         print("test_recovery_workflow: all checks passed")
         return 0
     finally:
-        for node in (promoted, fallback, restored_holder, restored2, restored, peer, owner):
+        for node in (auto_holder, auto_owner, vault_restored, latevault, vault,
+                     promoted, fallback, restored_holder, restored2, restored,
+                     peer, owner):
             node.stop()
 
 

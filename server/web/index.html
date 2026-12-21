@@ -527,6 +527,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Automatic emergency rotation</div>
+      <div class="hint">When a trusted backup holder reports its device lost or compromised, automatically rotate the root generation and acknowledge alerts immediately. Leave off to review alerts manually and use Rotate now.</div>
+      <label class="check"><input type="checkbox" id="auto-rotate-on-compromise"> Auto-rotate on signed backup-compromise alerts</label>
+      <button class="btn small" data-action="save-auto-rotate" style="margin-top:8px">Save rotation setting</button>
+    </div>
+
+    <div class="card">
       <div class="card-title">Link previews</div>
       <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview.</div>
       <label class="check"><input type="checkbox" id="link-previews-enabled"> Load link previews automatically</label>
@@ -1410,6 +1417,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("autoshare-recursive").checked = !!share.recursive;
     if ($("link-previews-enabled"))
       $("link-previews-enabled").checked = state.link_previews_enabled !== false;
+    if ($("auto-rotate-on-compromise"))
+      $("auto-rotate-on-compromise").checked = !!state.auto_rotate_on_compromise;
     const b = $("backup-toggle-btn");
     b.textContent = state.backup_all ? "On — turn off" : "Off — turn on";
     b.className = "btn" + (state.backup_all ? " primary" : "");
@@ -2007,6 +2016,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       try {
         await postJson("/api/settings", { link_previews: enabled });
         showToast(enabled ? "Link previews enabled" : "Link previews disabled");
+        await refresh();
+      } catch (e) { showToast(e.message || "Save failed", true); }
+    } else if (action === "save-auto-rotate") {
+      const enabled = !!($("auto-rotate-on-compromise") && $("auto-rotate-on-compromise").checked);
+      try {
+        await postJson("/api/settings", { auto_rotate_on_compromise: enabled });
+        showToast(enabled ? "Automatic emergency rotation enabled" : "Automatic emergency rotation disabled");
         await refresh();
       } catch (e) { showToast(e.message || "Save failed", true); }
     } else if (action === "save-cache-quota") {

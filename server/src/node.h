@@ -122,6 +122,18 @@ struct BackupAlertRecord {
     bool acknowledged = false;
 };
 
+struct BackupReplicaTarget {
+    std::string id;
+    std::string label;
+    std::string url;
+    std::string token;
+    std::string last_bundle_id;
+    uint64_t last_root_seq = 0;
+    uint64_t last_pushed_at = 0;
+    uint64_t last_attempt_at = 0;
+    std::string last_error;
+};
+
 struct MediaItem {
     std::string infohash;
     std::string collection;
@@ -176,6 +188,7 @@ struct NodeSnapshot {
     std::string auto_share_folder;
     bool auto_share_recursive = false;
     bool backup_all = false;
+    bool auto_rotate_on_compromise = false;
     bool link_previews_enabled = false;
     int listen_port = 0;
     int dht_port = 0;
@@ -204,6 +217,10 @@ struct StreamEvent {
 
 /* Headless Peeria Node: owns the C core daemon on a worker thread and
    exposes thread-safe actions plus an event-derived state snapshot. */
+bool peeriaHttpPostJson(const std::string &base_url, const std::string &token,
+                        const std::string &path, const std::string &body,
+                        int &status, std::string &response);
+
 class Node {
 public:
     explicit Node(const ServerConfig &cfg);
@@ -309,6 +326,8 @@ public:
 
     bool backupAll() const;
     bool setBackupAll(bool enabled);
+    bool autoRotateOnCompromise() const;
+    bool setAutoRotateOnCompromise(bool enabled);
     void setContactAutoDownload(const std::string &pk_hex, bool enabled);
     void removeContactAutoDownload(const std::string &pk_hex);
     bool contactAutoDownload(const std::string &pk_hex) const;
@@ -410,6 +429,24 @@ public:
     std::string backupAlertsJson();
     bool backupAlertsAck(const std::string &id, bool all,
                          std::string &response_json, std::string &error);
+    bool identityReplicaTargetAdd(const std::string &url,
+                                  const std::string &token,
+                                  const std::string &label,
+                                  std::string &response_json,
+                                  std::string &error);
+    bool identityReplicaTargetRemove(const std::string &id,
+                                     std::string &response_json,
+                                     std::string &error);
+    std::string backupReplicasJson();
+    bool identityReplicaPush(const std::string &target_id,
+                             bool force, std::string &response_json,
+                             std::string &error);
+    bool vaultStoreBackup(const std::string &bundle_json,
+                          std::string &response_json, std::string &error);
+    std::string vaultBackupsJson(const std::string &owner_hex,
+                                 const std::string &bundle_id,
+                                 std::string &error);
+    void maybeReplicateRecoveryBundles();
 
     std::string mirrorStatusJson();
     bool mirrorUnpinCollections(const std::string &post_id,
@@ -575,6 +612,15 @@ private:
     void saveReceivedBackups();
     void loadBackupAlerts();
     void saveBackupAlerts();
+    void loadReplicaTargets();
+    void saveReplicaTargets();
+    void loadVaultBackups();
+    void saveVaultBackups();
+    bool cacheLatestRecoveryBundle(const std::string &bundle_json);
+    bool pushReplicaBundleToTargets(const std::string &target_id,
+                                    bool force,
+                                    std::string &response_json,
+                                    std::string &error);
     bool isTrustedContactDirect(const std::string &pk_hex) const;
     std::string buildSyncStateJson();
     void applySyncStateJson(const std::string &json);
@@ -626,6 +672,8 @@ private:
     int m_dht_cached = 0;
     int m_dht_incoming = 0;
     bool m_backup_all = false;
+    bool m_auto_rotate_on_compromise = false;
+    std::atomic<bool> m_auto_rotation_pending{false};
     mutable std::mutex m_contact_prefs_mutex;
     std::map<std::string, bool> m_contact_auto_download;
     std::vector<MessageItem> m_messages;
@@ -653,6 +701,11 @@ private:
     bool m_received_backups_loaded = false;
     std::vector<BackupAlertRecord> m_backup_alerts;
     bool m_backup_alerts_loaded = false;
+    std::vector<BackupReplicaTarget> m_replica_targets;
+    bool m_replica_targets_loaded = false;
+    std::vector<ReceivedBackupRecord> m_vault_backups;
+    bool m_vault_backups_loaded = false;
+    uint64_t m_replica_last_scan = 0;
 
     mutable std::mutex m_sync_mutex;
     std::map<std::string, std::string> m_contact_directory_raw;

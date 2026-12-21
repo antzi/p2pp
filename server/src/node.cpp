@@ -174,6 +174,15 @@ bool Node::start(std::string &error)
         m_link_previews = std::make_unique<LinkPreviewService>(m_cfg.data_dir,
                                                                lp_enabled);
     }
+    {
+        std::ifstream ar_file(m_cfg.data_dir + "/auto_rotate_on_compromise");
+        if (ar_file) {
+            std::string v;
+            std::getline(ar_file, v);
+            m_auto_rotate_on_compromise =
+                (v == "1" || v == "true" || v == "on");
+        }
+    }
 
     m_catalog = std::make_unique<peeria::catalog::CatalogStore>(
         m_cfg.data_dir + "/catalog.db");
@@ -1366,6 +1375,7 @@ NodeSnapshot Node::snapshot()
         s.dht_cached = m_dht_cached;
         s.dht_incoming = m_dht_incoming;
         s.backup_all = m_backup_all;
+        s.auto_rotate_on_compromise = m_auto_rotate_on_compromise;
         s.messages = m_messages;
         s.activity = m_activity;
     }
@@ -1880,6 +1890,27 @@ bool Node::backupAll() const
 {
     std::lock_guard<std::mutex> lock(m_state_mutex);
     return m_backup_all;
+}
+
+bool Node::autoRotateOnCompromise() const
+{
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    return m_auto_rotate_on_compromise;
+}
+
+bool Node::setAutoRotateOnCompromise(bool enabled)
+{
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        m_auto_rotate_on_compromise = enabled;
+    }
+    std::ofstream f(m_cfg.data_dir + "/auto_rotate_on_compromise",
+                    std::ios::trunc);
+    if (f)
+        f << (enabled ? "1" : "0") << '\n';
+    addActivity("settings", std::string("Auto-rotate on backup compromise ") +
+                                (enabled ? "enabled" : "disabled"));
+    return true;
 }
 
 bool Node::setBackupAll(bool enabled)

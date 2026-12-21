@@ -661,14 +661,41 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   share delivery, offline promotion, primary continuity and emergency
   rotation).
 
+- **Offsite encrypted backup vault replication slice:** recovery bundles
+  exported or shared by a primary are cached locally as ciphertext
+  (`latest_recovery_bundle.json`) and automatically replicated to configured
+  backup-vault nodes in separate threat domains (`POST
+  /api/identity/backup/replicas/targets`, `/api/identity/backup/replicas`,
+  `/push`, `/targets/remove`; `peeria-recovery.py add-replica`,
+  `list-replicas`, `push-replica`, `remove-replica`). Vault tokens live only in
+  env/argv-free helper input and mode-0600 `backup_replica_targets.json`, never
+  in list responses, activity or logs. Vault nodes expose `POST
+  /api/backup/vault/store` (validates the root-signed manifest and stores only
+  ciphertext) and `GET /api/backup/vault/backups`; failed replications are
+  retried periodically by the primary's maintenance thread, and successful
+  pushes record bundle/root sequence metadata. `peeria-recovery.py fetch-vault`
+  retrieves the newest ciphertext (highest root sequence) for offline
+  `restore-bundle` after primary loss, including rotated root generations.
+  Covered in `test_recovery_workflow` including delayed-vault retry and
+  token-redaction checks.
+- **Automatic emergency rotation trigger slice:** persisted
+  `auto_rotate_on_compromise` setting (off by default; `/api/settings`, Node
+  state and Web UI checkbox). When enabled on a root-holding primary, a signed
+  `backup_compromise` alert from a trusted holder queues and executes immediate
+  serial-less emergency root rotation on the maintenance thread (alerts are
+  acknowledged and activity records the automatic rotation). Covered in
+  `test_recovery_workflow` alongside default-off and enable checks.
+
 **Still next:** full remote-primary API client mode for repository mutations
 when no local core is running, per-device catalog/pin sync beyond feed/state,
-automatic loss detection/rotation triggering and coordinated multi-device
-promotion/quorum (currently fallback promotion and rotation are explicit),
-full own-device state restoration beyond identity/state sync/catalog feed,
-cross-threat-domain encrypted backup server replication and scheduled
-replication, explicit standalone↔server identity migration, and self-managed
-server at-rest/E2E encryption.
+coordinated multi-device promotion/quorum and server-loss detection (fallback
+promotion and device-loss rotation remain explicit except opt-in backup-
+compromise auto-rotation), full own-device state restoration beyond
+identity/state sync/catalog feed,
+full encrypted state snapshots (messages/contacts/catalog/controller/mailbox)
+to backup vaults beyond the identity recovery bundle, explicit
+standalone↔server identity migration, and self-managed server at-rest/E2E
+encryption.
 
 ## 9. Milestones (Phase 7.6)
 

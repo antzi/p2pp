@@ -33,6 +33,7 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -647,6 +648,93 @@ def cmd_fetch_shared(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_fetch_vault(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    query = []
+    if args.owner:
+        query.append(("owner", args.owner.strip().lower()))
+    if args.bundle_id:
+        query.append(("bundle_id", args.bundle_id.strip().lower()))
+    path = "/api/backup/vault/backups"
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    res = api_call(args.node_url, token, "GET", path)
+    rows = res.get("backups", [])
+    matches = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        bundle = row.get("bundle")
+        if isinstance(bundle, dict) and bundle:
+            matches.append(row)
+    if not matches:
+        die("no matching encrypted recovery backup found on this backup vault")
+    matches.sort(
+        key=lambda r: (int(r.get("bundle", {}).get("root_seq", 0)),
+                       int(r.get("received_at", 0))),
+        reverse=True)
+    row = matches[0]
+    bundle = row["bundle"]
+    if args.output == "-":
+        print(json.dumps(bundle, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "bundle_id": bundle.get("bundle_id"),
+            "owner_identity": row.get("owner_identity"),
+            "root_seq": bundle.get("root_seq"),
+            "received_at": row.get("received_at"),
+            "output": str(out),
+        }))
+    return 0
+
+
+def cmd_add_replica(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    vault_token = os.environ.get("PEERIA_BACKUP_VAULT_TOKEN", "")
+    if not vault_token:
+        die("set PEERIA_BACKUP_VAULT_TOKEN for the offsite backup vault token")
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/backup/replicas/targets",
+                   {"url": args.backup_url, "token": vault_token,
+                    "label": args.label or "Offsite backup vault"})
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_list_replicas(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    res = api_call(args.node_url, token, "GET",
+                   "/api/identity/backup/replicas")
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_push_replica(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    body = {"id": args.id or "", "force": bool(args.force)}
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/backup/replicas/push", body)
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_remove_replica(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/backup/replicas/targets/remove",
+                   {"id": args.id})
+    print(json.dumps(res))
+    return 0
+
+
 def cmd_notify_compromise(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
     body = {"owner": args.owner, "reason": args.reason}
@@ -723,6 +811,29 @@ def main() -> int:
     p.add_argument("--bundle-id", default="")
     p.add_argument("--output", default="-")
     p.set_defaults(func=cmd_fetch_shared)
+
+    p = sub.add_parser("fetch-vault", parents=[common])
+    p.add_argument("--owner", default="")
+    p.add_argument("--bundle-id", default="")
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_fetch_vault)
+
+    p = sub.add_parser("add-replica", parents=[common])
+    p.add_argument("--backup-url", required=True)
+    p.add_argument("--label", default="Offsite backup vault")
+    p.set_defaults(func=cmd_add_replica)
+
+    p = sub.add_parser("list-replicas", parents=[common])
+    p.set_defaults(func=cmd_list_replicas)
+
+    p = sub.add_parser("push-replica", parents=[common])
+    p.add_argument("--id", default="")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(func=cmd_push_replica)
+
+    p = sub.add_parser("remove-replica", parents=[common])
+    p.add_argument("--id", required=True)
+    p.set_defaults(func=cmd_remove_replica)
 
     p = sub.add_parser("notify-compromise", parents=[common])
     p.add_argument("--owner", required=True)

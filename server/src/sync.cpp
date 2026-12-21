@@ -245,6 +245,13 @@ std::vector<std::string> buildSyncChunks(const std::string &raw)
 
 } // namespace
 
+bool peeriaHttpPostJson(const std::string &base_url, const std::string &token,
+                        const std::string &path, const std::string &body,
+                        int &status, std::string &response)
+{
+    return httpPostJson(base_url, token, path, body, status, response);
+}
+
 std::string Node::contactDirectoryPath() const
 {
     return m_cfg.data_dir + "/contact_directories.json";

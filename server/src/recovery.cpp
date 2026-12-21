@@ -288,6 +288,32 @@ std::string stripTrailingJson(const std::string &s)
     return trimCopy(s);
 }
 
+bool normalizeReplicaOrigin(const std::string &raw, std::string &out,
+                            std::string &error)
+{
+    const std::string v = trimCopy(raw);
+    if (v.rfind("http://", 0) != 0) {
+        error = "backup replica target URL must start with http:// (host[:port])";
+        return false;
+    }
+    std::string rest = v.substr(7);
+    const size_t cut = rest.find_first_of("/?#");
+    if (cut != std::string::npos) {
+        if (rest.substr(cut) != "/") {
+            error = "backup replica target URL must be an origin (host[:port])";
+            return false;
+        }
+        rest = rest.substr(0, cut);
+    }
+    if (rest.empty() ||
+        rest.find_first_of(" \t\r\n") != std::string::npos) {
+        error = "backup replica target URL is invalid";
+        return false;
+    }
+    out = "http://" + rest;
+    return true;
+}
+
 bool readBinaryFile(const std::string &path, std::vector<uint8_t> &out)
 {
     out.clear();
@@ -629,6 +655,7 @@ bool Node::identityRecoveryBundle(const std::string &passphrase,
     uint64_t root_seq = 0;
     if (!buildRecoveryBundle(passphrase, bundle, bundle_id, root_seq, error))
         return false;
+    cacheLatestRecoveryBundle(bundle);
     std::ostringstream out;
     out << "{\"ok\":true,\"bundle_format\":\"peeria-recovery-bundle-v1\""
         << ",\"bundle_id\":" << quote(bundle_id)
@@ -1100,6 +1127,7 @@ bool Node::identityBackupShare(const std::string &peer_hex,
     uint64_t root_seq = 0;
     if (!buildRecoveryBundle(passphrase, bundle, bundle_id, root_seq, error))
         return false;
+    cacheLatestRecoveryBundle(bundle);
     const uint64_t issued_at = nowUnix();
     bool sent = false;
     bool ok = callSync([&](p2pp_daemon_t *d) {
@@ -1361,6 +1389,11 @@ bool Node::handleBackupCompromiseEnvelope(const std::string &author_hex,
     }
     addActivity("warning", "Backup compromise reported by trusted peer " +
                                author.substr(0, 8) + " — review and rotate identity keys");
+    if (m_has_root_key && autoRotateOnCompromise()) {
+        m_auto_rotation_pending.store(true);
+        addActivity("warning",
+                    "Automatic emergency rotation queued for backup compromise alert");
+    }
     return true;
 }
 
@@ -1424,6 +1457,456 @@ bool Node::backupAlertsAck(const std::string &id, bool all,
     response_json = "{\"ok\":true,\"acknowledged\":" +
                     std::to_string(acked) + "}\n";
     return true;
+}
+
+bool Node::cacheLatestRecoveryBundle(const std::string &bundle_json)
+{
+    std::string err;
+    if (!writePrivateTextFile(m_cfg.data_dir + "/latest_recovery_bundle.json",
+                              bundle_json + "\n", err)) {
+        P2PP_WARN("failed to cache encrypted recovery bundle: %s", err.c_str());
+        return false;
+    }
+    return true;
+}
+
+void Node::loadReplicaTargets()
+{
+    if (m_replica_targets_loaded) return;
+    m_replica_targets_loaded = true;
+    m_replica_targets.clear();
+    const std::string raw =
+        readTextFile(m_cfg.data_dir + "/backup_replica_targets.json");
+    if (raw.empty()) return;
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isArray()) return;
+    for (const Value &v : root.array) {
+        if (!v.isObject()) continue;
+        BackupReplicaTarget t;
+        t.id = lower(v.getString("id", ""));
+        t.label = trimCopy(v.getString("label", ""));
+        t.url = trimCopy(v.getString("url", ""));
+        t.token = v.getString("token", "");
+        t.last_bundle_id = lower(v.getString("last_bundle_id", ""));
+        t.last_root_seq =
+            static_cast<uint64_t>(v.getInt("last_root_seq", 0));
+        t.last_pushed_at =
+            static_cast<uint64_t>(v.getInt("last_pushed_at", 0));
+        t.last_attempt_at =
+            static_cast<uint64_t>(v.getInt("last_attempt_at", 0));
+        t.last_error = trimCopy(v.getString("last_error", ""));
+        if (!t.id.empty() && !t.url.empty())
+            m_replica_targets.push_back(std::move(t));
+    }
+}
+
+void Node::saveReplicaTargets()
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const BackupReplicaTarget &t : m_replica_targets) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"id\":" << quote(t.id)
+            << ",\"label\":" << quote(t.label)
+            << ",\"url\":" << quote(t.url)
+            << ",\"token\":" << quote(t.token)
+            << ",\"last_bundle_id\":" << quote(t.last_bundle_id)
+            << ",\"last_root_seq\":" << t.last_root_seq
+            << ",\"last_pushed_at\":" << t.last_pushed_at
+            << ",\"last_attempt_at\":" << t.last_attempt_at
+            << ",\"last_error\":" << quote(t.last_error) << "}";
+    }
+    out << "]\n";
+    std::string err;
+    writePrivateTextFile(m_cfg.data_dir + "/backup_replica_targets.json",
+                         out.str(), err);
+}
+
+void Node::loadVaultBackups()
+{
+    if (m_vault_backups_loaded) return;
+    m_vault_backups_loaded = true;
+    m_vault_backups.clear();
+    const std::string raw =
+        readTextFile(m_cfg.data_dir + "/vault_backups.json");
+    if (raw.empty()) return;
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isArray()) return;
+    for (const Value &v : root.array) {
+        if (!v.isObject()) continue;
+        ReceivedBackupRecord r;
+        r.bundle_id = lower(v.getString("bundle_id", ""));
+        r.owner_identity = lower(v.getString("owner_identity", ""));
+        r.from_peer = "vault";
+        r.bundle_json = v.getString("bundle_json", "");
+        r.received_at = static_cast<uint64_t>(v.getInt("received_at", 0));
+        r.root_seq = static_cast<uint64_t>(v.getInt("root_seq", 0));
+        if (!r.bundle_id.empty() && !r.bundle_json.empty())
+            m_vault_backups.push_back(std::move(r));
+    }
+}
+
+void Node::saveVaultBackups()
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const ReceivedBackupRecord &r : m_vault_backups) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"bundle_id\":" << quote(r.bundle_id)
+            << ",\"owner_identity\":" << quote(r.owner_identity)
+            << ",\"received_at\":" << r.received_at
+            << ",\"root_seq\":" << r.root_seq
+            << ",\"bundle_json\":" << quote(r.bundle_json) << "}";
+    }
+    out << "]\n";
+    std::string err;
+    writePrivateTextFile(m_cfg.data_dir + "/vault_backups.json",
+                         out.str(), err);
+}
+
+bool Node::identityReplicaTargetAdd(const std::string &url,
+                                    const std::string &token,
+                                    const std::string &label,
+                                    std::string &response_json,
+                                    std::string &error)
+{
+    std::string clean_url;
+    if (!normalizeReplicaOrigin(url, clean_url, error))
+        return false;
+    const std::string clean_token = trimCopy(token);
+    if (clean_token.empty()) {
+        error = "backup replica target token is required";
+        return false;
+    }
+    std::string clean_label = trimCopy(label);
+    if (clean_label.size() > 80) clean_label.resize(80);
+    if (clean_label.empty()) clean_label = "Offsite backup vault";
+    std::lock_guard<std::mutex> lock(m_recovery_mutex);
+    loadReplicaTargets();
+    BackupReplicaTarget t;
+    t.id = randomHex(8);
+    if (t.id.empty()) {
+        error = "random generation failed";
+        return false;
+    }
+    t.label = clean_label;
+    t.url = clean_url;
+    t.token = clean_token;
+    m_replica_targets.push_back(t);
+    saveReplicaTargets();
+    std::ostringstream out;
+    out << "{\"ok\":true,\"target\":{\"id\":" << quote(t.id)
+        << ",\"label\":" << quote(t.label)
+        << ",\"url\":" << quote(t.url)
+        << ",\"last_bundle_id\":\"\",\"last_root_seq\":0"
+        << ",\"last_pushed_at\":0,\"last_attempt_at\":0"
+        << ",\"last_error\":\"\"}}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::identityReplicaTargetRemove(const std::string &id,
+                                       std::string &response_json,
+                                       std::string &error)
+{
+    const std::string clean = lower(trimCopy(id));
+    if (clean.empty()) {
+        error = "replica target id is required";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_recovery_mutex);
+    loadReplicaTargets();
+    auto it = std::find_if(m_replica_targets.begin(), m_replica_targets.end(),
+                           [&](const BackupReplicaTarget &t) {
+                               return t.id == clean;
+                           });
+    if (it == m_replica_targets.end()) {
+        error = "backup replica target not found";
+        return false;
+    }
+    m_replica_targets.erase(it);
+    saveReplicaTargets();
+    response_json = "{\"ok\":true,\"removed\":" + quote(clean) + "}\n";
+    return true;
+}
+
+std::string Node::backupReplicasJson()
+{
+    std::lock_guard<std::mutex> lock(m_recovery_mutex);
+    loadReplicaTargets();
+    std::string latest_id;
+    uint64_t latest_seq = 0;
+    const std::string latest = readTextFile(
+        m_cfg.data_dir + "/latest_recovery_bundle.json");
+    if (!latest.empty()) {
+        Value b;
+        if (peeria::json::parse(latest, b) && b.isObject()) {
+            latest_id = lower(b.getString("bundle_id", ""));
+            latest_seq =
+                static_cast<uint64_t>(b.getInt("root_seq", 0));
+        }
+    }
+    std::ostringstream out;
+    out << "{\"ok\":true,\"latest_bundle_id\":" << quote(latest_id)
+        << ",\"latest_root_seq\":" << latest_seq << ",\"targets\":[";
+    bool first = true;
+    for (const BackupReplicaTarget &t : m_replica_targets) {
+        if (!first) out << ",";
+        first = false;
+        const bool needs_push =
+            !latest_id.empty() &&
+            (t.last_bundle_id != latest_id || !t.last_error.empty());
+        out << "{\"id\":" << quote(t.id)
+            << ",\"label\":" << quote(t.label)
+            << ",\"url\":" << quote(t.url)
+            << ",\"last_bundle_id\":" << quote(t.last_bundle_id)
+            << ",\"last_root_seq\":" << t.last_root_seq
+            << ",\"last_pushed_at\":" << t.last_pushed_at
+            << ",\"last_attempt_at\":" << t.last_attempt_at
+            << ",\"last_error\":" << quote(t.last_error)
+            << ",\"needs_push\":" << (needs_push ? "true" : "false")
+            << "}";
+    }
+    out << "]}\n";
+    return out.str();
+}
+
+bool Node::pushReplicaBundleToTargets(const std::string &target_id,
+                                      bool force,
+                                      std::string &response_json,
+                                      std::string &error)
+{
+    const std::string bundle = readTextFile(
+        m_cfg.data_dir + "/latest_recovery_bundle.json");
+    if (bundle.empty()) {
+        error = "no encrypted recovery bundle has been exported yet";
+        return false;
+    }
+    Value bv;
+    const std::string trimmed_bundle = trimCopy(bundle);
+    if (!peeria::json::parse(trimmed_bundle, bv) || !bv.isObject() ||
+        bv.getString("format", "") != "peeria-recovery-bundle-v1") {
+        error = "cached recovery bundle is invalid";
+        return false;
+    }
+    const std::string bundle_id = lower(bv.getString("bundle_id", ""));
+    const uint64_t root_seq =
+        static_cast<uint64_t>(bv.getInt("root_seq", 0));
+    if (bundle_id.empty()) {
+        error = "cached recovery bundle has no bundle_id";
+        return false;
+    }
+    struct Job {
+        std::string id;
+        std::string label;
+        std::string url;
+        std::string token;
+    };
+    std::vector<Job> jobs;
+    size_t target_count = 0;
+    const uint64_t now = nowUnix();
+    const std::string only = lower(trimCopy(target_id));
+    {
+        std::lock_guard<std::mutex> lock(m_recovery_mutex);
+        loadReplicaTargets();
+        target_count = m_replica_targets.size();
+        if (!only.empty()) {
+            const bool found = std::any_of(
+                m_replica_targets.begin(), m_replica_targets.end(),
+                [&](const BackupReplicaTarget &t) { return t.id == only; });
+            if (!found) {
+                error = "backup replica target not found";
+                return false;
+            }
+        }
+        for (const BackupReplicaTarget &t : m_replica_targets) {
+            if (!only.empty() && t.id != only) continue;
+            const bool already_ok =
+                t.last_bundle_id == bundle_id && t.last_error.empty();
+            if (!force && already_ok) continue;
+            if (!force && t.last_attempt_at > 0 &&
+                now < t.last_attempt_at + 5)
+                continue;
+            jobs.push_back(Job{t.id, t.label, t.url, t.token});
+        }
+    }
+    if (jobs.empty()) {
+        if (target_count == 0) {
+            error = "no backup replica targets configured";
+            return false;
+        }
+        response_json = "{\"ok\":true,\"pushed\":0,\"failed\":0,\"results\":[]}\n";
+        return true;
+    }
+    size_t pushed = 0, failed = 0;
+    std::ostringstream results;
+    bool first_result = true;
+    for (const Job &job : jobs) {
+        int status = 0;
+        std::string response;
+        const bool reachable = peeriaHttpPostJson(job.url, job.token,
+                                                  "/api/backup/vault/store",
+                                                  trimmed_bundle, status, response);
+        const bool ok = reachable && status == 200;
+        const uint64_t done_at = nowUnix();
+        bool announce = false;
+        {
+            std::lock_guard<std::mutex> lock(m_recovery_mutex);
+            loadReplicaTargets();
+            for (BackupReplicaTarget &t : m_replica_targets) {
+                if (t.id != job.id) continue;
+                const bool was_ok =
+                    t.last_bundle_id == bundle_id && t.last_error.empty();
+                t.last_attempt_at = done_at;
+                if (ok) {
+                    t.last_bundle_id = bundle_id;
+                    t.last_root_seq = root_seq;
+                    t.last_pushed_at = done_at;
+                    t.last_error.clear();
+                    announce = !was_ok;
+                } else {
+                    std::string detail = trimCopy(response);
+                    if (detail.size() > 200) detail.resize(200);
+                    t.last_error = status > 0
+                        ? "HTTP " + std::to_string(status) +
+                              (detail.empty() ? std::string() : ": " + detail)
+                        : "backup vault unreachable";
+                }
+                break;
+            }
+            saveReplicaTargets();
+        }
+        if (ok) {
+            ++pushed;
+            if (announce)
+                addActivity("backup",
+                            "Replicated encrypted recovery bundle to backup server " +
+                                job.label);
+        } else {
+            ++failed;
+        }
+        if (!first_result) results << ",";
+        first_result = false;
+        results << "{\"id\":" << quote(job.id)
+                << ",\"label\":" << quote(job.label)
+                << ",\"ok\":" << (ok ? "true" : "false")
+                << ",\"http_status\":" << status << "}";
+    }
+    response_json = "{\"ok\":true,\"pushed\":" + std::to_string(pushed) +
+                    ",\"failed\":" + std::to_string(failed) +
+                    ",\"bundle_id\":" + quote(bundle_id) +
+                    ",\"root_seq\":" + std::to_string(root_seq) +
+                    ",\"results\":[" + results.str() + "]}\n";
+    return true;
+}
+
+bool Node::identityReplicaPush(const std::string &target_id, bool force,
+                               std::string &response_json,
+                               std::string &error)
+{
+    return pushReplicaBundleToTargets(target_id, force, response_json, error);
+}
+
+void Node::maybeReplicateRecoveryBundles()
+{
+    if (!m_running.load() || m_finished.load()) return;
+    std::string response, error;
+    pushReplicaBundleToTargets("", false, response, error);
+}
+
+bool Node::vaultStoreBackup(const std::string &bundle_json,
+                            std::string &response_json, std::string &error)
+{
+    std::string identity_id, root_pk;
+    uint64_t root_seq = 0, issued_at = 0, directory_revision = 0;
+    if (!verifyRecoveryBundleRaw(bundle_json, identity_id, root_pk, root_seq,
+                                 issued_at, directory_revision, error)) {
+        error = "invalid recovery bundle: " + error;
+        return false;
+    }
+    Value bv;
+    if (!peeria::json::parse(bundle_json, bv) || !bv.isObject()) {
+        error = "invalid recovery bundle JSON";
+        return false;
+    }
+    const std::string bundle_id = lower(bv.getString("bundle_id", ""));
+    if (!looksHex(bundle_id, 64)) {
+        error = "recovery bundle has invalid bundle_id";
+        return false;
+    }
+    const std::string raw = trimCopy(bundle_json);
+    {
+        std::lock_guard<std::mutex> lock(m_recovery_mutex);
+        loadVaultBackups();
+        auto it = std::find_if(m_vault_backups.begin(), m_vault_backups.end(),
+                               [&](const ReceivedBackupRecord &r) {
+                                   return r.bundle_id == bundle_id &&
+                                          r.owner_identity == identity_id;
+                               });
+        if (it != m_vault_backups.end()) {
+            it->bundle_json = raw;
+            it->received_at = nowUnix();
+            it->root_seq = root_seq;
+        } else {
+            ReceivedBackupRecord rec;
+            rec.bundle_id = bundle_id;
+            rec.owner_identity = identity_id;
+            rec.from_peer = "vault";
+            rec.bundle_json = raw;
+            rec.received_at = nowUnix();
+            rec.root_seq = root_seq;
+            m_vault_backups.push_back(std::move(rec));
+        }
+        saveVaultBackups();
+    }
+    addActivity("backup", "Backup vault stored encrypted recovery bundle for " +
+                             identity_id.substr(0, 8));
+    std::ostringstream out;
+    out << "{\"ok\":true,\"stored\":true,\"encrypted\":true"
+        << ",\"bundle_id\":" << quote(bundle_id)
+        << ",\"owner_identity\":" << quote(identity_id)
+        << ",\"root_seq\":" << root_seq << "}\n";
+    response_json = out.str();
+    return true;
+}
+
+std::string Node::vaultBackupsJson(const std::string &owner_hex,
+                                   const std::string &bundle_id,
+                                   std::string &error)
+{
+    error.clear();
+    const std::string owner = lower(trimCopy(owner_hex));
+    const std::string wanted = lower(trimCopy(bundle_id));
+    if (!owner.empty() && !looksHex(owner, 64)) {
+        error = "owner must be 64 hexadecimal characters";
+        return std::string();
+    }
+    if (!wanted.empty() && !looksHex(wanted, 64)) {
+        error = "bundle_id must be 64 hexadecimal characters";
+        return std::string();
+    }
+    std::lock_guard<std::mutex> lock(m_recovery_mutex);
+    loadVaultBackups();
+    std::ostringstream out;
+    out << "{\"ok\":true,\"backups\":[";
+    bool first = true;
+    for (const ReceivedBackupRecord &r : m_vault_backups) {
+        if (!owner.empty() && r.owner_identity != owner) continue;
+        if (!wanted.empty() && r.bundle_id != wanted) continue;
+        if (!first) out << ",";
+        first = false;
+        out << "{\"bundle_id\":" << quote(r.bundle_id)
+            << ",\"owner_identity\":" << quote(r.owner_identity)
+            << ",\"received_at\":" << r.received_at
+            << ",\"root_seq\":" << r.root_seq
+            << ",\"bundle\":" << r.bundle_json << "}";
+    }
+    out << "]}\n";
+    return out.str();
 }
 
 bool Node::deviceEmergencyRotate(const std::string &lost_serial,

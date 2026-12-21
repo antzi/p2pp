@@ -643,6 +643,19 @@ void Node::contentMaintenanceLoop()
                 addActivity("error", "Profile republish failed: " + profile_error);
         }
         flushPendingCatalog();
+        maybeReplicateRecoveryBundles();
+        if (m_auto_rotation_pending.exchange(false)) {
+            std::string rotation_response, rotation_error;
+            if (!deviceEmergencyRotate("", "backup-compromise-auto",
+                                       rotation_response, rotation_error)) {
+                addActivity("error",
+                            "Automatic emergency rotation failed: " +
+                                rotation_error);
+            } else {
+                addActivity("warning",
+                            "Automatic emergency rotation completed after backup compromise alert");
+            }
+        }
         if (m_cfg.companion_enabled) {
             runMirrorMaintenance();
             assistCompanionDht();
