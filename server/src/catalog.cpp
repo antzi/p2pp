@@ -347,9 +347,16 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
     std::string err;
     if (!m_catalog->getEntryById(post_id, target, err))
         return;
+    std::string role;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+    }
     std::set<std::string> seen;
     for (const cat::FeedMediaRef &ref : target.media) {
         if (!seen.insert(ref.collection).second)
+            continue;
+        if (role != "archive" && remoteArchiveHasComplete(ref.collection))
             continue;
         cat::CollectionManifest manifest;
         if (!m_catalog->getCollection(ref.collection, manifest, err))

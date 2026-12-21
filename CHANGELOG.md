@@ -58,7 +58,9 @@ recommends upgrading when the latest published version is newer.
 - Added retention node roles (`archive`/`opportunistic`/`limited`) and
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
-  controls).
+  controls), with archive-preferred placement so non-archive nodes skip
+  duplicate fetches when an archive owner holds a complete copy
+  (`test_retention_placement`).
 
 ## 0.2.0 — 2026-12-21
 

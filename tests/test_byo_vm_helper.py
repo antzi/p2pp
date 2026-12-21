@@ -390,6 +390,9 @@ def main() -> int:
           "test_share_reference" in read("tests/CMakeLists.txt") and
           "test_retention_api" in read("tests/CMakeLists.txt") and
           "test_retention_sync" in read("tests/CMakeLists.txt") and
+          "test_retention_placement" in read("tests/CMakeLists.txt") and
+          "complete_collection_ids" in read("server/src/retention.cpp") and
+          "remoteArchiveHasComplete" in read("server/src/catalog.cpp") and
           "api/retention/inventory" in read("server/src/api.cpp") and
           "api/retention/node" in read("server/src/api.cpp") and
           "retentionInventoryJson" in read("server/src/retention.cpp") and

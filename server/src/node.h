@@ -878,6 +878,7 @@ private:
         uint64_t partial_collections = 0;
         uint64_t protected_collections = 0;
         std::vector<std::string> retained_collections;
+        std::vector<std::string> complete_collection_ids;
         uint64_t updated_at = 0;
     };
     std::string m_retention_role = "archive";
@@ -886,6 +887,7 @@ private:
     void saveRetentionSettingsLocked() const;
     void saveRetentionNodeSettingsLocked() const;
     void saveRemoteRetentionInventoriesLocked() const;
+    bool remoteArchiveHasComplete(const std::string &collection) const;
     std::atomic<uint64_t> m_last_retention_maintenance{0};
     std::map<std::string, uint64_t> m_retention_fetch_attempts;
     mutable std::mutex m_availability_state_mutex;

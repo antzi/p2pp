@@ -738,6 +738,16 @@ void Node::applySyncStateJson(const std::string &json)
                     }
                 }
             }
+            if (const Value *arr = inv->get("complete_collection_ids")) {
+                if (arr->isArray()) {
+                    for (const Value &cv : arr->array) {
+                        if (cv.isString() &&
+                            peeria::catalog::isHex(cv.string, 64) &&
+                            item.complete_collection_ids.size() < 512)
+                            item.complete_collection_ids.push_back(cv.string);
+                    }
+                }
+            }
             bool changed = false;
             {
                 std::lock_guard<std::mutex> lock(m_retention_mutex);

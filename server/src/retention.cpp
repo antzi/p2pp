@@ -92,6 +92,16 @@ void Node::loadRetentionSettings()
                             }
                         }
                     }
+                    if (const peeria::json::Value *arr =
+                            kv.second.get("complete_collection_ids")) {
+                        if (arr->isArray()) {
+                            for (const peeria::json::Value &cid : arr->array) {
+                                if (cid.isString() &&
+                                    peeria::catalog::isHex(cid.string, 64))
+                                    item.complete_collection_ids.push_back(cid.string);
+                            }
+                        }
+                    }
                     remote[kv.first] = std::move(item);
                 }
             }
@@ -134,6 +144,13 @@ void Node::saveRemoteRetentionInventoriesLocked() const
           << ",\"updated_at\":" << r.updated_at << ",\"retained_collections\":[";
         bool cf = true;
         for (const std::string &cid : r.retained_collections) {
+            if (!cf) f << ",";
+            cf = false;
+            f << peeria::json::quote(cid);
+        }
+        f << "],\"complete_collection_ids\":[";
+        cf = true;
+        for (const std::string &cid : r.complete_collection_ids) {
             if (!cf) f << ",";
             cf = false;
             f << peeria::json::quote(cid);
@@ -898,12 +915,13 @@ std::string Node::retentionInventorySyncJson()
     }
     uint64_t complete = 0, partial = 0, protected_count = 0;
     std::vector<std::string> retained;
-    std::vector<std::pair<std::string, uint64_t>> downloaded;
+    std::vector<std::string> complete_ids;
+    std::vector<std::string> ids_with_blocks;
     std::string err;
-    if (m_catalog->listDownloadedCollectionsWithBlocks(downloaded, err)) {
-        for (const auto &entry : downloaded) {
+    if (m_catalog->listCollectionsWithPresentBlocks(512, ids_with_blocks, err)) {
+        for (const std::string &id : ids_with_blocks) {
             peeria::catalog::CollectionManifest manifest;
-            if (!m_catalog->getCollection(entry.first, manifest, err))
+            if (!m_catalog->getCollection(id, manifest, err))
                 continue;
             const uint64_t block_count =
                 manifest.block_size > 0
@@ -911,21 +929,24 @@ std::string Node::retentionInventorySyncJson()
                           manifest.block_size
                     : 0;
             bool blocks_known = false;
-            m_catalog->hasCollectionBlockHashes(entry.first, blocks_known, err);
+            m_catalog->hasCollectionBlockHashes(id, blocks_known, err);
             uint64_t present = 0;
-            m_catalog->countPresentBlocks(entry.first, present, err);
+            m_catalog->countPresentBlocks(id, present, err);
             const bool is_complete =
                 blocks_known && block_count > 0 && present >= block_count;
-            if (is_complete)
+            if (is_complete) {
                 ++complete;
-            else
+                if (complete_ids.size() < 512)
+                    complete_ids.push_back(id);
+            } else {
                 ++partial;
+            }
             bool pinned = false;
-            m_catalog->isCollectionPinned(entry.first, pinned, err);
+            m_catalog->isCollectionPinned(id, pinned, err);
             if (pinned)
                 ++protected_count;
             if (retained.size() < 512)
-                retained.push_back(entry.first);
+                retained.push_back(id);
         }
     }
     (void)pinned_count;
@@ -945,8 +966,28 @@ std::string Node::retentionInventorySyncJson()
         first = false;
         out << peeria::json::quote(cid);
     }
+    out << "],\"complete_collection_ids\":[";
+    first = true;
+    for (const std::string &cid : complete_ids) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(cid);
+    }
     out << "]}";
     return out.str();
+}
+
+bool Node::remoteArchiveHasComplete(const std::string &collection) const
+{
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    for (const auto &kv : m_remote_retention_inventories) {
+        if (kv.second.role != "archive")
+            continue;
+        for (const std::string &cid : kv.second.complete_collection_ids)
+            if (cid == collection)
+                return true;
+    }
+    return false;
 }
 
 std::string Node::retentionInventoryJson()
@@ -963,11 +1004,18 @@ std::string Node::retentionInventoryJson()
             remotes.push_back(kv.second);
     }
     std::set<std::string> unique_collections;
+    std::set<std::string> unique_complete;
     if (local_ok) {
         if (const peeria::json::Value *arr = local.get("retained_collections")) {
             if (arr->isArray())
                 for (const auto &v : arr->array)
                     if (v.isString()) unique_collections.insert(v.string);
+        }
+        if (const peeria::json::Value *arr =
+                local.get("complete_collection_ids")) {
+            if (arr->isArray())
+                for (const auto &v : arr->array)
+                    if (v.isString()) unique_complete.insert(v.string);
         }
     }
     auto localNum = [&](const char *key) -> uint64_t {
@@ -988,6 +1036,8 @@ std::string Node::retentionInventoryJson()
         total_protected += r.protected_collections;
         for (const std::string &cid : r.retained_collections)
             unique_collections.insert(cid);
+        for (const std::string &cid : r.complete_collection_ids)
+            unique_complete.insert(cid);
     }
     std::ostringstream out;
     out << "{\"ok\":true,\"local\":" << local_sync
@@ -1008,6 +1058,13 @@ std::string Node::retentionInventoryJson()
             first = false;
             out << peeria::json::quote(cid);
         }
+        out << "],\"complete_collection_ids\":[";
+        first = true;
+        for (const std::string &cid : r.complete_collection_ids) {
+            if (!first) out << ",";
+            first = false;
+            out << peeria::json::quote(cid);
+        }
         out << "]}";
     }
     out << "],\"aggregate\":{\"device_count\":"
@@ -1017,6 +1074,7 @@ std::string Node::retentionInventoryJson()
         << ",\"partial_collections\":" << total_partial
         << ",\"protected_collections\":" << total_protected
         << ",\"unique_retained_collections\":" << unique_collections.size()
+        << ",\"unique_complete_collections\":" << unique_complete.size()
         << "}}\n";
     return out.str();
 }
@@ -1212,6 +1270,8 @@ void Node::runRetentionMaintenance()
             cp.protected_item && cp.observed_complete_replicas <
                                      cp.min_complete_replicas;
         if (role == "limited")
+            continue;
+        if (role != "archive" && remoteArchiveHasComplete(cp.collection))
             continue;
         if (!(cp.keep && (cp.auto_fetch || protected_refetch) &&
               !cp.stop_seeding && cp.blocks_known && !cp.complete))
