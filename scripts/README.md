@@ -483,6 +483,20 @@ peeria-recovery.py export-device-share --node-url http://127.0.0.1:8787 \
 # (defaults to <data-dir>/own_recovery_share.json) while the app/node is stopped
 peeria-recovery.py promote-device --data-dir ~/.peeria
 
+# Explicit identity migration (stop the app/node before offline conversion)
+# Device-held -> server-held:
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py export-local-bundle \
+  --data-dir ~/.peeria --output migration.json
+# On the server host, with Peeria Node stopped (backs up old server identity):
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py restore-bundle \
+  --bundle migration.json --data-dir /var/lib/peeria --force
+# Start migrated server, then convert the original device to delegated:
+PEERIA_API_TOKEN=... peeria-device-pair.py migrate-to-server \
+  --node-url http://server:8787 --data-dir ~/.peeria --name "My laptop"
+# Server-held -> device-held (backs up delegated credentials, anchor -> devices):
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py migrate-to-device \
+  --bundle server-recovery.json --data-dir ~/.peeria
+
 # Offsite backup vault replication (vault token via PEERIA_BACKUP_VAULT_TOKEN)
 PEERIA_BACKUP_VAULT_TOKEN=... peeria-recovery.py add-replica \
   --node-url http://127.0.0.1:8787 --backup-url http://vault-host:8787 \
@@ -536,6 +550,18 @@ device certificate's X25519 key with a root-signed manifest over the root
 chain, directory hash and ciphertext hash. They are sent automatically over
 P2P as signed `own_share` envelopes when the device connects; the delegated
 node stores ciphertext mode-0600 in `own_recovery_share.json`.
+Explicit migration uses the same seed format without silently creating a new
+identity: `export-local-bundle` builds and root-signs a `devices.json` directory
+from local primary seed/certificate files when needed, `restore-bundle --force`
+backs up existing primary/delegated identity files as `.pre-restore.bak`, and
+`migrate-to-server` verifies the target server reports the same identity,
+pairs a fresh device key, transfers the profile name via the server API, backs
+up/removes local root seeds as `.pre-migration.bak`, writes delegated
+credentials + controller config mode 0600 and switches anchor prefs to
+`server`. `migrate-to-device` is the reverse (anchor prefs to `devices`); after
+starting the promoted primary run serial-less `emergency-rotate` to retire the
+old server root.
+
 `promote-device` verifies the share and root-chain extension, decrypts it with
 the local `device.seed`, backs up delegated credentials (`.pre-promote.bak`),
 writes primary `identity.seed`/`root.seed`/`root_chain.json`/`devices.json`,

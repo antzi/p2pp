@@ -31,7 +31,9 @@ import getpass
 import hashlib
 import json
 import os
+import secrets
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -64,6 +66,11 @@ def load_sodium():
         ctypes.c_void_p, ctypes.c_void_p,
     ]
     lib.crypto_secretbox_open_easy.restype = ctypes.c_int
+    lib.crypto_secretbox_easy.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong,
+        ctypes.c_void_p, ctypes.c_void_p,
+    ]
+    lib.crypto_secretbox_easy.restype = ctypes.c_int
     lib.crypto_sign_seed_keypair.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
     ]
@@ -72,6 +79,11 @@ def load_sodium():
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulonglong, ctypes.c_void_p,
     ]
     lib.crypto_sign_verify_detached.restype = ctypes.c_int
+    lib.crypto_sign_detached.argtypes = [
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+        ctypes.c_ulonglong, ctypes.c_void_p,
+    ]
+    lib.crypto_sign_detached.restype = ctypes.c_int
     lib.crypto_sign_ed25519_sk_to_curve25519.argtypes = [
         ctypes.c_void_p, ctypes.c_void_p,
     ]
@@ -134,6 +146,119 @@ def decrypt_recovery_token(lib, token: str, passphrase: str) -> tuple[bytes, byt
         die("wrong backup passphrase or tampered recovery token")
     raw = bytes(plain)
     return raw[:32], raw[32:64]
+
+
+def encrypt_recovery_token(lib, identity_seed: bytes, root_seed: bytes,
+                           passphrase: str) -> str:
+    salt = os.urandom(16)
+    nonce = os.urandom(24)
+    key = (ctypes.c_ubyte * 32)()
+    pass_buf = passphrase.encode("utf-8")
+    if lib.crypto_pwhash(
+            key, 32, pass_buf, len(pass_buf), salt,
+            SODIUM_OPSLIMIT_INTERACTIVE, SODIUM_MEMLIMIT_INTERACTIVE,
+            SODIUM_ALG_ARGON2ID13) != 0:
+        die("failed to derive recovery key")
+    plaintext = identity_seed + root_seed
+    ciphertext = (ctypes.c_ubyte * (len(plaintext) + 16))()
+    plain_buf = (ctypes.c_ubyte * len(plaintext)).from_buffer_copy(plaintext)
+    nonce_buf = (ctypes.c_ubyte * len(nonce)).from_buffer_copy(nonce)
+    if lib.crypto_secretbox_easy(ciphertext, plain_buf, len(plaintext),
+                                 nonce_buf, key) != 0:
+        die("failed to encrypt recovery token")
+    blob = salt + nonce + bytes(ciphertext)
+    return "peeria-identity-recovery-v1." + b64url_encode(blob)
+
+
+def sign_with_seed(lib, message: bytes, seed: bytes) -> bytes:
+    if len(seed) != 32:
+        die("root seed must be 32 bytes")
+    pk = (ctypes.c_ubyte * 32)()
+    sk = (ctypes.c_ubyte * 64)()
+    seed_buf = (ctypes.c_ubyte * 32).from_buffer_copy(seed)
+    if lib.crypto_sign_seed_keypair(pk, sk, seed_buf) != 0:
+        die("failed to derive signing key")
+    sig = (ctypes.c_ubyte * 64)()
+    msg_buf = (ctypes.c_ubyte * len(message)).from_buffer_copy(message)
+    if lib.crypto_sign_detached(sig, None, msg_buf, len(message), sk) != 0:
+        die("failed to sign migration manifest")
+    return bytes(sig)
+
+
+def dir_signing_field(value: str) -> bytes:
+    raw = value.encode("utf-8")
+    return str(len(raw)).encode("ascii") + b":" + raw + b"\n"
+
+
+def build_local_device_directory(lib, data_dir: Path, identity_pk: str,
+                                 root_pk: str, chain: list,
+                                 root_seed: bytes) -> tuple[str, int]:
+    existing = data_dir / "devices.json"
+    if existing.is_file():
+        raw = existing.read_text(encoding="utf-8").strip()
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            die(f"invalid existing devices.json: {exc}")
+        if not isinstance(parsed, dict):
+            die("existing devices.json is not an object")
+        if str(parsed.get("identity_pk", "")).lower() != identity_pk:
+            die("existing devices.json belongs to a different identity")
+        return raw, int(parsed.get("revision", 0))
+    cert_path = data_dir / "device_cert.json"
+    if not cert_path.is_file():
+        die("device_cert.json is required to build the local device directory")
+    try:
+        meta = json.loads(cert_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        die(f"cannot read device_cert.json: {exc}")
+    token = str(meta.get("token", ""))
+    if not token:
+        die("device_cert.json has no certificate token")
+    now = int(time.time())
+    device_pk = str(meta.get("device_pk", identity_pk)).lower()
+    issued_at = int(meta.get("issued_at", now))
+    expires_at = int(meta.get("expires_at", now + 540 * 86400))
+    device_entry = {
+        "cert": token,
+        "name": str(meta.get("name", "Primary device")),
+        "kind": str(meta.get("kind", "primary")),
+        "device_pk": device_pk,
+        "serial": str(meta.get("serial", "")).lower(),
+        "issued_at": issued_at,
+        "expires_at": expires_at,
+        "revoked": False,
+        "revoked_at": 0,
+    }
+    revision = 1
+    issued_directory_at = now
+    certs = sorted([token])
+    signing = b"peeria-device-directory-v1\n"
+    signing += dir_signing_field(identity_pk)
+    signing += dir_signing_field(root_pk)
+    signing += dir_signing_field(str(revision))
+    signing += dir_signing_field(str(issued_directory_at))
+    signing += dir_signing_field(str(len(chain)))
+    for tok in chain:
+        signing += dir_signing_field(str(tok))
+    signing += dir_signing_field(str(len(certs)))
+    for tok in certs:
+        signing += dir_signing_field(tok)
+    signing += dir_signing_field("0")
+    sig_hex = sign_with_seed(lib, signing, root_seed).hex()
+    directory = {
+        "v": 1,
+        "identity_pk": identity_pk,
+        "root_pk": root_pk,
+        "revision": revision,
+        "issued_at": issued_directory_at,
+        "root_chain": chain,
+        "devices": [device_entry],
+        "revoked_serials": [],
+        "sig_alg": "ed25519",
+        "sig": sig_hex,
+    }
+    return json.dumps(directory, separators=(",", ":")), revision
 
 
 def verify_bundle(bundle: dict, passphrase: str) -> tuple[bytes, bytes]:
@@ -398,42 +523,150 @@ def cmd_verify_bundle(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_local_bundle(args: argparse.Namespace) -> int:
+    data_dir = Path(args.data_dir).expanduser()
+    if not (data_dir / "identity.seed").is_file():
+        die("export-local-bundle requires a device-held primary data-dir with identity.seed")
+    passphrase = get_passphrase()
+    lib = load_sodium()
+    identity_seed = (data_dir / "identity.seed").read_bytes()
+    if len(identity_seed) != 32:
+        die("identity.seed is not a 32-byte seed")
+    root_seed_path = data_dir / "root.seed"
+    root_seed = (root_seed_path.read_bytes() if root_seed_path.is_file()
+                 else identity_seed)
+    if len(root_seed) != 32:
+        die("root.seed is not a 32-byte seed")
+    identity_pk = public_key_from_seed(lib, identity_seed).hex()
+    root_pk = public_key_from_seed(lib, root_seed).hex()
+    chain_path = data_dir / "root_chain.json"
+    chain: list = []
+    if chain_path.is_file():
+        try:
+            loaded = json.loads(chain_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            die(f"invalid root_chain.json: {exc}")
+        if isinstance(loaded, list):
+            chain = [str(t) for t in loaded if isinstance(t, str) and t]
+    if not chain and root_pk != identity_pk:
+        die("root_chain.json is required for a rotated root key")
+    directory_raw, directory_revision = build_local_device_directory(
+        lib, data_dir, identity_pk, root_pk, chain, root_seed)
+    token = encrypt_recovery_token(lib, identity_seed, root_seed, passphrase)
+    bundle_id = secrets.token_hex(32)
+    issued_at = int(time.time())
+    directory_sha = hashlib.sha256(directory_raw.encode("utf-8")).hexdigest()
+    manifest = (
+        "peeria-recovery-manifest-v1\n"
+        f"bundle_id={bundle_id}\n"
+        f"identity_id={identity_pk}\n"
+        f"root_pk={root_pk}\n"
+        f"root_seq={len(chain)}\n"
+        f"issued_at={issued_at}\n"
+        f"directory_revision={directory_revision}\n"
+        f"recovery_token={token}\n"
+        f"directory_sha256={directory_sha}\n"
+    )
+    sig_hex = sign_with_seed(lib, manifest.encode("utf-8"), root_seed).hex()
+    bundle = {
+        "v": 1,
+        "format": "peeria-recovery-bundle-v1",
+        "bundle_id": bundle_id,
+        "identity_id": identity_pk,
+        "root_pk": root_pk,
+        "root_seq": len(chain),
+        "issued_at": issued_at,
+        "expires_at": 0,
+        "key_hierarchy": {
+            "version": 1,
+            "root_backup": "peeria-identity-recovery-v1 (Argon2id + XSalsa20-Poly1305; genesis identity seed + current root seed)",
+            "device_certs": "peeria-device-cert-v1 root-signed; root chain verified",
+            "manifest_signature": "Ed25519 by current root",
+        },
+        "recovery_token": token,
+        "root_chain": chain,
+        "device_directory_revision": directory_revision,
+        "device_directory": directory_raw,
+        "directory_sha256": directory_sha,
+        "manifest_sig_alg": "ed25519",
+        "manifest_sig": sig_hex,
+    }
+    if args.output == "-":
+        print(json.dumps(bundle, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(bundle, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "bundle_format": "peeria-recovery-bundle-v1",
+            "bundle_id": bundle_id,
+            "identity_id": identity_pk,
+            "root_pk": root_pk,
+            "root_seq": len(chain),
+            "output": str(out),
+        }))
+    return 0
+
+
 def cmd_restore_bundle(args: argparse.Namespace) -> int:
     bundle = load_bundle_file(args.bundle)
     passphrase = get_passphrase()
     identity_seed, root_seed = verify_bundle(bundle, passphrase)
     data_dir = Path(args.data_dir).expanduser()
-    if (data_dir / "identity.seed").exists() and not args.force:
-        die(f"{data_dir} already contains identity.seed; pass --force to replace")
+    has_primary = (data_dir / "identity.seed").exists()
+    has_delegated = (data_dir / "device.seed").exists()
+    if (has_primary or has_delegated) and not args.force:
+        die(f"{data_dir} already contains a primary/delegated identity; "
+            "pass --force to replace (files are backed up as .pre-restore.bak)")
     data_dir.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(data_dir, 0o700)
     except OSError:
         pass
 
+    backed_up = []
+    for old_name in ("identity.seed", "root.seed", "device_cert.json",
+                     "device.seed", "devices.json", "root_chain.json"):
+        old = data_dir / old_name
+        if old.exists():
+            bak = data_dir / (old_name + ".pre-restore.bak")
+            os.replace(old, bak)
+            try:
+                os.chmod(bak, 0o600)
+            except OSError:
+                pass
+            backed_up.append(str(bak))
+
     def write_private(name: str, data: bytes) -> None:
         path = data_dir / name
-        path.write_bytes(data)
+        tmp = data_dir / (name + ".tmp")
+        tmp.write_bytes(data)
         try:
-            os.chmod(path, 0o600)
+            os.chmod(tmp, 0o600)
         except OSError:
             pass
+        os.replace(tmp, path)
 
     write_private("identity.seed", identity_seed)
     write_private("root.seed", root_seed)
     chain = bundle.get("root_chain", [])
     if not isinstance(chain, list):
         die("bundle root_chain must be a list")
-    (data_dir / "root_chain.json").write_text(
-        json.dumps(chain, indent=2) + "\n", encoding="utf-8")
+    write_private("root_chain.json",
+                  (json.dumps(chain, indent=2) + "\n").encode("utf-8"))
     directory_raw = bundle.get("device_directory", "")
     try:
         directory_obj = json.loads(directory_raw)
     except json.JSONDecodeError as exc:
         die(f"invalid device directory in bundle: {exc}")
-    (data_dir / "devices.json").write_text(
-        directory_raw if directory_raw.endswith("\n") else directory_raw + "\n",
-        encoding="utf-8")
+    write_private("devices.json",
+                  (directory_raw if directory_raw.endswith("\n")
+                   else directory_raw + "\n").encode("utf-8"))
     identity_hex = str(bundle.get("identity_id", "")).lower()
     primary_token = ""
     for dev in directory_obj.get("devices", []) or []:
@@ -445,6 +678,26 @@ def cmd_restore_bundle(args: argparse.Namespace) -> int:
     if primary_token:
         write_private("device_cert.json",
                       json.dumps({"v": 1, "token": primary_token}).encode("utf-8"))
+    updated_prefs = []
+    for pref_name, key in (("onboarding.json", "anchor"),
+                           ("app_preferences.json", "identity_anchor")):
+        pref_path = data_dir / pref_name
+        if not pref_path.is_file():
+            continue
+        try:
+            pref = json.loads(pref_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(pref, dict):
+            continue
+        pref[key] = "devices"
+        pref_path.write_text(json.dumps(pref, separators=(",", ":")),
+                             encoding="utf-8")
+        try:
+            os.chmod(pref_path, 0o600)
+        except OSError:
+            pass
+        updated_prefs.append(pref_name)
     print(json.dumps({
         "ok": True,
         "restored": True,
@@ -454,8 +707,15 @@ def cmd_restore_bundle(args: argparse.Namespace) -> int:
         "root_seq": bundle.get("root_seq"),
         "device_directory_revision": bundle.get("device_directory_revision"),
         "has_device_certificate": bool(primary_token),
+        "backed_up_files": backed_up,
+        "updated_preferences": updated_prefs,
     }))
     return 0
+
+
+def cmd_migrate_to_device(args: argparse.Namespace) -> int:
+    args.force = True
+    return cmd_restore_bundle(args)
 
 
 
@@ -781,11 +1041,24 @@ def main() -> int:
     p.add_argument("--bundle", required=True)
     p.set_defaults(func=cmd_verify_bundle)
 
+    p = sub.add_parser("export-local-bundle")
+    p.add_argument("--data-dir", required=True)
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_export_local_bundle)
+
     p = sub.add_parser("restore-bundle")
     p.add_argument("--bundle", required=True)
     p.add_argument("--data-dir", required=True)
     p.add_argument("--force", action="store_true")
     p.set_defaults(func=cmd_restore_bundle)
+
+    p = sub.add_parser(
+        "migrate-to-device",
+        help="explicit server-held -> device-held migration onto a data-dir "
+             "(backs up existing delegated credentials and switches anchor to devices)")
+    p.add_argument("--bundle", required=True)
+    p.add_argument("--data-dir", required=True)
+    p.set_defaults(func=cmd_migrate_to_device)
 
 
     p = sub.add_parser("export-device-share", parents=[common])

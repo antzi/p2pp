@@ -179,6 +179,155 @@ def cmd_pair(args: argparse.Namespace) -> int:
     return cmd_request(args)
 
 
+def cmd_migrate_to_server(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    if not token:
+        die("migrate-to-server requires --token or PEERIA_API_TOKEN")
+    data_dir = Path(args.data_dir).expanduser()
+    identity_path = data_dir / "identity.seed"
+    if not identity_path.is_file():
+        die("migrate-to-server requires a device-held primary data-dir with identity.seed")
+    if (data_dir / "device.seed").exists():
+        die("data-dir already contains device.seed (delegated device); migration expects a primary")
+    local_seed = identity_path.read_bytes()
+    if len(local_seed) != 32:
+        die("identity.seed is not a 32-byte seed")
+    local_identity_pk, _ = device_key_info(local_seed)
+    state = api_call(args.node_url, token, "GET", "/api/state")
+    if state.get("delegated_device") is True:
+        die("target server is a delegated device, not the root-holding primary")
+    server_identity = str(state.get("identity_pk", "")).lower()
+    if server_identity != local_identity_pk:
+        die("target server identity does not match this device; restore the "
+            "exported migration bundle on the server before converting this device")
+    start = api_call(args.node_url, token, "POST", "/api/devices/pair/start", {})
+    code = str(start.get("code", "")).strip()
+    if not code:
+        die("primary did not return a pairing code")
+    new_seed = secrets.token_bytes(32)
+    device_pk, enc_pk = device_key_info(new_seed)
+    request = api_call(args.node_url, token, "POST", "/api/devices/pair/request", {
+        "code": code,
+        "device_pk": device_pk,
+        "name": args.name,
+        "kind": args.kind,
+    })
+    request_id = str(request.get("request_id", ""))
+    if not request_id:
+        die("primary did not return a pairing request id")
+    api_call(args.node_url, token, "POST", "/api/devices/pair/approve",
+             {"request_id": request_id})
+    status = None
+    deadline = time.time() + args.wait_timeout
+    while time.time() < deadline:
+        status = api_call(args.node_url, token, "GET",
+                          f"/api/devices/pair/requests/{request_id}")
+        if status.get("status") == "approved":
+            break
+        if status.get("status") == "rejected":
+            die("migration pairing request was rejected")
+        time.sleep(args.poll_interval)
+    if not status or status.get("status") != "approved":
+        die(f"timed out waiting for migration pairing approval (request_id={request_id})")
+    if str(status.get("identity_pk", "")).lower() != local_identity_pk:
+        die("paired server identity does not match local primary identity")
+    dev = status.get("device") or {}
+    cert_token = str(dev.get("cert", ""))
+    if not cert_token:
+        die("approved migration request did not include a device certificate")
+
+    old_profile = ""
+    profile_path = data_dir / "profile_name"
+    if profile_path.is_file():
+        try:
+            old_profile = profile_path.read_text(encoding="utf-8").strip()
+        except OSError:
+            old_profile = ""
+    profile_updated = False
+    if old_profile:
+        api_call(args.node_url, token, "POST", "/api/profile",
+                 {"name": old_profile, "publish": False})
+        profile_updated = True
+
+    backed_up = []
+    for old_name in ("identity.seed", "root.seed", "device_cert.json",
+                     "devices.json", "root_chain.json", "own_recovery_share.json"):
+        old = data_dir / old_name
+        if old.exists():
+            bak = data_dir / (old_name + ".pre-migration.bak")
+            os.replace(old, bak)
+            try:
+                os.chmod(bak, 0o600)
+            except OSError:
+                pass
+            backed_up.append(str(bak))
+
+    def write_private(path: Path, data: bytes) -> None:
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_bytes(data)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+
+    write_private(data_dir / "device.seed", new_seed)
+    meta = {
+        "v": 1,
+        "token": cert_token,
+        "identity_pk": local_identity_pk,
+        "root_pk": dev.get("root_pk", status.get("root_pk", "")),
+        "device_pk": device_pk,
+        "enc_pk": enc_pk,
+        "kind": dev.get("kind", args.kind),
+        "name": dev.get("name", args.name),
+        "issued_at": dev.get("issued_at", 0),
+        "expires_at": dev.get("expires_at", 0),
+        "serial": dev.get("serial", ""),
+    }
+    write_private(data_dir / "device_cert.json",
+                  (json.dumps(meta, indent=2) + "\n").encode("utf-8"))
+    write_private(data_dir / "root_chain.json",
+                  (json.dumps(status.get("root_chain") or []) + "\n").encode("utf-8"))
+    write_private(data_dir / "controller.json",
+                  (json.dumps({"url": args.node_url.rstrip("/"),
+                               "token": token}) + "\n").encode("utf-8"))
+    updated_prefs = []
+    for pref_name, key in (("onboarding.json", "anchor"),
+                           ("app_preferences.json", "identity_anchor")):
+        pref_path = data_dir / pref_name
+        if not pref_path.is_file():
+            continue
+        try:
+            pref = json.loads(pref_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(pref, dict):
+            continue
+        pref[key] = "server"
+        pref_path.write_text(json.dumps(pref, separators=(",", ":")),
+                             encoding="utf-8")
+        try:
+            os.chmod(pref_path, 0o600)
+        except OSError:
+            pass
+        updated_prefs.append(pref_name)
+    print(json.dumps({
+        "ok": True,
+        "migrated": "device-to-server",
+        "identity_id": local_identity_pk,
+        "device_pk": device_pk,
+        "serial": dev.get("serial", ""),
+        "node_url": args.node_url.rstrip("/"),
+        "data_dir": str(data_dir),
+        "backed_up_files": backed_up,
+        "updated_preferences": updated_prefs,
+        "profile_updated": profile_updated,
+        "next_step": "start this device/app; it now runs as a delegated device of the migrated server primary",
+    }))
+    return 0
+
+
 def cmd_show(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).expanduser()
     seed_path = data_dir / "device.seed"
@@ -246,6 +395,21 @@ def main() -> int:
     pair.add_argument("--wait-timeout", type=int, default=120)
     pair.add_argument("--poll-interval", type=float, default=0.5)
     pair.set_defaults(func=cmd_pair)
+
+    mig = sub.add_parser(
+        "migrate-to-server",
+        help="explicitly convert a device-held primary data-dir into a delegated "
+             "device of an already-migrated server holding the same identity")
+    mig.add_argument("--node-url", required=True)
+    mig.add_argument("--token", default="",
+                     help="server API token (or PEERIA_API_TOKEN)")
+    mig.add_argument("--data-dir", required=True)
+    mig.add_argument("--name", default="Migrated device")
+    mig.add_argument("--kind", default="desktop",
+                     help="desktop | mobile | tablet | server")
+    mig.add_argument("--wait-timeout", type=int, default=120)
+    mig.add_argument("--poll-interval", type=float, default=0.5)
+    mig.set_defaults(func=cmd_migrate_to_server)
 
     show = sub.add_parser("show", help="show local device identity metadata")
     show.add_argument("--data-dir", required=True)

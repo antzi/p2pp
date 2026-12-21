@@ -339,6 +339,13 @@ def main() -> int:
           "add-replica" in recovery_script and
           "PEERIA_BACKUP_VAULT_TOKEN" in recovery_script,
           "offsite backup vault replication, scheduled retry and fetch-vault are wired")
+    check("export-local-bundle" in recovery_script and
+          "migrate-to-device" in recovery_script and
+          ".pre-restore.bak" in recovery_script and
+          "migrate-to-server" in pair_script and
+          ".pre-migration.bak" in pair_script and
+          "test_identity_migration" in read("tests/CMakeLists.txt"),
+          "explicit standalone/server identity migration helpers and tests are wired")
     check("auto_rotate_on_compromise" in server_api and
           "auto_rotate_on_compromise" in server_web and
           "save-auto-rotate" in server_web and

@@ -700,6 +700,27 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   directory/chunk/seal/parse unit checks) and `test_desktop_sync` (headless
   primary + offscreen desktop integration in both directions, plus removal).
 
+- **Explicit standalone ↔ server identity migration slice:** documented offline
+  commands and helpers move an identity between anchor modes without creating
+  a second identity. Device-held → server-held:
+  `peeria-recovery.py export-local-bundle --data-dir …` builds/signs the
+  recovery bundle offline from local primary seeds/certificate (even when
+  `devices.json` is absent); `restore-bundle --force` replaces a server data
+  dir with the same identity while backing up the old server identity files as
+  `.pre-restore.bak` and switching desktop prefs; `peeria-device-pair.py
+  migrate-to-server` verifies the server reports the same identity, pairs a
+  fresh device key, transfers the old profile name, backs up/removes the local
+  root seeds (`.pre-migration.bak`), writes delegated credentials/controller
+  config mode 0600 and switches anchor prefs to `server`; starting the device
+  delegates to the migrated server and encrypted own-device sync transfers
+  contacts/messages. Server-held → device-held:
+  `peeria-recovery.py migrate-to-device --bundle … --data-dir …` restores the
+  server identity onto the delegated device, backs up delegated credentials
+  (`.pre-restore.bak`), switches anchor prefs to `devices`; then serial-less
+  `emergency-rotate` retires the old server root. Covered end-to-end by
+  `test_identity_migration` (including old server backup, delegated
+  re-enrollment, state transfer, reverse migration and root retirement).
+
 **Still next:** full remote-primary API client mode for repository mutations
 when no local core is running, per-device catalog/pin sync beyond feed/state,
 coordinated multi-device promotion/quorum and server-loss detection (fallback
@@ -707,9 +728,8 @@ promotion and device-loss rotation remain explicit except opt-in backup-
 compromise auto-rotation), full conflict resolution for removals across all
 linked devices (desktop/primary tombstone path is implemented),
 full encrypted state snapshots (messages/contacts/catalog/controller/mailbox)
-to backup vaults beyond the identity recovery bundle, explicit
-standalone↔server identity migration, and self-managed server at-rest/E2E
-encryption.
+to backup vaults beyond the identity recovery bundle, and self-managed server
+at-rest/E2E encryption.
 
 ## 9. Milestones (Phase 7.6)
 
