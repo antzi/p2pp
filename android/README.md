@@ -66,6 +66,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   as a delegated server-held device. HTTPS works with bundled OpenSSL 3
   (`libssl_3.so`/`libcrypto_3.so`, built by `scripts/build-android-openssl.sh`),
   including update checks against the canonical GitHub VERSION URL.
+- Background lifecycle: `PeeriaBackgroundService` (`dataSync` foreground
+  service, persistent low-importance notification with tap-to-open and Stop
+  action) is started from the Android entry point so the embedded core keeps
+  syncing/seeding when the activity is backgrounded. On Android 13+ the entry
+  point requests notification permission via the Qt activity.
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
@@ -75,16 +80,15 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 
 ## Known limitations / next steps
 
-- **Background operation:** the core currently runs while the Qt activity is
-  alive. Add an Android foreground service with a persistent notification,
-  lifecycle/wake-lock handling, and permission prompts (Android 13+
-  `POST_NOTIFICATIONS`).
 - **Secure storage:** identity/device seed files are currently mode 0600 in
   app-private storage. Wrap keys with Android Keystore before beta/release.
 - **File/media picking and sharing:** desktop `FileDialog`/`FolderDialog`
   flows need Android SAF/MediaStore pickers, share intents and camera capture.
   Desktop-only BYO-VM provisioning is hidden on mobile; the worker/child-node
   pages are not in the mobile navigation yet.
-- **Mobile polish and release:** touch sizing, insets/safe areas, media
-  playback on real hardware, opportunistic/limited default retention role,
-  release signing, AAB packaging and CI emulator smoke tests remain.
+- **Background/release hardening:** foreground-service start-on-boot/battery
+  optimization guidance, Android 15 `dataSync` foreground-service time-limit
+  policy (or Play `specialUse` review), wake-lock polish, touch sizing,
+  insets/safe areas, media playback on real hardware, opportunistic/limited
+  default retention role, release signing, AAB packaging and CI emulator smoke
+  tests remain.

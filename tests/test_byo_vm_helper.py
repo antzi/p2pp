@@ -338,6 +338,15 @@ def main() -> int:
           "@mipmap/ic_launcher" in android_manifest and
           "usesCleartextTraffic" in android_manifest and
           "FOREGROUND_SERVICE" in android_manifest and
+          "FOREGROUND_SERVICE_DATA_SYNC" in android_manifest and
+          "foregroundServiceType=\"dataSync\"" in android_manifest and
+          "PeeriaBackgroundService" in android_manifest and
+          "startForeground" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "FOREGROUND_SERVICE_TYPE_DATA_SYNC" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "ACTION_STOP" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "requestNotificationPermission" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "PeeriaBackgroundService" in android_main and
+          "requestNotificationPermission" in android_main and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and
@@ -360,7 +369,7 @@ def main() -> int:
           (ROOT / "android/README.md").is_file() and
           "Android (early Phase 9 developer build)" in read("INSTALL.md") and
           "Phase 9: Android" in read("PLAN.md") and
-          "foreground service" in android_readme.lower(),
+          "PeeriaBackgroundService" in android_readme,
           "Android Qt Quick target, embedded mobile core, native server pairing and build docs are wired")
     server_recovery = read("server/src/recovery.cpp")
     check("identity/state/export" in server_api and

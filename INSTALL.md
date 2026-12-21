@@ -258,10 +258,11 @@ An initial Qt 6 Quick Android target lives under `android/` and builds with
 bundled OpenSSL 3 TLS libraries for HTTPS. It embeds the core daemon, uses
 app-private storage, shares the QML UI with compact bottom-tab navigation, and
 supports native in-app pairing to a dedicated Peeria Node without a Python
-helper.
+helper, and runs a foreground service/notification so the embedded core keeps
+syncing in the background.
 Prerequisites and full notes/limitations are in [android/README.md](android/README.md).
-The app is currently a developer/sideload spike (no foreground service,
-Keystore wrapping or SAF pickers yet).
+The app is currently a developer/sideload spike (no Keystore wrapping or SAF
+pickers yet).
 
 ### Releasing binaries
 

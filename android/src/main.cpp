@@ -6,6 +6,7 @@
 #include <QQuickWindow>
 #ifdef Q_OS_ANDROID
 #include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
 #endif
 
 #include "app_controller.h"
@@ -34,6 +35,25 @@ int main(int argc, char *argv[])
     app.setApplicationDisplayName(QStringLiteral("Peeria"));
     app.setOrganizationName(QStringLiteral("Peeria"));
     app.setApplicationVersion(QStringLiteral(PEERIA_VERSION));
+
+#ifdef Q_OS_ANDROID
+    /* Keep the embedded core alive while the activity is backgrounded. The
+       Java service owns the persistent notification and foreground-service
+       lifecycle; the core runs on the Qt application thread in this process. */
+    auto androidContext = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaBackgroundService",
+        "start",
+        "(Landroid/content/Context;)V",
+        androidContext);
+    if (QNativeInterface::QAndroidApplication::isActivityContext()) {
+        QJniObject::callStaticMethod<void>(
+            "org/peeria/app/PeeriaBackgroundService",
+            "requestNotificationPermission",
+            "(Landroid/app/Activity;)V",
+            androidContext);
+    }
+#endif
 
     QQuickStyle::setStyle(QStringLiteral("Basic"));
 
