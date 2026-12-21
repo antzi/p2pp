@@ -863,6 +863,15 @@ Item {
                                 retentionScopeField.text, retentionIdField.text,
                                 retentionOverrideField.text)
                         }
+                        AppButton {
+                            text: "Clear override"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Clear retention override"
+                            onClicked: app.saveRetentionOverrideJson(
+                                retentionScopeField.text, retentionIdField.text,
+                                "{\"clear\":true}")
+                        }
                     }
                 }
             }

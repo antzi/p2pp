@@ -187,4 +187,5 @@ Implemented in this slice (`0.3.0`):
 Next milestones:
 
 1. Further retention UI polish (per-collection explainability and richer
-   cross-device override controls; per-post plan display is implemented).
+   cross-device override controls; per-post plan display and clear-override
+   controls are implemented).

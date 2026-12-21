@@ -573,6 +573,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <input id="retention-override-id" class="mono" placeholder="64-hex post id or author identity">
         <input id="retention-override-json" class="mono" placeholder='{"pin":true}'>
         <button class="btn" data-action="save-retention-override">Save override</button>
+        <button class="btn small" data-action="clear-retention-override">Clear override</button>
       </div>
       <div class="form-row" style="margin-top:10px">
         <select id="retention-node-role" aria-label="Retention node role">
@@ -2242,6 +2243,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Retention policy saved");
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention policy failed", true); }
+    } else if (action === "clear-retention-override") {
+      const scope = ($("retention-override-scope") || {}).value || "post";
+      const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();
+      try {
+        retentionSettingsData = await postJson("/api/retention/override", {
+          scope: scope, id: id, clear: true
+        });
+        showToast("Retention override cleared");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention override clear failed", true); }
     } else if (action === "refresh-retention-plan") {
       refreshRetentionPlan();
     } else if (action === "save-retention-role") {

@@ -58,7 +58,8 @@ recommends upgrading when the latest published version is newer.
   trusted-contact influence on retention.
 - Added per-post retention explainability in the desktop Feed (keep/evict,
   auto-fetch, protection, availability hold, stop-seeding, priority, expiry and
-  decision reasons) and a Node Web UI retention-plan viewer.
+  decision reasons), a Node Web UI retention-plan viewer, and explicit
+  clear-override controls in desktop/Web Settings.
 - Added retention node roles (`archive`/`opportunistic`/`limited`) and
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
