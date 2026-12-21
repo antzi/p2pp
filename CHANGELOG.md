@@ -56,7 +56,11 @@ recommends upgrading when the latest published version is newer.
   (`*.seed.enc`), migrating and removing legacy raw seed files on first load.
   Added `android.app.background_running` and activity-resume service restart,
   plus signed release APK/AAB builds via `PEERIA_ANDROID_KEYSTORE_*` and
-  `scripts/build-android.sh --release --aab`.
+  `scripts/build-android.sh --release --aab`. Added a mobile "Add media" source
+  dialog with camera capture (`MediaStore.ACTION_IMAGE_CAPTURE` + FileProvider
+  URI grants), trimmed Qt's default CAMERA/RECORD_AUDIO/storage permissions
+  from the Android manifest, and moved SAF/camera/notification launches onto
+  the Android UI thread.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

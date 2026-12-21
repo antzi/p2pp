@@ -263,8 +263,8 @@ syncing in the background.
 Prerequisites, release signing/AAB options and full notes/limitations are in
 [android/README.md](android/README.md).
 The app is currently a developer/sideload spike (Keystore-wrapped seed storage,
-SAF document picking, share intents, foreground background sync and signed
-release APK/AAB builds are implemented).
+SAF document picking, camera capture, share intents, foreground background
+sync and signed release APK/AAB builds are implemented).
 
 ### Releasing binaries
 

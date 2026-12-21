@@ -128,11 +128,13 @@ public class PeeriaBackgroundService extends Service {
     public static void requestNotificationPermission(Activity activity) {
         if (activity == null || Build.VERSION.SDK_INT < 33)
             return;
-        if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-                PackageManager.PERMISSION_GRANTED) {
-            activity.requestPermissions(
-                    new String[]{Manifest.permission.POST_NOTIFICATIONS},
-                    NOTIFICATION_PERMISSION_REQUEST);
-        }
+        activity.runOnUiThread(() -> {
+            if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
+                    PackageManager.PERMISSION_GRANTED) {
+                activity.requestPermissions(
+                        new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                        NOTIFICATION_PERMISSION_REQUEST);
+            }
+        });
     }
 }

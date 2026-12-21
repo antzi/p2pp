@@ -423,7 +423,7 @@ Item {
                                 small: true
                                 onClicked: {
                                     if (root.mobilePlatform)
-                                        app.pickMediaFile("message");
+                                        mediaAttachDialog.open();
                                     else
                                         attachDialog.open();
                                 }
@@ -511,6 +511,12 @@ Item {
                 }
             }
         }
+    }
+
+    MediaAttachDialog {
+        id: mediaAttachDialog
+        onChooseFile: app.pickMediaFile("message")
+        onTakePhoto: app.captureMediaPhoto("message")
     }
 
     FileDialog {

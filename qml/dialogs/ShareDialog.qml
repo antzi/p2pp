@@ -79,6 +79,12 @@ Dialog {
         }
     }
 
+    MediaAttachDialog {
+        id: mediaAttachDialog
+        onChooseFile: app.pickMediaFile("share")
+        onTakePhoto: app.captureMediaPhoto("share")
+    }
+
     FileDialog {
         id: fileDialog
         title: "Select a file to share"
@@ -142,7 +148,7 @@ Dialog {
                     iconName: "folder"
                     onClicked: {
                         if (root.mobilePlatform)
-                            app.pickMediaFile("share");
+                            mediaAttachDialog.open();
                         else
                             fileDialog.open();
                     }

@@ -361,7 +361,7 @@ def main() -> int:
           "app.pickMediaFile(\"share\")" in read("qml/dialogs/ShareDialog.qml") and
           "acceptSharedContent" in read("qml/pages/FeedPage.qml") and
           "onSharedContentReceived" in main_qml and
-          "SAF document picking" in android_readme and
+          "Native Android document picker" in android_readme and
           "seed_load" in read("core/include/p2pp/daemon.h") and
           "seed_save" in read("core/include/p2pp/daemon.h") and
           "daemon_load_seed" in read("core/src/daemon.c") and
@@ -384,6 +384,22 @@ def main() -> int:
           "--aab" in android_script and
           "bundle" in android_script and
           "--release --aab" in android_readme and
+          "android.media.action.IMAGE_CAPTURE" in android_manifest and
+          "<queries>" in android_manifest and
+          "%%INSERT_PERMISSIONS" not in android_manifest and
+          "capturePhoto" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "FileProvider.getUriForFile" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "REQUEST_CAPTURE_PHOTO" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "runOnUiThread" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "runOnUiThread" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "captureMediaPhoto" in app_h and "captureMediaPhoto" in app_cpp and
+          (ROOT / "qml/components/MediaAttachDialog.qml").is_file() and
+          "mediaAttachDialog" in read("qml/components/MediaAttachDialog.qml") and
+          "mediaAttachDialog" in read("qml/pages/FeedPage.qml") and
+          "mediaAttachDialog" in read("qml/pages/MessagesPage.qml") and
+          "mediaAttachDialog" in read("qml/dialogs/ShareDialog.qml") and
+          "captureMediaPhoto(\"post\")" in read("qml/pages/FeedPage.qml") and
+          "camera capture" in android_readme.lower() and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

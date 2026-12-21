@@ -3594,6 +3594,27 @@ void AppController::pickMediaFile(const QString &purpose)
 #endif
 }
 
+void AppController::captureMediaPhoto(const QString &purpose)
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Camera capture requires the Android activity"));
+        return;
+    }
+    const int code = purpose == QLatin1String("message") ? 2 :
+                     (purpose == QLatin1String("share") ? 3 : 1);
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "capturePhoto",
+        "(Landroid/app/Activity;I)V",
+        context, code);
+#else
+    Q_UNUSED(purpose);
+    toast(QStringLiteral("Camera capture is only available in the Android app"));
+#endif
+}
+
 void AppController::onAndroidFilePicked(int purpose, bool ok,
                                         const QString &path,
                                         const QString &name,

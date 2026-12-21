@@ -45,8 +45,8 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
-known limitations (background-service policy hardening and camera/folder-tree
-flows are still pending). Signed release APK/AAB builds use `--release`/`--aab`.
+known limitations (background-service policy hardening and folder-tree auto-share
+selection are still pending). Signed release APK/AAB builds use `--release`/`--aab`.
 with `PEERIA_ANDROID_KEYSTORE_*` variables.
 
 ## Multi-peer test harness

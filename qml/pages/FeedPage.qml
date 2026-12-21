@@ -722,7 +722,7 @@ Item {
                     iconName: "plus"
                     onClicked: {
                         if (root.mobilePlatform)
-                            app.pickMediaFile("post");
+                            mediaAttachDialog.open();
                         else
                             attachDialog.open();
                     }
@@ -1677,6 +1677,12 @@ Item {
             title: "Your feed is quiet"
             subtitle: "Share a post above with text, images, video or audio. Media your contacts share will appear here as posts with previews."
         }
+    }
+
+    MediaAttachDialog {
+        id: mediaAttachDialog
+        onChooseFile: app.pickMediaFile("post")
+        onTakePhoto: app.captureMediaPhoto("post")
     }
 
     FileDialog {

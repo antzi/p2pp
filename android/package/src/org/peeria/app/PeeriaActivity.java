@@ -4,11 +4,15 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
+
+import androidx.core.content.FileProvider;
 
 import org.qtproject.qt.android.bindings.QtActivity;
 
@@ -16,6 +20,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
 
 /**
  * Qt activity with native Android file picking (Storage Access Framework)
@@ -24,11 +29,15 @@ import java.io.InputStream;
  */
 public class PeeriaActivity extends QtActivity {
     private static final int REQUEST_PICK_FILE = 4301;
+    private static final int REQUEST_CAPTURE_PHOTO = 4302;
     public static final int PURPOSE_POST = 1;
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
 
     private int pendingPickPurpose = PURPOSE_POST;
+    private int pendingCapturePurpose = PURPOSE_POST;
+    private String pendingCapturePath = "";
+    private Uri pendingCaptureUri = null;
     private static boolean qtReady = false;
     private static String pendingShareText = "";
     private static String pendingSharePath = "";
@@ -62,6 +71,25 @@ public class PeeriaActivity extends QtActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_CAPTURE_PHOTO) {
+            final int purpose = pendingCapturePurpose;
+            final String path = pendingCapturePath;
+            pendingCapturePath = "";
+            pendingCaptureUri = null;
+            File photo = path.isEmpty() ? null : new File(path);
+            if (resultCode != RESULT_OK || photo == null || !photo.exists() ||
+                    photo.length() == 0) {
+                if (photo != null)
+                    //noinspection ResultOfMethodCallIgnored
+                    photo.delete();
+                nativeFilePicked(purpose, false, "", "",
+                        "No photo captured");
+                return;
+            }
+            final String name = photo.getName();
+            nativeFilePicked(purpose, true, path, name, "");
+            return;
+        }
         if (requestCode == REQUEST_PICK_FILE) {
             final int purpose = pendingPickPurpose;
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
@@ -89,27 +117,81 @@ public class PeeriaActivity extends QtActivity {
         }
     }
 
+    /** Called from C++ through JNI to capture a photo with the camera app. */
+    public static void capturePhoto(Activity activity, int purpose) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            if (!(activity instanceof PeeriaActivity)) {
+                nativeFilePicked(purpose, false, "", "",
+                        "Camera capture requires the Peeria activity");
+                return;
+            }
+            PeeriaActivity peeria = (PeeriaActivity) activity;
+            Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+            List<ResolveInfo> handlers = activity.getPackageManager()
+                    .queryIntentActivities(intent,
+                            android.content.pm.PackageManager.MATCH_DEFAULT_ONLY);
+            if (handlers == null || handlers.isEmpty()) {
+                nativeFilePicked(purpose, false, "", "",
+                        "No camera app available on this device");
+                return;
+            }
+            try {
+                File dir = new File(activity.getFilesDir(), "incoming");
+                if (!dir.exists() && !dir.mkdirs())
+                    throw new IOException("Could not create import directory");
+                File photo = new File(dir,
+                        "capture-" + System.currentTimeMillis() + ".jpg");
+                Uri uri = FileProvider.getUriForFile(activity,
+                        activity.getPackageName() + ".qtprovider", photo);
+                peeria.pendingCapturePurpose = purpose;
+                peeria.pendingCapturePath = photo.getAbsolutePath();
+                peeria.pendingCaptureUri = uri;
+                intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                for (ResolveInfo handler : handlers) {
+                    if (handler.activityInfo != null) {
+                        activity.grantUriPermission(
+                                handler.activityInfo.packageName, uri,
+                                Intent.FLAG_GRANT_WRITE_URI_PERMISSION |
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    }
+                }
+                peeria.startActivityForResult(intent, REQUEST_CAPTURE_PHOTO);
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not launch camera", exc);
+                final String message = exc.getMessage() != null
+                        ? exc.getMessage() : "Could not launch camera";
+                nativeFilePicked(purpose, false, "", "", message);
+            }
+        });
+    }
+
     /** Called from C++ through JNI to open the system document picker. */
     public static void pickMedia(Activity activity, int purpose) {
         if (activity == null)
             return;
-        PeeriaActivity peeria = activity instanceof PeeriaActivity
-                ? (PeeriaActivity) activity : null;
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
-        try {
-            if (peeria != null) {
-                peeria.pendingPickPurpose = purpose;
-                peeria.startActivityForResult(intent, REQUEST_PICK_FILE);
-            } else {
-                activity.startActivity(intent);
+        activity.runOnUiThread(() -> {
+            PeeriaActivity peeria = activity instanceof PeeriaActivity
+                    ? (PeeriaActivity) activity : null;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, false);
+            try {
+                if (peeria != null) {
+                    peeria.pendingPickPurpose = purpose;
+                    peeria.startActivityForResult(intent, REQUEST_PICK_FILE);
+                } else {
+                    activity.startActivity(intent);
+                }
+            } catch (ActivityNotFoundException exc) {
+                nativeFilePicked(purpose, false, "", "",
+                        "No document picker available on this device");
             }
-        } catch (ActivityNotFoundException exc) {
-            nativeFilePicked(purpose, false, "", "",
-                    "No document picker available on this device");
-        }
+        });
     }
 
     /** Called from C++ once the Qt/QML shell is loaded and can accept events. */

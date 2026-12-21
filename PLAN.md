@@ -587,8 +587,8 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 - Qt Quick shell builds on both; packaging (MSI/NSIS, notarized `.dmg`); CI matrix.
 
 ### Phase 9: Android 🟨 (in progress — build/run spike)
-- Qt for Android project reusing the QML module and shared AppController/CoreThread; mobile bottom-tab navigation, stacked onboarding, app-private storage, embedded core daemon, native in-app server pairing, bundled OpenSSL 3 TLS (`scripts/build-android-openssl.sh`), a `dataSync` foreground service with persistent notification/stop action, SAF document picking and share-intent import, Android Keystore seed encryption, background-running lifecycle flag, signed release APK/AAB builds, Android manifest/icon and `scripts/build-android.sh` are implemented (`android/README.md`).
-- Next: battery optimization/start-on-boot guidance and Android 15 foreground-service policy, camera capture/folder-tree sharing and multi-file share bundles, adaptive layout/touch polish, physical-device validation and CI emulator smoke tests.
+- Qt for Android project reusing the QML module and shared AppController/CoreThread; mobile bottom-tab navigation, stacked onboarding, app-private storage, embedded core daemon, native in-app server pairing, bundled OpenSSL 3 TLS (`scripts/build-android-openssl.sh`), a `dataSync` foreground service with persistent notification/stop action, SAF document picking, camera capture, share-intent import, Android Keystore seed encryption, background-running lifecycle flag, signed release APK/AAB builds, Android manifest/icon and `scripts/build-android.sh` are implemented (`android/README.md`).
+- Next: battery optimization/start-on-boot guidance and Android 15 foreground-service policy, folder-tree auto-share selection and multi-file share bundles, adaptive layout/touch polish, physical-device validation and CI emulator smoke tests.
 
 ### Phase 10: iOS ⬜
 - Qt for iOS build; foreground‑first scope with limited background refresh (documented iOS constraints), permissions, TestFlight/App Store.
