@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include <errno.h>
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 
 static const uint8_t BT_PROTOCOL[] = "BitTorrent protocol";
 static const size_t BT_PROTOCOL_LEN = 19;

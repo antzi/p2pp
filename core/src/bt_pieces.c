@@ -4,7 +4,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 
 p2pp_pieces_info_t *bt_pieces_info_create(uint32_t piece_size,
                                           uint64_t total_size,
@@ -107,7 +107,7 @@ int bt_verify_piece(const p2pp_pieces_info_t *info, uint32_t piece_index,
     }
 
     uint8_t hash[20];
-    SHA1(data, len, hash);
+    p2pp_sha1(data, len, hash);
 
     if (memcmp(hash, info->piece_hashes[piece_index], 20) != 0) {
         P2PP_ERROR("piece %u: hash mismatch", piece_index);

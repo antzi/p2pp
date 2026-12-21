@@ -3,8 +3,10 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sodium.h>
+#ifndef P2PP_NO_OPENSSL
 #include <openssl/bn.h>
-#include <openssl/sha.h>
+#endif
+#include "sha1_compat.h"
 
 static const uint8_t MSE_DH_G = 2;
 
@@ -68,6 +70,7 @@ void mse_rc4_crypt(mse_rc4_t *rc4, uint8_t *data, size_t len)
     rc4_crypt(rc4, data, len);
 }
 
+#ifndef P2PP_NO_OPENSSL
 static int dh_generate_keypair(uint8_t pub_out[MSE_DH_KEY_LEN],
                                uint8_t secret_out[MSE_DH_KEY_LEN])
 {
@@ -98,6 +101,15 @@ static int dh_generate_keypair(uint8_t pub_out[MSE_DH_KEY_LEN],
     BN_CTX_free(ctx);
     return 0;
 }
+#else
+static int dh_generate_keypair(uint8_t pub_out[MSE_DH_KEY_LEN],
+                               uint8_t secret_out[MSE_DH_KEY_LEN])
+{
+    (void)pub_out;
+    (void)secret_out;
+    return -1;
+}
+#endif
 
 void mse_peer_init(p2pp_mse_peer_t *mp)
 {
@@ -111,6 +123,10 @@ int mse_peer_responder_handshake(p2pp_mse_peer_t *mp,
 {
     memcpy(mp->dh_peer_pub, peer_dh, MSE_DH_KEY_LEN);
 
+#ifdef P2PP_NO_OPENSSL
+    (void)our_dh;
+    return -1;
+#else
     dh_generate_keypair(mp->dh_my_pub, mp->dh_secret);
     memcpy(our_dh, mp->dh_my_pub, MSE_DH_KEY_LEN);
 
@@ -128,7 +144,7 @@ int mse_peer_responder_handshake(p2pp_mse_peer_t *mp,
     BN_bn2bin(shared, shared_bytes + (MSE_DH_KEY_LEN - slen));
 
     memcpy(mp->dh_shared, shared_bytes, MSE_DH_KEY_LEN);
-    SHA1(shared_bytes, MSE_DH_KEY_LEN, mp->int_key);
+    p2pp_sha1(shared_bytes, MSE_DH_KEY_LEN, mp->int_key);
 
     BN_free(shared);
     BN_free(priv);
@@ -144,6 +160,7 @@ int mse_peer_responder_handshake(p2pp_mse_peer_t *mp,
                mp->int_key[0], mp->int_key[1], mp->int_key[2],
                mp->int_key[3], mp->int_key[4]);
     return 0;
+#endif
 }
 
 int mse_peer_find_infohash(p2pp_mse_peer_t *mp,
@@ -176,7 +193,7 @@ int mse_peer_find_infohash(p2pp_mse_peer_t *mp,
         hash_len += MSE_DH_KEY_LEN;
 
         uint8_t sha1_out[20];
-        SHA1(hash_input, hash_len, sha1_out);
+        p2pp_sha1(hash_input, hash_len, sha1_out);
 
         uint8_t candidate[20];
         for (int i = 0; i < 20; i++)
@@ -202,7 +219,7 @@ void mse_peer_derive_final_keys(p2pp_mse_peer_t *mp,
     memcpy(combined + 20, infohash, MSE_INFOHASH_LEN);
 
     uint8_t hash[20];
-    SHA1(combined, sizeof(combined), hash);
+    p2pp_sha1(combined, sizeof(combined), hash);
     mse_rc4_init(&mp->rc4_recv, hash, 5);
     mse_rc4_init(&mp->rc4_send, hash, 5);
 

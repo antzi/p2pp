@@ -314,6 +314,46 @@ def main() -> int:
           "def cmd_pair" in pair_script and
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
           "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
+    android_cmake = read("android/CMakeLists.txt")
+    android_manifest = read("android/package/AndroidManifest.xml")
+    android_main = read("android/src/main.cpp")
+    android_readme = read("android/README.md")
+    android_script = read("scripts/build-android.sh")
+    check("qt_add_executable(peeria_android" in android_cmake and
+          "QT_ANDROID_PACKAGE_SOURCE_DIR" in android_cmake and
+          "PEERIA_MOBILE" in android_cmake and
+          "if(ANDROID)" in read("CMakeLists.txt") and
+          "add_subdirectory(android)" in read("CMakeLists.txt") and
+          "src/sha1_compat.c" in read("core/CMakeLists.txt") and
+          "src/upnp_stub.c" in read("core/CMakeLists.txt") and
+          "P2PP_NO_OPENSSL" in read("core/CMakeLists.txt") and
+          "p2pp_sha1" in read("core/src/sha1_compat.c") and
+          "P2PP_NO_OPENSSL" in read("core/src/mse.c") and
+          "snprintf(bcfg.tor_data_dir" in read("core/src/daemon.c") and
+          "QStandardPaths::AppDataLocation" in app_cpp and
+          "QJniObject" in android_main and
+          "QT_QUICK_BACKEND" in android_main and
+          "org.peeria.app" in android_manifest and
+          "android:label=\"Peeria\"" in android_manifest and
+          "@mipmap/ic_launcher" in android_manifest and
+          "usesCleartextTraffic" in android_manifest and
+          "FOREGROUND_SERVICE" in android_manifest and
+          "mobilePlatform" in main_qml and "mobile: true" in main_qml and
+          "root.mobilePlatform" in onboarding_qml and
+          "GridLayout" in onboarding_qml and
+          "pairPostJson" in app_cpp and "pairGetJson" in app_cpp and
+          "completeServerPairing" in app_cpp and
+          "crypto_sign_seed_keypair" in app_cpp and
+          "device.seed" in app_cpp and
+          "root_chain.json" in app_cpp and
+          "build-android.sh" in read("scripts/README.md") and
+          "qt-cmake" in android_script and
+          "android_arm64_v8a" in android_script and
+          (ROOT / "android/README.md").is_file() and
+          "Android (early Phase 9 developer build)" in read("INSTALL.md") and
+          "Phase 9: Android" in read("PLAN.md") and
+          "foreground service" in android_readme.lower(),
+          "Android Qt Quick target, embedded mobile core, native server pairing and build docs are wired")
     server_recovery = read("server/src/recovery.cpp")
     check("identity/state/export" in server_api and
           "identity/state/verify" in server_api and

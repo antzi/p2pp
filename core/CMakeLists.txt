@@ -1,4 +1,4 @@
-add_library(p2pp_core STATIC
+set(P2PP_CORE_SOURCES
     src/daemon.c
     src/log.c
     src/event_loop.c
@@ -27,8 +27,16 @@ add_library(p2pp_core STATIC
     src/trust.c
     src/revocation.c
     src/local_disc.c
-    src/upnp.c
+    src/sha1_compat.c
 )
+
+if(ANDROID)
+    list(APPEND P2PP_CORE_SOURCES src/upnp_stub.c)
+else()
+    list(APPEND P2PP_CORE_SOURCES src/upnp.c)
+endif()
+
+add_library(p2pp_core STATIC ${P2PP_CORE_SOURCES})
 
 target_include_directories(p2pp_core
     PUBLIC
@@ -38,9 +46,14 @@ target_include_directories(p2pp_core
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-find_path(MINIUPNPC_INCLUDE_DIR NAMES miniupnpc/miniupnpc.h REQUIRED)
-find_library(MINIUPNPC_LIBRARY NAMES miniupnpc REQUIRED)
-target_include_directories(p2pp_core PRIVATE ${MINIUPNPC_INCLUDE_DIR})
+if(ANDROID)
+    target_compile_definitions(p2pp_core PRIVATE P2PP_NO_OPENSSL=1)
+else()
+    find_path(MINIUPNPC_INCLUDE_DIR NAMES miniupnpc/miniupnpc.h REQUIRED)
+    find_library(MINIUPNPC_LIBRARY NAMES miniupnpc REQUIRED)
+    target_include_directories(p2pp_core PRIVATE ${MINIUPNPC_INCLUDE_DIR})
+    target_link_libraries(p2pp_core PRIVATE ${MINIUPNPC_LIBRARY} OpenSSL::Crypto)
+endif()
 
 target_link_libraries(p2pp_core
     PUBLIC
@@ -49,11 +62,9 @@ target_link_libraries(p2pp_core
     PRIVATE
         ${CMAKE_DL_LIBS}
         m
-        ${MINIUPNPC_LIBRARY}
-        OpenSSL::Crypto
 )
 
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
     target_link_libraries(p2pp_core PRIVATE pthread rt)
 endif()
 

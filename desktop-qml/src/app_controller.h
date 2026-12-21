@@ -18,7 +18,6 @@
 #include "own_device_sync.h"
 
 class QTimer;
-class QProcess;
 class QJsonObject;
 class QNetworkAccessManager;
 class VideoPosterCache;
@@ -257,11 +256,18 @@ private:
     void finishOnboarding(const QString &anchor);
     void startServerPairing(const QString &serverUrl, const QString &apiToken,
                             const QString &deviceName);
+    void pairPostJson(const QString &url, const QJsonObject &body,
+                      const QString &token,
+                      std::function<void(bool, const QJsonObject &, const QString &)> done);
+    void pairGetJson(const QString &url, const QString &token,
+                     std::function<void(bool, const QJsonObject &, const QString &)> done);
+    void pollServerPairing();
+    void completeServerPairing(const QJsonObject &status);
+    void failServerPairing(const QString &message);
     void setupRemotePrimaryLink();
     void pollRemotePrimaryLink();
     void setPrimaryLinkStatus(const QString &status, bool connected);
     void saveVersionCheckResult() const;
-    QString devicePairHelperPath() const;
     void updateUnreadTotal();
     void loadAutoShare();
     void saveAutoShare() const;
@@ -292,9 +298,18 @@ private:
     bool m_coreStarted = false;
     QString m_onboardingStatus;
     QString m_onboardingError;
-    QProcess *m_pairProcess = nullptr;
-    QString m_pendingServerUrl;
-    QString m_pendingServerToken;
+    QNetworkAccessManager *m_pairNam = nullptr;
+    QTimer *m_pairPollTimer = nullptr;
+    bool m_pairPollInFlight = false;
+    QByteArray m_pairSeed;
+    QString m_pairDevicePk;
+    QString m_pairEncPk;
+    QString m_pairServerUrl;
+    QString m_pairToken;
+    QString m_pairName;
+    QString m_pairKind;
+    QString m_pairRequestId;
+    qint64 m_pairDeadlineMs = 0;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;
     QNetworkAccessManager *m_primaryNam = nullptr;

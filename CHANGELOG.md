@@ -36,6 +36,12 @@ recommends upgrading when the latest published version is newer.
   protected items and manual pins, throttled quota-aware auto-fetch for
   retained posts, and explicit plan warnings when protected content cannot fit
   any owned-device quota (shown in Node Web UI).
+- Started Phase 9 Android with a Qt 6 Quick/QML target reusing the shared C++
+  app/QML layers: embedded core daemon with app-private storage, compact mobile
+  bottom-tab shell, native QtNetwork+libsodium server pairing (no Python helper),
+  Android package/manifest/icon and `scripts/build-android.sh`. Core gained
+  Android-compatible SHA-1, legacy MSE responder and UPnP stubs without
+  OpenSSL/miniupnpc; bootstrap persistence now follows the configured DB path.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

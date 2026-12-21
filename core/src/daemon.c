@@ -29,7 +29,7 @@
 #include <ifaddrs.h>
 #include <dirent.h>
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 #include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -411,7 +411,7 @@ static void dht_event_callback(void *closure, int event,
    it with a plain get_peers lookup. */
 static void identity_hash(const uint8_t pk[32], uint8_t out[20])
 {
-    SHA1(pk, 32, out);
+    p2pp_sha1(pk, 32, out);
 }
 
 static void addrs_append(char *out, size_t out_len, size_t *alen,
@@ -3114,6 +3114,8 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
     /* Bootstrap DHT by inserting hardcoded bootstrap nodes */
     {
         p2pp_bootstrap_config_t bcfg = {0};
+        snprintf(bcfg.tor_data_dir, sizeof(bcfg.tor_data_dir), "%s",
+                 d->config.db_path);
         p2pp_bootstrap_ctx_t *bctx = p2pp_bootstrap_create(&bcfg);
         if (bctx) {
             p2pp_bootstrap_node_t nodes[64];

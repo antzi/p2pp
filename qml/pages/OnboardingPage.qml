@@ -10,6 +10,8 @@ Item {
     objectName: "onboardingPage"
 
     property string provisionAuth: "key"
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     readonly property bool provisionBusy: typeof byoVm !== "undefined" &&
                                           byoVm.busy
     readonly property bool provisionValid: vmHostField.text.trim().length > 0 &&
@@ -79,9 +81,11 @@ Item {
                 wrapMode: Text.Wrap
             }
 
-            RowLayout {
+            GridLayout {
                 Layout.fillWidth: true
-                spacing: 16
+                columns: root.width < 860 ? 1 : 2
+                columnSpacing: 16
+                rowSpacing: 16
 
                 Rectangle {
                     Layout.fillWidth: true
@@ -202,7 +206,7 @@ Item {
                         AppTextField {
                             id: nameField
                             Layout.fillWidth: true
-                            text: "Desktop device"
+                            text: root.mobilePlatform ? "Android device" : "Desktop device"
                             placeholderText: "This device name"
                             accessibleName: "This device name"
                         }
@@ -223,18 +227,22 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Pairing creates this device's delegated certificate in ~/.peeria; the root key stays on the server. Install the server independently first with scripts/install-peeria-node.sh, or provision a new VM below."
+                            text: root.mobilePlatform
+                                  ? "Pairing creates this device's delegated certificate in the app's private storage; the root key stays on the server."
+                                  : "Pairing creates this device's delegated certificate in ~/.peeria; the root key stays on the server. Install the server independently first with scripts/install-peeria-node.sh, or provision a new VM below."
                             color: theme.textMuted
                             font.pixelSize: 10
                             wrapMode: Text.Wrap
                         }
                         Rectangle {
                             Layout.fillWidth: true
+                            visible: !root.mobilePlatform
                             height: 1
                             color: theme.border
                         }
                         Text {
                             Layout.fillWidth: true
+                            visible: !root.mobilePlatform
                             text: "Or provision a new dedicated server on your VM"
                             color: theme.text
                             font.pixelSize: 12
@@ -244,6 +252,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            visible: !root.mobilePlatform
                             text: "The existing installer runs over SSH (hardening first for password access), creates the server's root identity there, then this app links only as a delegated device."
                             color: theme.textMuted
                             font.pixelSize: 10
@@ -252,11 +261,13 @@ Item {
                         AppTextField {
                             id: vmHostField
                             Layout.fillWidth: true
+                            visible: !root.mobilePlatform
                             placeholderText: "VM address / hostname"
                             accessibleName: "New server VM address"
                         }
                         RowLayout {
                             Layout.fillWidth: true
+                            visible: !root.mobilePlatform
                             spacing: 8
                             AppTextField {
                                 id: vmUserField
@@ -278,7 +289,7 @@ Item {
                         AppTextField {
                             id: vmKeyField
                             Layout.fillWidth: true
-                            visible: root.provisionAuth === "key"
+                            visible: !root.mobilePlatform && root.provisionAuth === "key"
                             text: "~/.ssh/id_ed25519"
                             placeholderText: "SSH private key path"
                             accessibleName: "New server SSH private key"
@@ -286,7 +297,7 @@ Item {
                         AppTextField {
                             id: vmPassField
                             Layout.fillWidth: true
-                            visible: root.provisionAuth === "password"
+                            visible: !root.mobilePlatform && root.provisionAuth === "password"
                             placeholderText: "One-time SSH password"
                             echoMode: TextInput.Password
                             accessibleName: "New server one-time SSH password"
@@ -295,6 +306,7 @@ Item {
                             text: root.provisionBusy ? "Provisioning…" : "Provision server & link this device"
                             iconName: "download"
                             variant: "primary"
+                            visible: !root.mobilePlatform
                             enabled: !app.onboardingBusy && !root.provisionBusy &&
                                      root.provisionValid
                             accessibleName: "Provision a new dedicated server on my VM and link this device"

@@ -32,13 +32,13 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QRandomGenerator>
 #include <QStorageInfo>
+#include <QStandardPaths>
 #include <QTime>
 #include <QTimer>
 #include <QUrl>
+#include <sodium.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -532,8 +532,18 @@ AppController::AppController(QObject *parent)
     p2pp_config_t cfg = *def;
     std::free(def);
 
+#ifdef Q_OS_ANDROID
+    m_dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (m_dataDir.isEmpty())
+        m_dataDir = QDir::homePath() + QStringLiteral("/.peeria");
+#else
     const QString home = QDir::homePath();
     m_dataDir = home + QStringLiteral("/.peeria");
+#endif
+    QDir().mkpath(m_dataDir);
+#ifdef Q_OS_ANDROID
+    cfg.skip_upnp = 1;
+#endif
     const QByteArray dataDir = m_dataDir.toUtf8();
     const QByteArray dbPath = (m_dataDir + QStringLiteral("/state.db")).toUtf8();
     const QByteArray logPath = (m_dataDir + QStringLiteral("/peeria.log")).toUtf8();
@@ -648,12 +658,19 @@ AppController::AppController(QObject *parent)
 
 AppController::~AppController()
 {
-    if (m_pairProcess) {
-        m_pairProcess->disconnect(this);
-        if (m_pairProcess->state() != QProcess::NotRunning) {
-            m_pairProcess->kill();
-            m_pairProcess->waitForFinished(1000);
-        }
+    if (m_pairPollTimer) {
+        m_pairPollTimer->stop();
+        m_pairPollTimer->deleteLater();
+        m_pairPollTimer = nullptr;
+    }
+    if (m_pairNam) {
+        m_pairNam->disconnect(this);
+        m_pairNam->deleteLater();
+        m_pairNam = nullptr;
+    }
+    if (!m_pairSeed.isEmpty()) {
+        sodium_memzero(m_pairSeed.data(), static_cast<size_t>(m_pairSeed.size()));
+        m_pairSeed.clear();
     }
     if (m_syncDebounceTimer)
         m_syncDebounceTimer->stop();
@@ -2800,25 +2817,205 @@ void AppController::completeDeviceHeldOnboarding()
     finishOnboarding(QStringLiteral("devices"));
 }
 
-QString AppController::devicePairHelperPath() const
+void AppController::pairPostJson(
+    const QString &url, const QJsonObject &body, const QString &token,
+    std::function<void(bool, const QJsonObject &, const QString &)> done)
 {
-    const QString envPath = qEnvironmentVariable("PEERIA_DEVICE_PAIR_HELPER");
-    if (!envPath.trimmed().isEmpty())
-        return envPath.trimmed();
-    QStringList candidates;
-#ifdef PEERIA_SOURCE_SCRIPTS_DIR
-    candidates << QStringLiteral(PEERIA_SOURCE_SCRIPTS_DIR "/peeria-device-pair.py");
-#endif
-    const QString appDir = QCoreApplication::applicationDirPath();
-    candidates << appDir + QStringLiteral("/../share/peeria/scripts/peeria-device-pair.py")
-               << appDir + QStringLiteral("/scripts/peeria-device-pair.py")
-               << QStringLiteral("/usr/share/peeria/scripts/peeria-device-pair.py")
-               << QDir::currentPath() + QStringLiteral("/scripts/peeria-device-pair.py");
-    for (const QString &candidate : candidates) {
-        if (QFileInfo(candidate).isFile())
-            return QFileInfo(candidate).absoluteFilePath();
+    if (!m_pairNam)
+        m_pairNam = new QNetworkAccessManager(this);
+    QNetworkRequest req{QUrl(url)};
+    req.setHeader(QNetworkRequest::ContentTypeHeader,
+                  QStringLiteral("application/json"));
+    if (!token.isEmpty())
+        req.setRawHeader("X-Peeria-Token", token.toUtf8());
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::ManualRedirectPolicy);
+    QNetworkReply *reply = m_pairNam->post(
+        req, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    connect(reply, &QNetworkReply::finished, this, [reply, done]() {
+        reply->deleteLater();
+        const QByteArray raw = reply->readAll();
+        QJsonParseError perr;
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &perr);
+        const QJsonObject obj = (perr.error == QJsonParseError::NoError && doc.isObject())
+                                    ? doc.object() : QJsonObject();
+        const int code = reply->attribute(
+            QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            QString msg = obj.value(QStringLiteral("error")).toString();
+            if (msg.isEmpty())
+                msg = reply->errorString();
+            if (code > 0)
+                msg = QStringLiteral("HTTP %1: %2").arg(code).arg(msg);
+            done(false, obj, msg);
+            return;
+        }
+        done(true, obj, QString());
+    });
+}
+
+void AppController::pairGetJson(
+    const QString &url, const QString &token,
+    std::function<void(bool, const QJsonObject &, const QString &)> done)
+{
+    if (!m_pairNam)
+        m_pairNam = new QNetworkAccessManager(this);
+    QNetworkRequest req{QUrl(url)};
+    if (!token.isEmpty())
+        req.setRawHeader("X-Peeria-Token", token.toUtf8());
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::ManualRedirectPolicy);
+    QNetworkReply *reply = m_pairNam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [reply, done]() {
+        reply->deleteLater();
+        const QByteArray raw = reply->readAll();
+        QJsonParseError perr;
+        const QJsonDocument doc = QJsonDocument::fromJson(raw, &perr);
+        const QJsonObject obj = (perr.error == QJsonParseError::NoError && doc.isObject())
+                                    ? doc.object() : QJsonObject();
+        const int code = reply->attribute(
+            QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (reply->error() != QNetworkReply::NoError || code < 200 || code >= 300) {
+            QString msg = obj.value(QStringLiteral("error")).toString();
+            if (msg.isEmpty())
+                msg = reply->errorString();
+            if (code > 0)
+                msg = QStringLiteral("HTTP %1: %2").arg(code).arg(msg);
+            done(false, obj, msg);
+            return;
+        }
+        done(true, obj, QString());
+    });
+}
+
+void AppController::failServerPairing(const QString &message)
+{
+    if (m_pairPollTimer)
+        m_pairPollTimer->stop();
+    m_pairPollInFlight = false;
+    m_onboardingBusy = false;
+    m_onboardingStatus.clear();
+    m_onboardingError = QStringLiteral("Could not link this device: %1")
+                            .arg(message.isEmpty() ? QStringLiteral("pairing failed")
+                                                   : message);
+    if (!m_pairSeed.isEmpty()) {
+        sodium_memzero(m_pairSeed.data(), static_cast<size_t>(m_pairSeed.size()));
+        m_pairSeed.clear();
     }
-    return candidates.isEmpty() ? QString() : QDir::cleanPath(candidates.first());
+    m_pairDevicePk.clear();
+    m_pairEncPk.clear();
+    m_pairServerUrl.clear();
+    m_pairToken.clear();
+    m_pairName.clear();
+    m_pairRequestId.clear();
+    emit onboardingChanged();
+}
+
+void AppController::completeServerPairing(const QJsonObject &status)
+{
+    if (m_pairPollTimer)
+        m_pairPollTimer->stop();
+    m_pairPollInFlight = false;
+    const QJsonObject device = status.value(QStringLiteral("device")).toObject();
+    const QString cert = device.value(QStringLiteral("cert")).toString();
+    if (cert.isEmpty()) {
+        failServerPairing(QStringLiteral("approved request did not include a device certificate"));
+        return;
+    }
+    QDir().mkpath(m_dataDir);
+    auto writePrivate = [this](const QString &name, const QByteArray &data) -> bool {
+        const QString path = m_dataDir + QLatin1Char('/') + name;
+        QFile f(path);
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return false;
+        if (f.write(data) != data.size())
+            return false;
+        f.close();
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        return true;
+    };
+    QJsonObject meta;
+    meta.insert(QStringLiteral("v"), 1);
+    meta.insert(QStringLiteral("token"), cert);
+    meta.insert(QStringLiteral("identity_pk"),
+                status.value(QStringLiteral("identity_pk")).toString());
+    meta.insert(QStringLiteral("root_pk"),
+                device.value(QStringLiteral("root_pk")).toString(
+                    status.value(QStringLiteral("root_pk")).toString()));
+    meta.insert(QStringLiteral("device_pk"), m_pairDevicePk);
+    meta.insert(QStringLiteral("enc_pk"), m_pairEncPk);
+    meta.insert(QStringLiteral("kind"),
+                device.value(QStringLiteral("kind")).toString(m_pairKind));
+    meta.insert(QStringLiteral("name"),
+                device.value(QStringLiteral("name")).toString(m_pairName));
+    meta.insert(QStringLiteral("issued_at"),
+                device.value(QStringLiteral("issued_at")).toDouble(0));
+    meta.insert(QStringLiteral("expires_at"),
+                device.value(QStringLiteral("expires_at")).toDouble(0));
+    meta.insert(QStringLiteral("serial"),
+                device.value(QStringLiteral("serial")).toString());
+    const QJsonArray chain = status.value(QStringLiteral("root_chain")).isArray()
+        ? status.value(QStringLiteral("root_chain")).toArray()
+        : QJsonArray();
+    if (!writePrivate(QStringLiteral("device.seed"), m_pairSeed) ||
+        !writePrivate(QStringLiteral("device_cert.json"),
+                      QJsonDocument(meta).toJson(QJsonDocument::Indented) + "\n") ||
+        !writePrivate(QStringLiteral("root_chain.json"),
+                      QJsonDocument(chain).toJson(QJsonDocument::Compact) + "\n")) {
+        failServerPairing(QStringLiteral("could not write device identity files"));
+        return;
+    }
+    const QString serverUrl = m_pairServerUrl;
+    const QString token = m_pairToken;
+    m_onboardingBusy = false;
+    m_onboardingError.clear();
+    m_onboardingStatus.clear();
+    if (!m_pairSeed.isEmpty()) {
+        sodium_memzero(m_pairSeed.data(), static_cast<size_t>(m_pairSeed.size()));
+        m_pairSeed.clear();
+    }
+    m_pairDevicePk.clear();
+    m_pairEncPk.clear();
+    m_pairServerUrl.clear();
+    m_pairToken.clear();
+    m_pairName.clear();
+    m_pairRequestId.clear();
+    if (m_workerController && !serverUrl.isEmpty() && !token.isEmpty())
+        m_workerController->setConnection(serverUrl, token);
+    emit onboardingChanged();
+    finishOnboarding(QStringLiteral("server"));
+}
+
+void AppController::pollServerPairing()
+{
+    if (!m_onboardingBusy || m_pairRequestId.isEmpty() ||
+        m_pairServerUrl.isEmpty() || m_pairPollInFlight)
+        return;
+    if (QDateTime::currentMSecsSinceEpoch() >= m_pairDeadlineMs) {
+        failServerPairing(QStringLiteral("timed out waiting for approval (request_id=%1)")
+                              .arg(m_pairRequestId));
+        return;
+    }
+    m_pairPollInFlight = true;
+    const QString statusUrl = m_pairServerUrl +
+        QStringLiteral("/api/devices/pair/requests/") + m_pairRequestId;
+    pairGetJson(statusUrl, m_pairToken, [this](bool ok, const QJsonObject &status,
+                                               const QString &err) {
+        m_pairPollInFlight = false;
+        if (!m_onboardingBusy)
+            return;
+        if (!ok) {
+            failServerPairing(QStringLiteral("could not check pairing status: %1")
+                                  .arg(err));
+            return;
+        }
+        const QString state = status.value(QStringLiteral("status")).toString();
+        if (state == QLatin1String("approved")) {
+            completeServerPairing(status);
+        } else if (state == QLatin1String("rejected")) {
+            failServerPairing(QStringLiteral("pairing request was rejected by the primary device"));
+        }
+    });
 }
 
 void AppController::completeServerHeldOnboarding(const QString &serverUrl,
@@ -2828,9 +3025,15 @@ void AppController::completeServerHeldOnboarding(const QString &serverUrl,
     if (m_onboardingBusy)
         return;
     const QString url = serverUrl.trimmed();
-    const QString token = apiToken.trimmed();
+    QString token = apiToken.trimmed();
+    if (token.isEmpty())
+        token = qEnvironmentVariable("PEERIA_API_TOKEN").trimmed();
     const QString name = deviceName.trimmed().isEmpty()
+#ifdef Q_OS_ANDROID
+        ? QStringLiteral("Android device") : deviceName.trimmed();
+#else
         ? QStringLiteral("Desktop device") : deviceName.trimmed();
+#endif
     const QUrl parsed(url);
     if (url.isEmpty() || !parsed.isValid() ||
         (parsed.scheme() != QLatin1String("http") &&
@@ -2855,95 +3058,134 @@ void AppController::startServerPairing(const QString &serverUrl,
 {
     if (m_onboardingBusy)
         return;
-    const QString url = serverUrl.trimmed();
-    const QString token = apiToken.trimmed();
+    QString url = serverUrl.trimmed();
+    while (url.endsWith(QLatin1Char('/')))
+        url.chop(1);
+    QString token = apiToken.trimmed();
+    if (token.isEmpty())
+        token = qEnvironmentVariable("PEERIA_API_TOKEN").trimmed();
     const QString name = deviceName.trimmed().isEmpty()
+#ifdef Q_OS_ANDROID
+        ? QStringLiteral("Android device") : deviceName.trimmed();
+#else
         ? QStringLiteral("Desktop device") : deviceName.trimmed();
-    const QString helper = devicePairHelperPath();
-    if (helper.isEmpty() || !QFileInfo(helper).isFile()) {
-        m_onboardingError = QStringLiteral("Device pairing helper not found: %1").arg(helper);
+#endif
+    const QUrl parsed(url);
+    if (url.isEmpty() || !parsed.isValid() ||
+        (parsed.scheme() != QLatin1String("http") &&
+         parsed.scheme() != QLatin1String("https")) ||
+        parsed.host().isEmpty()) {
+        m_onboardingError = QStringLiteral(
+            "Server URL must start with http:// or https://");
         emit onboardingChanged();
         return;
     }
+    if (token.isEmpty()) {
+        m_onboardingError = QStringLiteral("Server API token is required");
+        emit onboardingChanged();
+        return;
+    }
+    if (sodium_init() < 0) {
+        m_onboardingError = QStringLiteral("libsodium initialization failed");
+        emit onboardingChanged();
+        return;
+    }
+    if (m_pairPollTimer) {
+        m_pairPollTimer->stop();
+        m_pairPollTimer->deleteLater();
+        m_pairPollTimer = nullptr;
+    }
+    m_pairPollInFlight = false;
     m_onboardingBusy = true;
     m_onboardingError.clear();
     m_onboardingStatus = QStringLiteral("Linking this device to the dedicated server…");
-    m_pendingServerUrl = url;
-    m_pendingServerToken = token;
+    m_pairServerUrl = url;
+    m_pairToken = token;
+    m_pairName = name;
+#ifdef Q_OS_ANDROID
+    m_pairKind = QStringLiteral("mobile");
+#else
+    m_pairKind = QStringLiteral("desktop");
+#endif
+    m_pairDeadlineMs = QDateTime::currentMSecsSinceEpoch() + 120000;
     emit onboardingChanged();
 
-    m_pairProcess = new QProcess(this);
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
-    // The admin API token is passed only through the child environment,
-    // never argv, and is never logged.
-    env.insert(QStringLiteral("PEERIA_API_TOKEN"), token);
-    m_pairProcess->setProcessEnvironment(env);
-    m_pairProcess->setProcessChannelMode(QProcess::SeparateChannels);
-    connect(m_pairProcess,
-            QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this](int exitCode, QProcess::ExitStatus status) {
-        QProcess *proc = m_pairProcess;
-        m_pairProcess = nullptr;
-        if (proc) {
-            const QString err = QString::fromUtf8(proc->readAllStandardError()).trimmed();
-            const QString out = QString::fromUtf8(proc->readAllStandardOutput()).trimmed();
-            proc->deleteLater();
-            if (status != QProcess::NormalExit || exitCode != 0) {
-                QString detail = err.isEmpty() ? out : err;
-                if (detail.size() > 500)
-                    detail = detail.left(500) + QStringLiteral("…");
-                m_onboardingBusy = false;
-                m_onboardingError = QStringLiteral("Could not link this device: %1")
-                                        .arg(detail.isEmpty()
-                                                 ? QStringLiteral("pairing failed")
-                                                 : detail);
-                m_onboardingStatus.clear();
-                m_pendingServerUrl.clear();
-                m_pendingServerToken.clear();
-                emit onboardingChanged();
+    if (m_pairSeed.size() != 32) {
+        m_pairSeed = QByteArray(32, '\0');
+        randombytes_buf(m_pairSeed.data(), static_cast<size_t>(m_pairSeed.size()));
+    }
+    unsigned char pk[32];
+    unsigned char sk[64];
+    unsigned char enc_pk[32];
+    if (crypto_sign_seed_keypair(
+            pk, sk,
+            reinterpret_cast<const unsigned char *>(m_pairSeed.constData())) != 0 ||
+        crypto_sign_ed25519_pk_to_curve25519(enc_pk, pk) != 0) {
+        sodium_memzero(sk, sizeof(sk));
+        failServerPairing(QStringLiteral("could not derive device key"));
+        return;
+    }
+    sodium_memzero(sk, sizeof(sk));
+    m_pairDevicePk = QByteArray(reinterpret_cast<const char *>(pk), 32).toHex();
+    m_pairEncPk = QByteArray(reinterpret_cast<const char *>(enc_pk), 32).toHex();
+
+    pairPostJson(url + QStringLiteral("/api/devices/pair/start"), QJsonObject(),
+                 token, [this, url, token](bool ok, const QJsonObject &start,
+                                           const QString &err) {
+        if (!m_onboardingBusy)
+            return;
+        if (!ok) {
+            failServerPairing(err);
+            return;
+        }
+        const QString code = start.value(QStringLiteral("code")).toString();
+        if (code.isEmpty()) {
+            failServerPairing(QStringLiteral("primary did not return a pairing code"));
+            return;
+        }
+        QJsonObject request;
+        request.insert(QStringLiteral("code"), code);
+        request.insert(QStringLiteral("device_pk"), m_pairDevicePk);
+        request.insert(QStringLiteral("name"), m_pairName);
+        request.insert(QStringLiteral("kind"), m_pairKind);
+        pairPostJson(url + QStringLiteral("/api/devices/pair/request"), request,
+                     token, [this, url, token](bool reqOk, const QJsonObject &req,
+                                               const QString &reqErr) {
+            if (!m_onboardingBusy)
+                return;
+            if (!reqOk) {
+                failServerPairing(reqErr);
                 return;
             }
-        }
-        const QString serverUrl = m_pendingServerUrl;
-        const QString token = m_pendingServerToken;
-        m_pendingServerUrl.clear();
-        m_pendingServerToken.clear();
-        m_onboardingBusy = false;
-        if (m_workerController && !serverUrl.isEmpty() && !token.isEmpty())
-            m_workerController->setConnection(serverUrl, token);
-        finishOnboarding(QStringLiteral("server"));
+            const QString requestId = req.value(QStringLiteral("request_id")).toString();
+            if (requestId.isEmpty()) {
+                failServerPairing(QStringLiteral("primary did not return a request_id"));
+                return;
+            }
+            m_pairRequestId = requestId;
+            QJsonObject approve;
+            approve.insert(QStringLiteral("request_id"), requestId);
+            pairPostJson(url + QStringLiteral("/api/devices/pair/approve"), approve,
+                         token, [this](bool appOk, const QJsonObject &,
+                                       const QString &appErr) {
+                if (!m_onboardingBusy)
+                    return;
+                if (!appOk) {
+                    failServerPairing(appErr);
+                    return;
+                }
+                m_onboardingStatus = QStringLiteral(
+                    "Pairing request submitted. Approve it on the primary device (Web UI → Settings → Devices & identity).");
+                emit onboardingChanged();
+                m_pairPollTimer = new QTimer(this);
+                m_pairPollTimer->setInterval(700);
+                connect(m_pairPollTimer, &QTimer::timeout, this,
+                        &AppController::pollServerPairing);
+                m_pairPollTimer->start();
+                pollServerPairing();
+            });
+        });
     });
-    connect(m_pairProcess, &QProcess::errorOccurred, this,
-            [this](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart || !m_pairProcess)
-            return;
-        m_onboardingBusy = false;
-        m_onboardingError = QStringLiteral("Could not start device pairing helper: %1")
-                                .arg(m_pairProcess->errorString());
-        m_onboardingStatus.clear();
-        m_pairProcess->disconnect(this);
-        m_pairProcess->deleteLater();
-        m_pairProcess = nullptr;
-        emit onboardingChanged();
-    });
-    const QString python = qEnvironmentVariable("PEERIA_BYO_PYTHON",
-                                                QStringLiteral("python3"));
-    m_pairProcess->start(python, QStringList()
-        << helper << QStringLiteral("pair")
-        << QStringLiteral("--node-url") << url
-        << QStringLiteral("--data-dir") << m_dataDir
-        << QStringLiteral("--name") << name
-        << QStringLiteral("--kind") << QStringLiteral("desktop")
-        << QStringLiteral("--wait-timeout") << QStringLiteral("120"));
-    if (!m_pairProcess->waitForStarted(5000)) {
-        m_onboardingError = QStringLiteral("Could not start device pairing helper: %1")
-                                .arg(m_pairProcess->errorString());
-        m_pairProcess->deleteLater();
-        m_pairProcess = nullptr;
-        m_onboardingBusy = false;
-        m_onboardingStatus.clear();
-        emit onboardingChanged();
-    }
 }
 
 QVariantMap AppController::storageStats() const

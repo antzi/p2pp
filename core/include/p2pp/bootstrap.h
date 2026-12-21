@@ -19,7 +19,7 @@ typedef struct {
     int use_tor;
     int tor_socks_port;
     int tor_timeout_s;
-    char tor_data_dir[128];
+    char tor_data_dir[256];
 } p2pp_bootstrap_config_t;
 
 typedef struct p2pp_bootstrap_ctx p2pp_bootstrap_ctx_t;

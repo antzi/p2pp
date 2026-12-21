@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 
 int p2pp_parse_magnet(const char *magnet, uint8_t infohash_out[20],
                       char *name_out, size_t name_len)
@@ -421,7 +421,7 @@ int p2pp_meta_fetch_verify(const p2pp_meta_fetch_t *fetch,
 
     /* Compute SHA-1 of metadata to verify it matches infohash */
     uint8_t hash[20];
-    SHA1(fetch->metadata, fetch->metadata_received, hash);
+    p2pp_sha1(fetch->metadata, fetch->metadata_received, hash);
 
     memcpy(infohash, hash, 20);
     return memcmp(hash, fetch->infohash, 20) == 0 ? 0 : -1;

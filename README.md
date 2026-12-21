@@ -51,7 +51,7 @@ Dockerfile     multi-stage Peeria Node container image (Ubuntu 24.04, non-root, 
 docker-compose.yml  ready-to-deploy VM/container setup
 scripts/       install/helper scripts: VM installer, .deb/tarball packaging, release builder
 .github/       CI workflows (tag releases build Linux packages + push Docker Hub image)
-android/       (planned) Android application
+android/       Qt 6 Quick Android app target, package template and early Phase 9 notes
 tests/         unit and integration tests
 ```
 
@@ -74,6 +74,7 @@ cmake --build build -j$(nproc)
 - One-command server install (Ubuntu/Debian VM): `./scripts/install-peeria-node.sh` — conflict-aware deployment policy: native systemd for the first primary (pass `--native-binary`/`--native-deb`/`--package-url`), container-first isolated Compose instances for secondary primaries/child-worker hosts with auto-selected free names/ports, interactive update prompt/`--update`, `--preflight` inventory, optional `--harden-ssh` first step, Docker Compose/Web UI/token/firewall support. Options and details: [scripts/README.md](scripts/README.md).
 - Docker Hub image: `docker pull antzi/peeria-node:latest` (also `:0.3.0`). `docker compose up -d --build` in the repo root also works → Web UI on `http://<host>:8787/`. See [server/README.md](server/README.md) for configuration, API and testing with the desktop app.
 - Release packages: `./scripts/release.sh [VERSION]` builds Linux `.deb`/`.tar.gz` artifacts; pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` to build packages, push the Docker Hub image and attach binaries to the GitHub Release. See [scripts/README.md](scripts/README.md).
+- Android early developer build (Qt for Android, embedded core, mobile bottom-tab shell, native server pairing): see [android/README.md](android/README.md) and `./scripts/build-android.sh`. Requires Qt for Android, Android SDK 34/NDK 25, and JDK 17; foreground service, SAF pickers, Keystore and bundled TLS libraries are the next Phase 9 milestones.
 - More detail, packaging (`.deb`/tarball via `scripts/package-peeria-desktop.sh` and `scripts/package-peeria-node.sh`) and troubleshooting: see [INSTALL.md](INSTALL.md).
 
 ---

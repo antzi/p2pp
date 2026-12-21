@@ -16,20 +16,24 @@ ApplicationWindow {
 
     property int currentPage: 0
     readonly property bool compact: width < 900
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     /* Normal mode keeps everyday pages plus the simple BYO-VM setup wizard.
        Expert mode adds the full child-node controller and diagnostics. */
     readonly property var navModel: [
-        { label: "Feed", icon: "feed", page: 0 },
-        { label: "Messages", icon: "messages", page: 1 },
-        { label: "People", icon: "people", page: 2 },
-        { label: "Transfers", icon: "transfers", page: 3 },
-        { label: "Profile", icon: "profile", page: 4 },
-        { label: "Search", icon: "search", page: 6 },
-        { label: "Servers", icon: "network", page: 7 },
-        { label: "Child nodes", icon: "network", page: 8, advanced: true },
-        { label: "Settings", icon: "settings", page: 5 }
+        { label: "Feed", icon: "feed", page: 0, mobile: true },
+        { label: "Messages", icon: "messages", page: 1, mobile: true },
+        { label: "People", icon: "people", page: 2, mobile: true },
+        { label: "Transfers", icon: "transfers", page: 3, mobile: false },
+        { label: "Profile", icon: "profile", page: 4, mobile: true },
+        { label: "Search", icon: "search", page: 6, mobile: false },
+        { label: "Servers", icon: "network", page: 7, mobile: false },
+        { label: "Child nodes", icon: "network", page: 8, advanced: true, mobile: false },
+        { label: "Settings", icon: "settings", page: 5, mobile: true }
     ]
     readonly property var visibleNavModel: navModel.filter(function(item) {
+        if (window.mobilePlatform && !item.mobile)
+            return false;
         return !item.advanced || app.expertMode;
     })
     readonly property var sidebarNavModel: visibleNavModel.filter(function(item) {

@@ -64,7 +64,7 @@ THE SOFTWARE.
 #include "p2pp/bep44.h"
 #include "p2pp/log.h"
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 
 #ifndef HAVE_MEMMEM
 #ifdef __GLIBC__
@@ -1850,7 +1850,7 @@ dht_mutable_target(unsigned char target[20],
     memcpy(buf, pk, 32);
     if(salt && salt_len > 0)
         memcpy(buf + 32, salt, salt_len);
-    SHA1(buf, (size_t)(32 + salt_len), target);
+    p2pp_sha1(buf, (size_t)(32 + salt_len), target);
     return 0;
 }
 

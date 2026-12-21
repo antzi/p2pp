@@ -251,6 +251,16 @@ docker compose up -d --build      # Web UI/API on port 8787, peer/DHT on 6881
 See [server/README.md](server/README.md) for configuration options, the HTTP
 API, volumes (`/data`, `/shared`) and how to test the node with the desktop app.
 
+### Android (early Phase 9 developer build)
+
+An initial Qt 6 Quick Android target lives under `android/` and builds with
+`scripts/build-android.sh`. It embeds the core daemon, uses app-private storage,
+shares the QML UI with compact bottom-tab navigation, and supports native
+in-app pairing to a dedicated Peeria Node (HTTP) without a Python helper.
+Prerequisites and full notes/limitations are in [android/README.md](android/README.md).
+The app is currently a developer/sideload spike (no foreground service,
+Keystore wrapping, SAF pickers or bundled OpenSSL TLS libs yet).
+
 ### Releasing binaries
 
 `./scripts/release.sh [VERSION]` builds the current Linux distribution

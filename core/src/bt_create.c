@@ -5,7 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <sodium.h>
-#include <openssl/sha.h>
+#include "sha1_compat.h"
 
 #define BT_DEFAULT_PIECE_SIZE (256 * 1024)
 
@@ -148,7 +148,7 @@ int bt_torrent_compute_pieces(p2pp_torrent_t *t, const char *filepath)
             return -1;
         }
 
-        SHA1(piece_buf, got, new_buf + i * 20);
+        p2pp_sha1(piece_buf, got, new_buf + i * 20);
         total += got;
     }
 
@@ -275,7 +275,7 @@ int bt_torrent_infohash(const p2pp_torrent_t *t, uint8_t infohash[20])
     /* Exclude the trailing outer-dict closing 'e' (last byte of encoded) */
     size_t info_len = encoded_len - (value_start - encoded) - 1;
 
-    SHA1((const unsigned char *)value_start, info_len, infohash);
+    p2pp_sha1((const unsigned char *)value_start, info_len, infohash);
 
     free(encoded);
     return 0;

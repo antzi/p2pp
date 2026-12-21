@@ -47,5 +47,11 @@ else()
     FetchContent_MakeAvailable(Sodium)
 endif()
 
-# OpenSSL (SHA-1 for BitTorrent protocol compatibility)
-find_package(OpenSSL REQUIRED)
+# OpenSSL (SHA-1/BIGNUM for BitTorrent protocol compatibility on desktop).
+# Android uses the self-contained SHA-1/MSE stubs in core/ instead.
+if(ANDROID)
+    add_library(peeria_openssl_compat INTERFACE)
+    add_library(OpenSSL::Crypto ALIAS peeria_openssl_compat)
+else()
+    find_package(OpenSSL REQUIRED)
+endif()
