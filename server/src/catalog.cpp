@@ -66,6 +66,94 @@ std::string trimWhitespace(const std::string &text)
 
 } // namespace
 
+namespace {
+
+std::string legacyActivityJson(const cat::FeedEntry &e,
+                               const std::string &pid,
+                               const cat::FeedEntry *unused = nullptr)
+{
+    (void)unused;
+    peeria::json::Value extra;
+    const bool has_extra = peeria::json::parse(e.extra, extra) && extra.isObject();
+    std::string kind = e.kind;
+    if (kind == "reaction" && has_extra &&
+        extra.getString("scope", "content") == "post")
+        kind = "assessment";
+    const std::string parent_id =
+        kind == "comment" && has_extra ? extra.getString("parent_id", "") : "";
+    std::ostringstream out;
+    out << "{\"v\":1,\"type\":\"post_activity\",\"legacy\":true,\"kind\":"
+        << quote(kind) << ",\"id\":" << quote(e.id)
+        << ",\"post_id\":" << quote(pid)
+        << ",\"parent_id\":" << quote(parent_id)
+        << ",\"author\":" << quote(e.author)
+        << ",\"root_pk\":" << quote(e.auth.root_pk)
+        << ",\"device_pk\":" << quote(e.auth.device_pk)
+        << ",\"device_cert\":" << quote(e.auth.device_cert)
+        << ",\"root_chain\":[";
+    bool first = true;
+    for (const std::string &tok : e.auth.root_chain) {
+        if (!first) out << ",";
+        first = false;
+        out << quote(tok);
+    }
+    out << "],\"ts\":" << e.ts << ",\"text\":" << quote(e.text)
+        << ",\"media\":[";
+    first = true;
+    for (const cat::FeedMediaRef &m : e.media) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"collection\":" << quote(m.collection)
+            << ",\"path\":" << quote(m.path)
+            << ",\"name\":" << quote(m.name) << ",\"size\":" << m.size
+            << ",\"mime\":" << quote(m.mime)
+            << ",\"kind\":" << quote(m.kind) << "}";
+    }
+    out << "],\"extra\":" << quote(e.extra)
+        << ",\"sig\":" << quote(e.auth.sig) << "}";
+    return out.str();
+}
+
+std::vector<std::pair<uint64_t, std::string>> collectLegacyActivityJson(
+    cat::CatalogStore &store, const std::string &pid, bool comments_only)
+{
+    std::vector<std::pair<uint64_t, std::string>> out;
+    std::vector<cat::FeedHead> heads;
+    std::string err;
+    if (!store.listFeeds(1024, heads, err))
+        return out;
+    for (const cat::FeedHead &head : heads) {
+        uint64_t after = 0;
+        size_t total = 0;
+        while (total < 4096 && out.size() < 2048) {
+            std::vector<cat::FeedEntry> batch;
+            if (!store.entriesAfter(head.author, after, 256, batch, err) ||
+                batch.empty())
+                break;
+            for (const cat::FeedEntry &e : batch) {
+                after = std::max(after, e.seq);
+                ++total;
+                if (e.kind != "comment" && e.kind != "reaction" &&
+                    e.kind != "assessment")
+                    continue;
+                if (comments_only && e.kind != "comment")
+                    continue;
+                peeria::json::Value extra;
+                if (!peeria::json::parse(e.extra, extra) || !extra.isObject())
+                    continue;
+                if (lower(extra.getString("post_id", "")) != pid)
+                    continue;
+                out.emplace_back(e.ts, legacyActivityJson(e, pid));
+            }
+            if (batch.size() < 256)
+                break;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
 {
     if (!d || !pk || !m_catalog_sync)
@@ -1082,16 +1170,28 @@ bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
     if (limit > 2048)
         limit = 2048;
     std::vector<cat::StoredPostActivity> records;
-    if (!m_catalog->listPostActivity(pid, limit, records, error))
+    if (!m_catalog->listPostActivity(pid, 2048, records, error))
         return false;
+    std::vector<std::pair<uint64_t, std::string>> all =
+        collectLegacyActivityJson(*m_catalog, pid, false);
+    for (const cat::StoredPostActivity &record : records)
+        all.emplace_back(record.activity.ts, trimTrailingNewline(record.raw));
+    std::sort(all.begin(), all.end(),
+              [](const auto &a, const auto &b) {
+                  if (a.first != b.first) return a.first < b.first;
+                  return a.second < b.second;
+              });
     std::ostringstream out;
     out << "{\"ok\":true,\"post_id\":" << quote(pid)
         << ",\"records\":[";
     bool first = true;
-    for (const cat::StoredPostActivity &record : records) {
+    size_t count = 0;
+    for (const auto &item : all) {
+        if (count >= limit) break;
         if (!first) out << ",";
         first = false;
-        out << trimTrailingNewline(record.raw);
+        out << item.second;
+        ++count;
     }
     out << "]}\n";
     response_json = out.str();
@@ -1116,24 +1216,31 @@ bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
     if (limit > 1000)
         limit = 1000;
     std::vector<cat::StoredPostActivity> records;
-    std::vector<const cat::StoredPostActivity *> comments;
     if (!m_catalog->listPostActivity(pid, 2048, records, error))
         return false;
+    std::vector<std::pair<uint64_t, std::string>> comments =
+        collectLegacyActivityJson(*m_catalog, pid, true);
     for (const cat::StoredPostActivity &record : records) {
         if (record.activity.kind != "comment")
             continue;
-        comments.push_back(&record);
-        if (comments.size() >= limit)
-            break;
+        comments.emplace_back(record.activity.ts,
+                              trimTrailingNewline(record.raw));
     }
+    std::sort(comments.begin(), comments.end(),
+              [](const auto &a, const auto &b) {
+                  if (a.first != b.first) return a.first < b.first;
+                  return a.second < b.second;
+              });
     std::ostringstream out;
     out << "{\"ok\":true,\"post_id\":" << quote(pid)
-        << ",\"count\":" << comments.size() << ",\"comments\":[";
+        << ",\"count\":";
+    size_t count = std::min(limit, comments.size());
+    out << count << ",\"comments\":[";
     bool first = true;
-    for (const cat::StoredPostActivity *record : comments) {
+    for (size_t i = 0; i < count; ++i) {
         if (!first) out << ",";
         first = false;
-        out << trimTrailingNewline(record->raw);
+        out << comments[i].second;
     }
     out << "]}\n";
     response_json = out.str();

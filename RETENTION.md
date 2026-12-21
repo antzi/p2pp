@@ -169,9 +169,13 @@ Implemented in this slice (`0.3.0`):
   protected-re-fetch. Placement prefers archive nodes for protected copies:
   opportunistic/limited nodes skip duplicate automatic fetches when a synced
   archive node already holds a complete copy (`test_retention_placement`).
+- Legacy `0.2.0` compatibility: existing signed feed `comment`/`reaction`
+  entries remain readable and displayed through the post activity APIs and
+  desktop Feed (`legacy:true` synthesized activity view) while new activity
+  uses the post-swarm store.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
-  `test_retention_api`, `test_retention_sync`, `test_catalog_client`, updated
-  `test_comments_workflow`.
+  `test_retention_api`, `test_retention_sync`, `test_retention_placement`,
+  `test_catalog_client`, updated `test_comments_workflow`.
 
 Next milestones:
 
@@ -182,4 +186,5 @@ Next milestones:
 3. Placement planner refinement beyond archive preference (full multi-node
    capacity-aware assignment) on top of the implemented node roles, inventory
    sync and aggregate reporting.
-4. Legacy `0.2.0` feed comment/reaction migration.
+4. Optional full import of legacy feed activity into the post-activity store
+   (read compatibility is implemented).

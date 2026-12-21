@@ -1807,6 +1807,64 @@ void AppController::refreshFeed()
             }
         }
 
+        /* Legacy 0.2.0 feed comment compatibility: old signed feed comment
+           entries are still displayed even before/without new activity store
+           imports. New comments always arrive via post activity above. */
+        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
+            const cat::FeedEntry &e = *it;
+            if (e.kind != "comment")
+                continue;
+            QJsonParseError lerr;
+            const QJsonDocument ldoc = QJsonDocument::fromJson(
+                QByteArray::fromStdString(e.extra), &lerr);
+            if (lerr.error != QJsonParseError::NoError || !ldoc.isObject())
+                continue;
+            const QJsonObject lo = ldoc.object();
+            const QString postId = lowerStr(
+                lo.value(QStringLiteral("post_id")).toString());
+            if (!activityPostIds.contains(postId))
+                continue;
+            const QString parentId = lowerStr(
+                lo.value(QStringLiteral("parent_id")).toString());
+            const QString author = QString::fromStdString(e.author);
+            QVariantMap cm;
+            cm.insert(QStringLiteral("id"), QString::fromStdString(e.id));
+            cm.insert(QStringLiteral("parentId"), parentId);
+            cm.insert(QStringLiteral("authorPk"), author);
+            cm.insert(QStringLiteral("authorName"), nameFor(author));
+            cm.insert(QStringLiteral("self"), author == selfPk);
+            cm.insert(QStringLiteral("fromContact"),
+                      contactNames.contains(author) && author != selfPk);
+            cm.insert(QStringLiteral("timestamp"),
+                      static_cast<qint64>(e.ts));
+            cm.insert(QStringLiteral("text"), QString::fromStdString(e.text));
+            cm.insert(QStringLiteral("legacy"), true);
+            QVariantList cmedia;
+            for (const cat::FeedMediaRef &m : e.media) {
+                cmedia.append(resolveMedia(
+                    QString::fromStdString(m.collection),
+                    QString::fromStdString(m.path),
+                    QString::fromStdString(m.name), m.size,
+                    QString::fromStdString(m.mime),
+                    QString::fromStdString(m.kind), true, true));
+            }
+            cm.insert(QStringLiteral("media"), cmedia);
+            commentsByPost[postId].append(cm);
+        }
+        for (auto it = commentsByPost.begin(); it != commentsByPost.end(); ++it) {
+            QVariantList &list = it.value();
+            std::sort(list.begin(), list.end(),
+                      [](const QVariant &av, const QVariant &bv) {
+                          const QVariantMap am = av.toMap();
+                          const QVariantMap bm = bv.toMap();
+                          const qint64 at = am.value(QStringLiteral("timestamp")).toLongLong();
+                          const qint64 bt = bm.value(QStringLiteral("timestamp")).toLongLong();
+                          if (at != bt) return at < bt;
+                          return am.value(QStringLiteral("id")).toString() <
+                                 bm.value(QStringLiteral("id")).toString();
+                      });
+        }
+
         QVariantList catalogCollections;
         {
             std::vector<cat::CollectionMeta> metas;

@@ -61,6 +61,8 @@ recommends upgrading when the latest published version is newer.
   controls), with archive-preferred placement so non-archive nodes skip
   duplicate fetches when an archive owner holds a complete copy
   (`test_retention_placement`).
+- Added legacy `0.2.0` feed comment/reaction read compatibility through the
+  activity APIs and desktop Feed while new activity remains post-swarm scoped.
 
 ## 0.2.0 — 2026-12-21
 
