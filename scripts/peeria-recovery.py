@@ -451,6 +451,28 @@ def api_call(base_url: str, token: str, method: str, path: str,
     raise AssertionError("unreachable")
 
 
+def api_call_raw(base_url: str, token: str, method: str, path: str,
+                 raw: bytes) -> dict:
+    url = base_url.rstrip("/") + path
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["X-Peeria-Token"] = token
+    req = urllib.request.Request(url, data=raw, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return json.loads(resp.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        try:
+            detail = json.loads(detail).get("error", detail)
+        except Exception:
+            pass
+        die(f"HTTP {exc.code} from {path}: {detail}")
+    except urllib.error.URLError as exc:
+        die(f"cannot reach {url}: {exc.reason}")
+    raise AssertionError("unreachable")
+
+
 def get_passphrase() -> str:
     value = os.environ.get("PEERIA_BACKUP_PASSPHRASE", "")
     if value:
@@ -857,6 +879,95 @@ def cmd_promote_device(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export_state(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    passphrase = get_passphrase()
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/state/export", {"passphrase": passphrase})
+    snapshot = res.get("snapshot", {})
+    if not isinstance(snapshot, dict) or not snapshot:
+        die("server did not return a state snapshot")
+    if args.output == "-":
+        print(json.dumps(snapshot, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "snapshot_format": snapshot.get("format"),
+            "snapshot_id": snapshot.get("snapshot_id"),
+            "identity_id": snapshot.get("identity_id"),
+            "root_seq": snapshot.get("root_seq"),
+            "output": str(out),
+        }))
+    return 0
+
+
+def cmd_verify_state(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    raw = Path(args.snapshot).expanduser().read_text(encoding="utf-8")
+    res = api_call_raw(args.node_url, token, "POST",
+                       "/api/identity/state/verify", raw.encode("utf-8"))
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_import_state(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    passphrase = get_passphrase()
+    raw = Path(args.snapshot).expanduser().read_text(encoding="utf-8")
+    res = api_call(args.node_url, token, "POST",
+                   "/api/identity/state/import",
+                   {"snapshot": raw, "passphrase": passphrase})
+    print(json.dumps(res))
+    return 0
+
+
+def cmd_fetch_vault_state(args: argparse.Namespace) -> int:
+    token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
+    query = []
+    if args.owner:
+        query.append(("owner", args.owner.strip().lower()))
+    if args.snapshot_id:
+        query.append(("snapshot_id", args.snapshot_id.strip().lower()))
+    path = "/api/backup/vault/states"
+    if query:
+        path += "?" + urllib.parse.urlencode(query)
+    res = api_call(args.node_url, token, "GET", path)
+    rows = [r for r in res.get("snapshots", [])
+            if isinstance(r, dict) and isinstance(r.get("snapshot"), dict)]
+    if not rows:
+        die("no matching encrypted state snapshot found on this backup vault")
+    rows.sort(key=lambda r: (int(r.get("snapshot", {}).get("root_seq", 0)),
+                             int(r.get("received_at", 0))), reverse=True)
+    row = rows[0]
+    snapshot = row["snapshot"]
+    if args.output == "-":
+        print(json.dumps(snapshot, indent=2))
+    else:
+        out = Path(args.output).expanduser()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(snapshot, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(out, 0o600)
+        except OSError:
+            pass
+        print(json.dumps({
+            "ok": True,
+            "snapshot_id": snapshot.get("snapshot_id"),
+            "owner_identity": row.get("owner_identity"),
+            "root_seq": snapshot.get("root_seq"),
+            "received_at": row.get("received_at"),
+            "output": str(out),
+        }))
+    return 0
+
+
 def cmd_share_backup(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("PEERIA_API_TOKEN", "")
     passphrase = get_passphrase()
@@ -1073,6 +1184,24 @@ def main() -> int:
     p.add_argument("--force", action="store_true",
                    help="replace existing primary seed files (backed up as .pre-promote.bak)")
     p.set_defaults(func=cmd_promote_device)
+
+    p = sub.add_parser("export-state", parents=[common])
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_export_state)
+
+    p = sub.add_parser("verify-state", parents=[common])
+    p.add_argument("--snapshot", required=True)
+    p.set_defaults(func=cmd_verify_state)
+
+    p = sub.add_parser("import-state", parents=[common])
+    p.add_argument("--snapshot", required=True)
+    p.set_defaults(func=cmd_import_state)
+
+    p = sub.add_parser("fetch-vault-state", parents=[common])
+    p.add_argument("--owner", default="")
+    p.add_argument("--snapshot-id", default="")
+    p.add_argument("--output", default="-")
+    p.set_defaults(func=cmd_fetch_vault_state)
 
     p = sub.add_parser("share-backup", parents=[common])
     p.add_argument("--peer", required=True)

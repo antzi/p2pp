@@ -315,6 +315,20 @@ def main() -> int:
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
           "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
     server_recovery = read("server/src/recovery.cpp")
+    check("identity/state/export" in server_api and
+          "identity/state/verify" in server_api and
+          "identity/state/import" in server_api and
+          "backup/vault/store-state" in server_api and
+          "backup/vault/states" in server_api and
+          "identityStateExport" in server_recovery and
+          "identityStateImport" in server_recovery and
+          "vaultStoreState" in server_recovery and
+          "pushStateSnapshotToTargets" in server_recovery and
+          "peeria-state-snapshot-v1" in server_recovery and
+          "export-state" in recovery_script and
+          "import-state" in recovery_script and
+          "fetch-vault-state" in recovery_script,
+          "encrypted operational state snapshot export/replication/import are wired")
     check("own_device_sync.cpp" in cmake and
           "OwnDeviceSyncCodec" in app_cpp and
           "handleDirectoryEnvelope" in app_cpp and

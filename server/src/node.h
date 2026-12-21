@@ -132,6 +132,11 @@ struct BackupReplicaTarget {
     uint64_t last_pushed_at = 0;
     uint64_t last_attempt_at = 0;
     std::string last_error;
+    std::string last_snapshot_id;
+    uint64_t last_snapshot_root_seq = 0;
+    uint64_t last_snapshot_pushed_at = 0;
+    uint64_t last_state_attempt_at = 0;
+    std::string last_state_error;
 };
 
 struct MediaItem {
@@ -446,6 +451,21 @@ public:
     std::string vaultBackupsJson(const std::string &owner_hex,
                                  const std::string &bundle_id,
                                  std::string &error);
+    bool identityStateExport(const std::string &passphrase,
+                             std::string &response_json,
+                             std::string &error);
+    bool identityStateVerify(const std::string &snapshot_json,
+                             std::string &response_json,
+                             std::string &error);
+    bool identityStateImport(const std::string &snapshot_json,
+                             const std::string &passphrase,
+                             std::string &response_json,
+                             std::string &error);
+    bool vaultStoreState(const std::string &snapshot_json,
+                         std::string &response_json, std::string &error);
+    std::string vaultStateSnapshotsJson(const std::string &owner_hex,
+                                        const std::string &snapshot_id,
+                                        std::string &error);
     void maybeReplicateRecoveryBundles();
 
     std::string mirrorStatusJson();
@@ -616,8 +636,14 @@ private:
     void saveReplicaTargets();
     void loadVaultBackups();
     void saveVaultBackups();
+    void loadVaultStates();
+    void saveVaultStates();
     bool cacheLatestRecoveryBundle(const std::string &bundle_json);
     bool pushReplicaBundleToTargets(const std::string &target_id,
+                                    bool force,
+                                    std::string &response_json,
+                                    std::string &error);
+    bool pushStateSnapshotToTargets(const std::string &target_id,
                                     bool force,
                                     std::string &response_json,
                                     std::string &error);
@@ -705,6 +731,8 @@ private:
     bool m_replica_targets_loaded = false;
     std::vector<ReceivedBackupRecord> m_vault_backups;
     bool m_vault_backups_loaded = false;
+    std::vector<ReceivedBackupRecord> m_vault_states;
+    bool m_vault_states_loaded = false;
     uint64_t m_replica_last_scan = 0;
 
     mutable std::mutex m_sync_mutex;

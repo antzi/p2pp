@@ -721,15 +721,35 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   `test_identity_migration` (including old server backup, delegated
   re-enrollment, state transfer, reverse migration and root retirement).
 
+- **Encrypted operational-state snapshot replication slice:** primary nodes can
+  export a root-signed, passphrase-encrypted `peeria-state-snapshot-v1`
+  (`POST /api/identity/state/export`, `peeria-recovery.py export-state`)
+  containing device directory/root chain plus encrypted operational state:
+  profile, contacts, read state, all stored messages, endorsements, catalog
+  segments/collections/pins/pending entries, `companion/mailbox.json`,
+  `workers.json`, `worker_controller.json` and contact directories. Snapshots
+  use Argon2id + XSalsa20-Poly1305 ciphertext (`peeria-state-snapshot-v1.*`)
+  with a root-signed manifest/hash checks, are cached mode-0600 as
+  `latest_state_snapshot.json`, and automatically replicate with the same
+  separate-threat-domain vault targets and scheduled retry to `POST
+  /api/backup/vault/store-state` / `GET /api/backup/vault/states`. Vaults
+  validate manifest/directory/root-chain signatures and store ciphertext only
+  (no plaintext profile/contacts/messages). `peeria-recovery.py
+  fetch-vault-state` retrieves the newest snapshot by root sequence, and
+  `import-state` (`POST /api/identity/state/import`) verifies the snapshot
+  against the restored primary identity/root chain, decrypts with the user
+  passphrase and restores profile/contacts/read state/messages/endorsements/
+  catalog feed metadata/pins and controller/mailbox/worker files. Covered in
+  `test_recovery_workflow` including wrong-passphrase rejection and full
+  replacement-primary restore.
+
 **Still next:** full remote-primary API client mode for repository mutations
 when no local core is running, per-device catalog/pin sync beyond feed/state,
 coordinated multi-device promotion/quorum and server-loss detection (fallback
 promotion and device-loss rotation remain explicit except opt-in backup-
 compromise auto-rotation), full conflict resolution for removals across all
-linked devices (desktop/primary tombstone path is implemented),
-full encrypted state snapshots (messages/contacts/catalog/controller/mailbox)
-to backup vaults beyond the identity recovery bundle, and self-managed server
-at-rest/E2E encryption.
+linked devices (desktop/primary tombstone path is implemented), and
+self-managed server at-rest/E2E encryption.
 
 ## 9. Milestones (Phase 7.6)
 

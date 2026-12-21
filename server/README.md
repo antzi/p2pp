@@ -314,6 +314,11 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/identity/backup/replicas/push` | `{"id":"…","force":true}` | Push the cached encrypted recovery bundle to one/all backup-vault targets immediately |
 | POST | `/api/backup/vault/store` | raw `peeria-recovery-bundle-v1` JSON body | Backup-vault role: validate the root-signed recovery bundle and store ciphertext only |
 | GET | `/api/backup/vault/backups` | query `owner`, `bundle_id` | Backup-vault role: list/fetch stored encrypted recovery bundles by owner/root sequence |
+| POST | `/api/identity/state/export` | `{"passphrase":"…"}` | Export root-signed `peeria-state-snapshot-v1` with Argon2id+XSalsa20-Poly1305 encrypted operational state (profile/contacts/messages/read state/endorsements/catalog/controller/mailbox/workers/contact directories), cached mode-0600 and auto-replicated |
+| POST | `/api/identity/state/verify` | raw `peeria-state-snapshot-v1` JSON body | Verify state snapshot manifest signature, root chain, device directory and hashes |
+| POST | `/api/identity/state/import` | `{"snapshot":"<snapshot JSON string>","passphrase":"…"}` | Verify/decrypt a state snapshot against the current primary identity/root chain and restore contacts/messages/read state/endorsements/catalog metadata/controller/mailbox/worker state |
+| POST | `/api/backup/vault/store-state` | raw `peeria-state-snapshot-v1` JSON body | Backup-vault role: validate root-signed state snapshot and store ciphertext only |
+| GET | `/api/backup/vault/states` | query `owner`, `snapshot_id` | Backup-vault role: list/fetch stored encrypted state snapshots by owner/root sequence |
 | POST | `/api/devices/emergency-rotate` | `{"serial":"<lost serial>","reason":"lost-device"}` | Immediately revoke the lost device, rotate the root generation, reissue active device certs, update directory, acknowledge backup compromise alerts and record activity |
 | POST | `/api/identity/backup/share` | `{"peer":"<trusted-contact-hex64>","passphrase":"…"}` | Generate and send an encrypted recovery bundle to a trusted contact via signed `backup_share` envelope; records holder metadata (no secrets) |
 | GET | `/api/identity/backup/shares` | — | Bundles shared with trusted holders (`bundle_id`, `peer_pk`, issued/root seq) |

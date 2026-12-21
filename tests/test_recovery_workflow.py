@@ -169,6 +169,7 @@ def main() -> int:
     vault = Node(p2ppd, root / "vault", "vault-token")
     latevault = Node(p2ppd, root / "latevault", "latevault-token")
     vault_restored = Node(p2ppd, root / "vault-restored", "vault-restored-token")
+    state_restored = Node(p2ppd, root / "state-restored", "state-restored-token")
     auto_owner = Node(p2ppd, root / "auto-owner", "auto-owner-token")
     auto_holder = Node(p2ppd, root / "auto-holder", "auto-holder-token")
     try:
@@ -402,6 +403,136 @@ def main() -> int:
             for b in latevault.get(f"/api/backup/vault/backups?owner={owner_pk}")[1].get("backups", [])),
             timeout=30, description="scheduled replication retry reaches late vault")
         check(True, "scheduled replication retries after backup vault recovers")
+
+        # Operational state snapshot: contacts/profile/messages/read state and
+        # catalog feed/collections/pins are encrypted with the user passphrase,
+        # cached and automatically replicated to offsite vaults, then imported
+        # into a replacement primary restored from the identity bundle.
+        check(owner.post("/api/profile", {
+            "name": "Vault State Profile", "publish": False})[0] == 200,
+            "owner sets profile name for state snapshot")
+        check(owner.post("/api/messages", {
+            "peer": peer_pk, "text": "vault state message"})[0] == 200,
+            "owner stores message for state snapshot")
+        check(owner.post("/api/messages/read", {"peer": peer_pk})[0] == 200,
+            "owner stores read state for state snapshot")
+        asset = root / "vault-state-asset.bin"
+        asset.write_bytes(bytes((i * 29 + 7) % 256 for i in range(120 * 1024)))
+        status, state_collection = owner.post("/api/catalog/collections/local", {
+            "title": "Vault State Collection",
+            "files": [{"path": str(asset),
+                       "collection_path": "media/vault-state-asset.bin",
+                       "mime": "application/octet-stream", "kind": "file"}],
+        })
+        state_collection_id = state_collection.get("id", "")
+        check(status == 200 and state_collection_id,
+              "owner creates catalog collection for state snapshot")
+        check(owner.post(f"/api/catalog/collections/{state_collection_id}/pin",
+                         {"pinned": True})[0] == 200,
+              "owner pins collection for state snapshot")
+        check(owner.post("/api/catalog/posts", {
+            "text": "vault state catalog post"})[0] == 200,
+            "owner publishes catalog post for state snapshot")
+        state_snapshot_path = root / "state-snapshot.json"
+        proc = run_recovery(["export-state", "--node-url", owner.base,
+                             "--output", str(state_snapshot_path)],
+                            passphrase=passphrase, token=owner.token)
+        state_export = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        state_snapshot_id = state_export.get("snapshot_id", "")
+        check(proc.returncode == 0 and len(state_snapshot_id) == 64 and
+              state_snapshot_path.is_file() and
+              (os.stat(state_snapshot_path).st_mode & 0o777) == 0o600 and
+              passphrase not in proc.stdout + proc.stderr,
+              "owner exports encrypted operational state snapshot mode 0600")
+        proc = run_recovery(["verify-state", "--node-url", owner.base,
+                             "--snapshot", str(state_snapshot_path)],
+                            token=owner.token)
+        check(proc.returncode == 0 and
+              json.loads(proc.stdout).get("valid") is True and
+              json.loads(proc.stdout).get("identity_id") == owner_pk,
+              "server verifies state snapshot manifest, directory and root chain")
+        status, vault_states = wait_until(
+            lambda: (lambda r: r if any(
+                row.get("snapshot_id") == state_snapshot_id
+                for row in r[1].get("snapshots", [])) else None)(
+                    vault.get(f"/api/backup/vault/states?owner={owner_pk}")),
+            timeout=30, description="primary replicates encrypted state snapshot to vault")
+        state_rows = vault_states.get("snapshots", [])
+        state_row = next(r for r in state_rows
+                         if r.get("snapshot_id") == state_snapshot_id)
+        state_vault_dump = json.dumps(vault_states)
+        check(state_row.get("snapshot", {}).get("format") ==
+              "peeria-state-snapshot-v1" and
+              state_row.get("snapshot", {}).get("ciphertext_token", "").startswith(
+                  "peeria-state-snapshot-v1.") and
+              passphrase not in state_vault_dump and
+              "Vault State Profile" not in state_vault_dump and
+              "Trusted Peer" not in state_vault_dump and
+              "vault state message" not in state_vault_dump,
+              "backup vault stores state snapshot ciphertext without plaintext secrets")
+        status, replica_state = owner.get("/api/identity/backup/replicas")
+        check(any(t.get("label") == "Offsite Vault" and
+                  t.get("last_snapshot_id") == state_snapshot_id and
+                  not t.get("last_state_error")
+                  for t in replica_state.get("targets", [])) and
+              replica_state.get("latest_state_snapshot_id") == state_snapshot_id,
+              "replica target records replicated state snapshot metadata")
+        fetched_state_path = root / "fetched-vault-state.json"
+        proc = run_recovery(["fetch-vault-state", "--node-url", vault.base,
+                             "--owner", owner_pk,
+                             "--output", str(fetched_state_path)],
+                            token=vault.token)
+        check(proc.returncode == 0 and
+              json.loads(proc.stdout).get("snapshot_id") == state_snapshot_id,
+              "owner fetches encrypted state snapshot from offsite vault")
+        proc = run_recovery(["restore-bundle", "--bundle", str(bundle_path),
+                             "--data-dir", str(state_restored.data_dir)],
+                            passphrase=passphrase)
+        check(proc.returncode == 0,
+              "replacement primary identity restored from identity bundle")
+        state_restored.start()
+        proc = run_recovery(["import-state", "--node-url", state_restored.base,
+                             "--snapshot", str(fetched_state_path)],
+                            passphrase=passphrase, token=state_restored.token)
+        imported = json.loads(proc.stdout) if proc.returncode == 0 else {}
+        check(proc.returncode == 0 and imported.get("imported") is True and
+              imported.get("identity_id") == owner_pk and
+              imported.get("contacts", 0) >= 1 and
+              imported.get("messages", 0) >= 1 and
+              (imported.get("catalog_segments", 0) +
+               imported.get("catalog_pending", 0)) >= 1 and
+              imported.get("catalog_collections", 0) >= 1,
+              "state snapshot imports contacts, messages and catalog metadata")
+        def restored_feed_ready():
+            _, feed = state_restored.get("/api/catalog/feed?limit=20")
+            return feed if any(e.get("text") == "vault state catalog post"
+                               for e in feed.get("entries", [])) else None
+        try:
+            restored_feed = wait_until(restored_feed_ready, timeout=15,
+                                       description="restored catalog feed entry flushes")
+        except RuntimeError:
+            restored_feed = state_restored.get("/api/catalog/feed?limit=20")[1]
+        restored_state = state_restored.state()
+        _, restored_contacts = state_restored.get("/api/contacts")
+        _, restored_pins = state_restored.get("/api/catalog/pins")
+        check(restored_state.get("profile_name") == "Vault State Profile" and
+              any(c.get("pk") == peer_pk and c.get("name") == "Trusted Peer"
+                  for c in restored_contacts.get("contacts", [])) and
+              any(m.get("text") == "vault state message" and m.get("peer") == peer_pk
+                  for m in restored_state.get("messages", [])) and
+              int(restored_state.get("read_state", {}).get(peer_pk, 0)) > 0 and
+              any(e.get("text") == "vault state catalog post"
+                  for e in restored_feed.get("entries", [])) and
+              state_collection_id in (restored_pins.get("pins") or []),
+              "replacement primary restores profile/contact/message/read state and catalog feed/pins")
+        wrong_state_pass = "wrong-state-passphrase-do-not-leak"
+        proc = run_recovery(["import-state", "--node-url", state_restored.base,
+                             "--snapshot", str(fetched_state_path)],
+                            passphrase=wrong_state_pass, token=state_restored.token)
+        check(proc.returncode != 0 and
+              wrong_state_pass not in proc.stdout + proc.stderr,
+              "wrong state snapshot passphrase is rejected without echoing it")
+        state_restored.stop()
 
         # Own-device recovery share: pair a real delegated device, let it
         # connect, and verify the primary automatically delivers an encrypted
@@ -669,9 +800,9 @@ def main() -> int:
         print("test_recovery_workflow: all checks passed")
         return 0
     finally:
-        for node in (auto_holder, auto_owner, vault_restored, latevault, vault,
-                     promoted, fallback, restored_holder, restored2, restored,
-                     peer, owner):
+        for node in (state_restored, auto_holder, auto_owner, vault_restored,
+                     latevault, vault, promoted, fallback, restored_holder,
+                     restored2, restored, peer, owner):
             node.stop()
 
 

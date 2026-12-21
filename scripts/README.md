@@ -497,6 +497,16 @@ PEERIA_API_TOKEN=... peeria-device-pair.py migrate-to-server \
 PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py migrate-to-device \
   --bundle server-recovery.json --data-dir ~/.peeria
 
+# Encrypted operational state snapshot (profile/contacts/messages/catalog/etc.)
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py export-state \
+  --node-url http://127.0.0.1:8787 --output state-snapshot.json
+peeria-recovery.py verify-state --node-url http://127.0.0.1:8787 \
+  --snapshot state-snapshot.json
+peeria-recovery.py fetch-vault-state --node-url http://vault-host:8787 \
+  --owner <owner-hex64> --output fetched-state.json
+PEERIA_BACKUP_PASSPHRASE=... peeria-recovery.py import-state \
+  --node-url http://replacement-primary:8787 --snapshot fetched-state.json
+
 # Offsite backup vault replication (vault token via PEERIA_BACKUP_VAULT_TOKEN)
 PEERIA_BACKUP_VAULT_TOKEN=... peeria-recovery.py add-replica \
   --node-url http://127.0.0.1:8787 --backup-url http://vault-host:8787 \
@@ -568,6 +578,16 @@ writes primary `identity.seed`/`root.seed`/`root_chain.json`/`devices.json`,
 updates desktop anchor/onboarding metadata to `devices`, and lets the same
 `identity_id` continue as a device-held primary after server loss; running
 serial-less `emergency-rotate` on it immediately rotates the root.
+
+`export-state` creates a root-signed `peeria-state-snapshot-v1` whose
+Argon2id + XSalsa20-Poly1305 ciphertext encrypts profile/contacts/messages/
+read state/endorsements, catalog segments/collections/pins/pending entries,
+mailbox, worker/controller files and contact directories. Snapshots are cached
+mode-0600 (`latest_state_snapshot.json`) and auto-replicated to the same
+separate-threat-domain vault targets with retry; vaults validate the manifest/
+directory/root chain and store ciphertext only. `fetch-vault-state` retrieves
+the newest snapshot, and `import-state` restores it into a replacement primary
+whose identity/root chain matches the snapshot (wrong passphrase rejected).
 
 Offsite backup vaults are independent Peeria Nodes in another threat domain.
 The primary caches the latest exported/shared recovery bundle ciphertext in

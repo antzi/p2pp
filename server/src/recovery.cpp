@@ -24,6 +24,7 @@ namespace {
 
 using peeria::json::Value;
 using peeria::json::quote;
+namespace cat = peeria::catalog;
 
 std::string hexOf(const uint8_t *data, size_t len)
 {
@@ -63,6 +64,12 @@ bool looksHex(const std::string &s, size_t n)
     for (unsigned char c : s)
         if (!std::isxdigit(c)) return false;
     return true;
+}
+
+bool parseHex(const std::string &s, uint8_t *out, size_t bytes)
+{
+    if (s.size() != bytes * 2) return false;
+    return p2pp_hex_to_bytes(s.c_str(), out, bytes) == 0;
 }
 
 std::string randomHex(size_t bytes)
@@ -531,6 +538,277 @@ bool verifyOwnDeviceShareRaw(const std::string &raw,
         return false;
     }
     root_seq = seq;
+    return true;
+}
+
+const char *const kStateSnapshotPrefix = "peeria-state-snapshot-v1.";
+
+std::string stateSnapshotManifestBytes(const std::string &snapshot_id,
+                                       const std::string &identity_id,
+                                       const std::string &root_pk,
+                                       uint64_t root_seq, uint64_t issued_at,
+                                       uint64_t directory_revision,
+                                       const std::string &ciphertext_sha256,
+                                       const std::string &directory_sha256)
+{
+    std::ostringstream out;
+    out << "peeria-state-snapshot-manifest-v1\n"
+        << "snapshot_id=" << snapshot_id << "\n"
+        << "identity_id=" << identity_id << "\n"
+        << "root_pk=" << root_pk << "\n"
+        << "root_seq=" << root_seq << "\n"
+        << "issued_at=" << issued_at << "\n"
+        << "directory_revision=" << directory_revision << "\n"
+        << "ciphertext_sha256=" << ciphertext_sha256 << "\n"
+        << "directory_sha256=" << directory_sha256 << "\n";
+    return out.str();
+}
+
+bool encryptStateSnapshotToken(const std::string &plaintext,
+                               const std::string &passphrase,
+                               std::string &token, std::string &error)
+{
+    token.clear();
+    if (plaintext.empty() || passphrase.empty()) {
+        error = "state snapshot payload and passphrase are required";
+        return false;
+    }
+    if (sodium_init() < 0) {
+        error = "libsodium unavailable";
+        return false;
+    }
+    unsigned char salt[crypto_pwhash_SALTBYTES];
+    unsigned char nonce[crypto_secretbox_NONCEBYTES];
+    unsigned char key[crypto_secretbox_KEYBYTES];
+    randombytes_buf(salt, sizeof(salt));
+    randombytes_buf(nonce, sizeof(nonce));
+    if (crypto_pwhash(key, sizeof(key), passphrase.c_str(), passphrase.size(),
+                      salt, crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                      crypto_pwhash_MEMLIMIT_INTERACTIVE,
+                      crypto_pwhash_ALG_ARGON2ID13) != 0) {
+        error = "failed to derive state snapshot key";
+        return false;
+    }
+    std::vector<unsigned char> cipher(plaintext.size() +
+                                      crypto_secretbox_MACBYTES);
+    if (crypto_secretbox_easy(
+            cipher.data(),
+            reinterpret_cast<const unsigned char *>(plaintext.data()),
+            plaintext.size(), nonce, key) != 0) {
+        sodium_memzero(key, sizeof(key));
+        error = "failed to encrypt state snapshot";
+        return false;
+    }
+    std::vector<unsigned char> blob;
+    blob.reserve(sizeof(salt) + sizeof(nonce) + cipher.size());
+    blob.insert(blob.end(), salt, salt + sizeof(salt));
+    blob.insert(blob.end(), nonce, nonce + sizeof(nonce));
+    blob.insert(blob.end(), cipher.begin(), cipher.end());
+    char *b64 = p2pp_base64url_encode(blob.data(), blob.size());
+    sodium_memzero(key, sizeof(key));
+    if (!b64) {
+        error = "failed to encode state snapshot";
+        return false;
+    }
+    token = std::string(kStateSnapshotPrefix) + b64;
+    free(b64);
+    return true;
+}
+
+bool decryptStateSnapshotToken(const std::string &token,
+                               const std::string &passphrase,
+                               std::string &plaintext, std::string &error)
+{
+    plaintext.clear();
+    if (token.rfind(kStateSnapshotPrefix, 0) != 0) {
+        error = "unsupported state snapshot token format";
+        return false;
+    }
+    if (passphrase.empty()) {
+        error = "state snapshot passphrase is required";
+        return false;
+    }
+    if (sodium_init() < 0) {
+        error = "libsodium unavailable";
+        return false;
+    }
+    const std::string encoded = token.substr(strlen(kStateSnapshotPrefix));
+    uint8_t *bin = nullptr;
+    size_t bin_len = 0;
+    if (p2pp_base64url_decode(encoded.c_str(), &bin, &bin_len) != 0 ||
+        !bin) {
+        error = "invalid state snapshot token encoding";
+        return false;
+    }
+    const size_t min_len = crypto_pwhash_SALTBYTES +
+                           crypto_secretbox_NONCEBYTES +
+                           crypto_secretbox_MACBYTES;
+    if (bin_len < min_len) {
+        free(bin);
+        error = "state snapshot token has unexpected length";
+        return false;
+    }
+    const unsigned char *salt = bin;
+    const unsigned char *nonce = bin + crypto_pwhash_SALTBYTES;
+    const unsigned char *cipher = nonce + crypto_secretbox_NONCEBYTES;
+    const size_t cipher_len = bin_len - crypto_pwhash_SALTBYTES -
+                              crypto_secretbox_NONCEBYTES;
+    unsigned char key[crypto_secretbox_KEYBYTES];
+    if (crypto_pwhash(key, sizeof(key), passphrase.c_str(), passphrase.size(),
+                      salt, crypto_pwhash_OPSLIMIT_INTERACTIVE,
+                      crypto_pwhash_MEMLIMIT_INTERACTIVE,
+                      crypto_pwhash_ALG_ARGON2ID13) != 0) {
+        free(bin);
+        error = "failed to derive state snapshot key";
+        return false;
+    }
+    const size_t plain_len = cipher_len - crypto_secretbox_MACBYTES;
+    std::string plain(plain_len, '\0');
+    const bool ok = plain_len > 0 &&
+        crypto_secretbox_open_easy(
+            reinterpret_cast<unsigned char *>(plain.data()), cipher,
+            cipher_len, nonce, key) == 0;
+    sodium_memzero(key, sizeof(key));
+    free(bin);
+    if (!ok) {
+        error = "wrong state snapshot passphrase or tampered snapshot";
+        return false;
+    }
+    plaintext = std::move(plain);
+    return true;
+}
+
+bool verifyStateSnapshotRaw(const std::string &raw,
+                            std::string &identity_id, std::string &root_pk,
+                            std::string &snapshot_id, uint64_t &root_seq,
+                            uint64_t &issued_at, uint64_t &directory_revision,
+                            std::string &error)
+{
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isObject()) {
+        error = "invalid state snapshot JSON";
+        return false;
+    }
+    if (root.getInt("v", 0) != 1 ||
+        root.getString("format", "") != "peeria-state-snapshot-v1") {
+        error = "unsupported state snapshot format";
+        return false;
+    }
+    snapshot_id = lower(root.getString("snapshot_id", ""));
+    identity_id = lower(root.getString("identity_id", ""));
+    root_pk = lower(root.getString("root_pk", ""));
+    root_seq = static_cast<uint64_t>(root.getInt("root_seq", -1));
+    issued_at = static_cast<uint64_t>(root.getInt("issued_at", 0));
+    directory_revision = static_cast<uint64_t>(
+        root.getInt("device_directory_revision", 0));
+    const std::string directory_raw = root.getString("device_directory", "");
+    const std::string directory_sha = lower(root.getString("directory_sha256", ""));
+    const std::string ciphertext_token = root.getString("ciphertext_token", "");
+    const std::string ciphertext_sha = lower(root.getString("ciphertext_sha256", ""));
+    const std::string sig_hex = lower(root.getString("manifest_sig", ""));
+    const std::string sig_alg = lower(root.getString("manifest_sig_alg", "ed25519"));
+    if (!looksHex(snapshot_id, 64) || !looksHex(identity_id, 64) ||
+        !looksHex(root_pk, 64)) {
+        error = "state snapshot has invalid identifier/key fields";
+        return false;
+    }
+    if (directory_raw.empty() || !looksHex(directory_sha, 64) ||
+        ciphertext_token.rfind(kStateSnapshotPrefix, 0) != 0 ||
+        !looksHex(ciphertext_sha, 64) || sig_alg != "ed25519" ||
+        !looksHex(sig_hex, 128)) {
+        error = "state snapshot manifest is incomplete";
+        return false;
+    }
+    char dir_hash[65] = {0};
+    if (p2pp_sha256_hex(directory_raw.data(), directory_raw.size(), dir_hash) != 0 ||
+        lower(dir_hash) != directory_sha) {
+        error = "state snapshot device directory hash mismatch";
+        return false;
+    }
+    char ct_hash[65] = {0};
+    if (p2pp_sha256_hex(ciphertext_token.data(), ciphertext_token.size(),
+                        ct_hash) != 0 ||
+        lower(ct_hash) != ciphertext_sha) {
+        error = "state snapshot ciphertext hash mismatch";
+        return false;
+    }
+    const Value *chain_v = root.get("root_chain");
+    if (!chain_v || !chain_v->isArray()) {
+        error = "state snapshot root_chain is missing";
+        return false;
+    }
+    std::vector<std::string> chain;
+    for (const Value &tv : chain_v->array) {
+        if (!tv.isString() || tv.string.empty()) {
+            error = "state snapshot root_chain is invalid";
+            return false;
+        }
+        chain.push_back(tv.string);
+    }
+    if (chain.size() != root_seq) {
+        error = "state snapshot root_seq does not match root_chain";
+        return false;
+    }
+    uint8_t identity_pk[32], snapshot_root_pk[32];
+    if (p2pp_hex_to_bytes(identity_id.c_str(), identity_pk, 32) != 0 ||
+        p2pp_hex_to_bytes(root_pk.c_str(), snapshot_root_pk, 32) != 0) {
+        error = "state snapshot has invalid keys";
+        return false;
+    }
+    if (!chain.empty()) {
+        std::vector<const char *> ptrs;
+        ptrs.reserve(chain.size());
+        for (const std::string &tok : chain)
+            ptrs.push_back(tok.c_str());
+        p2pp_root_chain_t parsed;
+        const char *reason = nullptr;
+        if (p2pp_root_chain_from_tokens(identity_pk, 0, ptrs.data(),
+                                        ptrs.size(), nowUnix(),
+                                        P2PP_CLOCK_SKEW_SECONDS, &parsed,
+                                        &reason) != 0) {
+            error = std::string("state snapshot root chain invalid: ") +
+                    (reason ? reason : "verification failed");
+            return false;
+        }
+        uint8_t current_pk[32];
+        char current_alg[16] = {0};
+        if (p2pp_root_chain_current(&parsed, nowUnix(),
+                                    P2PP_CLOCK_SKEW_SECONDS, current_pk,
+                                    current_alg, nullptr, &reason) != 0 ||
+            std::strcmp(current_alg, P2PP_ALG_ED25519) != 0 ||
+            std::memcmp(current_pk, snapshot_root_pk, 32) != 0) {
+            error = "state snapshot current root mismatch";
+            return false;
+        }
+    } else if (std::memcmp(identity_pk, snapshot_root_pk, 32) != 0) {
+        error = "state snapshot is missing root rotation chain";
+        return false;
+    }
+    DeviceDirectory dir;
+    std::string dir_error;
+    if (!verifyDeviceDirectoryJson(directory_raw, identity_id, dir, dir_error)) {
+        error = "state snapshot device directory invalid: " + dir_error;
+        return false;
+    }
+    if (lower(dir.root_pk_hex) != root_pk ||
+        lower(dir.identity_pk_hex) != identity_id ||
+        dir.revision != directory_revision ||
+        dir.root_chain_tokens != chain) {
+        error = "state snapshot device directory metadata mismatch";
+        return false;
+    }
+    const std::string manifest = stateSnapshotManifestBytes(
+        snapshot_id, identity_id, root_pk, root_seq, issued_at,
+        directory_revision, ciphertext_sha, directory_sha);
+    uint8_t sig[64];
+    if (sodium_hex2bin(sig, sizeof(sig), sig_hex.c_str(), sig_hex.size(),
+                       nullptr, nullptr, nullptr) != 0 ||
+        crypto_sign_verify_detached(
+            sig, reinterpret_cast<const unsigned char *>(manifest.data()),
+            manifest.size(), snapshot_root_pk) != 0) {
+        error = "state snapshot manifest signature invalid";
+        return false;
+    }
     return true;
 }
 
@@ -1495,6 +1773,14 @@ void Node::loadReplicaTargets()
         t.last_attempt_at =
             static_cast<uint64_t>(v.getInt("last_attempt_at", 0));
         t.last_error = trimCopy(v.getString("last_error", ""));
+        t.last_snapshot_id = lower(v.getString("last_snapshot_id", ""));
+        t.last_snapshot_root_seq =
+            static_cast<uint64_t>(v.getInt("last_snapshot_root_seq", 0));
+        t.last_snapshot_pushed_at =
+            static_cast<uint64_t>(v.getInt("last_snapshot_pushed_at", 0));
+        t.last_state_attempt_at =
+            static_cast<uint64_t>(v.getInt("last_state_attempt_at", 0));
+        t.last_state_error = trimCopy(v.getString("last_state_error", ""));
         if (!t.id.empty() && !t.url.empty())
             m_replica_targets.push_back(std::move(t));
     }
@@ -1516,7 +1802,12 @@ void Node::saveReplicaTargets()
             << ",\"last_root_seq\":" << t.last_root_seq
             << ",\"last_pushed_at\":" << t.last_pushed_at
             << ",\"last_attempt_at\":" << t.last_attempt_at
-            << ",\"last_error\":" << quote(t.last_error) << "}";
+            << ",\"last_error\":" << quote(t.last_error)
+            << ",\"last_snapshot_id\":" << quote(t.last_snapshot_id)
+            << ",\"last_snapshot_root_seq\":" << t.last_snapshot_root_seq
+            << ",\"last_snapshot_pushed_at\":" << t.last_snapshot_pushed_at
+            << ",\"last_state_attempt_at\":" << t.last_state_attempt_at
+            << ",\"last_state_error\":" << quote(t.last_state_error) << "}";
     }
     out << "]\n";
     std::string err;
@@ -1604,7 +1895,10 @@ bool Node::identityReplicaTargetAdd(const std::string &url,
         << ",\"url\":" << quote(t.url)
         << ",\"last_bundle_id\":\"\",\"last_root_seq\":0"
         << ",\"last_pushed_at\":0,\"last_attempt_at\":0"
-        << ",\"last_error\":\"\"}}\n";
+        << ",\"last_error\":\"\""
+        << ",\"last_snapshot_id\":\"\",\"last_snapshot_root_seq\":0"
+        << ",\"last_snapshot_pushed_at\":0,\"last_state_attempt_at\":0"
+        << ",\"last_state_error\":\"\"}}\n";
     response_json = out.str();
     return true;
 }
@@ -1650,9 +1944,24 @@ std::string Node::backupReplicasJson()
                 static_cast<uint64_t>(b.getInt("root_seq", 0));
         }
     }
+    std::string latest_snapshot_id;
+    uint64_t latest_snapshot_seq = 0;
+    const std::string latest_state = readTextFile(
+        m_cfg.data_dir + "/latest_state_snapshot.json");
+    if (!latest_state.empty()) {
+        Value st;
+        if (peeria::json::parse(latest_state, st) && st.isObject()) {
+            latest_snapshot_id = lower(st.getString("snapshot_id", ""));
+            latest_snapshot_seq =
+                static_cast<uint64_t>(st.getInt("root_seq", 0));
+        }
+    }
     std::ostringstream out;
     out << "{\"ok\":true,\"latest_bundle_id\":" << quote(latest_id)
-        << ",\"latest_root_seq\":" << latest_seq << ",\"targets\":[";
+        << ",\"latest_root_seq\":" << latest_seq
+        << ",\"latest_state_snapshot_id\":" << quote(latest_snapshot_id)
+        << ",\"latest_state_root_seq\":" << latest_snapshot_seq
+        << ",\"targets\":[";
     bool first = true;
     for (const BackupReplicaTarget &t : m_replica_targets) {
         if (!first) out << ",";
@@ -1660,6 +1969,10 @@ std::string Node::backupReplicasJson()
         const bool needs_push =
             !latest_id.empty() &&
             (t.last_bundle_id != latest_id || !t.last_error.empty());
+        const bool needs_state_push =
+            !latest_snapshot_id.empty() &&
+            (t.last_snapshot_id != latest_snapshot_id ||
+             !t.last_state_error.empty());
         out << "{\"id\":" << quote(t.id)
             << ",\"label\":" << quote(t.label)
             << ",\"url\":" << quote(t.url)
@@ -1669,6 +1982,12 @@ std::string Node::backupReplicasJson()
             << ",\"last_attempt_at\":" << t.last_attempt_at
             << ",\"last_error\":" << quote(t.last_error)
             << ",\"needs_push\":" << (needs_push ? "true" : "false")
+            << ",\"last_snapshot_id\":" << quote(t.last_snapshot_id)
+            << ",\"last_snapshot_root_seq\":" << t.last_snapshot_root_seq
+            << ",\"last_snapshot_pushed_at\":" << t.last_snapshot_pushed_at
+            << ",\"last_state_attempt_at\":" << t.last_state_attempt_at
+            << ",\"last_state_error\":" << quote(t.last_state_error)
+            << ",\"needs_state_push\":" << (needs_state_push ? "true" : "false")
             << "}";
     }
     out << "]}\n";
@@ -1816,6 +2135,7 @@ void Node::maybeReplicateRecoveryBundles()
     if (!m_running.load() || m_finished.load()) return;
     std::string response, error;
     pushReplicaBundleToTargets("", false, response, error);
+    pushStateSnapshotToTargets("", false, response, error);
 }
 
 bool Node::vaultStoreBackup(const std::string &bundle_json,
@@ -1907,6 +2227,814 @@ std::string Node::vaultBackupsJson(const std::string &owner_hex,
     }
     out << "]}\n";
     return out.str();
+}
+
+void Node::loadVaultStates()
+{
+    if (m_vault_states_loaded) return;
+    m_vault_states_loaded = true;
+    m_vault_states.clear();
+    const std::string raw =
+        readTextFile(m_cfg.data_dir + "/vault_state_snapshots.json");
+    if (raw.empty()) return;
+    Value root;
+    if (!peeria::json::parse(raw, root) || !root.isArray()) return;
+    for (const Value &v : root.array) {
+        if (!v.isObject()) continue;
+        ReceivedBackupRecord r;
+        r.bundle_id = lower(v.getString("snapshot_id", ""));
+        r.owner_identity = lower(v.getString("owner_identity", ""));
+        r.from_peer = "vault";
+        r.bundle_json = v.getString("snapshot_json", "");
+        r.received_at = static_cast<uint64_t>(v.getInt("received_at", 0));
+        r.root_seq = static_cast<uint64_t>(v.getInt("root_seq", 0));
+        if (!r.bundle_id.empty() && !r.bundle_json.empty())
+            m_vault_states.push_back(std::move(r));
+    }
+}
+
+void Node::saveVaultStates()
+{
+    std::ostringstream out;
+    out << "[";
+    bool first = true;
+    for (const ReceivedBackupRecord &r : m_vault_states) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"snapshot_id\":" << quote(r.bundle_id)
+            << ",\"owner_identity\":" << quote(r.owner_identity)
+            << ",\"received_at\":" << r.received_at
+            << ",\"root_seq\":" << r.root_seq
+            << ",\"snapshot_json\":" << quote(r.bundle_json) << "}";
+    }
+    out << "]\n";
+    std::string err;
+    writePrivateTextFile(m_cfg.data_dir + "/vault_state_snapshots.json",
+                         out.str(), err);
+}
+
+bool Node::identityStateExport(const std::string &passphrase,
+                               std::string &response_json,
+                               std::string &error)
+{
+    error.clear();
+    if (!m_has_root_key || !m_daemon) {
+        error = "state snapshot export requires the primary/root device";
+        return false;
+    }
+    if (passphrase.empty()) {
+        error = "state snapshot passphrase is required";
+        return false;
+    }
+    std::string identity_hex, root_hex, directory_raw;
+    std::vector<std::string> chain;
+    uint64_t directory_revision = 0;
+    {
+        std::lock_guard<std::mutex> dlock(m_devices_mutex);
+        std::lock_guard<std::mutex> slock(m_state_mutex);
+        if (!m_device_directory_loaded) {
+            error = "device directory unavailable";
+            return false;
+        }
+        identity_hex = m_identity_pk_hex;
+        root_hex = m_root_pk_hex;
+        chain = m_root_chain_tokens;
+        directory_revision = m_device_directory.revision;
+        directory_raw = buildDeviceDirectoryJson(m_device_directory);
+    }
+    std::string profile_name;
+    p2pp_contact_t contacts[256];
+    int contact_count = 0;
+    bool daemon_ok = callSync([&](p2pp_daemon_t *d) {
+        const char *pn = p2pp_daemon_get_profile_name(d);
+        profile_name = pn ? pn : "";
+        if (p2pp_daemon_list_contacts(d, contacts, 256, &contact_count) != 0)
+            contact_count = 0;
+    });
+    if (!daemon_ok) {
+        error = "daemon unavailable";
+        return false;
+    }
+    std::vector<MessageItem> messages;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        messages = m_messages;
+    }
+    std::map<std::string, uint64_t> read_state;
+    std::map<std::string, std::string> contact_profiles;
+    {
+        std::lock_guard<std::mutex> lock(m_sync_mutex);
+        read_state = m_read_state;
+        contact_profiles = m_contact_profile_names;
+    }
+    std::vector<std::pair<std::string, std::string>> endorsements;
+    {
+        std::lock_guard<std::mutex> lock(m_endorsements_mutex);
+        for (const auto &kv : m_endorsements) {
+            if (kv.second.token.empty() && kv.second.withdrawal_token.empty())
+                continue;
+            endorsements.emplace_back(kv.second.token,
+                                      kv.second.withdrawal_token);
+        }
+    }
+    std::string profile_entry_id;
+    bool profile_published = false;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        profile_entry_id = m_profile_entry_id;
+        profile_published = m_profile_signed;
+    }
+    std::vector<std::string> catalog_segments;
+    std::vector<std::string> catalog_collections;
+    std::vector<std::string> catalog_pending;
+    std::vector<std::string> catalog_pins;
+    if (m_catalog) {
+        std::lock_guard<std::mutex> lock(m_catalog_mutex);
+        std::vector<cat::FeedHead> heads;
+        std::string err;
+        if (m_catalog->listFeeds(1024, heads, err)) {
+            for (const cat::FeedHead &head : heads) {
+                std::vector<cat::SegmentMeta> segs;
+                if (!m_catalog->listSegments(head.author, segs, err))
+                    continue;
+                for (const cat::SegmentMeta &seg : segs) {
+                    std::string raw;
+                    if (m_catalog->getSegmentRaw(seg.id, raw, err))
+                        catalog_segments.push_back(std::move(raw));
+                }
+            }
+        }
+        std::vector<cat::PendingEntry> pending;
+        if (m_catalog->listPendingEntries(identity_hex, pending, err)) {
+            for (const cat::PendingEntry &p : pending)
+                if (!p.raw.empty())
+                    catalog_pending.push_back(p.raw);
+        }
+        std::vector<cat::CollectionMeta> cols;
+        if (m_catalog->listAllCollections(4096, cols, err)) {
+            for (const cat::CollectionMeta &col : cols) {
+                std::string raw;
+                if (m_catalog->getCollectionRaw(col.id, raw, err))
+                    catalog_collections.push_back(std::move(raw));
+            }
+        }
+        m_catalog->listPinnedCollections(catalog_pins, err);
+    }
+    auto readSmall = [&](const std::string &path, size_t max_bytes) {
+        std::error_code ec;
+        const auto sz = std::filesystem::file_size(path, ec);
+        if (ec || sz > max_bytes) return std::string();
+        return readTextFile(path);
+    };
+    const std::string mailbox_raw = readSmall(
+        m_cfg.data_dir + "/companion/mailbox.json", 2 * 1024 * 1024);
+    const std::string workers_raw = readSmall(
+        m_cfg.data_dir + "/workers.json", 1024 * 1024);
+    const std::string controller_raw = readSmall(
+        m_cfg.data_dir + "/worker_controller.json", 4 * 1024 * 1024);
+    const std::string contact_dirs_raw = readSmall(
+        m_cfg.data_dir + "/contact_directories.json", 2 * 1024 * 1024);
+
+    std::ostringstream plain;
+    plain << "{\"v\":1,\"format\":\"peeria-state-snapshot-state-v1\""
+          << ",\"captured_at\":" << nowUnix()
+          << ",\"identity_id\":" << quote(identity_hex)
+          << ",\"root_pk\":" << quote(root_hex)
+          << ",\"root_seq\":" << chain.size()
+          << ",\"profile_name\":" << quote(profile_name)
+          << ",\"profile_entry_id\":" << quote(profile_entry_id)
+          << ",\"profile_published\":"
+          << (profile_published ? "true" : "false")
+          << ",\"contacts\":[";
+    bool first = true;
+    for (int i = 0; i < contact_count; i++) {
+        if (!first) plain << ",";
+        first = false;
+        const std::string pk = hexOf(contacts[i].pk, 32);
+        auto pit = contact_profiles.find(pk);
+        plain << "{\"pk\":" << quote(pk)
+              << ",\"name\":" << quote(contacts[i].name)
+              << ",\"auto_download\":"
+              << (contacts[i].auto_download ? "true" : "false")
+              << ",\"profile_name\":"
+              << quote(pit != contact_profiles.end() ? pit->second : std::string())
+              << "}";
+    }
+    plain << "],\"read_state\":{";
+    first = true;
+    for (const auto &kv : read_state) {
+        if (!first) plain << ",";
+        first = false;
+        plain << quote(kv.first) << ":" << kv.second;
+    }
+    plain << "},\"messages\":[";
+    first = true;
+    for (const MessageItem &m : messages) {
+        if (!first) plain << ",";
+        first = false;
+        plain << "{\"ts\":" << m.timestamp
+              << ",\"peer\":" << quote(m.peer_pk_hex)
+              << ",\"text\":" << quote(m.text)
+              << ",\"outgoing\":" << (m.outgoing ? "true" : "false") << "}";
+    }
+    plain << "],\"endorsements\":[";
+    first = true;
+    for (const auto &rec : endorsements) {
+        if (!first) plain << ",";
+        first = false;
+        plain << "{\"token\":" << quote(rec.first)
+              << ",\"withdrawal_token\":" << quote(rec.second) << "}";
+    }
+    plain << "],\"catalog_segments\":[";
+    first = true;
+    for (const std::string &raw : catalog_segments) {
+        if (!first) plain << ",";
+        first = false;
+        plain << quote(raw);
+    }
+    plain << "],\"catalog_collections\":[";
+    first = true;
+    for (const std::string &raw : catalog_collections) {
+        if (!first) plain << ",";
+        first = false;
+        plain << quote(raw);
+    }
+    plain << "],\"catalog_pending\":[";
+    first = true;
+    for (const std::string &raw : catalog_pending) {
+        if (!first) plain << ",";
+        first = false;
+        plain << quote(raw);
+    }
+    plain << "],\"catalog_pins\":[";
+    first = true;
+    for (const std::string &id : catalog_pins) {
+        if (!first) plain << ",";
+        first = false;
+        plain << quote(id);
+    }
+    plain << "],\"mailbox_json\":" << quote(mailbox_raw)
+          << ",\"workers_json\":" << quote(workers_raw)
+          << ",\"worker_controller_json\":" << quote(controller_raw)
+          << ",\"contact_directories_json\":" << quote(contact_dirs_raw)
+          << "}";
+
+    std::string ciphertext_token;
+    if (!encryptStateSnapshotToken(plain.str(), passphrase,
+                                   ciphertext_token, error))
+        return false;
+    char directory_sha[65] = {0};
+    char ciphertext_sha[65] = {0};
+    if (p2pp_sha256_hex(directory_raw.data(), directory_raw.size(),
+                        directory_sha) != 0 ||
+        p2pp_sha256_hex(ciphertext_token.data(), ciphertext_token.size(),
+                        ciphertext_sha) != 0) {
+        error = "failed to hash state snapshot fields";
+        return false;
+    }
+    const std::string snapshot_id = randomHex(32);
+    if (snapshot_id.empty()) {
+        error = "random generation failed";
+        return false;
+    }
+    const uint64_t issued_at = nowUnix();
+    const uint64_t root_seq = chain.size();
+    const std::string manifest = stateSnapshotManifestBytes(
+        snapshot_id, identity_hex, root_hex, root_seq, issued_at,
+        directory_revision, lower(ciphertext_sha), lower(directory_sha));
+    uint8_t sig[64] = {0};
+    bool signed_ok = false;
+    bool ok = callSync([&](p2pp_daemon_t *d) {
+        if (p2pp_daemon_sign_root(
+                d, reinterpret_cast<const unsigned char *>(manifest.data()),
+                manifest.size(), sig) == 0)
+            signed_ok = true;
+    });
+    if (!ok || !signed_ok) {
+        error = "failed to sign state snapshot manifest";
+        return false;
+    }
+    std::ostringstream snapshot;
+    snapshot << "{\"v\":1,\"format\":\"peeria-state-snapshot-v1\""
+             << ",\"snapshot_id\":" << quote(snapshot_id)
+             << ",\"identity_id\":" << quote(identity_hex)
+             << ",\"root_pk\":" << quote(root_hex)
+             << ",\"root_seq\":" << root_seq
+             << ",\"issued_at\":" << issued_at
+             << ",\"device_directory_revision\":" << directory_revision
+             << ",\"device_directory\":" << quote(directory_raw)
+             << ",\"directory_sha256\":" << quote(lower(directory_sha))
+             << ",\"root_chain\":" << stringArrayJson(chain)
+             << ",\"ciphertext_token\":" << quote(ciphertext_token)
+             << ",\"ciphertext_sha256\":" << quote(lower(ciphertext_sha))
+             << ",\"manifest_sig_alg\":\"ed25519\""
+             << ",\"manifest_sig\":" << quote(hexOf(sig, sizeof(sig)))
+             << "}";
+    const std::string snapshot_json = snapshot.str();
+    writePrivateTextFile(m_cfg.data_dir + "/latest_state_snapshot.json",
+                         snapshot_json + "\n", error);
+    std::ostringstream out;
+    out << "{\"ok\":true,\"snapshot_format\":\"peeria-state-snapshot-v1\""
+        << ",\"snapshot_id\":" << quote(snapshot_id)
+        << ",\"root_seq\":" << root_seq
+        << ",\"snapshot\":" << snapshot_json << "}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::identityStateVerify(const std::string &snapshot_json,
+                               std::string &response_json,
+                               std::string &error)
+{
+    std::string identity_id, root_pk, snapshot_id;
+    uint64_t root_seq = 0, issued_at = 0, directory_revision = 0;
+    if (!verifyStateSnapshotRaw(snapshot_json, identity_id, root_pk,
+                                snapshot_id, root_seq, issued_at,
+                                directory_revision, error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"valid\":true"
+        << ",\"snapshot_format\":\"peeria-state-snapshot-v1\""
+        << ",\"snapshot_id\":" << quote(snapshot_id)
+        << ",\"identity_id\":" << quote(identity_id)
+        << ",\"root_pk\":" << quote(root_pk)
+        << ",\"root_seq\":" << root_seq
+        << ",\"issued_at\":" << issued_at
+        << ",\"device_directory_revision\":" << directory_revision
+        << "}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::identityStateImport(const std::string &snapshot_json,
+                               const std::string &passphrase,
+                               std::string &response_json,
+                               std::string &error)
+{
+    std::string identity_id, root_pk, snapshot_id;
+    uint64_t root_seq = 0, issued_at = 0, directory_revision = 0;
+    if (!verifyStateSnapshotRaw(snapshot_json, identity_id, root_pk,
+                                snapshot_id, root_seq, issued_at,
+                                directory_revision, error))
+        return false;
+    if (identity_id != lower(identityPkHex())) {
+        error = "state snapshot identity does not match this node";
+        return false;
+    }
+    Value snap;
+    if (!peeria::json::parse(snapshot_json, snap) || !snap.isObject()) {
+        error = "invalid state snapshot JSON";
+        return false;
+    }
+    std::vector<std::string> snap_chain;
+    if (const Value *cv = snap.get("root_chain")) {
+        if (cv->isArray())
+            for (const Value &tv : cv->array)
+                if (tv.isString()) snap_chain.push_back(tv.string);
+    }
+    std::vector<std::string> current_chain;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        current_chain = m_root_chain_tokens;
+    }
+    if (snap_chain.size() > current_chain.size() ||
+        !std::equal(snap_chain.begin(), snap_chain.end(),
+                    current_chain.begin())) {
+        error = "state snapshot root chain is not an ancestor of current root";
+        return false;
+    }
+    std::string plaintext;
+    if (!decryptStateSnapshotToken(snap.getString("ciphertext_token", ""),
+                                   passphrase, plaintext, error))
+        return false;
+    Value state;
+    if (!peeria::json::parse(plaintext, state) || !state.isObject() ||
+        state.getInt("v", 0) != 1 ||
+        state.getString("format", "") != "peeria-state-snapshot-state-v1") {
+        error = "decrypted state snapshot payload is invalid";
+        return false;
+    }
+    if (lower(state.getString("identity_id", "")) != identity_id ||
+        lower(state.getString("root_pk", "")) != root_pk) {
+        error = "decrypted state snapshot identity/root mismatch";
+        return false;
+    }
+
+    const std::string profile_name = state.getString("profile_name", "");
+    if (!profile_name.empty()) {
+        callSync([&](p2pp_daemon_t *d) {
+            p2pp_daemon_set_profile_name(d, profile_name.c_str());
+        });
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        const std::string entry_id = state.getString("profile_entry_id", "");
+        if (!entry_id.empty()) {
+            m_profile_entry_id = entry_id;
+            m_profile_signed = true;
+            std::ofstream ef(m_cfg.data_dir + "/profile_entry_id",
+                             std::ios::trunc);
+            if (ef) ef << entry_id << "\n";
+        }
+        if (state.getBool("profile_published", false))
+            m_profile_signed = true;
+    }
+
+    std::vector<std::pair<std::string, std::string>> contacts_to_add;
+    std::vector<std::pair<std::string, bool>> contact_prefs;
+    if (const Value *contacts = state.get("contacts")) {
+        if (contacts->isArray()) {
+            for (const Value &cv : contacts->array) {
+                if (!cv.isObject()) continue;
+                const std::string pk = lower(cv.getString("pk", ""));
+                uint8_t pk_bytes[32];
+                if (!looksHex(pk, 64) || !parseHex(pk, pk_bytes, 32) ||
+                    pk == identity_id)
+                    continue;
+                contacts_to_add.emplace_back(pk, cv.getString("name", ""));
+                contact_prefs.emplace_back(pk, cv.getBool("auto_download", false));
+                const std::string cprof = cv.getString("profile_name", "");
+                if (!cprof.empty()) {
+                    std::lock_guard<std::mutex> lock(m_sync_mutex);
+                    m_contact_profile_names[pk] = cprof;
+                }
+            }
+        }
+    }
+    if (!contacts_to_add.empty()) {
+        callSync([&](p2pp_daemon_t *d) {
+            for (const auto &c : contacts_to_add) {
+                uint8_t pk_bytes[32];
+                if (!parseHex(c.first, pk_bytes, 32)) continue;
+                p2pp_daemon_add_contact(d, pk_bytes, c.second.c_str());
+            }
+            for (const auto &pref : contact_prefs) {
+                uint8_t pk_bytes[32];
+                if (!parseHex(pref.first, pk_bytes, 32)) continue;
+                p2pp_daemon_set_contact_auto_download(
+                    d, pk_bytes, pref.second ? 1 : 0);
+            }
+        });
+        for (const auto &pref : contact_prefs)
+            setContactAutoDownload(pref.first, pref.second);
+    }
+
+    if (const Value *rs = state.get("read_state")) {
+        if (rs->isObject()) {
+            bool changed = false;
+            {
+                std::lock_guard<std::mutex> lock(m_sync_mutex);
+                for (const auto &kv : rs->object) {
+                    if (!kv.second.isNumber()) continue;
+                    const std::string pk = lower(kv.first);
+                    if (!looksHex(pk, 64)) continue;
+                    const uint64_t ts = static_cast<uint64_t>(kv.second.number);
+                    auto it = m_read_state.find(pk);
+                    if (it == m_read_state.end() || ts > it->second) {
+                        m_read_state[pk] = ts;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed)
+                saveReadState();
+        }
+    }
+
+    size_t messages_added = 0;
+    std::set<std::string> existing_messages;
+    {
+        std::lock_guard<std::mutex> lock(m_state_mutex);
+        for (const MessageItem &m : m_messages) {
+            existing_messages.insert(
+                std::to_string(m.timestamp) + "|" + m.peer_pk_hex + "|" +
+                m.text + "|" + (m.outgoing ? "1" : "0"));
+        }
+    }
+    if (const Value *messages = state.get("messages")) {
+        if (messages->isArray()) {
+            for (const Value &mv : messages->array) {
+                if (!mv.isObject()) continue;
+                MessageItem msg;
+                msg.timestamp = static_cast<uint64_t>(mv.getInt("ts", 0));
+                msg.peer_pk_hex = lower(mv.getString("peer", ""));
+                msg.text = mv.getString("text", "");
+                msg.outgoing = mv.getBool("outgoing", false);
+                if (!looksHex(msg.peer_pk_hex, 64)) continue;
+                const std::string key =
+                    std::to_string(msg.timestamp) + "|" + msg.peer_pk_hex +
+                    "|" + msg.text + "|" + (msg.outgoing ? "1" : "0");
+                if (!existing_messages.insert(key).second) continue;
+                storeMessage(msg);
+                ++messages_added;
+            }
+        }
+    }
+
+    if (const Value *endorsements = state.get("endorsements")) {
+        if (endorsements->isArray()) {
+            std::lock_guard<std::mutex> lock(m_endorsements_mutex);
+            bool changed = false;
+            for (const Value &ev : endorsements->array) {
+                if (!ev.isObject()) continue;
+                const std::string tok = ev.getString("token", "");
+                const std::string wd = ev.getString("withdrawal_token", "");
+                if (tok.empty() && wd.empty()) continue;
+                bool c = false;
+                if (applyEndorsementTokenLocked(tok, wd, c) && c)
+                    changed = true;
+            }
+            if (changed)
+                saveEndorsementsLocked();
+        }
+    }
+
+    size_t segments_added = 0, collections_added = 0, pending_added = 0;
+    if (m_catalog) {
+        std::lock_guard<std::mutex> lock(m_catalog_mutex);
+        const uint64_t now = nowUnix();
+        std::string err;
+        if (const Value *segs = state.get("catalog_segments")) {
+            if (segs->isArray()) {
+                for (const Value &sv : segs->array) {
+                    if (!sv.isString() || sv.string.empty()) continue;
+                    if (m_catalog->importSegmentRaw(sv.string, now, nullptr, err))
+                        ++segments_added;
+                }
+            }
+        }
+        if (const Value *cols = state.get("catalog_collections")) {
+            if (cols->isArray()) {
+                for (const Value &cv : cols->array) {
+                    if (!cv.isString() || cv.string.empty()) continue;
+                    if (m_catalog->importCollectionRaw(cv.string, now, nullptr, err))
+                        ++collections_added;
+                }
+            }
+        }
+        if (const Value *pending = state.get("catalog_pending")) {
+            if (pending->isArray()) {
+                for (const Value &pv : pending->array) {
+                    if (!pv.isString() || pv.string.empty()) continue;
+                    cat::FeedEntry entry;
+                    if (cat::parseFeedEntryJson(pv.string, entry, err) &&
+                        m_catalog->addPendingEntry(entry, pv.string, now, err))
+                        ++pending_added;
+                }
+            }
+        }
+        if (const Value *pins = state.get("catalog_pins")) {
+            if (pins->isArray()) {
+                for (const Value &pv : pins->array) {
+                    if (!pv.isString() || !looksHex(pv.string, 64)) continue;
+                    m_catalog->setCollectionPinned(pv.string, true, now, err);
+                }
+            }
+        }
+    }
+
+    auto restoreFile = [&](const char *field, const std::string &path) {
+        const std::string raw = state.getString(field, "");
+        if (raw.empty()) return;
+        std::string werr;
+        writePrivateTextFile(path, raw, werr);
+    };
+    restoreFile("mailbox_json", m_cfg.data_dir + "/companion/mailbox.json");
+    restoreFile("workers_json", m_cfg.data_dir + "/workers.json");
+    restoreFile("worker_controller_json",
+                m_cfg.data_dir + "/worker_controller.json");
+    restoreFile("contact_directories_json",
+                m_cfg.data_dir + "/contact_directories.json");
+
+    addActivity("backup", "Imported encrypted operational state snapshot (" +
+                              std::to_string(contacts_to_add.size()) +
+                              " contacts, " + std::to_string(messages_added) +
+                              " messages, " +
+                              std::to_string(segments_added) +
+                              " catalog segments)");
+    std::ostringstream out;
+    out << "{\"ok\":true,\"imported\":true"
+        << ",\"snapshot_id\":" << quote(snapshot_id)
+        << ",\"identity_id\":" << quote(identity_id)
+        << ",\"root_pk\":" << quote(root_pk)
+        << ",\"contacts\":" << contacts_to_add.size()
+        << ",\"messages\":" << messages_added
+        << ",\"catalog_segments\":" << segments_added
+        << ",\"catalog_pending\":" << pending_added
+        << ",\"catalog_collections\":" << collections_added << "}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::vaultStoreState(const std::string &snapshot_json,
+                           std::string &response_json, std::string &error)
+{
+    std::string identity_id, root_pk, snapshot_id;
+    uint64_t root_seq = 0, issued_at = 0, directory_revision = 0;
+    if (!verifyStateSnapshotRaw(snapshot_json, identity_id, root_pk,
+                                snapshot_id, root_seq, issued_at,
+                                directory_revision, error)) {
+        error = "invalid state snapshot: " + error;
+        return false;
+    }
+    const std::string raw = trimCopy(snapshot_json);
+    {
+        std::lock_guard<std::mutex> lock(m_recovery_mutex);
+        loadVaultStates();
+        auto it = std::find_if(m_vault_states.begin(), m_vault_states.end(),
+                               [&](const ReceivedBackupRecord &r) {
+                                   return r.bundle_id == snapshot_id &&
+                                          r.owner_identity == identity_id;
+                               });
+        if (it != m_vault_states.end()) {
+            it->bundle_json = raw;
+            it->received_at = nowUnix();
+            it->root_seq = root_seq;
+        } else {
+            ReceivedBackupRecord rec;
+            rec.bundle_id = snapshot_id;
+            rec.owner_identity = identity_id;
+            rec.from_peer = "vault";
+            rec.bundle_json = raw;
+            rec.received_at = nowUnix();
+            rec.root_seq = root_seq;
+            m_vault_states.push_back(std::move(rec));
+        }
+        saveVaultStates();
+    }
+    addActivity("backup",
+                "Backup vault stored encrypted state snapshot for " +
+                    identity_id.substr(0, 8));
+    std::ostringstream out;
+    out << "{\"ok\":true,\"stored\":true,\"encrypted\":true"
+        << ",\"snapshot_id\":" << quote(snapshot_id)
+        << ",\"owner_identity\":" << quote(identity_id)
+        << ",\"root_seq\":" << root_seq << "}\n";
+    response_json = out.str();
+    return true;
+}
+
+std::string Node::vaultStateSnapshotsJson(const std::string &owner_hex,
+                                          const std::string &snapshot_id,
+                                          std::string &error)
+{
+    error.clear();
+    const std::string owner = lower(trimCopy(owner_hex));
+    const std::string wanted = lower(trimCopy(snapshot_id));
+    if (!owner.empty() && !looksHex(owner, 64)) {
+        error = "owner must be 64 hexadecimal characters";
+        return std::string();
+    }
+    if (!wanted.empty() && !looksHex(wanted, 64)) {
+        error = "snapshot_id must be 64 hexadecimal characters";
+        return std::string();
+    }
+    std::lock_guard<std::mutex> lock(m_recovery_mutex);
+    loadVaultStates();
+    std::ostringstream out;
+    out << "{\"ok\":true,\"snapshots\":[";
+    bool first = true;
+    for (const ReceivedBackupRecord &r : m_vault_states) {
+        if (!owner.empty() && r.owner_identity != owner) continue;
+        if (!wanted.empty() && r.bundle_id != wanted) continue;
+        if (!first) out << ",";
+        first = false;
+        out << "{\"snapshot_id\":" << quote(r.bundle_id)
+            << ",\"owner_identity\":" << quote(r.owner_identity)
+            << ",\"received_at\":" << r.received_at
+            << ",\"root_seq\":" << r.root_seq
+            << ",\"snapshot\":" << r.bundle_json << "}";
+    }
+    out << "]}\n";
+    return out.str();
+}
+
+bool Node::pushStateSnapshotToTargets(const std::string &target_id,
+                                      bool force,
+                                      std::string &response_json,
+                                      std::string &error)
+{
+    const std::string snapshot = readTextFile(
+        m_cfg.data_dir + "/latest_state_snapshot.json");
+    if (snapshot.empty()) {
+        error = "no encrypted state snapshot has been exported yet";
+        return false;
+    }
+    Value sv;
+    const std::string trimmed_snapshot = trimCopy(snapshot);
+    if (!peeria::json::parse(trimmed_snapshot, sv) || !sv.isObject() ||
+        sv.getString("format", "") != "peeria-state-snapshot-v1") {
+        error = "cached state snapshot is invalid";
+        return false;
+    }
+    const std::string snapshot_id = lower(sv.getString("snapshot_id", ""));
+    const uint64_t root_seq =
+        static_cast<uint64_t>(sv.getInt("root_seq", 0));
+    if (snapshot_id.empty()) {
+        error = "cached state snapshot has no snapshot_id";
+        return false;
+    }
+    struct Job {
+        std::string id;
+        std::string label;
+        std::string url;
+        std::string token;
+    };
+    std::vector<Job> jobs;
+    size_t target_count = 0;
+    const uint64_t now = nowUnix();
+    const std::string only = lower(trimCopy(target_id));
+    {
+        std::lock_guard<std::mutex> lock(m_recovery_mutex);
+        loadReplicaTargets();
+        target_count = m_replica_targets.size();
+        if (!only.empty()) {
+            const bool found = std::any_of(
+                m_replica_targets.begin(), m_replica_targets.end(),
+                [&](const BackupReplicaTarget &t) { return t.id == only; });
+            if (!found) {
+                error = "backup replica target not found";
+                return false;
+            }
+        }
+        for (const BackupReplicaTarget &t : m_replica_targets) {
+            if (!only.empty() && t.id != only) continue;
+            const bool already_ok =
+                t.last_snapshot_id == snapshot_id && t.last_state_error.empty();
+            if (!force && already_ok) continue;
+            if (!force && t.last_state_attempt_at > 0 &&
+                now < t.last_state_attempt_at + 5)
+                continue;
+            jobs.push_back(Job{t.id, t.label, t.url, t.token});
+        }
+    }
+    if (jobs.empty()) {
+        if (target_count == 0)
+            return false;
+        response_json = "{\"ok\":true,\"pushed\":0,\"failed\":0,\"results\":[]}\n";
+        return true;
+    }
+    size_t pushed = 0, failed = 0;
+    std::ostringstream results;
+    bool first_result = true;
+    for (const Job &job : jobs) {
+        int status = 0;
+        std::string response;
+        const bool reachable = peeriaHttpPostJson(
+            job.url, job.token, "/api/backup/vault/store-state",
+            trimmed_snapshot, status, response);
+        const bool ok = reachable && status == 200;
+        const uint64_t done_at = nowUnix();
+        bool announce = false;
+        {
+            std::lock_guard<std::mutex> lock(m_recovery_mutex);
+            loadReplicaTargets();
+            for (BackupReplicaTarget &t : m_replica_targets) {
+                if (t.id != job.id) continue;
+                const bool was_ok =
+                    t.last_snapshot_id == snapshot_id &&
+                    t.last_state_error.empty();
+                t.last_state_attempt_at = done_at;
+                if (ok) {
+                    t.last_snapshot_id = snapshot_id;
+                    t.last_snapshot_root_seq = root_seq;
+                    t.last_snapshot_pushed_at = done_at;
+                    t.last_state_error.clear();
+                    announce = !was_ok;
+                } else {
+                    std::string detail = trimCopy(response);
+                    if (detail.size() > 200) detail.resize(200);
+                    t.last_state_error = status > 0
+                        ? "HTTP " + std::to_string(status) +
+                              (detail.empty() ? std::string() : ": " + detail)
+                        : "backup vault unreachable";
+                }
+                break;
+            }
+            saveReplicaTargets();
+        }
+        if (ok) {
+            ++pushed;
+            if (announce)
+                addActivity("backup",
+                            "Replicated encrypted state snapshot to backup server " +
+                                job.label);
+        } else {
+            ++failed;
+        }
+        if (!first_result) results << ",";
+        first_result = false;
+        results << "{\"id\":" << quote(job.id)
+                << ",\"label\":" << quote(job.label)
+                << ",\"ok\":" << (ok ? "true" : "false")
+                << ",\"http_status\":" << status << "}";
+    }
+    response_json = "{\"ok\":true,\"pushed\":" + std::to_string(pushed) +
+                    ",\"failed\":" + std::to_string(failed) +
+                    ",\"snapshot_id\":" + quote(snapshot_id) +
+                    ",\"root_seq\":" + std::to_string(root_seq) +
+                    ",\"results\":[" + results.str() + "]}\n";
+    return true;
 }
 
 bool Node::deviceEmergencyRotate(const std::string &lost_serial,

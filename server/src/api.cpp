@@ -783,6 +783,18 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err.empty() ? "invalid backup vault query" : err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/backup/vault/states" && method == "GET") {
+        auto queryValue = [&](const std::string &key) -> std::string {
+            auto it = req.query.find(key);
+            return it == req.query.end() ? std::string() : it->second;
+        };
+        std::string err;
+        std::string response = node.vaultStateSnapshotsJson(
+            queryValue("owner"), queryValue("snapshot_id"), err);
+        if (response.empty())
+            return jsonError(400, err.empty() ? "invalid state vault query" : err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/companion/mirror" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"mirror\":" +
                                  node.mirrorStatusJson() + "}\n");
@@ -1642,6 +1654,33 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/backup/vault/store") {
         std::string response, err;
         if (!node.vaultStoreBackup(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/backup/vault/store-state") {
+        std::string response, err;
+        if (!node.vaultStoreState(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/state/export") {
+        std::string response, err;
+        if (!node.identityStateExport(body.getString("passphrase", ""),
+                                      response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/state/verify") {
+        std::string response, err;
+        if (!node.identityStateVerify(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/identity/state/import") {
+        std::string response, err;
+        if (!node.identityStateImport(
+                body.getString("snapshot", ""),
+                body.getString("passphrase", ""), response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
