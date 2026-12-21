@@ -62,3 +62,22 @@ set_target_properties(peeria_android PROPERTIES
     QT_ANDROID_VERSION_CODE 1
     QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
 )
+
+# Bundle Android OpenSSL so QtNetwork's OpenSSL TLS backend can load
+# libssl_3.so/libcrypto_3.so from the APK (built by
+# scripts/build-android-openssl.sh).
+set(PEERIA_ANDROID_OPENSSL_DIR
+    "${CMAKE_SOURCE_DIR}/android/prebuilt/openssl/${ANDROID_ABI}"
+    CACHE PATH "Directory with Android libssl_3.so/libcrypto_3.so")
+set(PEERIA_ANDROID_SSL_LIB "${PEERIA_ANDROID_OPENSSL_DIR}/libssl_3.so")
+set(PEERIA_ANDROID_CRYPTO_LIB "${PEERIA_ANDROID_OPENSSL_DIR}/libcrypto_3.so")
+if(EXISTS "${PEERIA_ANDROID_SSL_LIB}" AND EXISTS "${PEERIA_ANDROID_CRYPTO_LIB}")
+    set_target_properties(peeria_android PROPERTIES
+        QT_ANDROID_EXTRA_LIBS "${PEERIA_ANDROID_SSL_LIB};${PEERIA_ANDROID_CRYPTO_LIB}"
+    )
+    message(STATUS "Bundling Android OpenSSL TLS libraries from ${PEERIA_ANDROID_OPENSSL_DIR}")
+else()
+    message(WARNING
+        "Android OpenSSL TLS libraries not found in ${PEERIA_ANDROID_OPENSSL_DIR}. "
+        "Run scripts/build-android-openssl.sh --abi ${ANDROID_ABI} to enable HTTPS/TLS.")
+endif()

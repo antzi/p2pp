@@ -587,8 +587,8 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 - Qt Quick shell builds on both; packaging (MSI/NSIS, notarized `.dmg`); CI matrix.
 
 ### Phase 9: Android 🟨 (in progress — build/run spike)
-- Qt for Android project reusing the QML module and shared AppController/CoreThread; mobile bottom-tab navigation, stacked onboarding, app-private storage, embedded core daemon, native in-app server pairing, Android manifest/icon and `scripts/build-android.sh` are implemented (`android/README.md`).
-- Next: foreground service hosting the core for background sync/seeding, storage/notification permissions and runtime prompts, share intent, SAF/MediaStore pickers, Android Keystore wrapping, bundled OpenSSL TLS libraries, adaptive layout/touch polish, physical-device validation, APK/AAB release signing and CI.
+- Qt for Android project reusing the QML module and shared AppController/CoreThread; mobile bottom-tab navigation, stacked onboarding, app-private storage, embedded core daemon, native in-app server pairing, bundled OpenSSL 3 TLS (`scripts/build-android-openssl.sh`), Android manifest/icon and `scripts/build-android.sh` are implemented (`android/README.md`).
+- Next: foreground service hosting the core for background sync/seeding, storage/notification permissions and runtime prompts, share intent, SAF/MediaStore pickers, Android Keystore wrapping, adaptive layout/touch polish, physical-device validation, APK/AAB release signing and CI.
 
 ### Phase 10: iOS ⬜
 - Qt for iOS build; foreground‑first scope with limited background refresh (documented iOS constraints), permissions, TestFlight/App Store.

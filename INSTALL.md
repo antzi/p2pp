@@ -254,12 +254,14 @@ API, volumes (`/data`, `/shared`) and how to test the node with the desktop app.
 ### Android (early Phase 9 developer build)
 
 An initial Qt 6 Quick Android target lives under `android/` and builds with
-`scripts/build-android.sh`. It embeds the core daemon, uses app-private storage,
-shares the QML UI with compact bottom-tab navigation, and supports native
-in-app pairing to a dedicated Peeria Node (HTTP) without a Python helper.
+`scripts/build-android.sh`; `scripts/build-android-openssl.sh` builds the
+bundled OpenSSL 3 TLS libraries for HTTPS. It embeds the core daemon, uses
+app-private storage, shares the QML UI with compact bottom-tab navigation, and
+supports native in-app pairing to a dedicated Peeria Node without a Python
+helper.
 Prerequisites and full notes/limitations are in [android/README.md](android/README.md).
 The app is currently a developer/sideload spike (no foreground service,
-Keystore wrapping, SAF pickers or bundled OpenSSL TLS libs yet).
+Keystore wrapping or SAF pickers yet).
 
 ### Releasing binaries
 

@@ -347,8 +347,16 @@ def main() -> int:
           "device.seed" in app_cpp and
           "root_chain.json" in app_cpp and
           "build-android.sh" in read("scripts/README.md") and
+          "build-android-openssl.sh" in read("scripts/README.md") and
+          "QT_ANDROID_EXTRA_LIBS" in android_cmake and
+          "libssl_3.so" in android_cmake and
+          "libcrypto_3.so" in android_cmake and
           "qt-cmake" in android_script and
           "android_arm64_v8a" in android_script and
+          "openssl-" in read("scripts/build-android-openssl.sh") and
+          "libssl_3.so" in read("scripts/build-android-openssl.sh") and
+          "libcrypto_3.so" in read("scripts/build-android-openssl.sh") and
+          "QT_ANDROID_EXTRA_LIBS" in android_readme and
           (ROOT / "android/README.md").is_file() and
           "Android (early Phase 9 developer build)" in read("INSTALL.md") and
           "Phase 9: Android" in read("PLAN.md") and

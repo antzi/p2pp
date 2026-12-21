@@ -3,6 +3,7 @@ build/
 build-flatpak/
 build-android/
 build-android-*/
+android/prebuilt/
 CMakeFiles/
 *.o
 *.a

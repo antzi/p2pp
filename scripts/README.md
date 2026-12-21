@@ -14,6 +14,7 @@ scripts/
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
 ├── build-android.sh            Build the Qt 6 Quick Android developer APK
+├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
 ├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
 ├── peeria-device-pair.py       Link a new delegated device using a one-time pairing code
 ├── peeria-node.service         Standalone systemd unit template for p2ppd
@@ -32,9 +33,11 @@ pull requests.
 against a Qt for Android kit and builds the APK with Gradle. It requires Qt 6
 for Android (`android_arm64_v8a`, or `android_x86_64` for the emulator),
 Android SDK platform 34/build-tools 34.0.0, NDK 25.1.8937393 and JDK 17.
-Point `PEERIA_QT_ANDROID`/`PEERIA_QT_HOST`/`PEERIA_JAVA_HOME` at local installs:
+Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
+`PEERIA_QT_ANDROID`/`PEERIA_QT_HOST`/`PEERIA_JAVA_HOME` at local installs:
 
 ```sh
+./scripts/build-android-openssl.sh --abi all
 ./scripts/build-android.sh --build-dir build-android
 # emulator target:
 PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
@@ -42,8 +45,8 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
-known limitations (foreground service, bundled TLS libraries, SAF pickers,
-Keystore wrapping and release signing are still pending).
+known limitations (foreground service, SAF pickers, Keystore wrapping and
+release signing are still pending).
 
 ## Multi-peer test harness
 

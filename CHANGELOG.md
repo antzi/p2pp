@@ -42,6 +42,9 @@ recommends upgrading when the latest published version is newer.
   Android package/manifest/icon and `scripts/build-android.sh`. Core gained
   Android-compatible SHA-1, legacy MSE responder and UPnP stubs without
   OpenSSL/miniupnpc; bootstrap persistence now follows the configured DB path.
+  `scripts/build-android-openssl.sh` builds OpenSSL 3.0.22 Android
+  `libssl_3.so`/`libcrypto_3.so` libraries bundled via `QT_ANDROID_EXTRA_LIBS`,
+  enabling HTTPS server pairing and update checks.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

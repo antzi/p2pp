@@ -26,6 +26,15 @@ sdkmanager "platforms;android-34" "build-tools;34.0.0" \
 
 ## Build
 
+First build the Android OpenSSL TLS libraries (once per ABI; output goes to
+`android/prebuilt/openssl/<abi>/`, which is gitignored):
+
+```sh
+./scripts/build-android-openssl.sh --abi all
+```
+
+Then build the APK:
+
 ```sh
 ./scripts/build-android.sh --build-dir build-android
 # For an emulator APK with the x86_64 Qt kit:
@@ -36,7 +45,9 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
 The script configures with `qt-cmake`, builds the `apk` target and prints the
 APK path under `build-android/android/android-build/build/outputs/apk/`.
 Debug builds are signed for `adb install -r`; release builds need a release
-keystore configured separately.
+keystore configured separately. When `android/prebuilt/openssl/<abi>/libssl_3.so`
+and `libcrypto_3.so` exist, CMake bundles them into the APK through
+`QT_ANDROID_EXTRA_LIBS` so QtNetwork's OpenSSL backend can perform HTTPS.
 
 ## Implemented in this spike
 
@@ -52,7 +63,9 @@ keystore configured separately.
 - Native first-run server pairing in `AppController` using QtNetwork +
   libsodium (no Python helper needed): calls the device pairing API, writes
   `device.seed`, `device_cert.json` and `root_chain.json`, and starts the core
-  as a delegated server-held device.
+  as a delegated server-held device. HTTPS works with bundled OpenSSL 3
+  (`libssl_3.so`/`libcrypto_3.so`, built by `scripts/build-android-openssl.sh`),
+  including update checks against the canonical GitHub VERSION URL.
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
@@ -62,10 +75,6 @@ keystore configured separately.
 
 ## Known limitations / next steps
 
-- **HTTPS/TLS:** Qt's OpenSSL TLS backend needs Android `libssl`/`libcrypto`
-  libraries bundled with the APK. Until then server pairing works over HTTP
-  (for example a LAN server) and update checks report offline. Bundle matching
-  OpenSSL Android libraries via `QT_ANDROID_EXTRA_LIBS` in the next step.
 - **Background operation:** the core currently runs while the Qt activity is
   alive. Add an Android foreground service with a persistent notification,
   lifecycle/wake-lock handling, and permission prompts (Android 13+
