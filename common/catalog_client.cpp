@@ -8,8 +8,10 @@
 #include <cstdlib>
 #include <ctime>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <sstream>
+#include <sys/stat.h>
 
 namespace peeria {
 namespace catalog {
@@ -52,7 +54,169 @@ bool CatalogClient::open(std::string &error)
         return false;
     }
     m_sync = std::make_unique<CatalogSyncSession>(*m_store);
+    loadRetentionSettings();
     return true;
+}
+
+void CatalogClient::loadRetentionSettings()
+{
+    RetentionSettings parsed = defaultRetentionSettings();
+    std::ifstream f(m_data_dir + "/retention_policy.json");
+    if (f) {
+        std::ostringstream buf;
+        buf << f.rdbuf();
+        const std::string raw = buf.str();
+        if (!raw.empty()) {
+            std::string error;
+            RetentionSettings loaded;
+            if (parseRetentionSettingsJson(raw, loaded, error))
+                parsed = std::move(loaded);
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    m_retention_settings = std::move(parsed);
+}
+
+void CatalogClient::saveRetentionSettingsLocked() const
+{
+    const std::string path = m_data_dir + "/retention_policy.json";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f)
+        return;
+    f << retentionSettingsToJson(m_retention_settings) << "\n";
+    f.close();
+    ::chmod(path.c_str(), 0600);
+}
+
+std::string CatalogClient::retentionSettingsJson() const
+{
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    return retentionSettingsToJson(m_retention_settings) + "\n";
+}
+
+bool CatalogClient::applyRetentionPolicyRequest(const std::string &raw,
+                                                std::string &response_json,
+                                                std::string &error)
+{
+    error.clear();
+    json::Value body;
+    if (!json::parse(raw, body, &error) || !body.isObject()) {
+        if (error.empty())
+            error = "retention policy request must be a JSON object";
+        return false;
+    }
+    RetentionSettings updated;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        updated = m_retention_settings;
+    }
+    if (!applyRetentionPolicyJson(body, updated.policy, error))
+        return false;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_settings = std::move(updated);
+        saveRetentionSettingsLocked();
+    }
+    response_json = retentionSettingsJson();
+    return true;
+}
+
+bool CatalogClient::applyRetentionOverrideRequest(const std::string &raw,
+                                                  std::string &response_json,
+                                                  std::string &error)
+{
+    error.clear();
+    json::Value body;
+    if (!json::parse(raw, body, &error) || !body.isObject()) {
+        if (error.empty())
+            error = "retention override request must be a JSON object";
+        return false;
+    }
+    const std::string scope = lower(body.getString("scope", ""));
+    const std::string id = lower(body.getString("id", ""));
+    if (scope != "post" && scope != "author") {
+        error = "scope must be post or author";
+        return false;
+    }
+    if (!isHex(id, 64)) {
+        error = "override id must be 64 hexadecimal characters";
+        return false;
+    }
+    RetentionSettings updated;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        updated = m_retention_settings;
+    }
+    auto &overrides = scope == "post" ? updated.post_overrides
+                                      : updated.author_overrides;
+    RetentionOverride ov;
+    auto existing = overrides.find(id);
+    if (existing != overrides.end())
+        ov = existing->second;
+    bool cleared = false;
+    if (!applyRetentionOverrideJson(body, ov, cleared, error))
+        return false;
+    if (cleared)
+        overrides.erase(id);
+    else
+        overrides[id] = ov;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_settings = std::move(updated);
+        saveRetentionSettingsLocked();
+    }
+    response_json = retentionSettingsJson();
+    return true;
+}
+
+bool CatalogClient::retentionShouldAutoFetch(const std::string &post_id,
+                                             const std::string &action) const
+{
+    std::string author;
+    if (m_store) {
+        FeedEntry target;
+        std::string err;
+        if (m_store->getEntryById(post_id, target, err))
+            author = lower(target.author);
+    }
+    RetentionSettings settings;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        settings = m_retention_settings;
+    }
+    const RetentionPolicy &policy = settings.policy;
+    bool fetch = false;
+    if (action == "share")
+        fetch = policy.auto_fetch_on_share;
+    else if (action == "comment")
+        fetch = policy.auto_fetch_on_comment;
+    else if (action == "positive_reaction")
+        fetch = policy.auto_fetch_on_positive_reaction;
+    bool stopped = false;
+    auto apply = [&](const RetentionOverride &ov) {
+        if (!ov.set)
+            return;
+        if (ov.pin)
+            fetch = true;
+        if (ov.stop_seeding) {
+            stopped = true;
+            fetch = false;
+        }
+        if (ov.has_auto_fetch)
+            fetch = ov.auto_fetch;
+    };
+    if (!author.empty()) {
+        auto it = settings.author_overrides.find(author);
+        if (it != settings.author_overrides.end())
+            apply(it->second);
+    }
+    auto pit = settings.post_overrides.find(lower(post_id));
+    if (pit != settings.post_overrides.end())
+        apply(pit->second);
+    if (stopped && !(pit != settings.post_overrides.end() &&
+                     pit->second.has_auto_fetch && pit->second.auto_fetch))
+        return false;
+    return fetch;
 }
 
 void CatalogClient::setCallbacks(CatalogClientCallbacks callbacks)
@@ -247,7 +411,7 @@ bool CatalogClient::publishEntry(const std::string &kind,
         return false;
     out_entry = entry;
     if (isHex(normalized_repost, 64))
-        ensurePostMediaRetained(normalized_repost, now);
+        ensurePostMediaRetained(normalized_repost, now, "share");
     return true;
 }
 
@@ -459,7 +623,7 @@ bool CatalogClient::publishComment(const std::string &post_id,
         return false;
     out_activity = activity;
     broadcastPostActivity(activity);
-    ensurePostMediaRetained(pid, now);
+    ensurePostMediaRetained(pid, now, "comment");
     return true;
 }
 
@@ -508,8 +672,9 @@ bool CatalogClient::publishReaction(const std::string &post_id,
         return false;
     out_activity = activity;
     broadcastPostActivity(activity);
-    if (activity.kind == "reaction" && !remove)
-        ensurePostMediaRetained(pid, now);
+    if (activity.kind == "reaction" && !remove &&
+        isPositiveContentReaction(reaction))
+        ensurePostMediaRetained(pid, now, "positive_reaction");
     return true;
 }
 
@@ -569,9 +734,12 @@ void CatalogClient::requestPostActivity(const std::string &post_id,
 }
 
 void CatalogClient::ensurePostMediaRetained(const std::string &post_id,
-                                            uint64_t now)
+                                            uint64_t now,
+                                            const std::string &action)
 {
     if (!m_store || !isHex(post_id, 64))
+        return;
+    if (!action.empty() && !retentionShouldAutoFetch(post_id, action))
         return;
     FeedEntry target;
     std::string error;

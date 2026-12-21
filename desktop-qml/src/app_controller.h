@@ -66,6 +66,8 @@ class AppController : public QObject {
     Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY versionCheckChanged)
     Q_PROPERTY(bool versionCheckBusy READ versionCheckBusy NOTIFY versionCheckChanged)
     Q_PROPERTY(QString updateUrl READ updateUrl NOTIFY versionCheckChanged)
+    Q_PROPERTY(QString retentionSettingsJson READ retentionSettingsJson NOTIFY retentionSettingsChanged)
+    Q_PROPERTY(QString retentionStatus READ retentionStatus NOTIFY retentionSettingsChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
@@ -115,6 +117,8 @@ public:
     bool updateAvailable() const { return m_updateAvailable; }
     bool versionCheckBusy() const { return m_versionCheckBusy; }
     QString updateUrl() const { return m_updateUrl; }
+    QString retentionSettingsJson() const { return m_retentionSettingsJson; }
+    QString retentionStatus() const { return m_retentionStatus; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
@@ -142,6 +146,11 @@ public:
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
     Q_INVOKABLE void checkForUpdates();
+    Q_INVOKABLE void refreshRetentionSettings();
+    Q_INVOKABLE void saveRetentionPolicyJson(const QString &jsonText);
+    Q_INVOKABLE void saveRetentionOverrideJson(const QString &scope,
+                                               const QString &id,
+                                               const QString &overrideJson);
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
     Q_INVOKABLE void completeDeviceHeldOnboarding();
     Q_INVOKABLE void completeServerHeldOnboarding(const QString &serverUrl,
@@ -198,6 +207,7 @@ signals:
     void onboardingChanged();
     void primaryLinkStatusChanged();
     void versionCheckChanged();
+    void retentionSettingsChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -298,6 +308,9 @@ private:
     bool m_updateAvailable = false;
     bool m_versionCheckBusy = false;
     QString m_updateUrl = QStringLiteral("https://github.com/antzi/p2pp/releases/latest");
+    QString m_versionSourceUrl = QStringLiteral("https://raw.githubusercontent.com/antzi/p2pp/master/VERSION");
+    QString m_retentionSettingsJson;
+    QString m_retentionStatus;
     OwnDeviceDirectoryState m_ownDirectory;
     OwnDeviceSyncChunkMap m_syncChunks;
     QHash<QString, quint64> m_readState;

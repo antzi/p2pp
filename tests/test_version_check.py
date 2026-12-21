@@ -97,7 +97,8 @@ def main() -> int:
               checked.get("latest_version") == "9.9.9" and
               checked.get("update_available") is True and
               "Update available" in checked.get("status", "") and
-              checked.get("update_url") == "https://example.invalid/peeria/releases",
+              checked.get("update_url") == "https://example.invalid/peeria/releases" and
+              checked.get("source_url") == mock.url,
               "Node version check recommends upgrade when a newer version exists")
 
         mock.payload = (version + "\n").encode()
@@ -140,6 +141,7 @@ def main() -> int:
         check(result.get("current_version") == version and
               result.get("update_available") is True and
               result.get("update_url") == "https://example.invalid/peeria/releases" and
+              result.get("source_url") == mock.url and
               "Update available" in result.get("status", "") and
               (os.stat(result_path).st_mode & 0o777) == 0o600,
               "desktop app checks for updates and records upgrade recommendation mode 0600")

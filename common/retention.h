@@ -123,7 +123,7 @@ bool applyRetentionOverrideJson(const json::Value &root,
 bool parseRetentionSettingsJson(const std::string &raw,
                                 RetentionSettings &out, std::string &error);
 RetentionDecision evaluateRetention(
-    const RetentionPolicy &policy, const RetentionPostSignals &signals,
+    const RetentionPolicy &policy, const RetentionPostSignals &post_signals,
     const RetentionOverride *post_override = nullptr,
     const RetentionOverride *author_override = nullptr);
 

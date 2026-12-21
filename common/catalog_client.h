@@ -7,11 +7,13 @@
 #include "collection_content.h"
 #include "content_sync.h"
 #include "feed.h"
+#include "retention.h"
 
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <utility>
@@ -108,6 +110,16 @@ public:
 
     /* Publish signed feed events (queued in pending_entries) and seal them
        into immutable feed segments. */
+    std::string retentionSettingsJson() const;
+    bool applyRetentionPolicyRequest(const std::string &raw,
+                                     std::string &response_json,
+                                     std::string &error);
+    bool applyRetentionOverrideRequest(const std::string &raw,
+                                       std::string &response_json,
+                                       std::string &error);
+    bool retentionShouldAutoFetch(const std::string &post_id,
+                                  const std::string &action) const;
+
     bool publishEntry(const std::string &kind, const std::string &text,
                       const std::vector<FeedMediaRef> &media,
                       const std::string &repost_of, const std::string &extra,
@@ -130,7 +142,8 @@ public:
                           std::string &error) const;
     void requestPostActivity(const std::string &post_id,
                              const std::string &recipient_pk_hex = "");
-    void ensurePostMediaRetained(const std::string &post_id, uint64_t now);
+    void ensurePostMediaRetained(const std::string &post_id, uint64_t now,
+                                 const std::string &action = "");
 
     /* Publish a local multi-file collection and announce available blocks. */
     bool publishLocalCollection(const std::string &title,
@@ -206,6 +219,8 @@ private:
                         const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
                         const std::string &exclude_pk_hex = "");
     void broadcastHeadUpdate(const FeedHead &head);
+    void loadRetentionSettings();
+    void saveRetentionSettingsLocked() const;
     bool signAndStorePostActivity(PostActivity &activity, uint64_t now,
                                   std::string &error);
     void broadcastPostActivity(const PostActivity &activity,
@@ -225,6 +240,8 @@ private:
     uint64_t m_blocks_served = 0;
     uint64_t m_retries = 0;
     std::map<std::string, uint64_t> m_activity_requested;
+    mutable std::mutex m_retention_mutex;
+    RetentionSettings m_retention_settings;
 };
 
 } // namespace catalog

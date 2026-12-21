@@ -766,6 +766,109 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                implicitHeight: retentionCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: retentionCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 22
+                    spacing: 8
+
+                    Text {
+                        text: "Retention policy"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or set a per-post or per-author override such as {\"pin\":true}, {\"stop_seeding\":true} or {\"clear\":true}."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    TextArea {
+                        id: retentionPolicyArea
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 150
+                        text: app.retentionSettingsJson
+                        color: theme.text
+                        selectionColor: theme.accent
+                        selectByMouse: true
+                        wrapMode: TextArea.NoWrap
+                        font.family: "monospace"
+                        font.pixelSize: 11
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: "Retention policy JSON"
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Reload"
+                            small: true
+                            accessibleName: "Reload retention policy"
+                            onClicked: app.refreshRetentionSettings()
+                        }
+                        AppButton {
+                            text: "Save policy"
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Save retention policy"
+                            onClicked: app.saveRetentionPolicyJson(retentionPolicyArea.text)
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: app.retentionStatus
+                            color: theme.textMuted
+                            font.pixelSize: 10
+                            elide: Text.ElideRight
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Retention status: " + text
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: retentionScopeField
+                            Layout.preferredWidth: 90
+                            text: "post"
+                            placeholderText: "post/author"
+                            accessibleName: "Retention override scope"
+                        }
+                        AppTextField {
+                            id: retentionIdField
+                            Layout.fillWidth: true
+                            placeholderText: "64-hex post id or author identity"
+                            accessibleName: "Retention override id"
+                        }
+                        AppTextField {
+                            id: retentionOverrideField
+                            Layout.preferredWidth: 170
+                            placeholderText: "{\"pin\":true}"
+                            accessibleName: "Retention override JSON"
+                        }
+                        AppButton {
+                            text: "Apply override"
+                            small: true
+                            accessibleName: "Apply retention override"
+                            onClicked: app.saveRetentionOverrideJson(
+                                retentionScopeField.text, retentionIdField.text,
+                                retentionOverrideField.text)
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 implicitHeight: aboutCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface
@@ -852,6 +955,10 @@ Item {
         function onExpertModeChanged() {
             if (app.expertMode)
                 root.refreshDiagnostics();
+        }
+        function onRetentionSettingsChanged() {
+            if (!retentionPolicyArea.activeFocus)
+                retentionPolicyArea.text = app.retentionSettingsJson;
         }
     }
 

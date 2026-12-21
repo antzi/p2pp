@@ -249,6 +249,24 @@ int main()
     CHECK(bob.contentStatus().blocks_received >= bstatus.block_count,
           "bob records received blocks");
 
+    std::string retention_response;
+    CHECK(alice.retentionSettingsJson().find("\"v\":1") != std::string::npos,
+          "client retention settings default loaded");
+    CHECK(alice.applyRetentionPolicyRequest(
+              "{\"auto_fetch_on_comment\":false}", retention_response, err),
+          "client retention policy update succeeds");
+    CHECK(!alice.retentionShouldAutoFetch(entry.id, "comment"),
+          "client retention policy opt-out controls auto-fetch");
+    CHECK(alice.applyRetentionOverrideRequest(
+              "{\"scope\":\"post\",\"id\":\"" + entry.id +
+                  "\",\"auto_fetch\":true}",
+              retention_response, err),
+          "client per-post retention override succeeds");
+    CHECK(alice.retentionShouldAutoFetch(entry.id, "comment"),
+          "client post auto_fetch override beats policy opt-out");
+    CHECK(std::filesystem::is_regular_file(dir_a + "/retention_policy.json"),
+          "client retention policy is persisted on disk");
+
     std::filesystem::remove_all(root, ec);
     if (g_failures) {
         std::fprintf(stderr, "test_catalog_client: %d failure(s)\n", g_failures);

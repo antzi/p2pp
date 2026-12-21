@@ -399,6 +399,15 @@ def main() -> int:
     check("appVersion" in app_h and "checkForUpdates" in app_h and
           "checkForUpdates" in app_cpp and "version_check.json" in app_cpp and
           "PEERIA_VERSION_CHECK_URL" in app_cpp and
+          "retentionSettingsJson" in app_h and
+          "saveRetentionPolicyJson" in app_cpp and
+          "saveRetentionOverrideJson" in app_cpp and
+          "Retention policy" in settings_qml and
+          "applyRetentionPolicyRequest" in read("common/catalog_client.cpp") and
+          "retention_policy.json" in read("common/catalog_client.cpp") and
+          "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION" in app_cpp and
+          "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION" in server_api and
+          "source_url" in app_cpp and "source_url" in server_api and
           "/api/version/check" in server_api and "/api/version" in server_api and
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and

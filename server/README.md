@@ -241,7 +241,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/` | — | Embedded Web UI |
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/version` | — | Current Peeria Node application version |
-| GET | `/api/version/check` | optional `?force=1` | Best-effort update check against `PEERIA_VERSION_CHECK_URL` (default GitHub `VERSION`), returns `current_version`, `latest_version`, `update_available`, status and update URL (cached 1h unless forced; `PEERIA_UPDATE_URL` overrides download URL) |
+| GET | `/api/version/check` | optional `?force=1` | Best-effort update check using the GitHub repository `VERSION` file (`https://raw.githubusercontent.com/antzi/p2pp/master/VERSION`) as canonical source of truth; returns `current_version`, `latest_version`, `update_available`, status, `update_url` and `source_url` (cached 1h per source unless forced; `PEERIA_VERSION_CHECK_URL`/`PEERIA_UPDATE_URL` are test/private-mirror overrides) |
 | GET | `/api/retention` | — | Effective retention policy defaults and per-post/per-author overrides (`retention_policy.json`) |
 | POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities, auto-fetch flags) | Update retention defaults; persisted mode 0600 |
 | GET | `/api/retention/plan` | optional `?post_id=<64 hex>` | Explainable retention decisions for posts and referenced collections (keep/evict, auto-fetch, reasons, availability hold/count, priority, expiry, completeness, pin state) |

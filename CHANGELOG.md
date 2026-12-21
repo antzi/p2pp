@@ -37,6 +37,11 @@ recommends upgrading when the latest published version is newer.
   retained posts.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
+- Made GitHub repository `VERSION` the explicit canonical source of truth for
+  desktop/Node update checks (`source_url` returned/recorded), with env URL
+  overrides limited to tests/private mirrors.
+- Added desktop retention policy persistence/auto-fetch opt-out handling in the
+  shared catalog client and a Settings retention editor with override controls.
 
 ## 0.2.0 — 2026-12-21
 

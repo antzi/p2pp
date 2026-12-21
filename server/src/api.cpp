@@ -149,14 +149,18 @@ std::string serverVersionCheckJson(bool force, std::string &error)
     static std::mutex mutex;
     static time_t cached_at = 0;
     static std::string cached;
+    static std::string cached_url;
     std::lock_guard<std::mutex> lock(mutex);
     const time_t now = std::time(nullptr);
-    if (!force && !cached.empty() && now - cached_at < 3600)
-        return cached;
+    /* The GitHub repository VERSION file is the canonical application version
+       source of truth; the env override is for tests/private mirrors only. */
     const char *env_url = std::getenv("PEERIA_VERSION_CHECK_URL");
-    std::string url = env_url && env_url[0]
+    const std::string url = env_url && env_url[0]
         ? env_url
         : "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION";
+    if (!force && !cached.empty() && cached_url == url &&
+        now - cached_at < 3600)
+        return cached;
     std::string raw;
     if (!fetchVersionText(url, raw, error))
         return std::string();
@@ -198,8 +202,10 @@ std::string serverVersionCheckJson(bool force, std::string &error)
         << ",\"latest_version\":" << quote(latest)
         << ",\"update_available\":" << (update_available ? "true" : "false")
         << ",\"status\":" << quote(status)
-        << ",\"update_url\":" << quote(update_url) << "}\n";
+        << ",\"update_url\":" << quote(update_url)
+        << ",\"source_url\":" << quote(url) << "}\n";
     cached = out.str();
+    cached_url = url;
     cached_at = now;
     return cached;
 }

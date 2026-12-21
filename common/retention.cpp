@@ -529,16 +529,16 @@ bool parseRetentionSettingsJson(const std::string &raw,
 }
 
 RetentionDecision evaluateRetention(
-    const RetentionPolicy &policy, const RetentionPostSignals &signals,
+    const RetentionPolicy &policy, const RetentionPostSignals &post_signals,
     const RetentionOverride *post_override,
     const RetentionOverride *author_override)
 {
     RetentionDecision decision;
     const RetentionTierPolicy *author_tier =
-        tierFor(policy, signals.author_relation);
+        tierFor(policy, post_signals.author_relation);
     const RetentionTierPolicy *share_tier =
-        tierFor(policy, signals.share_relation);
-    const bool share_has_meaning = signals.share_relation !=
+        tierFor(policy, post_signals.share_relation);
+    const bool share_has_meaning = post_signals.share_relation !=
         RetentionRelation::Unknown;
     const RetentionTierPolicy *chosen = author_tier;
     if (share_has_meaning && tierBetter(*share_tier, *author_tier))
@@ -546,22 +546,22 @@ RetentionDecision evaluateRetention(
     decision.retain_until =
         chosen->ttl_seconds == 0
             ? 0
-            : static_cast<uint64_t>(std::max<int64_t>(0, signals.post_ts)) +
+            : static_cast<uint64_t>(std::max<int64_t>(0, post_signals.post_ts)) +
                   chosen->ttl_seconds;
     decision.priority = chosen->priority;
     decision.protected_item = chosen->protected_tier;
     decision.auto_fetch = chosen->auto_fetch;
     decision.min_complete_replicas = chosen->min_complete_replicas;
     decision.reasons.push_back(std::string("author:") +
-                               retentionRelationName(signals.author_relation));
+                               retentionRelationName(post_signals.author_relation));
     if (share_has_meaning)
         decision.reasons.push_back(std::string("share:") +
-                                   retentionRelationName(signals.share_relation));
+                                   retentionRelationName(post_signals.share_relation));
 
-    const int64_t now = signals.now;
-    const int64_t post_ts = signals.post_ts;
-    if (signals.shared_by_user) {
-        const int64_t ts = eventTimestamp(signals.shared_by_user_ts, post_ts,
+    const int64_t now = post_signals.now;
+    const int64_t post_ts = post_signals.post_ts;
+    if (post_signals.shared_by_user) {
+        const int64_t ts = eventTimestamp(post_signals.shared_by_user_ts, post_ts,
                                           now);
         extendUntil(decision,
                     durationUntil(ts, policy.shared_retention_seconds));
@@ -569,8 +569,8 @@ RetentionDecision evaluateRetention(
         decision.auto_fetch = decision.auto_fetch || policy.auto_fetch_on_share;
         decision.reasons.push_back("shared_by_user");
     }
-    if (signals.commented_by_user) {
-        const int64_t ts = eventTimestamp(signals.commented_ts, post_ts, now);
+    if (post_signals.commented_by_user) {
+        const int64_t ts = eventTimestamp(post_signals.commented_ts, post_ts, now);
         extendUntil(decision,
                     durationUntil(ts, policy.commented_retention_seconds));
         decision.priority =
@@ -579,8 +579,8 @@ RetentionDecision evaluateRetention(
             decision.auto_fetch || policy.auto_fetch_on_comment;
         decision.reasons.push_back("commented_by_user");
     }
-    if (signals.positive_content_reaction) {
-        const int64_t ts = eventTimestamp(signals.positive_reaction_ts,
+    if (post_signals.positive_content_reaction) {
+        const int64_t ts = eventTimestamp(post_signals.positive_reaction_ts,
                                           post_ts, now);
         extendUntil(decision, durationUntil(
                                   ts, policy.positive_reaction_retention_seconds));
@@ -590,12 +590,12 @@ RetentionDecision evaluateRetention(
             decision.auto_fetch || policy.auto_fetch_on_positive_reaction;
         decision.reasons.push_back("positive_content_reaction");
     }
-    if (signals.negative_content_reaction) {
+    if (post_signals.negative_content_reaction) {
         /* Neutral by default: disliking the news must not suppress reach. */
         decision.reasons.push_back("negative_content_reaction:neutral");
     }
-    if (signals.positive_post_assessment) {
-        const int64_t ts = eventTimestamp(signals.positive_assessment_ts,
+    if (post_signals.positive_post_assessment) {
+        const int64_t ts = eventTimestamp(post_signals.positive_assessment_ts,
                                           post_ts, now);
         extendUntil(decision, durationUntil(
                                   ts, policy.positive_assessment_retention_seconds));
@@ -603,15 +603,15 @@ RetentionDecision evaluateRetention(
             std::max(decision.priority, policy.positive_assessment_priority);
         decision.reasons.push_back("positive_post_assessment");
     }
-    if (signals.negative_post_assessment) {
+    if (post_signals.negative_post_assessment) {
         const bool protected_author =
             chosen->protected_tier ||
-            signals.author_relation == RetentionRelation::Own ||
-            signals.author_relation == RetentionRelation::EndorsedContact;
+            post_signals.author_relation == RetentionRelation::Own ||
+            post_signals.author_relation == RetentionRelation::EndorsedContact;
         const bool active_user_contribution =
-            signals.shared_by_user || signals.commented_by_user;
+            post_signals.shared_by_user || post_signals.commented_by_user;
         if (!protected_author && !active_user_contribution) {
-            const int64_t ts = eventTimestamp(signals.negative_assessment_ts,
+            const int64_t ts = eventTimestamp(post_signals.negative_assessment_ts,
                                               post_ts, now);
             if (policy.negative_assessment_retention_seconds == 0) {
                 decision.evict_allowed = true;
@@ -647,7 +647,7 @@ RetentionDecision evaluateRetention(
                 decision.retain_until;
         const bool floor_unmet =
             decision.min_complete_replicas > 0 &&
-            signals.observed_complete_replicas <
+            post_signals.observed_complete_replicas <
                 decision.min_complete_replicas;
         decision.availability_hold =
             expired && decision.protected_item && floor_unmet;

@@ -135,16 +135,19 @@ Implemented in this slice (`0.3.0`):
   metadata retained), quota pruning ordered by stop/priority/expiry/received
   time while skipping protected items and manual pins, and throttled
   quota-aware auto-fetch for missing blocks of retained posts.
+- Desktop client integration: `CatalogClient` persists `retention_policy.json`,
+  honors policy/override auto-fetch flags, and the desktop Settings page exposes
+  the retention policy JSON and per-post/per-author override controls.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
-  `test_retention_api`, updated `test_comments_workflow`.
+  `test_retention_api`, `test_catalog_client`, updated `test_comments_workflow`.
 
 Next milestones:
 
 1. Availability observation refinement (hysteresis/jitter, complete-vs-partial
    replica freshness policy, protected re-fetch), and replacing the bootstrap
    media pin hook with pure policy-managed retention state.
-2. Desktop Settings controls and explainability views for retention decisions
-   (per-tier/override reason, availability and expiry state).
+2. Desktop explainability views for retention decisions (per-tier/override
+   reason, availability and expiry state) and cross-device override UI polish.
 3. Post-quality assessment peer-review weighting and UI controls separate from
    content reactions.
 4. Encrypted own-device policy/inventory sync, node-role placement and

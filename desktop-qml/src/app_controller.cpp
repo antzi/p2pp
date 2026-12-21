@@ -727,6 +727,7 @@ void AppController::onDaemonReady()
         m_catalogTimer->start();
     setupRemotePrimaryLink();
     refreshFeed();
+    refreshRetentionSettings();
 }
 
 void AppController::catalogTick()
@@ -2093,6 +2094,7 @@ void AppController::saveVersionCheckResult() const
     obj.insert(QStringLiteral("update_available"), m_updateAvailable);
     obj.insert(QStringLiteral("status"), m_versionCheckStatus);
     obj.insert(QStringLiteral("update_url"), m_updateUrl);
+    obj.insert(QStringLiteral("source_url"), m_versionSourceUrl);
     obj.insert(QStringLiteral("checked_at"),
                static_cast<qint64>(QDateTime::currentSecsSinceEpoch()));
     QFile f(m_dataDir + QStringLiteral("/version_check.json"));
@@ -2112,9 +2114,12 @@ void AppController::checkForUpdates()
     emit versionCheckChanged();
     if (!m_versionNam)
         m_versionNam = new QNetworkAccessManager(this);
+    /* The GitHub repository VERSION file is the canonical version source of
+       truth; the env override is only for tests/private mirrors. */
     QString url = qEnvironmentVariable("PEERIA_VERSION_CHECK_URL").trimmed();
     if (url.isEmpty())
         url = QStringLiteral("https://raw.githubusercontent.com/antzi/p2pp/master/VERSION");
+    m_versionSourceUrl = url;
     QUrl parsed(url);
     if (!parsed.isValid() || parsed.host().isEmpty() ||
         (parsed.scheme() != QLatin1String("http") &&
@@ -2196,6 +2201,90 @@ void AppController::checkForUpdates()
         }
         saveVersionCheckResult();
         emit versionCheckChanged();
+    });
+}
+
+void AppController::refreshRetentionSettings()
+{
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    m_core->postCatalogAction([this](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        const std::string json = catalog.retentionSettingsJson();
+        QMetaObject::invokeMethod(this, [this, json]() {
+            m_retentionSettingsJson = QString::fromStdString(json).trimmed();
+            if (m_retentionStatus.isEmpty())
+                m_retentionStatus = QStringLiteral("Retention defaults and overrides (JSON)");
+            emit retentionSettingsChanged();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::saveRetentionPolicyJson(const QString &jsonText)
+{
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    const std::string raw = jsonText.toStdString();
+    m_core->postCatalogAction([this, raw](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        std::string response, err;
+        const bool ok = catalog.applyRetentionPolicyRequest(raw, response, err);
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, response]() {
+            if (ok) {
+                m_retentionSettingsJson =
+                    QString::fromStdString(response).trimmed();
+                m_retentionStatus = QStringLiteral("Retention policy saved");
+                emit retentionSettingsChanged();
+                toast(QStringLiteral("Retention policy saved"));
+            } else {
+                m_retentionStatus =
+                    QStringLiteral("Retention policy error: %1").arg(message);
+                emit retentionSettingsChanged();
+                toast(QStringLiteral("Retention policy failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::saveRetentionOverrideJson(const QString &scope,
+                                               const QString &id,
+                                               const QString &overrideJson)
+{
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    QJsonParseError perr;
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        overrideJson.toUtf8(), &perr);
+    if (perr.error != QJsonParseError::NoError || !doc.isObject()) {
+        toast(QStringLiteral("Override must be a JSON object"));
+        return;
+    }
+    QJsonObject obj = doc.object();
+    obj.insert(QStringLiteral("scope"), scope.trimmed().toLower());
+    obj.insert(QStringLiteral("id"), id.trimmed().toLower());
+    const std::string raw =
+        QJsonDocument(obj).toJson(QJsonDocument::Compact).toStdString();
+    m_core->postCatalogAction([this, raw](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        std::string response, err;
+        const bool ok = catalog.applyRetentionOverrideRequest(raw, response, err);
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, response]() {
+            if (ok) {
+                m_retentionSettingsJson =
+                    QString::fromStdString(response).trimmed();
+                m_retentionStatus = QStringLiteral("Retention override saved");
+                emit retentionSettingsChanged();
+                toast(QStringLiteral("Retention override saved"));
+            } else {
+                m_retentionStatus =
+                    QStringLiteral("Retention override error: %1").arg(message);
+                emit retentionSettingsChanged();
+                toast(QStringLiteral("Retention override failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
     });
 }
 
