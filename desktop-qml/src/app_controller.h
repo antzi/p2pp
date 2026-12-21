@@ -15,6 +15,7 @@
 #include "contact_model.h"
 #include "feed_model.h"
 #include "conversation_model.h"
+#include "own_device_sync.h"
 
 class QTimer;
 class QProcess;
@@ -204,10 +205,21 @@ private:
         QString timestamp;
         QString status; /* sending | sent | failed (outgoing) */
         bool outgoing = false;
+        qint64 epoch = 0; /* Unix seconds for ordering/dedup/sync */
     };
 
     void rebuildConversation();
     QVariantList previewLinksForText(const QString &text);
+    void loadPersistedState();
+    void savePersistedMessages() const;
+    void saveReadState() const;
+    void saveRemovedContacts() const;
+    void handleDirectoryEnvelope(const QString &author, const QByteArray &payload);
+    void handleSyncEnvelope(const QString &author, const QByteArray &payload);
+    void handleOwnShareEnvelope(const QString &author, const QByteArray &payload);
+    void applyOwnSyncState(const QByteArray &json);
+    void scheduleOwnStateSync();
+    void sendOwnStateSyncNow();
     void loadLinkPreviewSettings();
     void saveLinkPreviewSettings() const;
     void loadAppPreferences();
@@ -262,6 +274,14 @@ private:
     QString m_primaryLinkStatus;
     qint64 m_lastPrimaryP2pAttemptAt = 0;
     QString m_lastPrimaryP2pTarget;
+    OwnDeviceDirectoryState m_ownDirectory;
+    OwnDeviceSyncChunkMap m_syncChunks;
+    QHash<QString, quint64> m_readState;
+    QHash<QString, bool> m_contactAutoDownload;
+    QSet<QString> m_removedContacts;
+    QTimer *m_syncDebounceTimer = nullptr;
+    QByteArray m_lastSentSyncDigest;
+    bool m_applyingSyncState = false;
     QVariantList m_sharedMedia;
     QHash<QString, QVariantMap> m_catalogMediaRefs;
 

@@ -140,6 +140,72 @@ bool CoreThread::callCatalogSync(
     return task->done;
 }
 
+bool CoreThread::openDeviceSealed(const QByteArray &cipher, QByteArray &plain,
+                                  int timeout_ms)
+{
+    plain.clear();
+    if (!m_daemon || !m_daemonReady || cipher.isEmpty())
+        return false;
+    struct Task {
+        std::function<void()> fn;
+        std::mutex mutex;
+        std::condition_variable cv;
+        bool done = false;
+        bool opened = false;
+        QByteArray result;
+    };
+    auto task = std::make_shared<Task>();
+    p2pp_daemon_t *d = m_daemon;
+    Task *rawTask = task.get();
+    task->fn = [d, cipher, rawTask]() {
+        uint8_t *out = nullptr;
+        size_t outLen = 0;
+        if (p2pp_daemon_open_device_sealed(
+                d, reinterpret_cast<const uint8_t *>(cipher.constData()),
+                static_cast<size_t>(cipher.size()), &out, &outLen) == 0) {
+            if (out && outLen > 0)
+                rawTask->result = QByteArray(reinterpret_cast<const char *>(out),
+                                             static_cast<int>(outLen));
+            else
+                rawTask->result.clear();
+            if (out)
+                free(out);
+            rawTask->opened = true;
+        }
+    };
+    auto *holder = new std::shared_ptr<Task>(task);
+    if (p2pp_daemon_post(d, [](void *ud) {
+            auto *h = static_cast<std::shared_ptr<Task> *>(ud);
+            std::shared_ptr<Task> t = *h;
+            delete h;
+            t->fn();
+            {
+                std::lock_guard<std::mutex> lock(t->mutex);
+                t->done = true;
+            }
+            t->cv.notify_all();
+        }, holder) != 0) {
+        delete holder;
+        return false;
+    }
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    std::unique_lock<std::mutex> lock(task->mutex);
+    while (!task->done) {
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+            deadline - std::chrono::steady_clock::now()).count();
+        if (remaining <= 0)
+            break;
+        task->cv.wait_for(lock, std::chrono::milliseconds(std::min<long long>(remaining, 100)),
+                          [&]() { return task->done; });
+    }
+    if (!task->done)
+        return false;
+    if (task->opened)
+        plain = task->result;
+    return task->opened;
+}
+
 void CoreThread::notifyCatalogChanged()
 {
     QMetaObject::invokeMethod(this, [this]() { emit catalogChanged(); },

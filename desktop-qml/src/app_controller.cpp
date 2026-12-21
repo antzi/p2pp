@@ -11,6 +11,7 @@
 #include "byo_vm_client.h"
 
 #include <QClipboard>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDir>
@@ -358,73 +359,29 @@ QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
     return payloadFromJson(env);
 }
 
-/* 0 = not an envelope, 1 = valid envelope, -1 = malformed/invalid envelope. */
+/* 0 = not an envelope, 1 = valid envelope, -1 = malformed/invalid envelope.
+   This variant preserves binary payloads (e.g. sealed own-device sync/secrets). */
+int unwrapSignedEnvelopeBytes(const QString &raw, QString &kind, QString &author,
+                              QByteArray &payload)
+{
+    const QByteArray rawBytes = raw.toUtf8();
+    if (!OwnDeviceSyncCodec::looksLikeEnvelope(rawBytes))
+        return 0;
+    QString rootPk, error;
+    if (!OwnDeviceSyncCodec::verifySignedEnvelope(rawBytes, kind, author,
+                                                  rootPk, payload, error))
+        return -1;
+    return 1;
+}
+
 int unwrapSignedEnvelope(const QString &raw, QString &kind, QString &author,
                          QString &payload)
 {
-    if (!raw.startsWith(QLatin1Char('{')) ||
-        !raw.contains(QStringLiteral("\"peeria_envelope\"")))
-        return 0;
-    QJsonParseError err;
-    const QJsonDocument doc = QJsonDocument::fromJson(raw.toUtf8(), &err);
-    if (err.error != QJsonParseError::NoError || !doc.isObject())
-        return -1;
-    const QJsonObject obj = doc.object();
-    if (obj.value(QStringLiteral("peeria_envelope")).toInt(0) != 1)
-        return 0;
-    kind = obj.value(QStringLiteral("kind")).toString();
-    author = lowerStr(obj.value(QStringLiteral("author")).toString());
-    const QString rootHex = lowerStr(obj.value(QStringLiteral("root_pk")).toString());
-    const QString certToken = obj.value(QStringLiteral("device_cert")).toString();
-    const QString payloadB64 = obj.value(QStringLiteral("payload")).toString();
-    const QString sigAlg = obj.value(QStringLiteral("sig_alg")).toString();
-    const QString sigHex = lowerStr(obj.value(QStringLiteral("sig")).toString());
-    if (kind.isEmpty() || author.size() != 64 || certToken.isEmpty() ||
-        payloadB64.isEmpty() || sigAlg.isEmpty() || sigHex.isEmpty())
-        return -1;
-    uint8_t *decoded = nullptr;
-    size_t decodedLen = 0;
-    if (p2pp_base64url_decode(payloadB64.toLatin1().constData(),
-                              &decoded, &decodedLen) != 0)
-        return -1;
-    QVector<QByteArray> chainBytes;
-    const QJsonArray chainArr = obj.value(QStringLiteral("root_chain")).toArray();
-    for (const QJsonValue &tv : chainArr)
-        if (tv.isString() && !tv.toString().isEmpty())
-            chainBytes.append(tv.toString().toUtf8());
-    std::vector<const char *> chainPtrs;
-    for (const QByteArray &tb : chainBytes)
-        chainPtrs.push_back(tb.constData());
-    const char *cap = "message";
-    if (kind == QLatin1String("profile"))
-        cap = "profile";
-    else if (kind == QLatin1String("directory") || kind == QLatin1String("sync"))
-        cap = "sync";
-    else if (kind == QLatin1String("witness") ||
-             kind == QLatin1String("own_share") ||
-             kind == QLatin1String("backup_share") ||
-             kind == QLatin1String("backup_compromise"))
-        cap = "control";
-    else if (kind == QLatin1String("endorsement") ||
-             kind == QLatin1String("withdrawal"))
-        cap = "endorse";
-    const char *reason = nullptr;
-    const bool ok = p2pp_envelope_verify_chain(
-        kind.toUtf8().constData(), author.toLatin1().constData(),
-        rootHex.toLatin1().constData(), certToken.toUtf8().constData(),
-        chainPtrs.empty() ? nullptr : chainPtrs.data(), chainPtrs.size(),
-        decoded, decodedLen, sigAlg.toUtf8().constData(),
-        sigHex.toLatin1().constData(), cap,
-        static_cast<uint64_t>(std::time(nullptr)), P2PP_CLOCK_SKEW_SECONDS,
-        &reason);
-    if (!ok) {
-        free(decoded);
-        return -1;
-    }
-    payload = QString::fromUtf8(reinterpret_cast<const char *>(decoded),
-                                static_cast<int>(decodedLen));
-    free(decoded);
-    return 1;
+    QByteArray bytes;
+    const int rc = unwrapSignedEnvelopeBytes(raw, kind, author, bytes);
+    if (rc == 1)
+        payload = QString::fromUtf8(bytes);
+    return rc;
 }
 
 QByteArray buildStructuredMessage(const QString &text, const QVariantList &media)
@@ -617,6 +574,7 @@ AppController::AppController(QObject *parent)
 
     loadAutoShare();
     loadEndorsements();
+    loadPersistedState();
     loadLinkPreviewSettings();
     loadAppPreferences();
     const bool hasOnboardingMarker =
@@ -644,6 +602,8 @@ AppController::~AppController()
             m_pairProcess->waitForFinished(1000);
         }
     }
+    if (m_syncDebounceTimer)
+        m_syncDebounceTimer->stop();
     if (m_feedTimer)
         m_feedTimer->stop();
     if (m_catalogTimer)
@@ -669,6 +629,19 @@ void AppController::onDaemonReady()
     m_deviceCertSerial = m_core->deviceCertSerial();
     m_profileName = m_core->profileName();
     m_daemonReady = true;
+    {
+        QFile df(m_dataDir + QStringLiteral("/devices.json"));
+        if (df.open(QIODevice::ReadOnly)) {
+            OwnDeviceDirectoryState dir;
+            QString derr;
+            const QByteArray raw = df.readAll();
+            if (OwnDeviceSyncCodec::verifyDeviceDirectory(
+                    raw, m_identityPkHex, dir, derr))
+                m_ownDirectory = dir;
+        }
+        if (m_ownDirectory.valid)
+            scheduleOwnStateSync();
+    }
     emit identityPkHexChanged();
     emit profileNameChanged();
     emit daemonReadyChanged();
@@ -733,10 +706,29 @@ void AppController::catalogTick()
 void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
 {
     m_contactNames.clear();
-    for (const ContactEntry &c : list)
-        m_contactNames.insert(QString::fromLatin1(c.pk.toHex()), c.name);
+    m_contactAutoDownload.clear();
+    for (const ContactEntry &c : list) {
+        const QString pk = QString::fromLatin1(c.pk.toHex());
+        m_contactNames.insert(pk, c.name);
+        m_contactAutoDownload.insert(pk, c.autoDownload);
+    }
 
     m_contacts->setContacts(list);
+    for (int i = m_messages.size() - 1; i >= 0; --i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (!m_contactNames.contains(sm.peerPkHex))
+            continue;
+        bool seen = false;
+        for (int j = i + 1; j < m_messages.size(); ++j)
+            if (m_messages.at(j).peerPkHex == sm.peerPkHex)
+                seen = true;
+        if (seen)
+            continue;
+        const ParsedMessage parsed = parseMessageRaw(sm.text);
+        m_contacts->setLastMessage(
+            sm.peerPkHex, parsed.text.isEmpty() ? QStringLiteral("[media]")
+                                                : parsed.text);
+    }
     for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it)
         m_contacts->setUnread(it.key(), it.value());
     refreshEndorsementSummary();
@@ -765,8 +757,9 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     const QString transportPeer = QString::fromLatin1(senderPk.toHex());
     QString peer = transportPeer;
     QString body = msg;
-    QString kind, author, payload;
-    const int env = unwrapSignedEnvelope(msg, kind, author, payload);
+    QString kind, author;
+    QByteArray payloadBytes;
+    const int env = unwrapSignedEnvelopeBytes(msg, kind, author, payloadBytes);
     if (env < 0)
         return;
     if (env == 1) {
@@ -775,14 +768,29 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         if (!transportPeer.isEmpty() && author != transportPeer)
             return;
         peer = author;
+        if (kind == QLatin1String("directory")) {
+            handleDirectoryEnvelope(author, payloadBytes);
+            return;
+        }
+        if (kind == QLatin1String("sync")) {
+            handleSyncEnvelope(author, payloadBytes);
+            return;
+        }
+        if (kind == QLatin1String("own_share")) {
+            handleOwnShareEnvelope(author, payloadBytes);
+            return;
+        }
+        const QString payload = QString::fromUtf8(payloadBytes);
         if (kind == QLatin1String("event"))
             return;
         if (kind == QLatin1String("endorsement")) {
             applyEndorsementToken(payload, QString());
+            scheduleOwnStateSync();
             return;
         }
         if (kind == QLatin1String("withdrawal")) {
             applyEndorsementToken(QString(), payload);
+            scheduleOwnStateSync();
             return;
         }
         if (kind == QLatin1String("profile")) {
@@ -803,45 +811,6 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
             }
             return;
         }
-        if (kind == QLatin1String("own_share")) {
-            // Primary delivers a root-signed recovery share sealed to this
-            // device's certificate key. Full cryptographic validation happens
-            // in promote-device (offline); here we only accept a share
-            // addressed to this same identity/device and extending our chain,
-            // then store ciphertext mode-0600 for server-loss fallback.
-            const QString self = lowerStr(m_identityPkHex);
-            const QString ownDevice = lowerStr(m_devicePkHex);
-            if (!m_delegatedDevice || author != self || ownDevice.isEmpty())
-                return;
-            QJsonParseError serr;
-            const QJsonDocument sdoc = QJsonDocument::fromJson(payload.toUtf8(), &serr);
-            if (serr.error != QJsonParseError::NoError || !sdoc.isObject())
-                return;
-            const QJsonObject sobj = sdoc.object();
-            if (sobj.value(QStringLiteral("format")).toString() !=
-                    QLatin1String("peeria-own-device-share-v1") ||
-                lowerStr(sobj.value(QStringLiteral("identity_id")).toString()) != self ||
-                lowerStr(sobj.value(QStringLiteral("recipient_device_pk")).toString()) !=
-                    ownDevice ||
-                sobj.value(QStringLiteral("recovery_ciphertext")).toString().isEmpty())
-                return;
-            const int rootSeq = sobj.value(QStringLiteral("root_seq")).toInt(-1);
-            QFile existing(m_dataDir + QStringLiteral("/own_recovery_share.json"));
-            if (existing.open(QIODevice::ReadOnly)) {
-                const QJsonDocument edoc = QJsonDocument::fromJson(existing.readAll());
-                if (edoc.isObject() &&
-                    edoc.object().value(QStringLiteral("root_seq")).toInt(0) > rootSeq)
-                    return;
-            }
-            QDir().mkpath(m_dataDir);
-            QFile out(m_dataDir + QStringLiteral("/own_recovery_share.json"));
-            if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
-                return;
-            out.write(QJsonDocument(sobj).toJson(QJsonDocument::Indented));
-            out.close();
-            out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
-            return;
-        }
         if (kind != QLatin1String("message"))
             return;
         body = payload;
@@ -851,7 +820,10 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     sm.text = body;
     sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
     sm.outgoing = false;
+    sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
     m_messages.append(sm);
+    savePersistedMessages();
+    scheduleOwnStateSync();
 
     const ParsedMessage parsed = parseMessageRaw(body);
     const QString preview = parsed.text.isEmpty() ? QStringLiteral("[media]") : parsed.text;
@@ -873,6 +845,8 @@ void AppController::onPeerConnected(const QString &peerId)
 {
     Q_UNUSED(peerId);
     ++m_peerCount;
+    if (m_ownDirectory.valid)
+        scheduleOwnStateSync();
     emit networkStatsChanged();
 }
 
@@ -881,6 +855,8 @@ void AppController::onPeerDisconnected(const QString &peerId)
     Q_UNUSED(peerId);
     if (m_peerCount > 0)
         --m_peerCount;
+    if (m_peerCount == 0)
+        m_lastSentSyncDigest.clear();
     emit networkStatsChanged();
 }
 
@@ -909,6 +885,473 @@ void AppController::updateUnreadTotal()
         m_unreadTotal = total;
         emit unreadTotalChanged();
     }
+}
+
+void AppController::loadPersistedState()
+{
+    m_messages.clear();
+    m_readState.clear();
+    m_removedContacts.clear();
+    QFile mf(m_dataDir + QStringLiteral("/messages.json"));
+    if (mf.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isArray()) {
+            const QJsonArray arr = doc.array();
+            const int start = arr.size() > 5000 ? arr.size() - 5000 : 0;
+            for (int i = start; i < arr.size(); ++i) {
+                if (!arr.at(i).isObject())
+                    continue;
+                const QJsonObject o = arr.at(i).toObject();
+                const QString peer =
+                    lowerStr(o.value(QStringLiteral("peer")).toString());
+                if (!checkHexBytes(peer, 32, nullptr))
+                    continue;
+                StoredMessage sm;
+                sm.peerPkHex = peer;
+                sm.text = o.value(QStringLiteral("text")).toString();
+                sm.outgoing = o.value(QStringLiteral("outgoing")).toBool(false);
+                sm.status = o.value(QStringLiteral("status")).toString();
+                sm.epoch = static_cast<qint64>(
+                    o.value(QStringLiteral("ts")).toDouble(0));
+                sm.timestamp = o.value(QStringLiteral("timestamp")).toString();
+                if (sm.timestamp.isEmpty() && sm.epoch > 0)
+                    sm.timestamp = QDateTime::fromSecsSinceEpoch(sm.epoch)
+                                       .toString(QStringLiteral("hh:mm"));
+                m_messages.append(sm);
+            }
+        }
+    }
+    QFile rf(m_dataDir + QStringLiteral("/read_state.json"));
+    if (rf.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(rf.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject obj = doc.object();
+            for (auto it = obj.constBegin(); it != obj.constEnd(); ++it) {
+                const QString pk = lowerStr(it.key());
+                if (!checkHexBytes(pk, 32, nullptr))
+                    continue;
+                const quint64 ts = static_cast<quint64>(it.value().toDouble(0));
+                if (ts > 0)
+                    m_readState.insert(pk, ts);
+            }
+        }
+    }
+    QFile rf2(m_dataDir + QStringLiteral("/removed_contacts.json"));
+    if (rf2.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(rf2.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isArray()) {
+            for (const QJsonValue &v : doc.array()) {
+                const QString pk = lowerStr(v.toString());
+                if (checkHexBytes(pk, 32, nullptr))
+                    m_removedContacts.insert(pk);
+            }
+        }
+    }
+}
+
+void AppController::savePersistedMessages() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonArray arr;
+    for (const StoredMessage &sm : m_messages) {
+        QJsonObject o;
+        o.insert(QStringLiteral("peer"), sm.peerPkHex);
+        o.insert(QStringLiteral("text"), sm.text);
+        o.insert(QStringLiteral("ts"), static_cast<qint64>(sm.epoch));
+        o.insert(QStringLiteral("outgoing"), sm.outgoing);
+        o.insert(QStringLiteral("status"), sm.status);
+        o.insert(QStringLiteral("timestamp"), sm.timestamp);
+        arr.append(o);
+    }
+    QFile f(m_dataDir + QStringLiteral("/messages.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::saveReadState() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonObject obj;
+    for (auto it = m_readState.constBegin(); it != m_readState.constEnd(); ++it)
+        obj.insert(it.key(), static_cast<qint64>(it.value()));
+    QFile f(m_dataDir + QStringLiteral("/read_state.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::saveRemovedContacts() const
+{
+    QDir().mkpath(m_dataDir);
+    QStringList list = m_removedContacts.values();
+    list.sort();
+    QJsonArray arr;
+    for (const QString &pk : list)
+        arr.append(pk);
+    QFile f(m_dataDir + QStringLiteral("/removed_contacts.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(arr).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::handleOwnShareEnvelope(const QString &author,
+                                           const QByteArray &payload)
+{
+    // Primary delivers a root-signed recovery share sealed to this device's
+    // certificate key. Full cryptographic validation happens in promote-device
+    // (offline); here we accept only a share addressed to this same
+    // identity/device and extending our chain, then store ciphertext mode-0600.
+    const QString self = lowerStr(m_identityPkHex);
+    const QString ownDevice = lowerStr(m_devicePkHex);
+    if (!m_delegatedDevice || lowerStr(author) != self || ownDevice.isEmpty())
+        return;
+    QJsonParseError serr;
+    const QJsonDocument sdoc = QJsonDocument::fromJson(payload, &serr);
+    if (serr.error != QJsonParseError::NoError || !sdoc.isObject())
+        return;
+    const QJsonObject sobj = sdoc.object();
+    if (sobj.value(QStringLiteral("format")).toString() !=
+            QLatin1String("peeria-own-device-share-v1") ||
+        lowerStr(sobj.value(QStringLiteral("identity_id")).toString()) != self ||
+        lowerStr(sobj.value(QStringLiteral("recipient_device_pk")).toString()) !=
+            ownDevice ||
+        sobj.value(QStringLiteral("recovery_ciphertext")).toString().isEmpty())
+        return;
+    const int rootSeq = sobj.value(QStringLiteral("root_seq")).toInt(-1);
+    QFile existing(m_dataDir + QStringLiteral("/own_recovery_share.json"));
+    if (existing.open(QIODevice::ReadOnly)) {
+        const QJsonDocument edoc = QJsonDocument::fromJson(existing.readAll());
+        if (edoc.isObject() &&
+            edoc.object().value(QStringLiteral("root_seq")).toInt(0) > rootSeq)
+            return;
+    }
+    QDir().mkpath(m_dataDir);
+    QFile out(m_dataDir + QStringLiteral("/own_recovery_share.json"));
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    out.write(QJsonDocument(sobj).toJson(QJsonDocument::Indented));
+    out.close();
+    out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::handleDirectoryEnvelope(const QString &author,
+                                            const QByteArray &payload)
+{
+    const QString self = lowerStr(m_identityPkHex);
+    if (self.isEmpty() || lowerStr(author) != self)
+        return;
+    OwnDeviceDirectoryState dir;
+    QString error;
+    if (!OwnDeviceSyncCodec::verifyDeviceDirectory(payload, self, dir, error))
+        return;
+    if (m_ownDirectory.valid) {
+        if (dir.revision < m_ownDirectory.revision)
+            return;
+        if (dir.revision == m_ownDirectory.revision) {
+            if (dir.rawJson == m_ownDirectory.rawJson)
+                return;
+            return;
+        }
+    }
+    m_ownDirectory = dir;
+    QDir().mkpath(m_dataDir);
+    QFile f(m_dataDir + QStringLiteral("/devices.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(dir.rawJson);
+        if (!dir.rawJson.endsWith('\n'))
+            f.write("\n");
+        f.close();
+        f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    }
+    m_lastSentSyncDigest.clear();
+    scheduleOwnStateSync();
+}
+
+void AppController::handleSyncEnvelope(const QString &author,
+                                       const QByteArray &payload)
+{
+    if (!m_core || !m_daemonReady || payload.isEmpty())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    if (self.isEmpty() || lowerStr(author) != self)
+        return;
+    QByteArray plain;
+    if (!m_core->openDeviceSealed(payload, plain))
+        return;
+    QByteArray full;
+    bool complete = false;
+    QString error;
+    if (!OwnDeviceSyncCodec::acceptSealedChunk(plain, m_syncChunks, full,
+                                               complete, error))
+        return;
+    if (complete && !full.isEmpty())
+        applyOwnSyncState(full);
+}
+
+void AppController::applyOwnSyncState(const QByteArray &json)
+{
+    if (m_applyingSyncState)
+        return;
+    OwnDeviceSyncState state;
+    QString error;
+    if (!OwnDeviceSyncCodec::parseState(json, state, error))
+        return;
+    m_applyingSyncState = true;
+    const QString self = lowerStr(m_identityPkHex);
+
+    if (!state.profileName.isEmpty() && state.profileName != m_profileName) {
+        m_profileName = state.profileName;
+        emit profileNameChanged();
+        m_core->postAction([name = state.profileName](p2pp_daemon_t *d) {
+            p2pp_daemon_set_profile_name(d, name.toUtf8().constData());
+        });
+    }
+
+    bool contactsChanged = false;
+    for (const QJsonValue &cv : state.contacts) {
+        const QJsonObject c = cv.toObject();
+        const QString pk = lowerStr(c.value(QStringLiteral("pk")).toString());
+        if (!checkHexBytes(pk, 32, nullptr) || pk == self)
+            continue;
+        const QString name = c.value(QStringLiteral("name")).toString().trimmed();
+        const bool autoDl = c.value(QStringLiteral("auto_download")).toBool(false);
+        m_contactAutoDownload.insert(pk, autoDl);
+        const QByteArray pkBytes = QByteArray::fromHex(pk.toLatin1());
+        m_core->postAction([pkBytes, name, autoDl](p2pp_daemon_t *d) {
+            p2pp_daemon_add_contact(
+                d, reinterpret_cast<const uint8_t *>(pkBytes.constData()),
+                name.toUtf8().constData());
+            p2pp_daemon_set_contact_auto_download(
+                d, reinterpret_cast<const uint8_t *>(pkBytes.constData()),
+                autoDl ? 1 : 0);
+        });
+        contactsChanged = true;
+    }
+    for (const QString &rawPk : state.removedContacts) {
+        const QString pk = lowerStr(rawPk);
+        if (!checkHexBytes(pk, 32, nullptr) || pk == self)
+            continue;
+        const QByteArray pkBytes = QByteArray::fromHex(pk.toLatin1());
+        m_core->postAction([pkBytes](p2pp_daemon_t *d) {
+            p2pp_daemon_remove_contact(
+                d, reinterpret_cast<const uint8_t *>(pkBytes.constData()));
+        });
+        m_contactNames.remove(pk);
+        m_contactAutoDownload.remove(pk);
+        m_unread.remove(pk);
+        if (m_removedContacts.insert(pk) != m_removedContacts.end())
+            saveRemovedContacts();
+        contactsChanged = true;
+    }
+    if (contactsChanged)
+        m_core->refreshContacts();
+
+    bool readChanged = false;
+    for (auto it = state.readState.constBegin(); it != state.readState.constEnd();
+         ++it) {
+        if (it.value() > m_readState.value(it.key(), 0)) {
+            m_readState.insert(it.key(), it.value());
+            readChanged = true;
+        }
+    }
+    if (readChanged)
+        saveReadState();
+
+    bool messagesAdded = false;
+    QSet<QString> touchedPeers;
+    for (const QJsonValue &mv : state.messages) {
+        const QJsonObject m = mv.toObject();
+        const QString peer = lowerStr(m.value(QStringLiteral("peer")).toString());
+        if (!checkHexBytes(peer, 32, nullptr))
+            continue;
+        const QString text = m.value(QStringLiteral("text")).toString();
+        if (text.isEmpty())
+            continue;
+        const qint64 ts = static_cast<qint64>(
+            m.value(QStringLiteral("ts")).toDouble(0));
+        const bool outgoing = m.value(QStringLiteral("outgoing")).toBool(false);
+        bool duplicate = false;
+        for (const StoredMessage &existing : m_messages) {
+            if (existing.peerPkHex != peer || existing.text != text ||
+                existing.outgoing != outgoing)
+                continue;
+            if (ts > 0 && existing.epoch > 0) {
+                const qint64 diff = existing.epoch > ts ? existing.epoch - ts
+                                                        : ts - existing.epoch;
+                if (diff <= 5) {
+                    duplicate = true;
+                    break;
+                }
+            } else if (ts == existing.epoch) {
+                duplicate = true;
+                break;
+            }
+        }
+        if (duplicate)
+            continue;
+        StoredMessage sm;
+        sm.peerPkHex = peer;
+        sm.text = text;
+        sm.outgoing = outgoing;
+        sm.epoch = ts > 0 ? ts : static_cast<qint64>(
+            QDateTime::currentSecsSinceEpoch());
+        sm.timestamp = QDateTime::fromSecsSinceEpoch(sm.epoch)
+                           .toString(QStringLiteral("hh:mm"));
+        sm.status = outgoing ? QStringLiteral("sent") : QString();
+        m_messages.append(sm);
+        messagesAdded = true;
+        touchedPeers.insert(peer);
+        if (!outgoing && sm.epoch >
+                static_cast<qint64>(m_readState.value(peer, 0)) &&
+            peer != m_currentPeerPk) {
+            const int unread = m_unread.value(peer, 0) + 1;
+            m_unread.insert(peer, unread);
+            m_contacts->setUnread(peer, unread);
+        }
+    }
+    for (const QString &peer : touchedPeers) {
+        for (int i = m_messages.size() - 1; i >= 0; --i) {
+            if (m_messages.at(i).peerPkHex != peer)
+                continue;
+            const ParsedMessage parsed = parseMessageRaw(m_messages.at(i).text);
+            m_contacts->setLastMessage(
+                peer, parsed.text.isEmpty() ? QStringLiteral("[media]")
+                                            : parsed.text);
+            break;
+        }
+    }
+    for (const QJsonValue &ev : state.endorsements) {
+        const QJsonObject e = ev.toObject();
+        const QString token = e.value(QStringLiteral("token")).toString();
+        const QString withdrawal =
+            e.value(QStringLiteral("withdrawal_token")).toString();
+        if (!token.isEmpty() || !withdrawal.isEmpty())
+            applyEndorsementToken(token, withdrawal);
+    }
+    if (messagesAdded) {
+        savePersistedMessages();
+        if (m_currentPeerPk.isEmpty() || touchedPeers.contains(m_currentPeerPk))
+            rebuildConversation();
+    }
+    updateUnreadTotal();
+    m_applyingSyncState = false;
+    if (messagesAdded)
+        refreshFeed();
+}
+
+void AppController::scheduleOwnStateSync()
+{
+    if (!m_daemonReady || !m_core || !m_delegatedDevice)
+        return;
+    if (!m_syncDebounceTimer) {
+        m_syncDebounceTimer = new QTimer(this);
+        m_syncDebounceTimer->setSingleShot(true);
+        m_syncDebounceTimer->setInterval(350);
+        connect(m_syncDebounceTimer, &QTimer::timeout, this,
+                &AppController::sendOwnStateSyncNow);
+    }
+    m_syncDebounceTimer->start();
+}
+
+void AppController::sendOwnStateSyncNow()
+{
+    if (!m_daemonReady || !m_core || !m_delegatedDevice ||
+        !m_ownDirectory.valid || m_peerCount <= 0)
+        return;
+    QVector<QByteArray> encPks;
+    const QString ownDevice = lowerStr(m_devicePkHex);
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    for (const OwnDeviceDirectoryEntry &e : m_ownDirectory.devices) {
+        if (e.revoked || e.devicePk == ownDevice || e.encPk.size() != 32)
+            continue;
+        if (e.expiresAt > 0 && static_cast<qint64>(e.expiresAt) < now)
+            continue;
+        encPks.append(e.encPk);
+    }
+    if (encPks.isEmpty())
+        return;
+
+    OwnDeviceSyncState state;
+    // The primary/root device owns the profile name; delegated devices only
+    // apply it. Build state from the desktop's current local view.
+    const QString self = lowerStr(m_identityPkHex);
+    for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd();
+         ++it) {
+        const QString pk = lowerStr(it.key());
+        if (!checkHexBytes(pk, 32, nullptr) || pk == self)
+            continue;
+        QJsonObject c;
+        c.insert(QStringLiteral("pk"), pk);
+        c.insert(QStringLiteral("name"), it.value());
+        c.insert(QStringLiteral("auto_download"),
+                 m_contactAutoDownload.value(pk, false));
+        state.contacts.append(c);
+    }
+    state.readState = m_readState;
+    const int start = m_messages.size() > 500 ? m_messages.size() - 500 : 0;
+    for (int i = start; i < m_messages.size(); ++i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (sm.epoch <= 0 || !checkHexBytes(sm.peerPkHex, 32, nullptr))
+            continue;
+        QJsonObject m;
+        m.insert(QStringLiteral("ts"), sm.epoch);
+        m.insert(QStringLiteral("peer"), sm.peerPkHex);
+        m.insert(QStringLiteral("text"), sm.text);
+        m.insert(QStringLiteral("outgoing"), sm.outgoing);
+        state.messages.append(m);
+    }
+    for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd();
+         ++it) {
+        if (it.value().token.isEmpty() &&
+            it.value().withdrawalToken.isEmpty())
+            continue;
+        QJsonObject e;
+        e.insert(QStringLiteral("token"), it.value().token);
+        e.insert(QStringLiteral("withdrawal_token"),
+                 it.value().withdrawalToken);
+        state.endorsements.append(e);
+    }
+    QStringList removed = m_removedContacts.values();
+    removed.sort();
+    state.removedContacts = removed;
+    const QByteArray json = OwnDeviceSyncCodec::serializeState(state);
+    const QByteArray digest =
+        QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex();
+    if (digest == m_lastSentSyncDigest)
+        return;
+    m_lastSentSyncDigest = digest;
+    const QVector<QByteArray> chunks =
+        OwnDeviceSyncCodec::encodeSyncChunks(json);
+    const QByteArray identityPk = QByteArray::fromHex(m_identityPkHex.toLatin1());
+    if (identityPk.size() != 32)
+        return;
+    m_core->postAction([chunks, encPks, identityPk](p2pp_daemon_t *d) {
+        for (const QByteArray &chunk : chunks) {
+            for (const QByteArray &encPk : encPks) {
+                QByteArray sealed;
+                if (!OwnDeviceSyncCodec::sealToEncPk(encPk, chunk, sealed))
+                    continue;
+                const QByteArray wire =
+                    makeSignedEnvelopeJson(d, QStringLiteral("sync"), sealed);
+                if (wire.isEmpty())
+                    continue;
+                p2pp_send_message(
+                    d,
+                    reinterpret_cast<const uint8_t *>(identityPk.constData()),
+                    wire.constData(), static_cast<size_t>(wire.size()));
+            }
+        }
+    });
 }
 
 void AppController::rebuildConversation()
@@ -2278,12 +2721,19 @@ void AppController::addContact(const QString &pkHex, const QString &name, bool a
             reinterpret_cast<const uint8_t *>(pk.constData()), autoDownload ? 1 : 0);
     });
     m_core->refreshContacts();
+    const QString key = pkHex.trimmed().toLower();
+    m_contactNames.insert(key, nm);
+    m_contactAutoDownload.insert(key, autoDownload);
+    if (m_removedContacts.remove(key))
+        saveRemovedContacts();
+    scheduleOwnStateSync();
     toast(QStringLiteral("Contact added"));
 }
 
 void AppController::editContact(const QString &pkHex, const QString &name, bool autoDownload)
 {
-    const QByteArray pk = QByteArray::fromHex(pkHex.trimmed().toLower().toLatin1());
+    const QString key = pkHex.trimmed().toLower();
+    const QByteArray pk = QByteArray::fromHex(key.toLatin1());
     if (pk.size() != 32)
         return;
     const QString nm = name.trimmed();
@@ -2294,6 +2744,11 @@ void AppController::editContact(const QString &pkHex, const QString &name, bool 
             reinterpret_cast<const uint8_t *>(pk.constData()), autoDownload ? 1 : 0);
     });
     m_core->refreshContacts();
+    m_contactNames.insert(key, nm);
+    m_contactAutoDownload.insert(key, autoDownload);
+    if (m_removedContacts.remove(key))
+        saveRemovedContacts();
+    scheduleOwnStateSync();
     toast(QStringLiteral("Contact updated"));
 }
 
@@ -2308,8 +2763,12 @@ void AppController::removeContact(const QString &pkHex)
     });
     m_core->refreshContacts();
     m_contactNames.remove(key);
+    m_contactAutoDownload.remove(key);
+    if (m_removedContacts.insert(key) != m_removedContacts.end())
+        saveRemovedContacts();
     if (m_currentPeerPk == key)
         selectConversation(QString());
+    scheduleOwnStateSync();
     toast(QStringLiteral("Contact removed"));
 }
 
@@ -2552,6 +3011,8 @@ void AppController::applyEndorsementToken(const QString &token,
     saveEndorsements();
     refreshEndorsementSummary();
     emit endorsementsChanged();
+    if (!m_applyingSyncState)
+        scheduleOwnStateSync();
 }
 
 void AppController::refreshEndorsementSummary()
@@ -2787,6 +3248,14 @@ void AppController::selectConversation(const QString &pkHex)
             m_contacts->clearUnread(key);
             updateUnreadTotal();
         }
+        const quint64 now =
+            static_cast<quint64>(QDateTime::currentSecsSinceEpoch());
+        if (now > m_readState.value(key, 0)) {
+            m_readState.insert(key, now);
+            saveReadState();
+            if (!m_applyingSyncState)
+                scheduleOwnStateSync();
+        }
     }
     emit currentPeerChanged();
     rebuildConversation();
@@ -2807,7 +3276,10 @@ void AppController::sendMessage(const QString &text)
     sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
     sm.status = QStringLiteral("sending");
     sm.outgoing = true;
+    sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
     m_messages.append(sm);
+    savePersistedMessages();
+    scheduleOwnStateSync();
     const QString peer = m_currentPeerPk;
     m_contacts->setLastMessage(peer, body);
 
@@ -2950,7 +3422,10 @@ void AppController::sendMessageWithMedia(const QString &text, const QString &pat
                 sm.timestamp = QTime::currentTime().toString(QStringLiteral("hh:mm"));
                 sm.status = rc == 0 ? QStringLiteral("sent") : QStringLiteral("failed");
                 sm.outgoing = true;
+                sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
                 m_messages.append(sm);
+                savePersistedMessages();
+                scheduleOwnStateSync();
                 const ParsedMessage parsed = parseMessageRaw(rawPayload);
                 m_contacts->setLastMessage(peer, parsed.text.isEmpty()
                                                      ? QStringLiteral("[media]")

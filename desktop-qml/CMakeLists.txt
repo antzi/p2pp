@@ -19,6 +19,7 @@ add_executable(peeria_desktop
     src/media_stream_server.cpp
     src/worker_controller_client.cpp
     src/byo_vm_client.cpp
+    src/own_device_sync.cpp
 )
 
 target_compile_definitions(peeria_desktop PRIVATE

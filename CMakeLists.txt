@@ -29,6 +29,13 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
            TARGET Qt6::Qml AND TARGET Qt6::Widgets AND TARGET Qt6::Multimedia AND
            TARGET Qt6::Network)
             add_subdirectory(desktop-qml)
+            if(TARGET peeria_desktop AND TARGET p2ppd AND PEERIA_TEST_PYTHON3_ANY)
+                add_test(NAME test_desktop_sync
+                    COMMAND ${PEERIA_TEST_PYTHON3_ANY}
+                            ${CMAKE_SOURCE_DIR}/tests/test_desktop_sync.py
+                            $<TARGET_FILE:p2ppd> $<TARGET_FILE:peeria_desktop>)
+                set_tests_properties(test_desktop_sync PROPERTIES TIMEOUT 150)
+            endif()
         else()
             message(WARNING
                 "Qt6 Quick/QuickControls2 not found - the Peeria QML desktop app is skipped.\n"

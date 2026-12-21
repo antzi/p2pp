@@ -315,6 +315,19 @@ def main() -> int:
           "peeria-device-pair.py" in read("scripts/package-peeria-desktop.sh"),
           "first-run identity-anchor onboarding, VM provisioning and delegated pairing are wired")
     server_recovery = read("server/src/recovery.cpp")
+    check("own_device_sync.cpp" in cmake and
+          "OwnDeviceSyncCodec" in app_cpp and
+          "handleDirectoryEnvelope" in app_cpp and
+          "handleSyncEnvelope" in app_cpp and
+          "applyOwnSyncState" in app_cpp and
+          "sendOwnStateSyncNow" in app_cpp and
+          "messages.json" in app_cpp and "read_state.json" in app_cpp and
+          "removed_contacts" in app_cpp and
+          "openDeviceSealed" in read("desktop-qml/src/core_thread.cpp") and
+          "removed_contacts" in read("server/src/sync.cpp") and
+          "test_own_device_sync" in read("tests/CMakeLists.txt") and
+          "test_desktop_sync" in read("CMakeLists.txt"),
+          "desktop encrypted own-device sync apply/send, persistence and tests are wired")
     check("identity/backup/replicas" in server_api and
           "backup/vault/store" in server_api and
           "backup/vault/backups" in server_api and

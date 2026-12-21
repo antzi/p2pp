@@ -684,14 +684,28 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   `backup_compromise` alert from a trusted holder queues and executes immediate
   serial-less emergency root rotation on the maintenance thread (alerts are
   acknowledged and activity records the automatic rotation). Covered in
-  `test_recovery_workflow` alongside default-off and enable checks.
+- **Desktop app-side encrypted own-device sync slice:** desktop delegated
+  cores now handle binary-safe signed `directory`/`sync` envelopes via
+  `OwnDeviceSyncCodec` (`desktop-qml/src/own_device_sync.{h,cpp}`): verify
+  root-signed own-device directories against the root chain/certificates,
+  store mode-0600 `devices.json`, decrypt sealed sync chunks through
+  `CoreThread::openDeviceSealed`, reassemble chunked state, and apply
+  profile/contacts/read state/messages/endorsements to the desktop UI and core
+  (persisting `messages.json`/`read_state.json` mode 0600 with deduplication).
+  Desktop-originated contact/message/read/endorsement changes are chunked,
+  sealed to each active own-device certificate encryption key, signed as
+  `sync` envelopes and pushed back to the primary (with contact-removal
+  tombstones applied by the server); state is re-pushed on reconnect and
+  deduplicated against echoes. Covered by `test_own_device_sync` (codec/
+  directory/chunk/seal/parse unit checks) and `test_desktop_sync` (headless
+  primary + offscreen desktop integration in both directions, plus removal).
 
 **Still next:** full remote-primary API client mode for repository mutations
 when no local core is running, per-device catalog/pin sync beyond feed/state,
 coordinated multi-device promotion/quorum and server-loss detection (fallback
 promotion and device-loss rotation remain explicit except opt-in backup-
-compromise auto-rotation), full own-device state restoration beyond
-identity/state sync/catalog feed,
+compromise auto-rotation), full conflict resolution for removals across all
+linked devices (desktop/primary tombstone path is implemented),
 full encrypted state snapshots (messages/contacts/catalog/controller/mailbox)
 to backup vaults beyond the identity recovery bundle, explicit
 standalone↔server identity migration, and self-managed server at-rest/E2E

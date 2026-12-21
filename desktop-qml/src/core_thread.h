@@ -48,6 +48,10 @@ public:
     bool callCatalogSync(
         std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action,
         int timeout_ms = 10000);
+    /* Decrypt an own-device crypto_box_seal payload using this device's
+       certificate encryption secret (runs on the daemon thread). */
+    bool openDeviceSealed(const QByteArray &cipher, QByteArray &plain,
+                          int timeout_ms = 5000);
 
     /* Re-emit the contact list (e.g. after editing a contact). */
     void refreshContacts();

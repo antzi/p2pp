@@ -729,6 +729,21 @@ void Node::applySyncStateJson(const std::string &json)
             }
         }
     }
+    if (const Value *removed = root.get("removed_contacts")) {
+        if (removed->isArray()) {
+            for (const Value &rv : removed->array) {
+                if (!rv.isString()) continue;
+                const std::string pk = lower(rv.string);
+                uint8_t pk_bytes[32];
+                if (!looksLikeHex(pk, 64) || !parseHex(pk, pk_bytes, 32) ||
+                    pk == own_identity)
+                    continue;
+                p2pp_daemon_remove_contact(m_daemon, pk_bytes);
+                std::lock_guard<std::mutex> lock(m_sync_mutex);
+                m_contact_profile_names.erase(pk);
+            }
+        }
+    }
     if (const Value *rs = root.get("read_state")) {
         if (rs->isObject()) {
             std::lock_guard<std::mutex> lock(m_sync_mutex);

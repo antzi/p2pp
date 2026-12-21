@@ -194,6 +194,23 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
         target_link_libraries(test_peeria_models PRIVATE Qt6::Core p2pp_core)
         add_test(NAME test_peeria_models COMMAND test_peeria_models)
 
+        add_executable(test_own_device_sync
+            test_own_device_sync.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/own_device_sync.cpp
+        )
+        set_target_properties(test_own_device_sync PROPERTIES
+            CXX_STANDARD 17
+            CXX_STANDARD_REQUIRED ON
+        )
+        target_include_directories(test_own_device_sync PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
+        )
+        target_link_libraries(test_own_device_sync PRIVATE
+            Qt6::Core p2pp_core sodium
+        )
+        add_test(NAME test_own_device_sync COMMAND test_own_device_sync)
+        set_tests_properties(test_own_device_sync PROPERTIES TIMEOUT 60)
+
         add_executable(test_core_thread_catalog
             test_core_thread_catalog.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/core_thread.cpp
