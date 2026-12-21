@@ -977,17 +977,21 @@ std::string Node::retentionInventorySyncJson()
     return out.str();
 }
 
-bool Node::remoteArchiveHasComplete(const std::string &collection) const
+uint64_t Node::remoteArchiveCompleteCount(const std::string &collection) const
 {
+    uint64_t count = 0;
     std::lock_guard<std::mutex> lock(m_retention_mutex);
     for (const auto &kv : m_remote_retention_inventories) {
         if (kv.second.role != "archive")
             continue;
-        for (const std::string &cid : kv.second.complete_collection_ids)
-            if (cid == collection)
-                return true;
+        for (const std::string &cid : kv.second.complete_collection_ids) {
+            if (cid == collection) {
+                ++count;
+                break;
+            }
+        }
     }
-    return false;
+    return count;
 }
 
 std::string Node::retentionInventoryJson()
@@ -1271,7 +1275,12 @@ void Node::runRetentionMaintenance()
                                      cp.min_complete_replicas;
         if (role == "limited")
             continue;
-        if (role != "archive" && remoteArchiveHasComplete(cp.collection))
+        const uint64_t remote_archives =
+            remoteArchiveCompleteCount(cp.collection);
+        if (role != "archive" && remote_archives > 0)
+            continue;
+        if (role == "archive" && cp.protected_item &&
+            remote_archives >= std::max<uint64_t>(1, cp.min_complete_replicas))
             continue;
         if (!(cp.keep && (cp.auto_fetch || protected_refetch) &&
               !cp.stop_seeding && cp.blocks_known && !cp.complete))

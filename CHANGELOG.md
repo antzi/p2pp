@@ -59,7 +59,8 @@ recommends upgrading when the latest published version is newer.
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
   controls), with archive-preferred placement so non-archive nodes skip
-  duplicate fetches when an archive owner holds a complete copy
+  duplicate fetches when an archive owner holds a complete copy, and archive
+  owners cap duplicate copies at the protected replica floor
   (`test_retention_placement`).
 - Added legacy `0.2.0` feed comment/reaction read compatibility through the
   activity APIs and desktop Feed while new activity remains post-swarm scoped.

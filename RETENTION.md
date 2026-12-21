@@ -168,7 +168,9 @@ Implemented in this slice (`0.3.0`):
   limited-role nodes skip automatic media fetching while archive nodes may
   protected-re-fetch. Placement prefers archive nodes for protected copies:
   opportunistic/limited nodes skip duplicate automatic fetches when a synced
-  archive node already holds a complete copy (`test_retention_placement`).
+  archive node already holds a complete copy, and archive nodes stop adding
+  duplicate copies once the observed owned archive count meets the protected
+  replica floor (`test_retention_placement`).
 - Legacy `0.2.0` compatibility: existing signed feed `comment`/`reaction`
   entries remain readable and displayed through the post activity APIs and
   desktop Feed (`legacy:true` synthesized activity view) while new activity
@@ -183,8 +185,7 @@ Next milestones:
    reason, availability and expiry state) and cross-device override UI polish.
 2. Post-quality peer-review controls and weighting polish on desktop (Node/Web
    summary and optional retention influence are implemented).
-3. Placement planner refinement beyond archive preference (full multi-node
-   capacity-aware assignment) on top of the implemented node roles, inventory
-   sync and aggregate reporting.
+3. Placement planner refinement beyond archive preference/replica caps
+   (full storage-capacity-aware multi-node assignment).
 4. Optional full import of legacy feed activity into the post-activity store
    (read compatibility is implemented).

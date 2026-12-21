@@ -444,7 +444,11 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
     for (const cat::FeedMediaRef &ref : target.media) {
         if (!seen.insert(ref.collection).second)
             continue;
-        if (role != "archive" && remoteArchiveHasComplete(ref.collection))
+        const uint64_t remote_archives =
+            remoteArchiveCompleteCount(ref.collection);
+        if (role != "archive" && remote_archives > 0)
+            continue;
+        if (role == "archive" && remote_archives >= 3)
             continue;
         cat::CollectionManifest manifest;
         if (!m_catalog->getCollection(ref.collection, manifest, err))
