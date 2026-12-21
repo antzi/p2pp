@@ -583,6 +583,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <button class="btn small" data-action="save-retention-role">Save node role</button>
         <span id="retention-inventory" class="hint"></span>
       </div>
+      <div class="form-row" style="margin-top:8px">
+        <button class="btn small" data-action="refresh-retention-plan">Show retention plan</button>
+        <span id="retention-plan-status" class="hint"></span>
+      </div>
+      <pre id="retention-plan-output" class="embedded-text hidden" style="margin-top:8px;max-height:260px;overflow:auto"></pre>
     </div>
 
     <div class="card">
@@ -1615,6 +1620,47 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  async function refreshRetentionPlan() {
+    const status = $("retention-plan-status");
+    const out = $("retention-plan-output");
+    if (status) status.textContent = "Loading retention plan…";
+    try {
+      const plan = await apiFetch("/api/retention/plan");
+      const lines = [];
+      (plan.posts || []).slice(0, 50).forEach(function (p) {
+        const d = p.decision || {};
+        const until = d.retain_until
+          ? new Date(Number(d.retain_until) * 1000).toLocaleString()
+          : "forever";
+        lines.push("Post " + String(p.post_id || "").substring(0, 12) + "… " +
+          "keep=" + !!d.keep + " evict=" + !!d.evict_allowed +
+          " auto_fetch=" + !!d.auto_fetch + " priority=" + (d.priority || 0) +
+          " until=" + until + " replicas=" + (p.observed_complete_replicas || 0) +
+          (d.availability_hold ? " [availability_hold]" : "") +
+          " reasons=" + ((d.reasons || []).join(", ")));
+      });
+      (plan.collections || []).slice(0, 50).forEach(function (c) {
+        const until = c.retain_until
+          ? new Date(Number(c.retain_until) * 1000).toLocaleString()
+          : "forever";
+        lines.push("Collection " + String(c.collection || "").substring(0, 12) + "… " +
+          "keep=" + !!c.keep + " complete=" + !!c.complete +
+          " protected=" + !!c.protected_item + " pinned=" + !!c.pinned +
+          " partial=" + (c.observed_partial_replicas || 0) +
+          " complete_replicas=" + (c.observed_complete_replicas || 0) +
+          " stop=" + !!c.stop_seeding + " priority=" + (c.priority || 0) +
+          " until=" + until + " reasons=" + ((c.reasons || []).join(", ")));
+      });
+      if (out) {
+        out.textContent = lines.length ? lines.join("\n") : "No posts/collections in plan.";
+        out.classList.remove("hidden");
+      }
+      if (status) status.textContent = lines.length + " item(s)";
+    } catch (e) {
+      if (status) status.textContent = "Retention plan unavailable: " + (e.message || "error");
+    }
+  }
+
   function syncSettings() {
     if (!state) return;
     $("about-version").textContent = state.version || "";
@@ -2196,6 +2242,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Retention policy saved");
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention policy failed", true); }
+    } else if (action === "refresh-retention-plan") {
+      refreshRetentionPlan();
     } else if (action === "save-retention-role") {
       const role = ($("retention-node-role") || {}).value || "archive";
       try {

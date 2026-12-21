@@ -398,6 +398,8 @@ def main() -> int:
           "api/retention/node" in read("server/src/api.cpp") and
           "retentionInventoryJson" in read("server/src/retention.cpp") and
           "save-retention-role" in server_web and
+          "refresh-retention-plan" in server_web and
+          "refreshRetentionPlan" in server_web and
           "retention_inventory" in read("server/src/sync.cpp") and
           "state.retention" in read("desktop-qml/src/own_device_sync.cpp") and
           "\"retention\"" in read("server/src/sync.cpp") and

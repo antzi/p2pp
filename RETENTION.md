@@ -165,7 +165,9 @@ Implemented in this slice (`0.3.0`):
   and aggregate totals; `POST /api/retention/node` sets local role
   (`archive`/`opportunistic`/`limited`, persisted mode 0600); compact
   inventories sync through encrypted own-device state and are persisted on the
-  primary. Node Web UI Settings exposes role selection and aggregate inventory;
+  primary. Node Web UI Settings exposes role selection, aggregate inventory and
+  an explainable retention-plan viewer (per-post/collection reasons, expiry,
+  priority, availability hold and replica counts);
   limited-role nodes skip automatic media fetching while archive nodes may
   protected-re-fetch. Placement prefers archive nodes for protected copies:
   opportunistic/limited nodes skip duplicate automatic fetches when a synced
@@ -183,4 +185,4 @@ Next milestones:
 2. Placement planner refinement beyond archive preference/replica caps
    (full storage-capacity-aware multi-node assignment).
 3. Desktop retention explainability view (per-tier/override reasons and
-   availability/expiry detail).
+   availability/expiry detail; Node Web UI plan viewer is implemented).
