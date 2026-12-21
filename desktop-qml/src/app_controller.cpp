@@ -1502,6 +1502,8 @@ void AppController::refreshFeed()
         QHash<QString, QString> profileNames;
         QHash<QString, QHash<QString, int>> reactionCounts;
         QHash<QString, QString> myReaction;
+        QHash<QString, QHash<QString, int>> assessmentCounts;
+        QHash<QString, QSet<QString>> myAssessments;
         QHash<QString, int> reshareCounts;
         QSet<QString> myReshares;
         QString selfProfileEntryId;
@@ -1761,6 +1763,33 @@ void AppController::refreshFeed()
                         if (author == selfPk)
                             myReaction[postKey] = reaction;
                     }
+                } else if (a.kind == "assessment") {
+                    QJsonParseError rerr;
+                    const QJsonDocument rdoc = QJsonDocument::fromJson(
+                        QByteArray::fromStdString(a.extra), &rerr);
+                    if (rerr.error != QJsonParseError::NoError || !rdoc.isObject())
+                        continue;
+                    const QJsonObject ro = rdoc.object();
+                    const QString value = ro.value(QStringLiteral("reaction"))
+                                              .toString(
+                                                  ro.value(QStringLiteral("assessment")).toString());
+                    const bool remove =
+                        ro.value(QStringLiteral("remove")).toBool(false);
+                    if (value.isEmpty())
+                        continue;
+                    auto &counts = assessmentCounts[postKey];
+                    if (remove) {
+                        if (counts.value(value, 0) > 0)
+                            counts[value] -= 1;
+                        if (counts.value(value, 0) <= 0)
+                            counts.remove(value);
+                        if (author == selfPk)
+                            myAssessments[postKey].remove(value);
+                    } else {
+                        counts[value] = counts.value(value, 0) + 1;
+                        if (author == selfPk)
+                            myAssessments[postKey].insert(value);
+                    }
                 }
             }
             if (commentsByPost.contains(postKey)) {
@@ -1896,6 +1925,19 @@ void AppController::refreshFeed()
             st.insert(QStringLiteral("reshares"), reshareCounts.value(post.id, 0));
             st.insert(QStringLiteral("reactions"), rmap);
             st.insert(QStringLiteral("myReaction"), myReaction.value(post.id));
+            QVariantMap amap;
+            auto ac = assessmentCounts.constFind(post.id);
+            if (ac != assessmentCounts.constEnd()) {
+                for (auto ait = ac.value().constBegin();
+                     ait != ac.value().constEnd(); ++ait)
+                    amap.insert(ait.key(), ait.value());
+            }
+            QVariantMap mymap;
+            const auto &mine = myAssessments[post.id];
+            for (const QString &value : mine)
+                mymap.insert(value, true);
+            st.insert(QStringLiteral("assessments"), amap);
+            st.insert(QStringLiteral("myAssessments"), mymap);
             st.insert(QStringLiteral("resharedByMe"), myReshares.contains(post.id));
             post.stats = st;
             post.comments = commentsByPost.value(post.id);
@@ -3065,6 +3107,33 @@ void AppController::createComment(const QString &postId,
                     refreshFeed();
                 } else {
                     toast(QStringLiteral("Comment failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::assessPost(const QString &postId,
+                               const QString &assessment, bool remove)
+{
+    if (postId.isEmpty() || assessment.isEmpty() || !m_daemonReady ||
+        !m_core || !m_core->isCatalogReady())
+        return;
+    m_core->postCatalogAction(
+        [this, postId, assessment, remove](p2pp_daemon_t *,
+                                           cat::CatalogClient &catalog) {
+            cat::PostActivity activity;
+            std::string err;
+            const bool ok = catalog.publishReaction(
+                postId.toStdString(), assessment.toStdString(), remove, "post",
+                activity, err);
+            const QString message = ok ? QString() : QString::fromStdString(err);
+            QMetaObject::invokeMethod(this, [this, ok, remove, message]() {
+                if (ok) {
+                    toast(remove ? QStringLiteral("Assessment removed")
+                                 : QStringLiteral("Assessment recorded"));
+                    refreshFeed();
+                } else {
+                    toast(QStringLiteral("Assessment failed: %1").arg(message));
                 }
             }, Qt::QueuedConnection);
         });

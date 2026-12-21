@@ -376,6 +376,9 @@ def main() -> int:
           "QVariantList comments" in feed_model_h and
           "postCard.postComments" in feed_page_qml and
           "app.createComment" in feed_page_qml and "Reply" in feed_page_qml and
+          "assessPost" in app_h and "assessPost" in app_cpp and
+          "Post quality:" in feed_page_qml and "assessmentActive" in feed_page_qml and
+          "catalog-assess" in server_web and "Post quality:" in server_web and
           "test_comments_workflow" in read("tests/CMakeLists.txt") and
           "post_activity.cpp" in read("common/CMakeLists.txt") and
           "catalogPostActivityJson" in catalog_cpp and

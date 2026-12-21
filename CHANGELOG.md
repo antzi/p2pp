@@ -51,6 +51,9 @@ recommends upgrading when the latest published version is newer.
 - Added encrypted own-device sync of retention policy and per-post/per-author
   overrides with monotonic timestamps across primary Node, delegated devices and
   desktop `OwnDeviceSyncCodec` (`test_retention_sync`).
+- Added separate post-quality assessment controls (`trust`/`doubt`/`spam`) in
+  the desktop Feed and Node Web UI, distinct from content reactions and feeding
+  local retention decisions.
 
 ## 0.2.0 — 2026-12-21
 

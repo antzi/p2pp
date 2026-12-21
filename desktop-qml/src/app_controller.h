@@ -135,6 +135,8 @@ public:
     Q_INVOKABLE void createComment(const QString &postId,
                                    const QString &parentId,
                                    const QString &text);
+    Q_INVOKABLE void assessPost(const QString &postId,
+                                const QString &assessment, bool remove);
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;

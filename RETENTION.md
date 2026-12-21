@@ -148,6 +148,10 @@ Implemented in this slice (`0.3.0`):
   own-device state channel between primary Node and delegated devices,
   including the desktop `OwnDeviceSyncCodec`; newer policy/overrides win and
   clear operations propagate (`test_retention_sync`, `test_own_device_sync`).
+- Post-quality assessment controls are exposed in the desktop Feed and Node Web
+  UI (`trust`/`doubt`/`spam` actions stored as signed `assessment` activity,
+  separate from content reactions), with counts and self state reflected in
+  retention decisions.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, `test_retention_sync`, `test_catalog_client`, updated
   `test_comments_workflow`.
@@ -156,8 +160,8 @@ Next milestones:
 
 1. Desktop explainability views for retention decisions (per-tier/override
    reason, availability and expiry state) and cross-device override UI polish.
-2. Post-quality assessment peer-review weighting and UI controls separate from
-   content reactions.
+2. Post-quality assessment peer-review weighting across trusted contacts
+   (basic desktop/Web UI controls are implemented).
 3. Node-role placement and aggregate retention inventory/quota/protection
    reporting across owned devices and servers (policy sync is implemented).
 4. Legacy `0.2.0` feed comment/reaction migration.

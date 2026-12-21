@@ -1019,6 +1019,14 @@ Item {
                     replyTargetId = c.id || "";
                     replyTargetName = c.authorName || (c.authorPk || "").substring(0, 8);
                 }
+                function assessmentCount(value) {
+                    var a = postStats.assessments || ({});
+                    return Number(a[value] || 0);
+                }
+                function assessmentActive(value) {
+                    var a = postStats.myAssessments || ({});
+                    return !!a[value];
+                }
                 readonly property string reactionBreakdown: {
                     var r = postStats.reactions || {};
                     var keys = Object.keys(r);
@@ -1282,6 +1290,35 @@ Item {
                             elide: Text.ElideRight
                             Layout.maximumWidth: 420
                         }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: "Post quality:"
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Post quality assessments"
+                        }
+                        Repeater {
+                            model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
+                            delegate: AppButton {
+                                readonly property string assessmentValue: modelData[0]
+                                readonly property bool active: postCard.assessmentActive(assessmentValue)
+                                readonly property int count: postCard.assessmentCount(assessmentValue)
+                                text: modelData[1] + (count > 0 ? " " + count : "")
+                                variant: active ? "primary" : "ghost"
+                                small: true
+                                accessibleName: (active ? "Remove " : "Add ") + modelData[1] +
+                                                " post-quality assessment"
+                                onClicked: app.assessPost(model.postId,
+                                                          assessmentValue,
+                                                          active)
+                            }
+                        }
+                        Item { Layout.fillWidth: true }
                     }
 
                     Rectangle {

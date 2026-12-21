@@ -1130,21 +1130,35 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       try { extra = JSON.parse(e.extra || "{}") || {}; } catch (_) { extra = {}; }
       if (e.kind === "profile" && extra.name) profileNames[e.author] = extra.name;
     });
+    const assessments = {};
     Object.keys(catalogActivityData).forEach(function (postKey) {
       const records = catalogActivityData[postKey] || [];
       const m = reactions[postKey] || (reactions[postKey] = { counts: {}, own: "" });
+      const am = assessments[postKey] || (assessments[postKey] = { counts: {}, own: {} });
       records.forEach(function (a) {
-        if (a.kind !== "reaction") return;
         let extra = {};
         try { extra = JSON.parse(a.extra || "{}") || {}; } catch (_) { extra = {}; }
-        if (!extra.reaction) return;
-        m.counts[extra.reaction] = m.counts[extra.reaction] || 0;
-        if (extra.remove) {
-          m.counts[extra.reaction] = Math.max(0, m.counts[extra.reaction] - 1);
-          if (a.author === selfPk && m.own === extra.reaction) m.own = "";
-        } else {
-          m.counts[extra.reaction] += 1;
-          if (a.author === selfPk) m.own = extra.reaction;
+        if (a.kind === "reaction") {
+          if (!extra.reaction) return;
+          m.counts[extra.reaction] = m.counts[extra.reaction] || 0;
+          if (extra.remove) {
+            m.counts[extra.reaction] = Math.max(0, m.counts[extra.reaction] - 1);
+            if (a.author === selfPk && m.own === extra.reaction) m.own = "";
+          } else {
+            m.counts[extra.reaction] += 1;
+            if (a.author === selfPk) m.own = extra.reaction;
+          }
+        } else if (a.kind === "assessment") {
+          const value = extra.reaction || extra.assessment || "";
+          if (!value) return;
+          am.counts[value] = am.counts[value] || 0;
+          if (extra.remove) {
+            am.counts[value] = Math.max(0, am.counts[value] - 1);
+            if (a.author === selfPk) delete am.own[value];
+          } else {
+            am.counts[value] += 1;
+            if (a.author === selfPk) am.own[value] = true;
+          }
         }
       });
     });
@@ -1174,6 +1188,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '" data-reaction="' + esc(emoji) + '" data-remove="' + (active ? "true" : "false") +
           '">' + emoji + (count > 0 ? " " + count : "") + '</button>';
       }).join(" ");
+      const am = assessments[e.id] || { counts: {}, own: {} };
+      const assessmentButtons = [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]].map(function (pair) {
+        const count = am.counts[pair[0]] || 0;
+        const active = !!am.own[pair[0]];
+        return '<button class="btn small' + (active ? ' primary' : '') +
+          '" data-action="catalog-assess" data-post-id="' + esc(e.id || "") +
+          '" data-assessment="' + pair[0] + '" data-remove="' + (active ? "true" : "false") +
+          '">' + pair[1] + (count > 0 ? " " + count : "") + '</button>';
+      }).join(" ");
       const postId = esc(e.id || "");
       const records = catalogActivityData[e.id] || [];
       const comments = records.filter(function (a) { return a.kind === "comment"; });
@@ -1194,6 +1217,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '</div><div style="margin-top:6px" class="post-text">' + linkifyText(e.text || "") + '</div>' +
         renderLinkPlaceholders(e.text || "", false) + media +
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
+        '<div class="form-row" style="margin-top:6px"><span class="hint">Post quality:</span>' +
+        assessmentButtons + '</div>' +
         '<div class="comment-section" data-post-id="' + postId + '">' +
         '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
         '<div class="form-row" style="margin-top:8px">' +
@@ -2160,6 +2185,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(remove ? "Reaction removed" : "Reaction added");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Reaction failed", true); }
+    } else if (action === "catalog-assess") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const assessment = el.getAttribute("data-assessment") || "";
+      const remove = el.getAttribute("data-remove") === "true";
+      try {
+        await postJson("/api/catalog/reactions", {
+          post_id: postId, reaction: assessment, scope: "post", remove: remove,
+        });
+        showToast(remove ? "Assessment removed" : "Assessment recorded");
+        await refreshCatalog();
+      } catch (e) { showToast(e.message || "Assessment failed", true); }
     } else if (action === "catalog-fetch") {
       const collection = el.getAttribute("data-collection") || "";
       const filePath = el.getAttribute("data-path") || "";
