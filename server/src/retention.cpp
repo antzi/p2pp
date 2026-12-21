@@ -262,6 +262,141 @@ void appendReasons(std::ostringstream &out,
 
 } // namespace
 
+namespace {
+
+struct PeerReviewSummary {
+    std::map<std::string, int> raw;
+    std::map<std::string, int> weighted;
+    std::map<std::string, int> from_contacts;
+    std::map<std::string, int> from_endorsed;
+    std::map<std::string, bool> self_active;
+    std::map<std::string, int64_t> self_ts;
+    int peer_positive_weight = 0;
+    int peer_negative_weight = 0;
+    int64_t peer_positive_ts = 0;
+    int64_t peer_negative_ts = 0;
+};
+
+PeerReviewSummary summarizePeerAssessments(
+    peeria::catalog::CatalogStore &store, const std::string &post_id,
+    const std::string &self, const std::set<std::string> &contacts,
+    const std::set<std::string> &endorsed_contacts)
+{
+    PeerReviewSummary summary;
+    std::vector<peeria::catalog::StoredPostActivity> records;
+    std::string err;
+    if (!store.listPostActivity(post_id, 2048, records, err))
+        return summary;
+    std::map<std::string, std::map<std::string, int64_t>> active;
+    for (const peeria::catalog::StoredPostActivity &record : records) {
+        const peeria::catalog::PostActivity &a = record.activity;
+        if (a.kind != "assessment" && a.kind != "reaction")
+            continue;
+        peeria::json::Value extra;
+        if (!peeria::json::parse(a.extra, extra) || !extra.isObject())
+            continue;
+        const std::string value =
+            extra.getString("reaction", extra.getString("assessment", ""));
+        if (value.empty())
+            continue;
+        const std::string scope = extra.getString(
+            "scope", a.kind == "assessment" ? "post" : "content");
+        if (a.kind != "assessment" && scope != "post")
+            continue;
+        const std::string author = lower(a.author);
+        if (extra.getBool("remove", false)) {
+            active[author].erase(value);
+        } else {
+            auto &ts = active[author][value];
+            ts = std::max<int64_t>(ts, static_cast<int64_t>(a.ts));
+        }
+    }
+    for (const auto &author_kv : active) {
+        const std::string author = author_kv.first;
+        for (const auto &value_kv : author_kv.second) {
+            const std::string &value = value_kv.first;
+            const int64_t ts = value_kv.second;
+            summary.raw[value] += 1;
+            if (author == self) {
+                summary.self_active[value] = true;
+                summary.self_ts[value] = std::max(summary.self_ts[value], ts);
+                continue;
+            }
+            const bool endorsed = endorsed_contacts.count(author) > 0;
+            const bool contact = contacts.count(author) > 0;
+            const int weight = endorsed ? 5 : (contact ? 2 : 1);
+            summary.weighted[value] += weight;
+            if (contact)
+                summary.from_contacts[value] += 1;
+            if (endorsed)
+                summary.from_endorsed[value] += 1;
+            if (weight < 2)
+                continue;
+            if (peeria::catalog::isNegativePostAssessment(value)) {
+                summary.peer_negative_weight += weight;
+                summary.peer_negative_ts =
+                    std::max(summary.peer_negative_ts, ts);
+            } else if (peeria::catalog::isPositivePostAssessment(value)) {
+                summary.peer_positive_weight += weight;
+                summary.peer_positive_ts =
+                    std::max(summary.peer_positive_ts, ts);
+            }
+        }
+    }
+    return summary;
+}
+
+} // namespace
+
+std::string Node::catalogPostPeerReviewJson(const std::string &raw_post_id)
+{
+    const std::string post_id = lower(raw_post_id);
+    if (!peeria::catalog::isHex(post_id, 64))
+        return "{\"ok\":false,\"error\":\"post_id must be 64 hexadecimal characters\"}\n";
+    if (!m_catalog)
+        return "{\"ok\":false,\"error\":\"catalog store unavailable\"}\n";
+    NodeSnapshot snap = snapshot();
+    const std::string self = lower(snap.identity_pk_hex);
+    std::set<std::string> contacts;
+    std::set<std::string> endorsed_contacts;
+    for (const ContactItem &c : snap.contacts) {
+        const std::string pk = lower(c.pk_hex);
+        contacts.insert(pk);
+        if (c.endorsed_by_me)
+            endorsed_contacts.insert(pk);
+    }
+    PeerReviewSummary pr = summarizePeerAssessments(
+        *m_catalog, post_id, self, contacts, endorsed_contacts);
+    std::ostringstream out;
+    out << "{\"ok\":true,\"post_id\":" << peeria::json::quote(post_id)
+        << ",\"weights\":{\"self\":100,\"endorsed_contact\":5,"
+           "\"contact\":2,\"other\":1},\"counts\":{";
+    std::set<std::string> keys;
+    for (const auto &kv : pr.raw) keys.insert(kv.first);
+    bool first = true;
+    for (const std::string &value : keys) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(value) << ":{\"raw\":" << pr.raw[value]
+            << ",\"weighted\":" << pr.weighted[value]
+            << ",\"from_contacts\":" << pr.from_contacts[value]
+            << ",\"from_endorsed\":" << pr.from_endorsed[value] << "}";
+    }
+    out << "},\"self\":{";
+    first = true;
+    for (const auto &kv : pr.self_active) {
+        if (!kv.second) continue;
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(kv.first) << ":true";
+    }
+    out << "},\"peer_positive_weight\":" << pr.peer_positive_weight
+        << ",\"peer_negative_weight\":" << pr.peer_negative_weight
+        << ",\"peer_positive_ts\":" << pr.peer_positive_ts
+        << ",\"peer_negative_ts\":" << pr.peer_negative_ts << "}\n";
+    return out.str();
+}
+
 void Node::observedReplicaCounts(const std::string &raw_collection,
                                  uint64_t block_count,
                                  uint64_t freshness_seconds,
@@ -472,6 +607,20 @@ void Node::buildRetentionPlan(
                 signals.positive_post_assessment = true;
                 signals.positive_assessment_ts =
                     std::max(signals.positive_assessment_ts, ts);
+            }
+        }
+
+        if (settings.policy.peer_review_in_retention &&
+            !signals.shared_by_user && !signals.commented_by_user &&
+            !signals.positive_post_assessment) {
+            PeerReviewSummary peer = summarizePeerAssessments(
+                *m_catalog, post.id, self, contacts, endorsed_contacts);
+            if (peer.peer_negative_weight >=
+                    settings.policy.peer_review_negative_threshold &&
+                peer.peer_negative_weight > peer.peer_positive_weight) {
+                signals.negative_post_assessment = true;
+                signals.negative_assessment_ts = std::max(
+                    signals.negative_assessment_ts, peer.peer_negative_ts);
             }
         }
 

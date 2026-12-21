@@ -38,8 +38,10 @@ int main()
           "contact/share/unknown baseline durations");
     CHECK(policy.availability_freshness_seconds == 1800 &&
               policy.availability_hysteresis_seconds == 6 * 3600 &&
-              policy.availability_jitter_percent == 10,
-          "availability observation freshness/hysteresis/jitter defaults");
+              policy.availability_jitter_percent == 10 &&
+              policy.peer_review_in_retention == false &&
+              policy.peer_review_negative_threshold == 2,
+          "availability/peer-review defaults");
     RetentionSettings settings = defaultRetentionSettings();
     settings.post_overrides["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] =
         RetentionOverride();
@@ -298,6 +300,19 @@ int main()
               "{\"availability_jitter_percent\":90}", bad_jitter) &&
               !applyRetentionPolicyJson(bad_jitter, patched, err),
           "availability jitter outside 0-50 rejected");
+    peeria::json::Value peer_patch;
+    CHECK(peeria::json::parse(
+              "{\"peer_review_in_retention\":true,"
+              "\"peer_review_negative_threshold\":3}", peer_patch) &&
+              applyRetentionPolicyJson(peer_patch, patched, err) &&
+              patched.peer_review_in_retention &&
+              patched.peer_review_negative_threshold == 3,
+          "peer-review retention policy fields update");
+    peeria::json::Value bad_peer_policy;
+    CHECK(peeria::json::parse(
+              "{\"peer_review_negative_threshold\":0}", bad_peer_policy) &&
+              !applyRetentionPolicyJson(bad_peer_policy, patched, err),
+          "peer-review threshold validates range");
 
     // Reaction/assessment classifiers.
     CHECK(isPositiveContentReaction("❤️") &&

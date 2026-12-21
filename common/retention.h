@@ -63,6 +63,8 @@ struct RetentionPolicy {
     uint64_t availability_hysteresis_seconds = 0;
     /* Deterministic per-node +/- percent jitter on required replica floor. */
     int availability_jitter_percent = 0;
+    bool peer_review_in_retention = false;
+    int peer_review_negative_threshold = 2;
 };
 
 struct RetentionOverride {

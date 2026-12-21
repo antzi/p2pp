@@ -251,6 +251,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |
 | GET | `/api/files` | — | Files available in the auto-share folder (for message attachments) |
+| GET | `/api/catalog/peer-review` | `?post_id=<64 hex>` | Graph-weighted post-quality peer-review summary (raw/weighted counts, contact/endorsed breakdown, self state, trusted positive/negative weights) |
 | GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
 | GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply activity records for a post, oldest-first |
 | POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post; exchanged only within the post swarm, never in author feeds |

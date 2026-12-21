@@ -1123,6 +1123,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/catalog/peer-review" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        if (!peeria::catalog::isHex(post_id, 64))
+            return jsonError(400, "post_id must be 64 hexadecimal characters");
+        return jsonResponse(200, node.catalogPostPeerReviewJson(post_id));
+    }
     if (path == "/api/catalog/activity" && method == "GET") {
         auto pit = req.query.find("post_id");
         const std::string post_id = pit == req.query.end() ? std::string() : pit->second;

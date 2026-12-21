@@ -151,7 +151,13 @@ Implemented in this slice (`0.3.0`):
 - Post-quality assessment controls are exposed in the desktop Feed and Node Web
   UI (`trust`/`doubt`/`spam` actions stored as signed `assessment` activity,
   separate from content reactions), with counts and self state reflected in
-  retention decisions.
+  retention decisions. `GET /api/catalog/peer-review?post_id=…` returns
+  graph-weighted peer-review counts (self=100 separate, endorsed contact=5,
+  contact=2, other=1) and trusted-contact positive/negative weights; Node Web UI
+  displays the weighted peer-review summary, and optional
+  `peer_review_in_retention` policy (default off, threshold 2) can let trusted
+  contact negative consensus inform retention without overriding self
+  assessment, protection, sharing or commenting.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, `test_retention_sync`, `test_catalog_client`, updated
   `test_comments_workflow`.
@@ -160,8 +166,8 @@ Next milestones:
 
 1. Desktop explainability views for retention decisions (per-tier/override
    reason, availability and expiry state) and cross-device override UI polish.
-2. Post-quality assessment peer-review weighting across trusted contacts
-   (basic desktop/Web UI controls are implemented).
+2. Post-quality peer-review controls and weighting polish on desktop (Node/Web
+   summary and optional retention influence are implemented).
 3. Node-role placement and aggregate retention inventory/quota/protection
    reporting across owned devices and servers (policy sync is implemented).
 4. Legacy `0.2.0` feed comment/reaction migration.

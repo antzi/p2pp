@@ -663,6 +663,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let state = null;
   let catalogFeedData = null;
   let catalogActivityData = {};
+  let catalogPeerReviewData = {};
   let retentionSettingsData = null;
   let retentionLoaded = false;
   let catalogCollectionsData = null;
@@ -1018,13 +1019,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         return (!e.kind || e.kind === "post") && e.id;
       }).map(function (e) { return e.id; });
       const activityPairs = await Promise.all(postIds.map(async function (id) {
-        try {
-          const data = await apiFetch("/api/catalog/activity?post_id=" + encodeURIComponent(id));
-          return [id, data.records || []];
-        } catch (_) { return [id, []]; }
+        const activity = apiFetch("/api/catalog/activity?post_id=" + encodeURIComponent(id))
+          .catch(function () { return { records: [] }; });
+        const peer = apiFetch("/api/catalog/peer-review?post_id=" + encodeURIComponent(id))
+          .catch(function () { return { ok: false, counts: {} }; });
+        const values = await Promise.all([activity, peer]);
+        return [id, values[0].records || [], values[1]];
       }));
       catalogActivityData = {};
-      activityPairs.forEach(function (pair) { catalogActivityData[pair[0]] = pair[1]; });
+      catalogPeerReviewData = {};
+      activityPairs.forEach(function (pair) {
+        catalogActivityData[pair[0]] = pair[1];
+        catalogPeerReviewData[pair[0]] = pair[2];
+      });
       catalogCollectionsData = await apiFetch("/api/catalog/collections?limit=200");
       renderCatalog();
       renderCatalogCollections();
@@ -1197,6 +1204,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '" data-assessment="' + pair[0] + '" data-remove="' + (active ? "true" : "false") +
           '">' + pair[1] + (count > 0 ? " " + count : "") + '</button>';
       }).join(" ");
+      const pr = catalogPeerReviewData[e.id] || { counts: {} };
+      const prCounts = pr.counts || {};
+      const prParts = Object.keys(prCounts).filter(function (v) {
+        return (prCounts[v].weighted || 0) > 0;
+      }).map(function (v) {
+        const c = prCounts[v];
+        return v + ": " + c.weighted +
+          (c.from_endorsed > 0 ? " (endorsed " + c.from_endorsed + ")" :
+           (c.from_contacts > 0 ? " (contact " + c.from_contacts + ")" : ""));
+      });
+      const peerReviewHtml = prParts.length
+        ? '<span class="hint" title="Contact assessments weighted: endorsed=5, contact=2, other=1">Peer review: ' +
+          esc(prParts.join(" · ")) + '</span>'
+        : "";
       const postId = esc(e.id || "");
       const records = catalogActivityData[e.id] || [];
       const comments = records.filter(function (a) { return a.kind === "comment"; });
@@ -1218,7 +1239,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         renderLinkPlaceholders(e.text || "", false) + media +
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
         '<div class="form-row" style="margin-top:6px"><span class="hint">Post quality:</span>' +
-        assessmentButtons + '</div>' +
+        assessmentButtons + peerReviewHtml + '</div>' +
         '<div class="comment-section" data-post-id="' + postId + '">' +
         '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
         '<div class="form-row" style="margin-top:8px">' +

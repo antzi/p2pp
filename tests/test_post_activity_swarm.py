@@ -158,6 +158,21 @@ def main() -> int:
               "assessment" not in feed_kinds,
               "post activity never appears in author catalog feeds")
 
+        status, peer = alice.get("/api/catalog/peer-review?post_id=" + post_id)
+        trust_counts = (peer.get("counts") or {}).get("trust", {})
+        check(status == 200 and trust_counts.get("raw") == 1 and
+              trust_counts.get("from_contacts") == 1 and
+              trust_counts.get("weighted") == 2 and
+              peer.get("peer_positive_weight") == 2 and
+              not peer.get("self"),
+              "contact post-quality assessment is weighted in peer review")
+        status, bob_peer = bob.get("/api/catalog/peer-review?post_id=" + post_id)
+        check(status == 200 and bob_peer.get("self", {}).get("trust") is True and
+              (bob_peer.get("counts") or {}).get("trust", {}).get("weighted") == 0,
+              "own assessment is tracked separately from peer-review weights")
+        status, bad_peer = alice.get("/api/catalog/peer-review?post_id=bad")
+        check(status == 400, "peer-review endpoint validates post id")
+
         def bob_media_retained():
             info = bob.get("/api/catalog/collections/" + collection_id)[1]
             return info if info.get("blocks_known") and \

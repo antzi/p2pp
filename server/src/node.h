@@ -267,6 +267,7 @@ public:
                              std::string &response_json, std::string &error);
     bool catalogPostActivityJson(const std::string &post_id, size_t limit,
                                  std::string &response_json, std::string &error);
+    std::string catalogPostPeerReviewJson(const std::string &post_id);
     std::string retentionSettingsJson() const;
     bool applyRetentionPolicyRequest(const std::string &raw,
                                      std::string &response_json,

@@ -275,6 +275,8 @@ RetentionPolicy defaultRetentionPolicy()
     p.availability_freshness_seconds = 30 * 60;
     p.availability_hysteresis_seconds = 6 * kHour;
     p.availability_jitter_percent = 10;
+    p.peer_review_in_retention = false;
+    p.peer_review_negative_threshold = 2;
     return p;
 }
 
@@ -333,6 +335,10 @@ std::string retentionPolicyToJson(const RetentionPolicy &policy)
         << policy.availability_hysteresis_seconds
         << ",\"availability_jitter_percent\":"
         << policy.availability_jitter_percent
+        << ",\"peer_review_in_retention\":"
+        << (policy.peer_review_in_retention ? "true" : "false")
+        << ",\"peer_review_negative_threshold\":"
+        << policy.peer_review_negative_threshold
         << "}";
     return out.str();
 }
@@ -450,6 +456,15 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
             return false;
         }
         policy.availability_jitter_percent = static_cast<int>(j);
+    }
+    applyBool("peer_review_in_retention", policy.peer_review_in_retention);
+    if (root.has("peer_review_negative_threshold")) {
+        const long long th = root.getInt("peer_review_negative_threshold", 2);
+        if (th < 1 || th > 100) {
+            error = "policy.peer_review_negative_threshold must be between 1 and 100";
+            return false;
+        }
+        policy.peer_review_negative_threshold = static_cast<int>(th);
     }
     return true;
 }

@@ -397,6 +397,10 @@ def main() -> int:
           "api/retention" in read("server/src/api.cpp") and
           "api/retention/plan" in read("server/src/api.cpp") and
           "runRetentionMaintenance" in read("server/src/retention.cpp") and
+          "catalogPostPeerReviewJson" in read("server/src/retention.cpp") and
+          "catalog/peer-review" in read("server/src/api.cpp") and
+          "Peer review:" in server_web and "catalog-assess" in server_web and
+          "peer_review_in_retention" in read("common/retention.cpp") and
           "retentionShouldAutoFetch" in catalog_cpp and
           "test_retention_policy" in read("tests/CMakeLists.txt") and
           (ROOT / "RETENTION.md").is_file() and
