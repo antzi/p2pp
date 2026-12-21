@@ -128,15 +128,21 @@ Implemented in this slice (`0.3.0`):
   (`retention_policy.json` mode 0600), and auto-fetch hooks honor policy flags
   and per-post/per-author opt-outs (`test_retention_api`). The Node Web UI
   Settings page includes a retention policy and override editor.
+- Explainability and maintenance: `GET /api/retention/plan` reports per-post and
+  per-collection decisions with reasons, availability hold, priority, expiry,
+  completeness and pin state; `POST /api/retention/run` and a periodic content
+  maintenance pass apply expiry/`stop_seeding` removal (blocks/files removed,
+  metadata retained), quota pruning ordered by stop/priority/expiry/received
+  time while skipping protected items and manual pins, and throttled
+  quota-aware auto-fetch for missing blocks of retained posts.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, updated `test_comments_workflow`.
 
 Next milestones:
 
-1. Wire retention decisions into storage maintenance: TTL expiry, priority
-   selection under quota, policy-managed retention instead of unconditional
-   pinning, availability observation/hysteresis/jitter with complete-vs-partial
-   replica tracking and protected re-fetch.
+1. Availability observation refinement (hysteresis/jitter, complete-vs-partial
+   replica freshness policy, protected re-fetch), and replacing the bootstrap
+   media pin hook with pure policy-managed retention state.
 2. Desktop Settings controls and explainability views for retention decisions
    (per-tier/override reason, availability and expiry state).
 3. Post-quality assessment peer-review weighting and UI controls separate from

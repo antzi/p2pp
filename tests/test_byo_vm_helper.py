@@ -389,6 +389,8 @@ def main() -> int:
           "retention.cpp" in read("common/CMakeLists.txt") and
           "retention.cpp" in read("server/CMakeLists.txt") and
           "api/retention" in read("server/src/api.cpp") and
+          "api/retention/plan" in read("server/src/api.cpp") and
+          "runRetentionMaintenance" in read("server/src/retention.cpp") and
           "retentionShouldAutoFetch" in catalog_cpp and
           "test_retention_policy" in read("tests/CMakeLists.txt") and
           (ROOT / "RETENTION.md").is_file() and

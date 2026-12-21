@@ -1065,6 +1065,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/retention" && method == "GET") {
         return jsonResponse(200, node.retentionSettingsJson());
     }
+    if (path == "/api/retention/plan" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        return jsonResponse(200, node.retentionPlanJson(post_id));
+    }
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
@@ -2413,6 +2418,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         node.addActivity("settings", "Retention override updated");
         return jsonResponse(200, response);
+    }
+    if (path == "/api/retention/run" && method == "POST") {
+        node.runRetentionMaintenance();
+        return jsonResponse(200, node.retentionPlanJson(""));
     }
     if (path == "/api/settings") {
         if (cfg.companion_enabled)

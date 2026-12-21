@@ -634,6 +634,15 @@ void Node::contentMaintenanceLoop()
             break;
         lock.unlock();
         runContentMaintenance();
+        {
+            const uint64_t retention_now =
+                static_cast<uint64_t>(std::time(nullptr));
+            uint64_t last = m_last_retention_maintenance.load();
+            if (retention_now >= last + 5 &&
+                m_last_retention_maintenance.compare_exchange_strong(
+                    last, retention_now))
+                runRetentionMaintenance();
+        }
         scanAutoShareFolder();
         processPendingMessageMediaFetches();
         if (m_profile_republish_pending.exchange(false)) {

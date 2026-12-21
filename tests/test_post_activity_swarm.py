@@ -214,6 +214,32 @@ def main() -> int:
                    description="Carol fetches blocks from Bob after Alice stops")
         check(True, "commenter acts as a seeder for the original post media")
 
+        status, plan = carol.get("/api/retention/plan?post_id=" + post_id)
+        post_plan = next((p for p in plan.get("posts", [])
+                          if p.get("post_id") == post_id), {})
+        col_plan = next((c for c in plan.get("collections", [])
+                         if c.get("collection") == collection_id), {})
+        check(status == 200 and post_plan.get("decision", {}).get("keep") is True and
+              "author:unknown" in post_plan.get("decision", {}).get("reasons", []) and
+              col_plan.get("keep") is True and col_plan.get("complete") is True and
+              col_plan.get("auto_fetch") is False,
+              "retention plan explains post/collection decisions")
+
+        status, _ = carol.post("/api/retention/override", {
+            "scope": "post", "id": post_id, "stop_seeding": True})
+        check(status == 200, "Carol overrides retention for the remote post")
+        status, run_plan = carol.post("/api/retention/run", {})
+        col_after = next((c for c in run_plan.get("collections", [])
+                          if c.get("collection") == collection_id), {})
+        wait_until(lambda: carol.get(
+            "/api/catalog/collections/" + collection_id)[1].get("blocks_present", 1) == 0,
+            timeout=15, description="stop_seeding retention maintenance evicts blocks")
+        check(col_after.get("stop_seeding") is True and
+              col_after.get("evict_allowed") is True and
+              any(e.get("id") == post_id for e in
+                  carol.get("/api/catalog/feed?limit=50")[1].get("entries", [])),
+              "stop_seeding maintenance removes blocks while keeping post metadata")
+
         print("test_post_activity_swarm: all checks passed")
         return 0
     finally:

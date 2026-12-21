@@ -933,11 +933,17 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
         quota = m_cache_quota_bytes;
     }
     if (quota == 0) return 0;
+    std::vector<RetentionPostPlan> retention_posts;
+    std::map<std::string, RetentionCollectionPlan> retention;
+    buildRetentionPlan("", retention_posts, retention);
     uint64_t used = 0;
     struct CatalogCandidate {
-        uint64_t received_at;
-        uint64_t size;
+        uint64_t received_at = 0;
+        uint64_t size = 0;
         std::string id;
+        int priority = 0;
+        uint64_t retain_until = 0;
+        bool stop = false;
     };
     std::vector<CatalogCandidate> catalog_candidates;
     if (m_catalog) {
@@ -970,19 +976,39 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
                 bool pinned = false;
                 if (!m_catalog->isCollectionPinned(entry.first, pinned, cerr))
                     continue;
-                if (!pinned) {
-                    CatalogCandidate cc;
-                    cc.received_at = entry.second;
-                    cc.size = cbytes;
-                    cc.id = entry.first;
-                    catalog_candidates.push_back(std::move(cc));
+                if (pinned)
+                    continue;
+                CatalogCandidate cc;
+                cc.received_at = entry.second;
+                cc.size = cbytes;
+                cc.id = entry.first;
+                auto rit = retention.find(entry.first);
+                if (rit != retention.end() && rit->second.has_references) {
+                    const RetentionCollectionPlan &rp = rit->second;
+                    if (rp.protected_item && rp.keep)
+                        continue;
+                    cc.stop = rp.stop_seeding;
+                    cc.priority = rp.stop_seeding ? -100000 : rp.priority;
+                    cc.retain_until = rp.retain_until;
                 }
+                catalog_candidates.push_back(std::move(cc));
             }
         }
     }
-    if (used <= quota) return 0;
+    if (catalog_candidates.empty())
+        return 0;
     std::sort(catalog_candidates.begin(), catalog_candidates.end(),
               [](const CatalogCandidate &a, const CatalogCandidate &b) {
+                  if (a.stop != b.stop)
+                      return a.stop > b.stop;
+                  if (a.priority != b.priority)
+                      return a.priority < b.priority;
+                  const uint64_t au =
+                      a.retain_until == 0 ? ~uint64_t(0) : a.retain_until;
+                  const uint64_t bu =
+                      b.retain_until == 0 ? ~uint64_t(0) : b.retain_until;
+                  if (au != bu)
+                      return au < bu;
                   if (a.received_at != b.received_at)
                       return a.received_at < b.received_at;
                   return a.id < b.id;
@@ -990,7 +1016,7 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
     int removed = 0;
     uint64_t freed = 0;
     for (const CatalogCandidate &c : catalog_candidates) {
-        if (used <= quota) break;
+        if (used <= quota && !c.stop) break;
         bool in_flight = false;
         {
             std::lock_guard<std::mutex> lock(m_content_mutex);

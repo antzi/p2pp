@@ -5,9 +5,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
+#include <ctime>
+#include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <sys/stat.h>
+
+#include "post_activity.h"
 
 namespace {
 
@@ -182,4 +188,565 @@ bool Node::retentionShouldAutoFetch(const std::string &post_id,
                      pit->second.auto_fetch))
         return false;
     return fetch;
+}
+
+namespace {
+
+peeria::catalog::RetentionRelation relationForAuthor(
+    const std::string &author, const std::string &self,
+    const std::set<std::string> &endorsed_contacts,
+    const std::set<std::string> &contacts)
+{
+    if (author == self)
+        return peeria::catalog::RetentionRelation::Own;
+    if (endorsed_contacts.count(author))
+        return peeria::catalog::RetentionRelation::EndorsedContact;
+    if (contacts.count(author))
+        return peeria::catalog::RetentionRelation::RegularContact;
+    return peeria::catalog::RetentionRelation::Unknown;
+}
+
+int shareRelationRank(peeria::catalog::RetentionRelation relation)
+{
+    if (relation == peeria::catalog::RetentionRelation::SharedByEndorsed)
+        return 2;
+    if (relation == peeria::catalog::RetentionRelation::SharedByRegular)
+        return 1;
+    return 0;
+}
+
+bool rangesCoverAll(const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+                    uint64_t block_count)
+{
+    if (block_count == 0)
+        return false;
+    uint64_t next = 0;
+    for (const auto &range : ranges) {
+        if (range.first > next)
+            return false;
+        if (range.second >= block_count - 1)
+            return true;
+        next = range.second + 1;
+    }
+    return next >= block_count;
+}
+
+void appendReasons(std::ostringstream &out,
+                   const std::vector<std::string> &reasons)
+{
+    out << "[";
+    bool first = true;
+    for (const std::string &reason : reasons) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(reason);
+    }
+    out << "]";
+}
+
+} // namespace
+
+uint64_t Node::observedCompleteReplicas(const std::string &raw_collection,
+                                        uint64_t block_count) const
+{
+    if (block_count == 0)
+        return 0;
+    const std::string collection = lower(raw_collection);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t count = 0;
+    std::lock_guard<std::mutex> lock(m_content_mutex);
+    auto it = m_content_providers.find(collection);
+    if (it == m_content_providers.end())
+        return 0;
+    for (const auto &kv : it->second) {
+        if (kv.first == m_identity_pk_hex)
+            continue;
+        const ContentProviderHint &hint = kv.second;
+        if (hint.last_seen > 0 && now > hint.last_seen + 1800)
+            continue;
+        if (rangesCoverAll(hint.ranges, block_count))
+            ++count;
+    }
+    return count;
+}
+
+void Node::buildRetentionPlan(
+    const std::string &raw_post_filter,
+    std::vector<RetentionPostPlan> &posts,
+    std::map<std::string, RetentionCollectionPlan> &collections)
+{
+    posts.clear();
+    collections.clear();
+    if (!m_catalog)
+        return;
+    const std::string post_filter = lower(raw_post_filter);
+    if (!post_filter.empty() && !peeria::catalog::isHex(post_filter, 64))
+        return;
+    peeria::catalog::RetentionSettings settings;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        settings = m_retention_settings;
+    }
+    NodeSnapshot snap = snapshot();
+    const std::string self = lower(snap.identity_pk_hex);
+    std::set<std::string> contacts;
+    std::set<std::string> endorsed_contacts;
+    for (const ContactItem &c : snap.contacts) {
+        const std::string pk = lower(c.pk_hex);
+        contacts.insert(pk);
+        if (c.endorsed_by_me)
+            endorsed_contacts.insert(pk);
+    }
+
+    std::map<std::string, peeria::catalog::FeedEntry> post_entries;
+    std::map<std::string, peeria::catalog::RetentionRelation> share_relations;
+    std::map<std::string, int64_t> self_share_ts;
+    std::vector<peeria::catalog::FeedHead> heads;
+    std::string err;
+    if (m_catalog->listFeeds(1024, heads, err)) {
+        for (const peeria::catalog::FeedHead &head : heads) {
+            uint64_t after = 0;
+            size_t total = 0;
+            while (total < 4096) {
+                std::vector<peeria::catalog::FeedEntry> batch;
+                if (!m_catalog->entriesAfter(head.author, after, 256, batch,
+                                             err) ||
+                    batch.empty())
+                    break;
+                for (const peeria::catalog::FeedEntry &entry : batch) {
+                    after = std::max(after, entry.seq);
+                    ++total;
+                    if (!(entry.kind == "post" || entry.kind == "repost" ||
+                          entry.kind.empty()))
+                        continue;
+                    if (!entry.repost_of.empty() &&
+                        peeria::catalog::isHex(lower(entry.repost_of), 64)) {
+                        const std::string target = lower(entry.repost_of);
+                        const std::string author = lower(entry.author);
+                        if (author == self) {
+                            auto &ts = self_share_ts[target];
+                            ts = std::max<int64_t>(ts,
+                                                   static_cast<int64_t>(entry.ts));
+                        } else {
+                            peeria::catalog::RetentionRelation rel =
+                                peeria::catalog::RetentionRelation::Unknown;
+                            if (endorsed_contacts.count(author))
+                                rel = peeria::catalog::RetentionRelation::SharedByEndorsed;
+                            else if (contacts.count(author))
+                                rel = peeria::catalog::RetentionRelation::SharedByRegular;
+                            if (shareRelationRank(rel) >
+                                shareRelationRank(share_relations[target]))
+                                share_relations[target] = rel;
+                        }
+                    }
+                    if (!entry.repost_of.empty())
+                        continue;
+                    if (!post_filter.empty() && entry.id != post_filter)
+                        continue;
+                    post_entries[entry.id] = entry;
+                }
+                if (batch.size() < 256)
+                    break;
+            }
+        }
+    }
+
+    std::map<std::string, std::vector<peeria::catalog::RetentionDecision>>
+        collection_decisions;
+    std::map<std::string, uint64_t> collection_observed;
+    const int64_t now_ts = static_cast<int64_t>(std::time(nullptr));
+
+    for (const auto &pk : post_entries) {
+        const peeria::catalog::FeedEntry &post = pk.second;
+        const std::string author = lower(post.author);
+        peeria::catalog::RetentionPostSignals signals;
+        signals.author_relation =
+            relationForAuthor(author, self, endorsed_contacts, contacts);
+        auto sit = share_relations.find(post.id);
+        if (sit != share_relations.end())
+            signals.share_relation = sit->second;
+        auto self_share = self_share_ts.find(post.id);
+        if (self_share != self_share_ts.end()) {
+            signals.shared_by_user = true;
+            signals.shared_by_user_ts = self_share->second;
+        }
+        signals.post_ts = static_cast<int64_t>(post.ts);
+        signals.now = now_ts;
+        std::set<std::string> active_reactions;
+        std::set<std::string> active_assessments;
+        std::map<std::string, int64_t> reaction_ts;
+        std::map<std::string, int64_t> assessment_ts;
+        std::vector<peeria::catalog::StoredPostActivity> records;
+        if (m_catalog->listPostActivity(post.id, 2048, records, err)) {
+            for (const peeria::catalog::StoredPostActivity &record : records) {
+                const peeria::catalog::PostActivity &a = record.activity;
+                if (lower(a.author) != self)
+                    continue;
+                const int64_t ts = static_cast<int64_t>(a.ts);
+                if (a.kind == "comment") {
+                    signals.commented_by_user = true;
+                    signals.commented_ts = std::max(signals.commented_ts, ts);
+                    continue;
+                }
+                if (a.kind != "reaction" && a.kind != "assessment")
+                    continue;
+                peeria::json::Value extra;
+                if (!peeria::json::parse(a.extra, extra) || !extra.isObject())
+                    continue;
+                const std::string value =
+                    extra.getString("reaction", extra.getString("assessment", ""));
+                if (value.empty())
+                    continue;
+                const bool remove = extra.getBool("remove", false);
+                const std::string scope = extra.getString(
+                    "scope", a.kind == "assessment" ? "post" : "content");
+                const bool assessment =
+                    a.kind == "assessment" || scope == "post";
+                auto &active = assessment ? active_assessments : active_reactions;
+                auto &timestamps = assessment ? assessment_ts : reaction_ts;
+                if (remove) {
+                    active.erase(value);
+                    timestamps.erase(value);
+                } else {
+                    active.insert(value);
+                    timestamps[value] = std::max<int64_t>(
+                        timestamps.count(value) ? timestamps[value] : 0, ts);
+                }
+            }
+        }
+        for (const std::string &value : active_reactions) {
+            const int64_t ts = reaction_ts.count(value) ? reaction_ts[value] : 0;
+            if (peeria::catalog::isPositiveContentReaction(value)) {
+                signals.positive_content_reaction = true;
+                signals.positive_reaction_ts =
+                    std::max(signals.positive_reaction_ts, ts);
+            } else if (peeria::catalog::isNegativeContentReaction(value)) {
+                signals.negative_content_reaction = true;
+            }
+        }
+        for (const std::string &value : active_assessments) {
+            const int64_t ts = assessment_ts.count(value) ? assessment_ts[value] : 0;
+            if (peeria::catalog::isNegativePostAssessment(value)) {
+                signals.negative_post_assessment = true;
+                signals.negative_assessment_ts =
+                    std::max(signals.negative_assessment_ts, ts);
+            } else if (peeria::catalog::isPositivePostAssessment(value)) {
+                signals.positive_post_assessment = true;
+                signals.positive_assessment_ts =
+                    std::max(signals.positive_assessment_ts, ts);
+            }
+        }
+
+        std::vector<std::string> collections_for_post;
+        std::vector<std::pair<std::string, uint64_t>> col_observed;
+        std::set<std::string> seen_collections;
+        uint64_t min_observed = 0;
+        bool have_observed = false;
+        for (const peeria::catalog::FeedMediaRef &media : post.media) {
+            const std::string cid = lower(media.collection);
+            if (!seen_collections.insert(cid).second)
+                continue;
+            collections_for_post.push_back(cid);
+            uint64_t block_count = 0;
+            peeria::catalog::CollectionManifest manifest;
+            if (m_catalog->getCollection(cid, manifest, err) &&
+                manifest.block_size > 0) {
+                block_count = (manifest.total_size + manifest.block_size - 1) /
+                              manifest.block_size;
+            }
+            const uint64_t observed =
+                observedCompleteReplicas(cid, block_count);
+            col_observed.emplace_back(cid, observed);
+            if (!have_observed || observed < min_observed)
+                min_observed = observed;
+            have_observed = true;
+        }
+
+        const peeria::catalog::RetentionOverride *post_override = nullptr;
+        auto pit = settings.post_overrides.find(post.id);
+        if (pit != settings.post_overrides.end())
+            post_override = &pit->second;
+        const peeria::catalog::RetentionOverride *author_override = nullptr;
+        auto ait = settings.author_overrides.find(author);
+        if (ait != settings.author_overrides.end())
+            author_override = &ait->second;
+
+        signals.observed_complete_replicas = min_observed;
+        RetentionPostPlan plan;
+        plan.post_id = post.id;
+        plan.author = author;
+        plan.ts = static_cast<int64_t>(post.ts);
+        plan.decision = peeria::catalog::evaluateRetention(
+            settings.policy, signals, post_override, author_override);
+        plan.observed_complete_replicas = min_observed;
+        plan.collections = collections_for_post;
+        posts.push_back(std::move(plan));
+
+        for (const auto &obs : col_observed) {
+            peeria::catalog::RetentionPostSignals csum = signals;
+            csum.observed_complete_replicas = obs.second;
+            collection_decisions[obs.first].push_back(
+                peeria::catalog::evaluateRetention(
+                    settings.policy, csum, post_override, author_override));
+            collection_observed[obs.first] = obs.second;
+        }
+    }
+
+    std::sort(posts.begin(), posts.end(),
+              [](const RetentionPostPlan &a, const RetentionPostPlan &b) {
+                  if (a.ts != b.ts)
+                      return a.ts > b.ts;
+                  return a.post_id < b.post_id;
+              });
+
+    for (const auto &kv : collection_decisions) {
+        RetentionCollectionPlan &cp = collections[kv.first];
+        cp.collection = kv.first;
+        cp.has_references = true;
+        cp.observed_complete_replicas =
+            collection_observed.count(kv.first) ? collection_observed[kv.first] : 0;
+        bool any_keep = false;
+        bool any_stop = false;
+        bool any_protected = false;
+        bool any_hold = false;
+        bool any_auto = false;
+        bool any_indef = false;
+        bool has_priority = false;
+        uint64_t max_until = 0;
+        int max_priority = INT_MIN;
+        uint64_t max_min_replicas = 0;
+        std::set<std::string> seen_reasons;
+        for (const peeria::catalog::RetentionDecision &d : kv.second) {
+            for (const std::string &reason : d.reasons) {
+                if (seen_reasons.insert(reason).second)
+                    cp.reasons.push_back(reason);
+            }
+            if (d.stop_seeding)
+                any_stop = true;
+            if (!d.keep)
+                continue;
+            any_keep = true;
+            any_protected = any_protected || d.protected_item;
+            any_hold = any_hold || d.availability_hold;
+            any_auto = any_auto || (d.auto_fetch && !d.stop_seeding);
+            if (d.retain_until == 0)
+                any_indef = true;
+            else
+                max_until = std::max(max_until, d.retain_until);
+            max_priority = std::max(max_priority, d.priority);
+            has_priority = true;
+            max_min_replicas =
+                std::max(max_min_replicas, d.min_complete_replicas);
+        }
+        cp.keep = any_keep;
+        cp.evict_allowed = !any_keep;
+        cp.stop_seeding = !any_keep && any_stop;
+        cp.protected_item = any_protected;
+        cp.availability_hold = any_hold;
+        cp.auto_fetch = any_auto;
+        cp.retain_until = any_keep ? (any_indef ? 0 : max_until) : 0;
+        cp.priority = has_priority ? max_priority : 0;
+        cp.min_complete_replicas = max_min_replicas;
+
+        peeria::catalog::CollectionManifest manifest;
+        if (m_catalog->getCollection(kv.first, manifest, err) &&
+            manifest.block_size > 0) {
+            bool blocks_known = false;
+            m_catalog->hasCollectionBlockHashes(kv.first, blocks_known, err);
+            cp.blocks_known = blocks_known;
+            const uint64_t block_count =
+                (manifest.total_size + manifest.block_size - 1) /
+                manifest.block_size;
+            uint64_t present = 0;
+            m_catalog->countPresentBlocks(kv.first, present, err);
+            cp.complete = blocks_known && block_count > 0 && present >= block_count;
+        }
+        m_catalog->isCollectionPinned(kv.first, cp.pinned, err);
+    }
+}
+
+std::string Node::retentionPlanJson(const std::string &post_id)
+{
+    std::vector<RetentionPostPlan> posts;
+    std::map<std::string, RetentionCollectionPlan> collections;
+    buildRetentionPlan(post_id, posts, collections);
+    std::ostringstream out;
+    out << "{\"ok\":true,\"generated_at\":"
+        << static_cast<uint64_t>(std::time(nullptr)) << ",\"posts\":[";
+    bool first = true;
+    for (const RetentionPostPlan &p : posts) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"post_id\":" << peeria::json::quote(p.post_id)
+            << ",\"author\":" << peeria::json::quote(p.author)
+            << ",\"ts\":" << p.ts
+            << ",\"observed_complete_replicas\":"
+            << p.observed_complete_replicas << ",\"collections\":[";
+        bool cf = true;
+        for (const std::string &cid : p.collections) {
+            if (!cf) out << ",";
+            cf = false;
+            out << peeria::json::quote(cid);
+        }
+        out << "],\"decision\":{\"keep\":" << (p.decision.keep ? "true" : "false")
+            << ",\"evict_allowed\":"
+            << (p.decision.evict_allowed ? "true" : "false")
+            << ",\"protected_item\":"
+            << (p.decision.protected_item ? "true" : "false")
+            << ",\"availability_hold\":"
+            << (p.decision.availability_hold ? "true" : "false")
+            << ",\"auto_fetch\":"
+            << (p.decision.auto_fetch ? "true" : "false")
+            << ",\"stop_seeding\":"
+            << (p.decision.stop_seeding ? "true" : "false")
+            << ",\"retain_until\":" << p.decision.retain_until
+            << ",\"priority\":" << p.decision.priority
+            << ",\"min_complete_replicas\":"
+            << p.decision.min_complete_replicas << ",\"reasons\":";
+        appendReasons(out, p.decision.reasons);
+        out << "}}";
+    }
+    out << "],\"collections\":[";
+    first = true;
+    for (const auto &kv : collections) {
+        const RetentionCollectionPlan &c = kv.second;
+        if (!first) out << ",";
+        first = false;
+        out << "{\"collection\":" << peeria::json::quote(c.collection)
+            << ",\"has_references\":"
+            << (c.has_references ? "true" : "false")
+            << ",\"keep\":" << (c.keep ? "true" : "false")
+            << ",\"evict_allowed\":"
+            << (c.evict_allowed ? "true" : "false")
+            << ",\"protected_item\":"
+            << (c.protected_item ? "true" : "false")
+            << ",\"availability_hold\":"
+            << (c.availability_hold ? "true" : "false")
+            << ",\"auto_fetch\":" << (c.auto_fetch ? "true" : "false")
+            << ",\"stop_seeding\":"
+            << (c.stop_seeding ? "true" : "false")
+            << ",\"pinned\":" << (c.pinned ? "true" : "false")
+            << ",\"blocks_known\":" << (c.blocks_known ? "true" : "false")
+            << ",\"complete\":" << (c.complete ? "true" : "false")
+            << ",\"retain_until\":" << c.retain_until
+            << ",\"priority\":" << c.priority
+            << ",\"min_complete_replicas\":" << c.min_complete_replicas
+            << ",\"observed_complete_replicas\":"
+            << c.observed_complete_replicas << ",\"reasons\":";
+        appendReasons(out, c.reasons);
+        out << "}";
+    }
+    out << "]}\n";
+    return out.str();
+}
+
+void Node::runRetentionMaintenance()
+{
+    if (!m_catalog || !m_catalog_sync || m_cfg.companion_enabled ||
+        !m_running.load() || m_finished.load())
+        return;
+    std::vector<RetentionPostPlan> posts;
+    std::map<std::string, RetentionCollectionPlan> collections;
+    buildRetentionPlan("", posts, collections);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    uint64_t quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        quota = m_cache_quota_bytes;
+    }
+    uint64_t used = 0;
+    uint64_t pinned_count = 0;
+    std::string stats_err;
+    if (!catalogCacheStats(used, pinned_count, stats_err))
+        used = 0;
+    int removed = 0;
+    uint64_t freed = 0;
+    for (const auto &kv : collections) {
+        const RetentionCollectionPlan &cp = kv.second;
+        if (!cp.has_references)
+            continue;
+        bool busy = false;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            for (const auto &pending : m_pending_blocks) {
+                if (pending.second.collection == cp.collection) {
+                    busy = true;
+                    break;
+                }
+            }
+            if (m_active_streams.count(cp.collection))
+                busy = true;
+        }
+        if (busy)
+            continue;
+        if (!cp.pinned && cp.evict_allowed && !cp.keep) {
+            uint64_t cbytes = 0;
+            peeria::catalog::CollectionManifest manifest;
+            std::string err;
+            if (m_catalog->getCollection(cp.collection, manifest, err) &&
+                manifest.block_size > 0) {
+                std::vector<uint64_t> blocks;
+                if (m_catalog->listPresentBlocks(cp.collection, blocks, err)) {
+                    const uint64_t block_count =
+                        (manifest.total_size + manifest.block_size - 1) /
+                        manifest.block_size;
+                    for (uint64_t block : blocks) {
+                        if (block >= block_count)
+                            continue;
+                        const uint64_t start = block * manifest.block_size;
+                        cbytes += std::min<uint64_t>(
+                            manifest.block_size, manifest.total_size - start);
+                    }
+                }
+            }
+            std::error_code ec;
+            const std::string root =
+                (std::filesystem::path(m_cfg.data_dir) / "collections" /
+                 cp.collection)
+                    .string();
+            std::filesystem::remove_all(root, ec);
+            if (ec)
+                continue;
+            if (!m_catalog->clearPresentBlocks(cp.collection, err))
+                continue;
+            used = used > cbytes ? used - cbytes : 0;
+            freed += cbytes;
+            ++removed;
+            continue;
+        }
+        if (!(cp.keep && cp.auto_fetch && !cp.stop_seeding &&
+              cp.blocks_known && !cp.complete))
+            continue;
+        bool attempt = false;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            auto it = m_retention_fetch_attempts.find(cp.collection);
+            if (it == m_retention_fetch_attempts.end() ||
+                now >= it->second + 60) {
+                m_retention_fetch_attempts[cp.collection] = now;
+                attempt = true;
+            }
+        }
+        if (!attempt)
+            continue;
+        peeria::catalog::CollectionManifest manifest;
+        std::string err;
+        if (!m_catalog->getCollection(cp.collection, manifest, err))
+            continue;
+        if (quota > 0 && used + manifest.total_size > quota)
+            continue;
+        std::string response;
+        std::string fetch_err;
+        if (fetchCatalogCollectionContent(cp.collection, {}, response,
+                                          fetch_err))
+            used += manifest.total_size;
+    }
+    if (removed > 0) {
+        addActivity("retention", "Retention maintenance removed " +
+                                     std::to_string(removed) + " collection(s)");
+        std::ostringstream ev;
+        ev << "{\"removed\":" << removed << ",\"freed_bytes\":" << freed
+           << "}";
+        publishStreamEvent("cache", ev.str());
+    }
 }

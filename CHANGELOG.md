@@ -30,6 +30,11 @@ recommends upgrading when the latest published version is newer.
   post-assessment/availability-floor decisions and per-post/per-author
   overrides, plus Node policy/override APIs persisted to mode-0600
   `retention_policy.json` and respected by auto-fetch hooks.
+- Added explainable retention plan and maintenance: `GET /api/retention/plan`,
+  `POST /api/retention/run`, periodic expiry/`stop_seeding` block eviction
+  (metadata retained), priority/expiry-aware quota pruning that preserves
+  protected items and manual pins, and throttled quota-aware auto-fetch for
+  retained posts.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 

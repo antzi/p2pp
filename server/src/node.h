@@ -276,6 +276,8 @@ public:
                                        std::string &error);
     bool retentionShouldAutoFetch(const std::string &post_id,
                                   const std::string &action) const;
+    std::string retentionPlanJson(const std::string &post_id = "");
+    void runRetentionMaintenance();
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
                                 std::string &response_json, std::string &error,
@@ -825,8 +827,42 @@ private:
     std::mutex m_catalog_publish_mutex;
     mutable std::mutex m_retention_mutex;
     peeria::catalog::RetentionSettings m_retention_settings;
+    struct RetentionCollectionPlan {
+        std::string collection;
+        bool has_references = false;
+        bool keep = true;
+        bool evict_allowed = false;
+        bool protected_item = false;
+        bool availability_hold = false;
+        bool auto_fetch = false;
+        bool stop_seeding = false;
+        bool pinned = false;
+        bool complete = false;
+        bool blocks_known = false;
+        uint64_t retain_until = 0;
+        int priority = 0;
+        uint64_t min_complete_replicas = 0;
+        uint64_t observed_complete_replicas = 0;
+        std::vector<std::string> reasons;
+    };
+    struct RetentionPostPlan {
+        std::string post_id;
+        std::string author;
+        int64_t ts = 0;
+        peeria::catalog::RetentionDecision decision;
+        uint64_t observed_complete_replicas = 0;
+        std::vector<std::string> collections;
+    };
+    void buildRetentionPlan(
+        const std::string &post_filter,
+        std::vector<RetentionPostPlan> &posts,
+        std::map<std::string, RetentionCollectionPlan> &collections);
+    uint64_t observedCompleteReplicas(const std::string &collection,
+                                      uint64_t block_count) const;
     void loadRetentionSettings();
     void saveRetentionSettingsLocked() const;
+    std::atomic<uint64_t> m_last_retention_maintenance{0};
+    std::map<std::string, uint64_t> m_retention_fetch_attempts;
     std::thread m_content_thread;
     std::atomic<bool> m_content_stop{false};
     std::mutex m_content_cv_mutex;

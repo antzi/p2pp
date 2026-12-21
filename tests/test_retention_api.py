@@ -130,6 +130,18 @@ def main() -> int:
             "/api/catalog/collections/" + collection_id)[1].get("pinned") is True,
             timeout=15, description="post auto_fetch override pins media")
 
+        status, plan = node.get("/api/retention/plan?post_id=" + post_id)
+        post_plan = next((p for p in plan.get("posts", [])
+                          if p.get("post_id") == post_id), {})
+        col_plan = next((c for c in plan.get("collections", [])
+                         if c.get("collection") == collection_id), {})
+        check(status == 200 and
+              post_plan.get("decision", {}).get("protected_item") is True and
+              post_plan.get("decision", {}).get("keep") is True and
+              "author:own" in post_plan.get("decision", {}).get("reasons", []) and
+              col_plan.get("pinned") is True and col_plan.get("complete") is True,
+              "retention plan exposes explainable post and collection decisions")
+
         # Persistence across restart.
         node.stop()
         node.start()
