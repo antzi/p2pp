@@ -14,6 +14,29 @@ Item {
     property bool dirty: false
     property var storage: ({})
     property string logText: ""
+    readonly property var retentionOverrides: {
+        var out = [];
+        try {
+            var parsed = JSON.parse(app.retentionSettingsJson || "{}");
+            var scopes = [["post", parsed.post_overrides || {}],
+                          ["author", parsed.author_overrides || {}]];
+            for (var si = 0; si < scopes.length; si++) {
+                var scope = scopes[si][0];
+                var map = scopes[si][1];
+                var ids = Object.keys(map);
+                for (var i = 0; i < ids.length; i++)
+                    out.push({ scope: scope, id: ids[i], value: map[ids[i]] });
+            }
+        } catch (e) {
+            return [];
+        }
+        return out;
+    }
+
+    function shortRetentionId(id) {
+        var s = String(id || "");
+        return s.length > 14 ? s.substring(0, 10) + "…" : s;
+    }
 
     function formatBytes(value) {
         var n = Number(value || 0);
@@ -871,6 +894,56 @@ Item {
                             onClicked: app.saveRetentionOverrideJson(
                                 retentionScopeField.text, retentionIdField.text,
                                 "{\"clear\":true}")
+                        }
+                    }
+                    Text {
+                        visible: root.retentionOverrides.length > 0
+                        text: "Saved overrides (" + root.retentionOverrides.length + ")"
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: root.retentionOverrides
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.scope + " " +
+                                      root.shortRetentionId(modelData.id) + "  " +
+                                      JSON.stringify(modelData.value)
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: modelData.scope + " override " +
+                                                  modelData.id + ": " +
+                                                  JSON.stringify(modelData.value)
+                            }
+                            AppButton {
+                                text: "Edit"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Edit " + modelData.scope +
+                                                " retention override"
+                                onClicked: {
+                                    retentionScopeField.text = modelData.scope;
+                                    retentionIdField.text = modelData.id;
+                                    retentionOverrideField.text =
+                                        JSON.stringify(modelData.value);
+                                }
+                            }
+                            AppButton {
+                                text: "Clear"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Clear " + modelData.scope +
+                                                " retention override"
+                                onClicked: app.saveRetentionOverrideJson(
+                                    modelData.scope, modelData.id,
+                                    "{\"clear\":true}")
+                            }
                         }
                     }
                 }

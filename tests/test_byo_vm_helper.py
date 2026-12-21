@@ -403,7 +403,11 @@ def main() -> int:
           "retentionInventoryJson" in read("server/src/retention.cpp") and
           "save-retention-role" in server_web and
           "clear-retention-override" in server_web and
+          "retention-overrides-list" in server_web and
+          "edit-retention-override" in server_web and
           "Clear override" in settings_qml and
+          "retentionOverrides" in settings_qml and
+          "shortRetentionId" in settings_qml and
           "refresh-retention-plan" in server_web and
           "refreshRetentionPlan" in server_web and
           "retention_inventory" in read("server/src/sync.cpp") and

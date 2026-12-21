@@ -142,7 +142,9 @@ Implemented in this slice (`0.3.0`):
   recovers; complete and partial providers are tracked separately.
 - Desktop client integration: `CatalogClient` persists `retention_policy.json`,
   honors policy/override auto-fetch flags, and the desktop Settings page exposes
-  the retention policy JSON and per-post/per-author override controls.
+  the retention policy JSON plus a saved-override list with edit/clear controls
+  for per-post/per-author overrides; the Node Web UI provides the same
+  override list management.
 - Encrypted own-device policy sync: retention policy and overrides carry a
   monotonic `updated_at` timestamp and sync through the existing encrypted
   own-device state channel between primary Node and delegated devices,
@@ -188,6 +190,6 @@ Implemented in this slice (`0.3.0`):
 
 Next milestones:
 
-1. Further retention UI polish (richer cross-device override management;
-   per-post/per-collection explainability and clear-override controls are
-   implemented).
+1. Further retention UI polish (structured per-field override editors and
+   cross-device override conflict display; JSON editors, saved-override lists,
+   edit/clear controls and explainability views are implemented).

@@ -575,6 +575,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <button class="btn" data-action="save-retention-override">Save override</button>
         <button class="btn small" data-action="clear-retention-override">Clear override</button>
       </div>
+      <div id="retention-overrides-list" class="muted small" style="margin-top:8px"></div>
       <div class="form-row" style="margin-top:10px">
         <select id="retention-node-role" aria-label="Retention node role">
           <option value="archive">Archive (always-on)</option>
@@ -680,6 +681,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let catalogActivityData = {};
   let catalogPeerReviewData = {};
   let retentionSettingsData = null;
+  let retentionOverrideItems = [];
   let retentionLoaded = false;
   let catalogCollectionsData = null;
   let selectedPeer = "";
@@ -1595,11 +1597,33 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       if (ta && document.activeElement !== ta && retentionSettingsData.policy)
         ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
       const status = $("retention-status");
+      const po = retentionSettingsData.post_overrides || {};
+      const ao = retentionSettingsData.author_overrides || {};
       if (status) {
-        const po = retentionSettingsData.post_overrides || {};
-        const ao = retentionSettingsData.author_overrides || {};
         status.textContent = Object.keys(po).length + " post override(s), " +
           Object.keys(ao).length + " author override(s)";
+      }
+      retentionOverrideItems = [];
+      Object.keys(po).forEach(function (id) {
+        retentionOverrideItems.push({ scope: "post", id: id, value: po[id] });
+      });
+      Object.keys(ao).forEach(function (id) {
+        retentionOverrideItems.push({ scope: "author", id: id, value: ao[id] });
+      });
+      const ovList = $("retention-overrides-list");
+      if (ovList) {
+        if (!retentionOverrideItems.length) {
+          ovList.textContent = "No saved overrides.";
+        } else {
+          ovList.innerHTML = retentionOverrideItems.map(function (item, idx) {
+            return '<div class="form-row" style="margin-top:4px">\n' +
+              '<span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+              esc(item.scope + " " + item.id + " " + JSON.stringify(item.value)) + '</span>' +
+              '<button class="btn small" data-action="edit-retention-override" data-index="' + idx + '">Edit</button>' +
+              '<button class="btn small" data-action="clear-retention-override-item" data-index="' + idx + '">Clear</button>' +
+              '</div>';
+          }).join("");
+        }
       }
       if (inventory && inventory.local) {
         const roleSel = $("retention-node-role");
@@ -2243,6 +2267,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Retention policy saved");
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention policy failed", true); }
+    } else if (action === "edit-retention-override") {
+      const idx = Number(el.getAttribute("data-index"));
+      const item = retentionOverrideItems[idx];
+      if (!item) return;
+      if ($("retention-override-scope")) $("retention-override-scope").value = item.scope;
+      if ($("retention-override-id")) $("retention-override-id").value = item.id;
+      if ($("retention-override-json"))
+        $("retention-override-json").value = JSON.stringify(item.value);
+    } else if (action === "clear-retention-override-item") {
+      const idx = Number(el.getAttribute("data-index"));
+      const item = retentionOverrideItems[idx];
+      if (!item) return;
+      try {
+        retentionSettingsData = await postJson("/api/retention/override", {
+          scope: item.scope, id: item.id, clear: true
+        });
+        showToast("Retention override cleared");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention override clear failed", true); }
     } else if (action === "clear-retention-override") {
       const scope = ($("retention-override-scope") || {}).value || "post";
       const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();

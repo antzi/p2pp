@@ -60,7 +60,8 @@ recommends upgrading when the latest published version is newer.
   desktop Feed (keep/evict, auto-fetch, protection, availability hold,
   stop-seeding, priority, expiry, completeness/pin state and decision reasons),
   a Node Web UI retention-plan viewer, and explicit clear-override controls in
-  desktop/Web Settings.
+  desktop/Web Settings. Saved post/author overrides are listed in desktop and
+  Web Settings with edit and per-row clear actions.
 - Added retention node roles (`archive`/`opportunistic`/`limited`) and
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
