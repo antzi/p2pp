@@ -1717,6 +1717,7 @@ void AppController::refreshFeed()
         QHash<QString, QVariantList> commentsByPost;
         QHash<QString, QVariantMap> retentionByPost;
         QHash<QString, QString> postAuthors;
+        QHash<QString, QStringList> postMediaCollections;
         QHash<QString, qint64> postTimestamps;
         QHash<QString, cat::RetentionRelation> shareRelations;
         QHash<QString, qint64> selfShareTs;
@@ -1727,6 +1728,12 @@ void AppController::refreshFeed()
                 activityPostIds.insert(id);
                 postAuthors.insert(id, QString::fromStdString(e.author));
                 postTimestamps.insert(id, static_cast<qint64>(e.ts));
+                QStringList &pcols = postMediaCollections[id];
+                for (const cat::FeedMediaRef &m : e.media) {
+                    const QString cid = lowerStr(QString::fromStdString(m.collection));
+                    if (cat::isHex(cid.toStdString(), 64) && !pcols.contains(cid))
+                        pcols.append(cid);
+                }
                 if (!e.repost_of.empty() &&
                     cat::isHex(lowerStr(QString::fromStdString(e.repost_of)).toStdString(), 64)) {
                     const QString target =
@@ -1944,6 +1951,50 @@ void AppController::refreshFeed()
             rinfo.insert(QStringLiteral("min_complete_replicas"),
                          QVariant::fromValue<qulonglong>(decision.min_complete_replicas));
             rinfo.insert(QStringLiteral("reasons"), reasonList.join(QStringLiteral(", ")));
+            QVariantList collectionPlans;
+            for (const QString &cid : postMediaCollections.value(postKey)) {
+                cat::RetentionPostSignals csig = rsig;
+                const cat::RetentionDecision cdec = cat::evaluateRetention(
+                    localRetentionSettings.policy, csig, postOverride,
+                    authorOverride);
+                cat::CatalogCollectionStatus cst;
+                std::string cerr;
+                const bool known = catalog.collectionStatus(
+                    cid.toStdString(), cst, cerr);
+                bool pinned = false;
+                catalog.store().isCollectionPinned(cid.toStdString(), pinned,
+                                                   cerr);
+                const bool complete = known && cst.blocks_known &&
+                                      cst.block_count > 0 &&
+                                      cst.blocks_present >= cst.block_count;
+                QStringList creasons;
+                for (const std::string &reason : cdec.reasons)
+                    creasons.append(QString::fromStdString(reason));
+                QVariantMap cmap;
+                cmap.insert(QStringLiteral("id"), cid);
+                cmap.insert(QStringLiteral("blocks_known"), known && cst.blocks_known);
+                cmap.insert(QStringLiteral("block_count"),
+                            QVariant::fromValue<qulonglong>(cst.block_count));
+                cmap.insert(QStringLiteral("blocks_present"),
+                            QVariant::fromValue<qulonglong>(cst.blocks_present));
+                cmap.insert(QStringLiteral("complete"), complete);
+                cmap.insert(QStringLiteral("pinned"), pinned);
+                cmap.insert(QStringLiteral("keep"), cdec.keep);
+                cmap.insert(QStringLiteral("evict_allowed"), cdec.evict_allowed);
+                cmap.insert(QStringLiteral("protected_item"), cdec.protected_item);
+                cmap.insert(QStringLiteral("availability_hold"), cdec.availability_hold);
+                cmap.insert(QStringLiteral("auto_fetch"), cdec.auto_fetch);
+                cmap.insert(QStringLiteral("stop_seeding"), cdec.stop_seeding);
+                cmap.insert(QStringLiteral("priority"), cdec.priority);
+                cmap.insert(QStringLiteral("retain_until"),
+                            QVariant::fromValue<qulonglong>(cdec.retain_until));
+                cmap.insert(QStringLiteral("min_complete_replicas"),
+                            QVariant::fromValue<qulonglong>(cdec.min_complete_replicas));
+                cmap.insert(QStringLiteral("reasons"),
+                            creasons.join(QStringLiteral(", ")));
+                collectionPlans.append(cmap);
+            }
+            rinfo.insert(QStringLiteral("collections"), collectionPlans);
             retentionByPost.insert(postKey, rinfo);
             if (commentsByPost.contains(postKey)) {
                 auto &list = commentsByPost[postKey];

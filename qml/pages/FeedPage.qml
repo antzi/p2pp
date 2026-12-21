@@ -1043,6 +1043,29 @@ Item {
                         parts.push(keys[i] + " " + w[keys[i]]);
                     return parts.join(" · ");
                 }
+                readonly property var retentionCollections: {
+                    var r = postStats.retention || ({});
+                    return r.collections || [];
+                }
+                property bool showRetentionDetails: false
+                function collectionRetentionLine(c) {
+                    var until = Number(c.retain_until || 0) > 0
+                              ? Qt.formatDateTime(new Date(Number(c.retain_until) * 1000),
+                                                  "yyyy-MM-dd HH:mm")
+                              : "forever";
+                    return String(c.id || "").substring(0, 12) + "… " +
+                           (c.keep ? "keep" : "evict") +
+                           " · " + (c.complete ? "complete"
+                                     : (c.blocks_known ? "partial" : "metadata only")) +
+                           (c.pinned ? " · pinned" : "") +
+                           (c.auto_fetch ? " · auto-fetch" : "") +
+                           (c.protected_item ? " · protected" : "") +
+                           (c.availability_hold ? " · availability hold" : "") +
+                           (c.stop_seeding ? " · stop seeding" : "") +
+                           " · priority " + Number(c.priority || 0) +
+                           " · until " + until +
+                           ((c.reasons || "").length > 0 ? " · " + c.reasons : "");
+                }
                 readonly property string retentionSummary: {
                     var r = postStats.retention || ({});
                     if (r.keep === undefined)
@@ -1355,15 +1378,49 @@ Item {
                         }
                     }
 
-                    Text {
+                    ColumnLayout {
                         visible: postCard.retentionSummary.length > 0
                         Layout.fillWidth: true
-                        text: postCard.retentionSummary
-                        color: theme.textMuted
-                        font.pixelSize: 10
-                        elide: Text.ElideRight
-                        Accessible.role: Accessible.StaticText
-                        Accessible.name: postCard.retentionSummary
+                        spacing: 2
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                Layout.fillWidth: true
+                                text: postCard.retentionSummary
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: postCard.retentionSummary
+                            }
+                            AppButton {
+                                visible: postCard.retentionCollections.length > 0
+                                text: postCard.showRetentionDetails
+                                      ? "Hide collection retention"
+                                      : "Collection retention"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Toggle per-collection retention details"
+                                onClicked: postCard.showRetentionDetails =
+                                           !postCard.showRetentionDetails
+                            }
+                        }
+                        Repeater {
+                            model: postCard.showRetentionDetails
+                                   ? postCard.retentionCollections : []
+                            delegate: Text {
+                                Layout.fillWidth: true
+                                text: "  " + postCard.collectionRetentionLine(modelData)
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: "Collection retention: " +
+                                                  postCard.collectionRetentionLine(modelData)
+                            }
+                        }
                     }
 
                     Rectangle {

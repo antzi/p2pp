@@ -161,7 +161,9 @@ Implemented in this slice (`0.3.0`):
   endorsed/contact weighting and displays the weighted peer-review breakdown,
   plus per-post retention decisions (keep/evict, auto-fetch, protection,
   availability hold, stop-seeding, priority, expiry and reasons) derived from
-  the same retention engine and local policy/overrides.
+  the same retention engine and local policy/overrides. Per-collection
+  retention details are expandable in the Feed showing completeness, local pin
+  state and decision reasons for each media collection.
 - Retention inventory and node roles: `GET /api/retention/inventory` reports
   local/remote owned-device retention summaries (role, used/quota bytes,
   complete/partial/protected collections, retained and complete collection IDs)
@@ -186,6 +188,6 @@ Implemented in this slice (`0.3.0`):
 
 Next milestones:
 
-1. Further retention UI polish (per-collection explainability and richer
-   cross-device override controls; per-post plan display and clear-override
-   controls are implemented).
+1. Further retention UI polish (richer cross-device override management;
+   per-post/per-collection explainability and clear-override controls are
+   implemented).

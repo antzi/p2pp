@@ -380,6 +380,8 @@ def main() -> int:
           "Post quality:" in feed_page_qml and "assessmentActive" in feed_page_qml and
           "assessmentWeights" in app_cpp and "peerReviewBreakdown" in feed_page_qml and
           "retentionSummary" in feed_page_qml and "retentionByPost" in app_cpp and
+          "retentionCollections" in feed_page_qml and "showRetentionDetails" in feed_page_qml and
+          "collectionRetentionLine" in feed_page_qml and "postMediaCollections" in app_cpp and
           "refresh-retention-plan" in server_web and
           "catalog-assess" in server_web and "Post quality:" in server_web and
           "test_comments_workflow" in read("tests/CMakeLists.txt") and
