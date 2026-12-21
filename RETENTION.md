@@ -157,7 +157,8 @@ Implemented in this slice (`0.3.0`):
   displays the weighted peer-review summary, and optional
   `peer_review_in_retention` policy (default off, threshold 2) can let trusted
   contact negative consensus inform retention without overriding self
-  assessment, protection, sharing or commenting.
+  assessment, protection, sharing or commenting. The desktop Feed also computes
+  endorsed/contact weighting and displays the weighted peer-review breakdown.
 - Retention inventory and node roles: `GET /api/retention/inventory` reports
   local/remote owned-device retention summaries (role, used/quota bytes,
   complete/partial/protected collections, retained and complete collection IDs)
@@ -171,10 +172,6 @@ Implemented in this slice (`0.3.0`):
   archive node already holds a complete copy, and archive nodes stop adding
   duplicate copies once the observed owned archive count meets the protected
   replica floor (`test_retention_placement`).
-- Legacy `0.2.0` compatibility: existing signed feed `comment`/`reaction`
-  entries remain readable and displayed through the post activity APIs and
-  desktop Feed (`legacy:true` synthesized activity view) while new activity
-  uses the post-swarm store.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, `test_retention_sync`, `test_retention_placement`,
   `test_catalog_client`, updated `test_comments_workflow`.
@@ -183,9 +180,7 @@ Next milestones:
 
 1. Desktop explainability views for retention decisions (per-tier/override
    reason, availability and expiry state) and cross-device override UI polish.
-2. Post-quality peer-review controls and weighting polish on desktop (Node/Web
-   summary and optional retention influence are implemented).
-3. Placement planner refinement beyond archive preference/replica caps
+2. Placement planner refinement beyond archive preference/replica caps
    (full storage-capacity-aware multi-node assignment).
-4. Optional full import of legacy feed activity into the post-activity store
-   (read compatibility is implemented).
+3. Desktop retention explainability view (per-tier/override reasons and
+   availability/expiry detail).

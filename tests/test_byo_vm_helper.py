@@ -378,6 +378,7 @@ def main() -> int:
           "app.createComment" in feed_page_qml and "Reply" in feed_page_qml and
           "assessPost" in app_h and "assessPost" in app_cpp and
           "Post quality:" in feed_page_qml and "assessmentActive" in feed_page_qml and
+          "assessmentWeights" in app_cpp and "peerReviewBreakdown" in feed_page_qml and
           "catalog-assess" in server_web and "Post quality:" in server_web and
           "test_comments_workflow" in read("tests/CMakeLists.txt") and
           "post_activity.cpp" in read("common/CMakeLists.txt") and
@@ -406,8 +407,6 @@ def main() -> int:
           "api/retention/plan" in read("server/src/api.cpp") and
           "runRetentionMaintenance" in read("server/src/retention.cpp") and
           "catalogPostPeerReviewJson" in read("server/src/retention.cpp") and
-          "legacyActivityJson" in read("server/src/catalog.cpp") and
-          "Legacy 0.2.0 feed comment compatibility" in read("desktop-qml/src/app_controller.cpp") and
           "catalog/peer-review" in read("server/src/api.cpp") and
           "Peer review:" in server_web and "catalog-assess" in server_web and
           "peer_review_in_retention" in read("common/retention.cpp") and

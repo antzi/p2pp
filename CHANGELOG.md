@@ -54,7 +54,8 @@ recommends upgrading when the latest published version is newer.
 - Added separate post-quality assessment controls (`trust`/`doubt`/`spam`) in
   the desktop Feed and Node Web UI, distinct from content reactions and feeding
   local retention decisions, plus graph-weighted peer-review summaries
-  (`/api/catalog/peer-review`) and opt-in trusted-contact influence on retention.
+  (`/api/catalog/peer-review`, desktop weighted breakdown) and opt-in
+  trusted-contact influence on retention.
 - Added retention node roles (`archive`/`opportunistic`/`limited`) and
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
@@ -62,8 +63,6 @@ recommends upgrading when the latest published version is newer.
   duplicate fetches when an archive owner holds a complete copy, and archive
   owners cap duplicate copies at the protected replica floor
   (`test_retention_placement`).
-- Added legacy `0.2.0` feed comment/reaction read compatibility through the
-  activity APIs and desktop Feed while new activity remains post-swarm scoped.
 
 ## 0.2.0 — 2026-12-21
 

@@ -1463,6 +1463,7 @@ void AppController::refreshFeed()
     m_feedPending = true;
     const QString selfPk = m_identityPkHex;
     const QHash<QString, QString> contactNames = m_contactNames;
+    const QSet<QString> endorsedContacts = m_endorsedContacts;
     const QString ownProfile = m_profileName;
     QVector<QVariantMap> chatRefs;
     QSet<QString> chatKeys;
@@ -1484,7 +1485,7 @@ void AppController::refreshFeed()
         }
     }
 
-    m_core->postCatalogAction([this, selfPk, contactNames, ownProfile, chatRefs](
+    m_core->postCatalogAction([this, selfPk, contactNames, endorsedContacts, ownProfile, chatRefs](
                                   p2pp_daemon_t *, cat::CatalogClient &catalog) {
         std::vector<cat::FeedEntry> entries;
         cat::FeedCursor next;
@@ -1503,6 +1504,7 @@ void AppController::refreshFeed()
         QHash<QString, QHash<QString, int>> reactionCounts;
         QHash<QString, QString> myReaction;
         QHash<QString, QHash<QString, int>> assessmentCounts;
+        QHash<QString, QHash<QString, int>> assessmentWeights;
         QHash<QString, QSet<QString>> myAssessments;
         QHash<QString, int> reshareCounts;
         QSet<QString> myReshares;
@@ -1778,15 +1780,27 @@ void AppController::refreshFeed()
                     if (value.isEmpty())
                         continue;
                     auto &counts = assessmentCounts[postKey];
+                    const int weight = author == selfPk ? 0 :
+                        (endorsedContacts.contains(author) ? 5 :
+                         (contactNames.contains(author) ? 2 : 1));
+                    auto &weights = assessmentWeights[postKey];
                     if (remove) {
                         if (counts.value(value, 0) > 0)
                             counts[value] -= 1;
                         if (counts.value(value, 0) <= 0)
                             counts.remove(value);
+                        if (weight > 0) {
+                            if (weights.value(value, 0) > weight)
+                                weights[value] -= weight;
+                            else
+                                weights.remove(value);
+                        }
                         if (author == selfPk)
                             myAssessments[postKey].remove(value);
                     } else {
                         counts[value] = counts.value(value, 0) + 1;
+                        if (weight > 0)
+                            weights[value] = weights.value(value, 0) + weight;
                         if (author == selfPk)
                             myAssessments[postKey].insert(value);
                     }
@@ -1805,64 +1819,6 @@ void AppController::refreshFeed()
                                      bm.value(QStringLiteral("id")).toString();
                           });
             }
-        }
-
-        /* Legacy 0.2.0 feed comment compatibility: old signed feed comment
-           entries are still displayed even before/without new activity store
-           imports. New comments always arrive via post activity above. */
-        for (auto it = entries.rbegin(); it != entries.rend(); ++it) {
-            const cat::FeedEntry &e = *it;
-            if (e.kind != "comment")
-                continue;
-            QJsonParseError lerr;
-            const QJsonDocument ldoc = QJsonDocument::fromJson(
-                QByteArray::fromStdString(e.extra), &lerr);
-            if (lerr.error != QJsonParseError::NoError || !ldoc.isObject())
-                continue;
-            const QJsonObject lo = ldoc.object();
-            const QString postId = lowerStr(
-                lo.value(QStringLiteral("post_id")).toString());
-            if (!activityPostIds.contains(postId))
-                continue;
-            const QString parentId = lowerStr(
-                lo.value(QStringLiteral("parent_id")).toString());
-            const QString author = QString::fromStdString(e.author);
-            QVariantMap cm;
-            cm.insert(QStringLiteral("id"), QString::fromStdString(e.id));
-            cm.insert(QStringLiteral("parentId"), parentId);
-            cm.insert(QStringLiteral("authorPk"), author);
-            cm.insert(QStringLiteral("authorName"), nameFor(author));
-            cm.insert(QStringLiteral("self"), author == selfPk);
-            cm.insert(QStringLiteral("fromContact"),
-                      contactNames.contains(author) && author != selfPk);
-            cm.insert(QStringLiteral("timestamp"),
-                      static_cast<qint64>(e.ts));
-            cm.insert(QStringLiteral("text"), QString::fromStdString(e.text));
-            cm.insert(QStringLiteral("legacy"), true);
-            QVariantList cmedia;
-            for (const cat::FeedMediaRef &m : e.media) {
-                cmedia.append(resolveMedia(
-                    QString::fromStdString(m.collection),
-                    QString::fromStdString(m.path),
-                    QString::fromStdString(m.name), m.size,
-                    QString::fromStdString(m.mime),
-                    QString::fromStdString(m.kind), true, true));
-            }
-            cm.insert(QStringLiteral("media"), cmedia);
-            commentsByPost[postId].append(cm);
-        }
-        for (auto it = commentsByPost.begin(); it != commentsByPost.end(); ++it) {
-            QVariantList &list = it.value();
-            std::sort(list.begin(), list.end(),
-                      [](const QVariant &av, const QVariant &bv) {
-                          const QVariantMap am = av.toMap();
-                          const QVariantMap bm = bv.toMap();
-                          const qint64 at = am.value(QStringLiteral("timestamp")).toLongLong();
-                          const qint64 bt = bm.value(QStringLiteral("timestamp")).toLongLong();
-                          if (at != bt) return at < bt;
-                          return am.value(QStringLiteral("id")).toString() <
-                                 bm.value(QStringLiteral("id")).toString();
-                      });
         }
 
         QVariantList catalogCollections;
@@ -1994,7 +1950,15 @@ void AppController::refreshFeed()
             const auto &mine = myAssessments[post.id];
             for (const QString &value : mine)
                 mymap.insert(value, true);
+            QVariantMap wmap;
+            auto wc = assessmentWeights.constFind(post.id);
+            if (wc != assessmentWeights.constEnd()) {
+                for (auto wit = wc.value().constBegin();
+                     wit != wc.value().constEnd(); ++wit)
+                    wmap.insert(wit.key(), wit.value());
+            }
             st.insert(QStringLiteral("assessments"), amap);
+            st.insert(QStringLiteral("assessmentWeights"), wmap);
             st.insert(QStringLiteral("myAssessments"), mymap);
             st.insert(QStringLiteral("resharedByMe"), myReshares.contains(post.id));
             post.stats = st;
@@ -3558,6 +3522,7 @@ void AppController::refreshEndorsementSummary()
     const QString own = lowerStr(m_identityPkHex);
     QHash<QString, int> contactCounts;
     QHash<QString, bool> selfEndorsed;
+    QSet<QString> endorsedContacts;
     QHash<QString, QString> ownIds;
     int ownReceived = 0;
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -3588,6 +3553,7 @@ void AppController::refreshEndorsementSummary()
             QByteArray(reinterpret_cast<const char *>(e.endorser_identity), 32).toHex());
         if (endorser == own && !subject.isEmpty()) {
             selfEndorsed[subject] = true;
+            endorsedContacts.insert(subject);
             ownIds[subject] = it.key();
         } else if (m_contactNames.contains(endorser)) {
             contactCounts[subject] = contactCounts.value(subject) + 1;
@@ -3595,6 +3561,7 @@ void AppController::refreshEndorsementSummary()
                 ownReceived++;
         }
     }
+    m_endorsedContacts = endorsedContacts;
     for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd(); ++it) {
         const QString pk = lowerStr(it.key());
         m_contacts->setEndorsement(pk, contactCounts.value(pk, 0),

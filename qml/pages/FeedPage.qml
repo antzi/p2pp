@@ -1035,6 +1035,14 @@ Item {
                         parts.push(keys[i] + " " + r[keys[i]]);
                     return parts.join(" ");
                 }
+                readonly property string peerReviewBreakdown: {
+                    var w = postStats.assessmentWeights || ({});
+                    var keys = Object.keys(w);
+                    var parts = [];
+                    for (var i = 0; i < keys.length; i++)
+                        parts.push(keys[i] + " " + w[keys[i]]);
+                    return parts.join(" · ");
+                }
                 width: feedList.width
                 height: postCol.implicitHeight + 32
                 radius: 14
@@ -1318,7 +1326,16 @@ Item {
                                                           active)
                             }
                         }
-                        Item { Layout.fillWidth: true }
+                        Text {
+                            visible: postCard.peerReviewBreakdown.length > 0
+                            Layout.fillWidth: true
+                            text: "Peer review: " + postCard.peerReviewBreakdown
+                            color: theme.textMuted
+                            font.pixelSize: 10
+                            elide: Text.ElideRight
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Weighted peer review: " + postCard.peerReviewBreakdown
+                        }
                     }
 
                     Rectangle {

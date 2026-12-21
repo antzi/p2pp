@@ -334,6 +334,7 @@ private:
         QString withdrawalToken;
     };
     QHash<QString, EndorsementRecord> m_endorsements;
+    QSet<QString> m_endorsedContacts;
     int m_ownEndorsementCount = 0;
 
     QString m_dataDir;
