@@ -695,7 +695,12 @@ std::string Node::buildSyncStateJson()
     while (!retention_json.empty() &&
            (retention_json.back() == '\n' || retention_json.back() == '\r'))
         retention_json.pop_back();
-    out << "],\"retention\":" << retention_json << "}";
+    std::string inventory_json = retentionInventorySyncJson();
+    while (!inventory_json.empty() &&
+           (inventory_json.back() == '\n' || inventory_json.back() == '\r'))
+        inventory_json.pop_back();
+    out << "],\"retention\":" << retention_json
+        << ",\"retention_inventory\":" << inventory_json << "}";
     return out.str();
 }
 
@@ -705,6 +710,48 @@ void Node::applySyncStateJson(const std::string &json)
     Value root;
     if (!peeria::json::parse(json, root) || !root.isObject()) return;
     if (root.getInt("v", 0) != 1) return;
+    const std::string from_device = lower(root.getString("from_device", ""));
+    if (const Value *inv = root.get("retention_inventory")) {
+        if (inv->isObject() && peeria::catalog::isHex(from_device, 64)) {
+            RemoteRetentionInventory item;
+            item.device_pk = from_device;
+            item.role = lower(inv->getString("role", "archive"));
+            item.used_bytes = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("used_bytes", 0)));
+            item.quota_bytes = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("quota_bytes", 0)));
+            item.complete_collections = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("complete_collections", 0)));
+            item.partial_collections = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("partial_collections", 0)));
+            item.protected_collections = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("protected_collections", 0)));
+            item.updated_at = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("updated_at", 0)));
+            if (const Value *arr = inv->get("retained_collections")) {
+                if (arr->isArray()) {
+                    for (const Value &cv : arr->array) {
+                        if (cv.isString() &&
+                            peeria::catalog::isHex(cv.string, 64) &&
+                            item.retained_collections.size() < 512)
+                            item.retained_collections.push_back(cv.string);
+                    }
+                }
+            }
+            bool changed = false;
+            {
+                std::lock_guard<std::mutex> lock(m_retention_mutex);
+                auto it = m_remote_retention_inventories.find(from_device);
+                if (it == m_remote_retention_inventories.end() ||
+                    item.updated_at >= it->second.updated_at) {
+                    m_remote_retention_inventories[from_device] = std::move(item);
+                    saveRemoteRetentionInventoriesLocked();
+                    changed = true;
+                }
+            }
+            (void)changed;
+        }
+    }
     if (const Value *rv = root.get("retention")) {
         if (rv->isObject()) {
             peeria::catalog::RetentionSettings remote;

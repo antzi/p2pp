@@ -100,6 +100,35 @@ def main() -> int:
                    description="override clear syncs to delegated device")
         check(True, "retention override clear propagates across linked devices")
 
+        status, inv = primary.get("/api/retention/inventory")
+        check(status == 200 and inv.get("local", {}).get("role") == "archive" and
+              inv.get("aggregate", {}).get("device_count", 0) >= 1,
+              "retention inventory reports local archive role and aggregate")
+        status, bad_role = primary.post("/api/retention/node", {"role": "bogus"})
+        check(status == 400, "retention node role validation rejects unknown role")
+
+        device_pk = device.state()["device_pk"]
+        status, device_node = device.post("/api/retention/node", {
+            "role": "opportunistic"})
+        check(status == 200 and
+              device_node.get("local", {}).get("role") == "opportunistic" and
+              device_node.get("local", {}).get("device_pk") == device_pk,
+              "delegated device updates its retention node role")
+
+        def primary_sees_device_inventory():
+            data = primary.get("/api/retention/inventory")[1]
+            for dev in data.get("devices", []):
+                if dev.get("device_pk") == device_pk and \
+                        dev.get("role") == "opportunistic":
+                    return data
+            return None
+
+        inv = wait_until(primary_sees_device_inventory, timeout=35,
+                         description="device retention inventory syncs to primary")
+        check(inv.get("aggregate", {}).get("device_count", 0) >= 2 and
+              "quota_bytes" in inv.get("aggregate", {}),
+              "retention inventory aggregates owned device capacity/roles")
+
         print("test_retention_sync: all checks passed")
         return 0
     finally:

@@ -574,6 +574,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <input id="retention-override-json" class="mono" placeholder='{"pin":true}'>
         <button class="btn" data-action="save-retention-override">Save override</button>
       </div>
+      <div class="form-row" style="margin-top:10px">
+        <select id="retention-node-role" aria-label="Retention node role">
+          <option value="archive">Archive (always-on)</option>
+          <option value="opportunistic">Opportunistic desktop</option>
+          <option value="limited">Limited storage</option>
+        </select>
+        <button class="btn small" data-action="save-retention-role">Save node role</button>
+        <span id="retention-inventory" class="hint"></span>
+      </div>
     </div>
 
     <div class="card">
@@ -1570,7 +1579,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   async function refreshRetentionSettings() {
     try {
-      retentionSettingsData = await apiFetch("/api/retention");
+      const results = await Promise.all([
+        apiFetch("/api/retention"),
+        apiFetch("/api/retention/inventory").catch(function () { return null; })
+      ]);
+      retentionSettingsData = results[0];
+      const inventory = results[1];
       const ta = $("retention-policy-json");
       if (ta && document.activeElement !== ta && retentionSettingsData.policy)
         ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
@@ -1580,6 +1594,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         const ao = retentionSettingsData.author_overrides || {};
         status.textContent = Object.keys(po).length + " post override(s), " +
           Object.keys(ao).length + " author override(s)";
+      }
+      if (inventory && inventory.local) {
+        const roleSel = $("retention-node-role");
+        if (roleSel && document.activeElement !== roleSel)
+          roleSel.value = inventory.local.role || "archive";
+        const invEl = $("retention-inventory");
+        if (invEl) {
+          const agg = inventory.aggregate || {};
+          invEl.textContent = (inventory.local.role || "archive") + " · " +
+            (agg.device_count || 1) + " device(s) · used " +
+            fmtSize(Number(agg.used_bytes || 0)) +
+            (agg.quota_bytes ? " / " + fmtSize(Number(agg.quota_bytes)) : " / unlimited") +
+            " · " + (agg.complete_collections || 0) + " complete";
+        }
       }
     } catch (e) {
       const status = $("retention-status");
@@ -2168,6 +2196,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Retention policy saved");
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention policy failed", true); }
+    } else if (action === "save-retention-role") {
+      const role = ($("retention-node-role") || {}).value || "archive";
+      try {
+        await postJson("/api/retention/node", { role: role });
+        showToast("Retention node role saved");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention role failed", true); }
     } else if (action === "save-retention-override") {
       const scope = ($("retention-override-scope") || {}).value || "post";
       const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();

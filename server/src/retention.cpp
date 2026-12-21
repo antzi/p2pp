@@ -42,8 +42,107 @@ void Node::loadRetentionSettings()
                 parsed = std::move(loaded);
         }
     }
+    std::string role = "archive";
+    {
+        std::ifstream rf(m_cfg.data_dir + "/retention_node.json");
+        if (rf) {
+            std::ostringstream rb;
+            rb << rf.rdbuf();
+            peeria::json::Value rv;
+            if (peeria::json::parse(rb.str(), rv) && rv.isObject()) {
+                const std::string r = lower(rv.getString("role", "archive"));
+                if (r == "archive" || r == "opportunistic" || r == "limited")
+                    role = r;
+            }
+        }
+    }
+    std::map<std::string, RemoteRetentionInventory> remote;
+    {
+        std::ifstream inf(m_cfg.data_dir + "/retention_inventories.json");
+        if (inf) {
+            std::ostringstream ib;
+            ib << inf.rdbuf();
+            peeria::json::Value iv;
+            if (peeria::json::parse(ib.str(), iv) && iv.isObject()) {
+                for (const auto &kv : iv.object) {
+                    if (!kv.second.isObject()) continue;
+                    if (!peeria::catalog::isHex(kv.first, 64)) continue;
+                    RemoteRetentionInventory item;
+                    item.device_pk = kv.first;
+                    item.role = lower(kv.second.getString("role", "archive"));
+                    item.used_bytes = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("used_bytes", 0)));
+                    item.quota_bytes = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("quota_bytes", 0)));
+                    item.complete_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("complete_collections", 0)));
+                    item.partial_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("partial_collections", 0)));
+                    item.protected_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("protected_collections", 0)));
+                    item.updated_at = static_cast<uint64_t>(
+                        std::max<long long>(0, kv.second.getInt("updated_at", 0)));
+                    if (const peeria::json::Value *arr =
+                            kv.second.get("retained_collections")) {
+                        if (arr->isArray()) {
+                            for (const peeria::json::Value &cid : arr->array) {
+                                if (cid.isString() &&
+                                    peeria::catalog::isHex(cid.string, 64))
+                                    item.retained_collections.push_back(cid.string);
+                            }
+                        }
+                    }
+                    remote[kv.first] = std::move(item);
+                }
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(m_retention_mutex);
     m_retention_settings = std::move(parsed);
+    m_retention_role = std::move(role);
+    m_remote_retention_inventories = std::move(remote);
+}
+
+void Node::saveRetentionNodeSettingsLocked() const
+{
+    const std::string path = m_cfg.data_dir + "/retention_node.json";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << "{\"role\":" << peeria::json::quote(m_retention_role) << "}\n";
+    f.close();
+    ::chmod(path.c_str(), 0600);
+}
+
+void Node::saveRemoteRetentionInventoriesLocked() const
+{
+    const std::string path = m_cfg.data_dir + "/retention_inventories.json";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    f << "{";
+    bool first = true;
+    for (const auto &kv : m_remote_retention_inventories) {
+        if (!first) f << ",";
+        first = false;
+        const RemoteRetentionInventory &r = kv.second;
+        f << peeria::json::quote(kv.first) << ":{\"device_pk\":"
+          << peeria::json::quote(r.device_pk) << ",\"role\":"
+          << peeria::json::quote(r.role) << ",\"used_bytes\":" << r.used_bytes
+          << ",\"quota_bytes\":" << r.quota_bytes
+          << ",\"complete_collections\":" << r.complete_collections
+          << ",\"partial_collections\":" << r.partial_collections
+          << ",\"protected_collections\":" << r.protected_collections
+          << ",\"updated_at\":" << r.updated_at << ",\"retained_collections\":[";
+        bool cf = true;
+        for (const std::string &cid : r.retained_collections) {
+            if (!cf) f << ",";
+            cf = false;
+            f << peeria::json::quote(cid);
+        }
+        f << "]}";
+    }
+    f << "}\n";
+    f.close();
+    ::chmod(path.c_str(), 0600);
 }
 
 void Node::saveRetentionSettingsLocked() const
@@ -776,6 +875,179 @@ void Node::buildRetentionPlan(
     }
 }
 
+std::string Node::retentionInventorySyncJson()
+{
+    if (!m_catalog)
+        return "{}";
+    /* This runs on the daemon thread during own-device sync, so it must not
+       call callSync()/snapshot().  Summarize the local catalog store directly. */
+    uint64_t used = 0, pinned_count = 0;
+    std::string stats_err;
+    catalogCacheStats(used, pinned_count, stats_err);
+    uint64_t quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        quota = m_cache_quota_bytes;
+    }
+    std::string role;
+    std::string device_pk;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+        device_pk = m_device_pk_hex;
+    }
+    uint64_t complete = 0, partial = 0, protected_count = 0;
+    std::vector<std::string> retained;
+    std::vector<std::pair<std::string, uint64_t>> downloaded;
+    std::string err;
+    if (m_catalog->listDownloadedCollectionsWithBlocks(downloaded, err)) {
+        for (const auto &entry : downloaded) {
+            peeria::catalog::CollectionManifest manifest;
+            if (!m_catalog->getCollection(entry.first, manifest, err))
+                continue;
+            const uint64_t block_count =
+                manifest.block_size > 0
+                    ? (manifest.total_size + manifest.block_size - 1) /
+                          manifest.block_size
+                    : 0;
+            bool blocks_known = false;
+            m_catalog->hasCollectionBlockHashes(entry.first, blocks_known, err);
+            uint64_t present = 0;
+            m_catalog->countPresentBlocks(entry.first, present, err);
+            const bool is_complete =
+                blocks_known && block_count > 0 && present >= block_count;
+            if (is_complete)
+                ++complete;
+            else
+                ++partial;
+            bool pinned = false;
+            m_catalog->isCollectionPinned(entry.first, pinned, err);
+            if (pinned)
+                ++protected_count;
+            if (retained.size() < 512)
+                retained.push_back(entry.first);
+        }
+    }
+    (void)pinned_count;
+    std::ostringstream out;
+    out << "{\"device_pk\":" << peeria::json::quote(device_pk)
+        << ",\"role\":" << peeria::json::quote(role)
+        << ",\"used_bytes\":" << used << ",\"quota_bytes\":" << quota
+        << ",\"complete_collections\":" << complete
+        << ",\"partial_collections\":" << partial
+        << ",\"protected_collections\":" << protected_count
+        << ",\"updated_at\":"
+        << static_cast<uint64_t>(std::time(nullptr))
+        << ",\"retained_collections\":[";
+    bool first = true;
+    for (const std::string &cid : retained) {
+        if (!first) out << ",";
+        first = false;
+        out << peeria::json::quote(cid);
+    }
+    out << "]}";
+    return out.str();
+}
+
+std::string Node::retentionInventoryJson()
+{
+    const std::string local_sync = retentionInventorySyncJson();
+    peeria::json::Value local;
+    std::string parse_err;
+    const bool local_ok =
+        peeria::json::parse(local_sync, local, &parse_err) && local.isObject();
+    std::vector<RemoteRetentionInventory> remotes;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        for (const auto &kv : m_remote_retention_inventories)
+            remotes.push_back(kv.second);
+    }
+    std::set<std::string> unique_collections;
+    if (local_ok) {
+        if (const peeria::json::Value *arr = local.get("retained_collections")) {
+            if (arr->isArray())
+                for (const auto &v : arr->array)
+                    if (v.isString()) unique_collections.insert(v.string);
+        }
+    }
+    auto localNum = [&](const char *key) -> uint64_t {
+        if (!local_ok) return 0;
+        return static_cast<uint64_t>(
+            std::max<long long>(0, local.getInt(key, 0)));
+    };
+    uint64_t total_used = localNum("used_bytes");
+    uint64_t total_quota = localNum("quota_bytes");
+    uint64_t total_complete = localNum("complete_collections");
+    uint64_t total_partial = localNum("partial_collections");
+    uint64_t total_protected = localNum("protected_collections");
+    for (const RemoteRetentionInventory &r : remotes) {
+        total_used += r.used_bytes;
+        total_quota += r.quota_bytes;
+        total_complete += r.complete_collections;
+        total_partial += r.partial_collections;
+        total_protected += r.protected_collections;
+        for (const std::string &cid : r.retained_collections)
+            unique_collections.insert(cid);
+    }
+    std::ostringstream out;
+    out << "{\"ok\":true,\"local\":" << local_sync
+        << ",\"devices\":[" << local_sync;
+    for (const RemoteRetentionInventory &r : remotes) {
+        out << ",{\"device_pk\":" << peeria::json::quote(r.device_pk)
+            << ",\"role\":" << peeria::json::quote(r.role)
+            << ",\"used_bytes\":" << r.used_bytes
+            << ",\"quota_bytes\":" << r.quota_bytes
+            << ",\"complete_collections\":" << r.complete_collections
+            << ",\"partial_collections\":" << r.partial_collections
+            << ",\"protected_collections\":" << r.protected_collections
+            << ",\"updated_at\":" << r.updated_at
+            << ",\"retained_collections\":[";
+        bool first = true;
+        for (const std::string &cid : r.retained_collections) {
+            if (!first) out << ",";
+            first = false;
+            out << peeria::json::quote(cid);
+        }
+        out << "]}";
+    }
+    out << "],\"aggregate\":{\"device_count\":"
+        << (1 + remotes.size()) << ",\"used_bytes\":" << total_used
+        << ",\"quota_bytes\":" << total_quota
+        << ",\"complete_collections\":" << total_complete
+        << ",\"partial_collections\":" << total_partial
+        << ",\"protected_collections\":" << total_protected
+        << ",\"unique_retained_collections\":" << unique_collections.size()
+        << "}}\n";
+    return out.str();
+}
+
+bool Node::applyRetentionNodeRequest(const std::string &raw,
+                                     std::string &response_json,
+                                     std::string &error)
+{
+    error.clear();
+    peeria::json::Value body;
+    if (!peeria::json::parse(raw, body, &error) || !body.isObject()) {
+        if (error.empty())
+            error = "retention node request must be a JSON object";
+        return false;
+    }
+    const std::string role = lower(body.getString("role", ""));
+    if (role != "archive" && role != "opportunistic" && role != "limited") {
+        error = "role must be archive, opportunistic or limited";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_role = role;
+        saveRetentionNodeSettingsLocked();
+    }
+    if (!m_cfg.companion_enabled)
+        syncOwnDevices();
+    response_json = retentionInventoryJson();
+    return true;
+}
+
 std::string Node::retentionPlanJson(const std::string &post_id)
 {
     std::vector<RetentionPostPlan> posts;
@@ -871,6 +1143,11 @@ void Node::runRetentionMaintenance()
         std::lock_guard<std::mutex> lock(m_pins_mutex);
         quota = m_cache_quota_bytes;
     }
+    std::string role;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+    }
     uint64_t used = 0;
     uint64_t pinned_count = 0;
     std::string stats_err;
@@ -934,6 +1211,8 @@ void Node::runRetentionMaintenance()
         const bool protected_refetch =
             cp.protected_item && cp.observed_complete_replicas <
                                      cp.min_complete_replicas;
+        if (role == "limited")
+            continue;
         if (!(cp.keep && (cp.auto_fetch || protected_refetch) &&
               !cp.stop_seeding && cp.blocks_known && !cp.complete))
             continue;

@@ -1076,6 +1076,9 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
         return jsonResponse(200, node.retentionPlanJson(post_id));
     }
+    if (path == "/api/retention/inventory" && method == "GET") {
+        return jsonResponse(200, node.retentionInventoryJson());
+    }
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
@@ -2435,6 +2438,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/retention/run" && method == "POST") {
         node.runRetentionMaintenance();
         return jsonResponse(200, node.retentionPlanJson(""));
+    }
+    if (path == "/api/retention/node" && method == "POST") {
+        std::string response, err;
+        if (!node.applyRetentionNodeRequest(req.body, response, err))
+            return jsonError(400, err);
+        node.addActivity("settings", "Retention node role updated");
+        return jsonResponse(200, response);
     }
     if (path == "/api/settings") {
         if (cfg.companion_enabled)

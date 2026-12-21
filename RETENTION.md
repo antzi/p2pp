@@ -158,6 +158,15 @@ Implemented in this slice (`0.3.0`):
   `peer_review_in_retention` policy (default off, threshold 2) can let trusted
   contact negative consensus inform retention without overriding self
   assessment, protection, sharing or commenting.
+- Retention inventory and node roles: `GET /api/retention/inventory` reports
+  local/remote owned-device retention summaries (role, used/quota bytes,
+  complete/partial/protected collections, retained collection IDs) and
+  aggregate totals; `POST /api/retention/node` sets local role
+  (`archive`/`opportunistic`/`limited`, persisted mode 0600); compact
+  inventories sync through encrypted own-device state and are persisted on the
+  primary. Node Web UI Settings exposes role selection and aggregate inventory;
+  limited-role nodes skip automatic media fetching while archive nodes may
+  protected-re-fetch.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, `test_retention_sync`, `test_catalog_client`, updated
   `test_comments_workflow`.
@@ -168,6 +177,7 @@ Next milestones:
    reason, availability and expiry state) and cross-device override UI polish.
 2. Post-quality peer-review controls and weighting polish on desktop (Node/Web
    summary and optional retention influence are implemented).
-3. Node-role placement and aggregate retention inventory/quota/protection
-   reporting across owned devices and servers (policy sync is implemented).
+3. Placement planner refinement (prefer archive nodes for protected copies,
+   storage-capacity aware assignment) on top of the implemented node roles,
+   inventory sync and aggregate reporting.
 4. Legacy `0.2.0` feed comment/reaction migration.

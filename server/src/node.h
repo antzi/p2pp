@@ -278,6 +278,11 @@ public:
     bool retentionShouldAutoFetch(const std::string &post_id,
                                   const std::string &action) const;
     std::string retentionPlanJson(const std::string &post_id = "");
+    std::string retentionInventoryJson();
+    std::string retentionInventorySyncJson();
+    bool applyRetentionNodeRequest(const std::string &raw,
+                                   std::string &response_json,
+                                   std::string &error);
     void runRetentionMaintenance();
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
@@ -864,8 +869,23 @@ private:
                                uint64_t block_count,
                                uint64_t freshness_seconds,
                                uint64_t &complete, uint64_t &partial) const;
+    struct RemoteRetentionInventory {
+        std::string device_pk;
+        std::string role;
+        uint64_t used_bytes = 0;
+        uint64_t quota_bytes = 0;
+        uint64_t complete_collections = 0;
+        uint64_t partial_collections = 0;
+        uint64_t protected_collections = 0;
+        std::vector<std::string> retained_collections;
+        uint64_t updated_at = 0;
+    };
+    std::string m_retention_role = "archive";
+    std::map<std::string, RemoteRetentionInventory> m_remote_retention_inventories;
     void loadRetentionSettings();
     void saveRetentionSettingsLocked() const;
+    void saveRetentionNodeSettingsLocked() const;
+    void saveRemoteRetentionInventoriesLocked() const;
     std::atomic<uint64_t> m_last_retention_maintenance{0};
     std::map<std::string, uint64_t> m_retention_fetch_attempts;
     mutable std::mutex m_availability_state_mutex;

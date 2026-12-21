@@ -247,6 +247,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/retention/plan` | optional `?post_id=<64 hex>` | Explainable retention decisions for posts and referenced collections (keep/evict, auto-fetch, reasons, availability hold/deadline, complete/partial replica counts, priority, expiry, completeness, pin state) |
 | POST | `/api/retention/override` | `{"scope":"post"|"author","id":"<64 hex>","pin":true|"stop_seeding":true|"priority":N|"auto_fetch":bool|"ttl_seconds":N|"expires_at":N|"clear":true}` | Set/clear a per-post or per-author retention override |
 | POST | `/api/retention/run` | `{}` | Run retention maintenance now (expiry/stop-seeding eviction, priority-aware pruning, throttled quota-aware auto-fetch) and return the refreshed plan |
+| GET | `/api/retention/inventory` | — | Local/remote owned-device retention inventory summaries (role, bytes/quota, complete/partial/protected counts, retained collections) and aggregate totals |
+| POST | `/api/retention/node` | `{"role":"archive"|"opportunistic"|"limited"}` | Set this node's retention role (persisted mode 0600, synced in own-device inventory; limited skips auto-fetch) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |

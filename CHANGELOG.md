@@ -55,6 +55,10 @@ recommends upgrading when the latest published version is newer.
   the desktop Feed and Node Web UI, distinct from content reactions and feeding
   local retention decisions, plus graph-weighted peer-review summaries
   (`/api/catalog/peer-review`) and opt-in trusted-contact influence on retention.
+- Added retention node roles (`archive`/`opportunistic`/`limited`) and
+  encrypted own-device retention inventory sync/reporting
+  (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
+  controls).
 
 ## 0.2.0 — 2026-12-21
 

@@ -390,6 +390,11 @@ def main() -> int:
           "test_share_reference" in read("tests/CMakeLists.txt") and
           "test_retention_api" in read("tests/CMakeLists.txt") and
           "test_retention_sync" in read("tests/CMakeLists.txt") and
+          "api/retention/inventory" in read("server/src/api.cpp") and
+          "api/retention/node" in read("server/src/api.cpp") and
+          "retentionInventoryJson" in read("server/src/retention.cpp") and
+          "save-retention-role" in server_web and
+          "retention_inventory" in read("server/src/sync.cpp") and
           "state.retention" in read("desktop-qml/src/own_device_sync.cpp") and
           "\"retention\"" in read("server/src/sync.cpp") and
           "retention.cpp" in read("common/CMakeLists.txt") and
