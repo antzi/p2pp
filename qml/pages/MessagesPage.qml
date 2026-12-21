@@ -9,6 +9,8 @@ Item {
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
     property string attachedPath: ""
     property string attachedName: ""
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
 
     function focusMessageInput() {
         msgInput.forceActiveFocus();
@@ -419,7 +421,12 @@ Item {
                                 text: "Attach"
                                 iconName: "plus"
                                 small: true
-                                onClicked: attachDialog.open()
+                                onClicked: {
+                                    if (root.mobilePlatform)
+                                        app.pickMediaFile("message");
+                                    else
+                                        attachDialog.open();
+                                }
                             }
                             AppButton {
                                 id: sendBtn
@@ -531,6 +538,17 @@ Item {
             msgInput.text = "";
             root.attachedPath = "";
             root.attachedName = "";
+        }
+        function onMediaFilePicked(purpose, path, name) {
+            if (purpose === "message") {
+                root.attachedPath = path;
+                root.attachedName = name.length > 0
+                        ? name : root.fileNameFromPath(path);
+            }
+        }
+        function onMediaPickFailed(purpose, error) {
+            if (purpose === "message")
+                app.showToast(error);
         }
     }
 }

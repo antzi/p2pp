@@ -47,7 +47,11 @@ recommends upgrading when the latest published version is newer.
   enabling HTTPS server pairing and update checks. Added a `dataSync`
   foreground service with a persistent notification (tap-to-open/Stop action)
   and Android 13+ notification-permission request so the embedded core keeps
-  syncing and seeding while backgrounded.
+  syncing and seeding while backgrounded. Added a custom `PeeriaActivity` with
+  native SAF `ACTION_OPEN_DOCUMENT` media/file picking for Feed/Messages/Share
+  (copied into app-private `files/incoming/` on a background thread) and
+  `ACTION_SEND`/`ACTION_SEND_MULTIPLE` share-intent import into the Feed
+  composer.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

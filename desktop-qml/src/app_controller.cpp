@@ -39,6 +39,11 @@
 #include <QTimer>
 #include <QUrl>
 #include <sodium.h>
+#ifdef Q_OS_ANDROID
+#include <QJniObject>
+#include <QtCore/qcoreapplication_platform.h>
+#include <jni.h>
+#endif
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -521,6 +526,55 @@ QVariantList enrichMediaList(const QVariantList &refs,
 
 } // namespace
 
+#ifdef Q_OS_ANDROID
+namespace {
+AppController *g_androidController = nullptr;
+
+QString androidJString(JNIEnv *env, jstring value)
+{
+    if (!env || !value)
+        return QString();
+    const char *utf = env->GetStringUTFChars(value, nullptr);
+    QString out = utf ? QString::fromUtf8(utf) : QString();
+    if (utf)
+        env->ReleaseStringUTFChars(value, utf);
+    return out;
+}
+} // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeFilePicked(
+    JNIEnv *env, jclass, jint purpose, jboolean ok, jstring path,
+    jstring name, jstring error)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const bool success = ok == JNI_TRUE;
+    const QString qpath = androidJString(env, path);
+    const QString qname = androidJString(env, name);
+    const QString qerror = androidJString(env, error);
+    QMetaObject::invokeMethod(app, [app, purpose, success, qpath, qname, qerror]() {
+        app->onAndroidFilePicked(purpose, success, qpath, qname, qerror);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeSharedContent(
+    JNIEnv *env, jclass, jstring text, jstring path, jstring name)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const QString qtext = androidJString(env, text);
+    const QString qpath = androidJString(env, path);
+    const QString qname = androidJString(env, name);
+    QMetaObject::invokeMethod(app, [app, qtext, qpath, qname]() {
+        app->onAndroidSharedContent(qtext, qpath, qname);
+    }, Qt::QueuedConnection);
+}
+#endif
+
 AppController::AppController(QObject *parent)
     : QObject(parent),
       m_torrents(new TorrentModel(this)),
@@ -528,6 +582,9 @@ AppController::AppController(QObject *parent)
       m_feed(new FeedModel(this)),
       m_conversation(new ConversationModel(this))
 {
+#ifdef Q_OS_ANDROID
+    g_androidController = this;
+#endif
     p2pp_config_t *def = p2pp_config_default();
     p2pp_config_t cfg = *def;
     std::free(def);
@@ -658,6 +715,10 @@ AppController::AppController(QObject *parent)
 
 AppController::~AppController()
 {
+#ifdef Q_OS_ANDROID
+    if (g_androidController == this)
+        g_androidController = nullptr;
+#endif
     if (m_pairPollTimer) {
         m_pairPollTimer->stop();
         m_pairPollTimer->deleteLater();
@@ -3369,6 +3430,52 @@ void AppController::shareFile(const QString &path, const QString &name)
 void AppController::createPost(const QString &text, const QString &path, const QString &name)
 {
     createPostAdvanced(text, path, name, QStringList(), QStringList(), QString());
+}
+
+void AppController::pickMediaFile(const QString &purpose)
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Document picker requires the Android activity"));
+        return;
+    }
+    const int code = purpose == QLatin1String("message") ? 2 :
+                     (purpose == QLatin1String("share") ? 3 : 1);
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "pickMedia",
+        "(Landroid/app/Activity;I)V",
+        context, code);
+#else
+    Q_UNUSED(purpose);
+    toast(QStringLiteral("Document picker is only available in the Android app"));
+#endif
+}
+
+void AppController::onAndroidFilePicked(int purpose, bool ok,
+                                        const QString &path,
+                                        const QString &name,
+                                        const QString &error)
+{
+    const QString kind = purpose == 2 ? QStringLiteral("message") :
+                         (purpose == 3 ? QStringLiteral("share") :
+                                         QStringLiteral("post"));
+    if (ok && !path.isEmpty()) {
+        emit mediaFilePicked(kind, path,
+                             name.isEmpty() ? QFileInfo(path).fileName() : name);
+    } else {
+        emit mediaPickFailed(kind, error.isEmpty()
+                                        ? QStringLiteral("Could not pick a file")
+                                        : error);
+    }
+}
+
+void AppController::onAndroidSharedContent(const QString &text,
+                                           const QString &path,
+                                           const QString &name)
+{
+    emit sharedContentReceived(text, path, name);
 }
 
 void AppController::createPostAdvanced(const QString &text, const QString &path,

@@ -128,6 +128,7 @@ public:
                                         const QStringList &attachMediaInfohashes,
                                         const QStringList &attachPostIds,
                                         const QString &repostOfId);
+    Q_INVOKABLE void pickMediaFile(const QString &purpose);
     Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
                                  const QString &authorPk, const QString &reaction,
                                  bool remove);
@@ -184,6 +185,10 @@ public:
     Q_INVOKABLE void setAutoShare(bool enabled, const QString &folder, bool recursive);
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void showToast(const QString &message) { toast(message); }
+    void onAndroidFilePicked(int purpose, bool ok, const QString &path,
+                             const QString &name, const QString &error);
+    void onAndroidSharedContent(const QString &text, const QString &path,
+                                const QString &name);
 
 signals:
     void identityPkHexChanged();
@@ -199,6 +204,11 @@ signals:
     void notificationRequested(const QString &title, const QString &body);
     void toastRequested(const QString &message);
     void shareResult(const QString &collectionId, const QString &error);
+    void mediaFilePicked(const QString &purpose, const QString &path,
+                         const QString &name);
+    void mediaPickFailed(const QString &purpose, const QString &error);
+    void sharedContentReceived(const QString &text, const QString &path,
+                               const QString &name);
     void postShared();
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);

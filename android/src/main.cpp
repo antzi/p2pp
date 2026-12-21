@@ -82,5 +82,12 @@ int main(int argc, char *argv[])
     if (QQuickWindow *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first()))
         window->setIcon(QIcon(QStringLiteral(":/assets/peeria.svg")));
 
+#ifdef Q_OS_ANDROID
+    /* Let the activity deliver any share-intent content captured at launch
+       now that QML connections are established. */
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity", "notifyQtReady", "()V");
+#endif
+
     return app.exec();
 }

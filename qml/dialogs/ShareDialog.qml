@@ -23,6 +23,8 @@ Dialog {
     property string selectedName: ""
     property string collectionId: ""
     property string errorText: ""
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
 
     function urlToPath(u) {
         var s = u.toString();
@@ -60,6 +62,20 @@ Dialog {
                     root.errorText = errorOut;
                 }
             }
+        }
+        function onMediaFilePicked(purpose, path, name) {
+            if (purpose === "share" && root.visible) {
+                root.selectedPath = path;
+                root.selectedName = name.length > 0
+                        ? name : root.fileNameFromPath(path);
+                if (nameField.text.trim().length === 0)
+                    nameField.text = root.selectedName;
+                root.errorText = "";
+            }
+        }
+        function onMediaPickFailed(purpose, error) {
+            if (purpose === "share" && root.visible)
+                root.errorText = error;
         }
     }
 
@@ -124,7 +140,12 @@ Dialog {
                 AppButton {
                     text: "Choose file"
                     iconName: "folder"
-                    onClicked: fileDialog.open()
+                    onClicked: {
+                        if (root.mobilePlatform)
+                            app.pickMediaFile("share");
+                        else
+                            fileDialog.open();
+                    }
                 }
             }
 

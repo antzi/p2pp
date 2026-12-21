@@ -351,5 +351,10 @@ ApplicationWindow {
             else
                 toast.show("Video playback failed: " + error);
         }
+        function onSharedContentReceived(text, path, name) {
+            window.goToPage(0);
+            feedPage.acceptSharedContent(text, path, name);
+            toast.show("Shared content is ready to post");
+        }
     }
 }

@@ -347,6 +347,21 @@ def main() -> int:
           "requestNotificationPermission" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
           "PeeriaBackgroundService" in android_main and
           "requestNotificationPermission" in android_main and
+          "org.peeria.app.PeeriaActivity" in android_manifest and
+          "android.intent.action.SEND" in android_manifest and
+          "ACTION_OPEN_DOCUMENT" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "copyUriToIncoming" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "notifyQtReady" in android_main and
+          "notifyQtReady" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "pickMediaFile" in app_h and "pickMediaFile" in app_cpp and
+          "mediaFilePicked" in app_h and "sharedContentReceived" in app_h and
+          "nativeFilePicked" in app_cpp and "nativeSharedContent" in app_cpp and
+          "app.pickMediaFile(\"post\")" in read("qml/pages/FeedPage.qml") and
+          "app.pickMediaFile(\"message\")" in read("qml/pages/MessagesPage.qml") and
+          "app.pickMediaFile(\"share\")" in read("qml/dialogs/ShareDialog.qml") and
+          "acceptSharedContent" in read("qml/pages/FeedPage.qml") and
+          "onSharedContentReceived" in main_qml and
+          "SAF document picking" in android_readme and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

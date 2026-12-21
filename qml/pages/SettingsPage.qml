@@ -14,6 +14,8 @@ Item {
     property bool dirty: false
     property var storage: ({})
     property string logText: ""
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     readonly property var retentionOverrides: {
         var out = [];
         try {
@@ -362,7 +364,12 @@ Item {
                             text: "Choose folder"
                             iconName: "folder"
                             enabled: root.draftEnabled
-                            onClicked: folderDialog.open()
+                            onClicked: {
+                                if (root.mobilePlatform)
+                                    app.showToast("Folder auto-share selection is not available on Android yet; attach files from Feed or Messages instead");
+                                else
+                                    folderDialog.open();
+                            }
                         }
                     }
 

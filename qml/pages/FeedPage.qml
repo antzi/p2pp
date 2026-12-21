@@ -13,6 +13,8 @@ Item {
     property var pendingAttachPosts: []
     property var repostTarget: null
     readonly property var sharedMediaList: app.sharedMedia
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     signal navigate(int page)
@@ -198,6 +200,18 @@ Item {
         };
         attachPanelOpen = false;
         feedList.positionViewAtBeginning();
+    }
+
+    function acceptSharedContent(text, path, name) {
+        if (text && text.length > 0) {
+            postText.text = postText.text.length > 0
+                    ? postText.text + "\n" + text : text;
+        }
+        if (path && path.length > 0) {
+            root.attachedPath = path;
+            root.attachedName = (name && name.length > 0)
+                    ? name : root.fileNameFromPath(path);
+        }
     }
 
     function submitPost() {
@@ -706,7 +720,12 @@ Item {
                 AppButton {
                     text: "Attach media"
                     iconName: "plus"
-                    onClicked: attachDialog.open()
+                    onClicked: {
+                        if (root.mobilePlatform)
+                            app.pickMediaFile("post");
+                        else
+                            attachDialog.open();
+                    }
                 }
                 AppButton {
                     text: root.attachPanelOpen
@@ -1755,6 +1774,17 @@ Item {
             root.pendingAttachPosts = [];
             root.repostTarget = null;
             root.attachPanelOpen = false;
+        }
+        function onMediaFilePicked(purpose, path, name) {
+            if (purpose === "post") {
+                root.attachedPath = path;
+                root.attachedName = name.length > 0
+                        ? name : root.fileNameFromPath(path);
+            }
+        }
+        function onMediaPickFailed(purpose, error) {
+            if (purpose === "post")
+                app.showToast(error);
         }
     }
 }

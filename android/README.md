@@ -71,6 +71,12 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   action) is started from the Android entry point so the embedded core keeps
   syncing/seeding when the activity is backgrounded. On Android 13+ the entry
   point requests notification permission via the Qt activity.
+- Native Android document picker and share intents: `PeeriaActivity` extends
+  QtActivity and uses Storage Access Framework `ACTION_OPEN_DOCUMENT` to pick
+  attachments for Feed posts, Messages and file sharing. Selected content is
+  copied on a background thread into app-private `files/incoming/` and
+  delivered to QML via JNI. `ACTION_SEND`/`ACTION_SEND_MULTIPLE` text or file
+  shares from other apps populate the Feed composer (text + first attachment).
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
@@ -82,10 +88,14 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 
 - **Secure storage:** identity/device seed files are currently mode 0600 in
   app-private storage. Wrap keys with Android Keystore before beta/release.
-- **File/media picking and sharing:** desktop `FileDialog`/`FolderDialog`
-  flows need Android SAF/MediaStore pickers, share intents and camera capture.
+- **Folder tree sharing and camera:** Android SAF document picking and share
+  intents are implemented, but whole-folder auto-share selection
+  (`ACTION_OPEN_DOCUMENT_TREE`) and camera capture are not yet wired.
   Desktop-only BYO-VM provisioning is hidden on mobile; the worker/child-node
   pages are not in the mobile navigation yet.
+- **Shared media batches:** share intents currently import the first stream
+  attachment plus optional text; multi-file share bundles can be extended to
+  attach multiple picked items at once.
 - **Background/release hardening:** foreground-service start-on-boot/battery
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
   policy (or Play `specialUse` review), wake-lock polish, touch sizing,

@@ -45,8 +45,8 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
-known limitations (SAF pickers, Keystore wrapping, background-service policy
-hardening and release signing are still pending).
+known limitations (Keystore wrapping, background-service policy hardening,
+camera/folder-tree flows and release signing are still pending).
 
 ## Multi-peer test harness
 
