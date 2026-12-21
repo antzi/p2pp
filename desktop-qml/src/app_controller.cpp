@@ -1694,11 +1694,61 @@ void AppController::refreshFeed()
             chatMediaInfo.insert(collection + QStringLiteral(":") + path, info);
         }
 
+        cat::RetentionSettings localRetentionSettings;
+        std::string retentionParseError;
+        if (!cat::parseRetentionSettingsJson(
+                catalog.retentionSettingsJson(), localRetentionSettings,
+                retentionParseError))
+            localRetentionSettings = cat::defaultRetentionSettings();
+        auto relationFor = [&](const QString &author) -> cat::RetentionRelation {
+            if (author == selfPk) return cat::RetentionRelation::Own;
+            if (endorsedContacts.contains(author))
+                return cat::RetentionRelation::EndorsedContact;
+            if (contactNames.contains(author))
+                return cat::RetentionRelation::RegularContact;
+            return cat::RetentionRelation::Unknown;
+        };
+        auto shareRank = [](cat::RetentionRelation relation) {
+            if (relation == cat::RetentionRelation::SharedByEndorsed) return 2;
+            if (relation == cat::RetentionRelation::SharedByRegular) return 1;
+            return 0;
+        };
+
         QHash<QString, QVariantList> commentsByPost;
+        QHash<QString, QVariantMap> retentionByPost;
+        QHash<QString, QString> postAuthors;
+        QHash<QString, qint64> postTimestamps;
+        QHash<QString, cat::RetentionRelation> shareRelations;
+        QHash<QString, qint64> selfShareTs;
         QSet<QString> activityPostIds;
         for (const cat::FeedEntry &e : entries) {
-            if (e.kind == "post" || e.kind == "repost" || e.kind.empty())
-                activityPostIds.insert(QString::fromStdString(e.id));
+            if (e.kind == "post" || e.kind == "repost" || e.kind.empty()) {
+                const QString id = QString::fromStdString(e.id);
+                activityPostIds.insert(id);
+                postAuthors.insert(id, QString::fromStdString(e.author));
+                postTimestamps.insert(id, static_cast<qint64>(e.ts));
+                if (!e.repost_of.empty() &&
+                    cat::isHex(lowerStr(QString::fromStdString(e.repost_of)).toStdString(), 64)) {
+                    const QString target =
+                        lowerStr(QString::fromStdString(e.repost_of));
+                    const QString author = QString::fromStdString(e.author);
+                    if (author == selfPk) {
+                        selfShareTs[target] = qMax(
+                            selfShareTs.value(target, 0),
+                            static_cast<qint64>(e.ts));
+                    } else {
+                        cat::RetentionRelation rel = relationFor(author);
+                        if (rel == cat::RetentionRelation::EndorsedContact)
+                            rel = cat::RetentionRelation::SharedByEndorsed;
+                        else if (rel == cat::RetentionRelation::RegularContact)
+                            rel = cat::RetentionRelation::SharedByRegular;
+                        if (shareRank(rel) >
+                            shareRank(shareRelations.value(
+                                target, cat::RetentionRelation::Unknown)))
+                            shareRelations[target] = rel;
+                    }
+                }
+            }
         }
         for (const QString &postKey : activityPostIds) {
             std::vector<cat::StoredPostActivity> records;
@@ -1706,10 +1756,20 @@ void AppController::refreshFeed()
             if (!catalog.listPostActivity(postKey.toStdString(), 1000, records,
                                           aerr))
                 continue;
-            if (records.empty()) {
+            if (records.empty())
                 catalog.requestPostActivity(postKey.toStdString());
-                continue;
+            cat::RetentionPostSignals rsig;
+            rsig.author_relation = relationFor(postAuthors.value(postKey));
+            rsig.share_relation = shareRelations.value(
+                postKey, cat::RetentionRelation::Unknown);
+            if (selfShareTs.contains(postKey)) {
+                rsig.shared_by_user = true;
+                rsig.shared_by_user_ts = selfShareTs.value(postKey);
             }
+            rsig.post_ts = postTimestamps.value(postKey, 0);
+            rsig.now = static_cast<int64_t>(now);
+            QSet<QString> selfContentActive, selfAssessActive;
+            QHash<QString, qint64> selfContentTs, selfAssessTs;
             for (const cat::StoredPostActivity &record : records) {
                 const cat::PostActivity &a = record.activity;
                 const QString author = QString::fromStdString(a.author);
@@ -1738,6 +1798,11 @@ void AppController::refreshFeed()
                     }
                     cm.insert(QStringLiteral("media"), cmedia);
                     commentsByPost[postKey].append(cm);
+                    if (author == selfPk) {
+                        rsig.commented_by_user = true;
+                        rsig.commented_ts = std::max<int64_t>(
+                            rsig.commented_ts, static_cast<int64_t>(a.ts));
+                    }
                 } else if (a.kind == "reaction") {
                     QJsonParseError rerr;
                     const QJsonDocument rdoc = QJsonDocument::fromJson(
@@ -1764,6 +1829,17 @@ void AppController::refreshFeed()
                         counts[reaction] = counts.value(reaction, 0) + 1;
                         if (author == selfPk)
                             myReaction[postKey] = reaction;
+                    }
+                    if (author == selfPk) {
+                        if (remove) {
+                            selfContentActive.remove(reaction);
+                            selfContentTs.remove(reaction);
+                        } else {
+                            selfContentActive.insert(reaction);
+                            selfContentTs[reaction] = qMax(
+                                selfContentTs.value(reaction, 0),
+                                static_cast<qint64>(a.ts));
+                        }
                     }
                 } else if (a.kind == "assessment") {
                     QJsonParseError rerr;
@@ -1804,8 +1880,71 @@ void AppController::refreshFeed()
                         if (author == selfPk)
                             myAssessments[postKey].insert(value);
                     }
+                    if (author == selfPk) {
+                        if (remove) {
+                            selfAssessActive.remove(value);
+                            selfAssessTs.remove(value);
+                        } else {
+                            selfAssessActive.insert(value);
+                            selfAssessTs[value] = qMax(
+                                selfAssessTs.value(value, 0),
+                                static_cast<qint64>(a.ts));
+                        }
+                    }
                 }
             }
+            for (const QString &value : selfContentActive) {
+                const qint64 ts = selfContentTs.value(value, 0);
+                if (cat::isPositiveContentReaction(value.toStdString())) {
+                    rsig.positive_content_reaction = true;
+                    rsig.positive_reaction_ts = std::max<int64_t>(
+                        rsig.positive_reaction_ts, ts);
+                } else if (cat::isNegativeContentReaction(value.toStdString())) {
+                    rsig.negative_content_reaction = true;
+                }
+            }
+            for (const QString &value : selfAssessActive) {
+                const qint64 ts = selfAssessTs.value(value, 0);
+                if (cat::isNegativePostAssessment(value.toStdString())) {
+                    rsig.negative_post_assessment = true;
+                    rsig.negative_assessment_ts = std::max<int64_t>(
+                        rsig.negative_assessment_ts, ts);
+                } else if (cat::isPositivePostAssessment(value.toStdString())) {
+                    rsig.positive_post_assessment = true;
+                    rsig.positive_assessment_ts = std::max<int64_t>(
+                        rsig.positive_assessment_ts, ts);
+                }
+            }
+            const cat::RetentionOverride *postOverride = nullptr;
+            auto pit = localRetentionSettings.post_overrides.find(
+                postKey.toStdString());
+            if (pit != localRetentionSettings.post_overrides.end())
+                postOverride = &pit->second;
+            const cat::RetentionOverride *authorOverride = nullptr;
+            auto ait = localRetentionSettings.author_overrides.find(
+                postAuthors.value(postKey).toStdString());
+            if (ait != localRetentionSettings.author_overrides.end())
+                authorOverride = &ait->second;
+            const cat::RetentionDecision decision = cat::evaluateRetention(
+                localRetentionSettings.policy, rsig, postOverride,
+                authorOverride);
+            QStringList reasonList;
+            for (const std::string &reason : decision.reasons)
+                reasonList.append(QString::fromStdString(reason));
+            QVariantMap rinfo;
+            rinfo.insert(QStringLiteral("keep"), decision.keep);
+            rinfo.insert(QStringLiteral("evict_allowed"), decision.evict_allowed);
+            rinfo.insert(QStringLiteral("protected_item"), decision.protected_item);
+            rinfo.insert(QStringLiteral("availability_hold"), decision.availability_hold);
+            rinfo.insert(QStringLiteral("auto_fetch"), decision.auto_fetch);
+            rinfo.insert(QStringLiteral("stop_seeding"), decision.stop_seeding);
+            rinfo.insert(QStringLiteral("retain_until"),
+                         QVariant::fromValue<qulonglong>(decision.retain_until));
+            rinfo.insert(QStringLiteral("priority"), decision.priority);
+            rinfo.insert(QStringLiteral("min_complete_replicas"),
+                         QVariant::fromValue<qulonglong>(decision.min_complete_replicas));
+            rinfo.insert(QStringLiteral("reasons"), reasonList.join(QStringLiteral(", ")));
+            retentionByPost.insert(postKey, rinfo);
             if (commentsByPost.contains(postKey)) {
                 auto &list = commentsByPost[postKey];
                 std::sort(list.begin(), list.end(),
@@ -1960,6 +2099,8 @@ void AppController::refreshFeed()
             st.insert(QStringLiteral("assessments"), amap);
             st.insert(QStringLiteral("assessmentWeights"), wmap);
             st.insert(QStringLiteral("myAssessments"), mymap);
+            st.insert(QStringLiteral("retention"),
+                      retentionByPost.value(post.id));
             st.insert(QStringLiteral("resharedByMe"), myReshares.contains(post.id));
             post.stats = st;
             post.comments = commentsByPost.value(post.id);

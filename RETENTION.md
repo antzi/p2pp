@@ -158,7 +158,10 @@ Implemented in this slice (`0.3.0`):
   `peer_review_in_retention` policy (default off, threshold 2) can let trusted
   contact negative consensus inform retention without overriding self
   assessment, protection, sharing or commenting. The desktop Feed also computes
-  endorsed/contact weighting and displays the weighted peer-review breakdown.
+  endorsed/contact weighting and displays the weighted peer-review breakdown,
+  plus per-post retention decisions (keep/evict, auto-fetch, protection,
+  availability hold, stop-seeding, priority, expiry and reasons) derived from
+  the same retention engine and local policy/overrides.
 - Retention inventory and node roles: `GET /api/retention/inventory` reports
   local/remote owned-device retention summaries (role, used/quota bytes,
   complete/partial/protected collections, retained and complete collection IDs)
@@ -180,9 +183,7 @@ Implemented in this slice (`0.3.0`):
 
 Next milestones:
 
-1. Desktop explainability views for retention decisions (per-tier/override
-   reason, availability and expiry state) and cross-device override UI polish.
-2. Placement planner refinement beyond archive preference/replica caps
+1. Placement planner refinement beyond archive preference/replica caps
    (full storage-capacity-aware multi-node assignment).
-3. Desktop retention explainability view (per-tier/override reasons and
-   availability/expiry detail; Node Web UI plan viewer is implemented).
+2. Further retention UI polish (per-collection explainability and richer
+   cross-device override controls; per-post plan display is implemented).

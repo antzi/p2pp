@@ -1043,6 +1043,23 @@ Item {
                         parts.push(keys[i] + " " + w[keys[i]]);
                     return parts.join(" · ");
                 }
+                readonly property string retentionSummary: {
+                    var r = postStats.retention || ({});
+                    if (r.keep === undefined)
+                        return "";
+                    var until = Number(r.retain_until || 0) > 0
+                              ? Qt.formatDateTime(new Date(Number(r.retain_until) * 1000),
+                                                  "yyyy-MM-dd HH:mm")
+                              : "forever";
+                    return "Retention: " + (r.keep ? "keep" : "evict") +
+                           (r.auto_fetch ? " · auto-fetch" : "") +
+                           (r.protected_item ? " · protected" : "") +
+                           (r.availability_hold ? " · availability hold" : "") +
+                           (r.stop_seeding ? " · stop seeding" : "") +
+                           " · priority " + Number(r.priority || 0) +
+                           " · until " + until +
+                           ((r.reasons || "").length > 0 ? " · " + r.reasons : "");
+                }
                 width: feedList.width
                 height: postCol.implicitHeight + 32
                 radius: 14
@@ -1336,6 +1353,17 @@ Item {
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Weighted peer review: " + postCard.peerReviewBreakdown
                         }
+                    }
+
+                    Text {
+                        visible: postCard.retentionSummary.length > 0
+                        Layout.fillWidth: true
+                        text: postCard.retentionSummary
+                        color: theme.textMuted
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: postCard.retentionSummary
                     }
 
                     Rectangle {
