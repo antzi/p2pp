@@ -91,6 +91,8 @@ for pkg in \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
     qml6-module-qtmultimedia \
+    gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good \
     libqt6svg6 \
     qt6-svg-plugins
 do

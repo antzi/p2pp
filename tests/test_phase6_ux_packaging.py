@@ -76,9 +76,20 @@ def main() -> int:
           "Ctrl+F or Ctrl+K" in settings,
           "Settings documents keyboard shortcuts")
     video_player = read("qml/components/VideoPlayer.qml")
+    audio_player = read("qml/components/AudioPlayer.qml")
     check("Qt.Key_Left" in video_player and "Qt.Key_Right" in video_player and
           "Qt.Key_Space" in video_player,
           "VideoPlayer supports keyboard play/pause and seeking")
+    check("autoPlay: root.autoPlay" not in video_player and
+          "autoPlay: root.autoPlay" not in audio_player and
+          "MediaPlayer.LoadedMedia" in video_player and
+          "MediaPlayer.LoadedMedia" in audio_player,
+          "MediaPlayer components stay compatible with Qt 6.4 (no autoPlay property)")
+    ci_workflow = read(".github/workflows/ci.yml")
+    check("gstreamer1.0-plugins-base" in ci_workflow and
+          "gstreamer1.0-plugins-good" in ci_workflow and
+          "qt6-qpa-plugins" in ci_workflow and "qml6-module-qtqml" in ci_workflow,
+          "CI installs Qt offscreen/QML runtime and GStreamer backend plugins")
     viewer = read("qml/components/ImageViewer.qml")
     check('sequence: "+"' in viewer and 'sequence: "-"' in viewer,
           "ImageViewer supports keyboard zoom")

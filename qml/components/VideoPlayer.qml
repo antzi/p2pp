@@ -66,7 +66,8 @@ Item {
         source: root.source
         audioOutput: audioOut
         videoOutput: videoOut
-        autoPlay: root.autoPlay
+        // Qt 6.4's MediaPlayer has no autoPlay property; start playback once
+        // the media finishes loading instead.
         onMediaStatusChanged: {
             if (mediaStatus === MediaPlayer.LoadedMedia && root.autoPlay &&
                 playbackState !== MediaPlayer.PlayingState)

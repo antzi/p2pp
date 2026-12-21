@@ -47,7 +47,8 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
                 "On Debian/Ubuntu install: sudo apt install qt6-base-dev qt6-declarative-dev qt6-multimedia-dev "
                 "qml6-module-qtquick-controls qml6-module-qtquick-dialogs "
                 "qml6-module-qtquick-layouts qml6-module-qtquick-window "
-                "qml6-module-qtquick-templates libqt6svg6")
+                "qml6-module-qtquick-templates qml6-module-qtmultimedia "
+                "gstreamer1.0-plugins-base gstreamer1.0-plugins-good libqt6svg6")
         endif()
         if(TARGET peeria_desktop)
             install(FILES desktop-qml/peeria.desktop DESTINATION share/applications)

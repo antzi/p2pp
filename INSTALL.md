@@ -25,13 +25,21 @@ sudo apt install -y \
     libcurl4-openssl-dev \
     qt6-base-dev \
     qt6-declarative-dev \
+    qt6-multimedia-dev \
+    qt6-qpa-plugins \
+    qml6-module-qtquick \
     qml6-module-qtquick-controls \
     qml6-module-qtquick-dialogs \
     qml6-module-qtquick-layouts \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
     qml6-module-qtmultimedia \
+    qml6-module-qtqml \
+    qml6-module-qtqml-models \
+    qml6-module-qtqml-workerscript \
     libqt6svg6 \
+    gstreamer1.0-plugins-base \
+    gstreamer1.0-plugins-good \
     tor
 ```
 
@@ -46,7 +54,7 @@ sudo apt install -y \
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) and Peeria Node link-preview fetching |
 | `qt6-base-dev` | Qt 6 base/Widgets modules used by the Quick/QML desktop build |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
-| `qt6-multimedia-dev` + `qml6-module-qtmultimedia` | inline video/audio playback and cached video poster thumbnails in the desktop feed and messages |
+| `qt6-multimedia-dev` + `qml6-module-qtmultimedia` + `gstreamer1.0-plugins-base`/`-good` | inline video/audio playback and cached video poster thumbnails in the desktop feed and messages (Qt Multimedias GStreamer backend needs the runtime plugins) |
 | `libqt6svg6` | SVG icon rendering for the QML UI (on releases that split the image plugin, also `qt6-svg-plugins`) |
 | `yt-dlp` | optional; resolves video-platform links (YouTube, Vimeo, PeerTube, Rumble, BitChute, Dailymotion, etc.) for in-app playback on desktop and Node; otherwise links open in the system browser. Override the executable with `PEERIA_YTDLP_BIN`. |
 | `tor` | optional; Tor-based bootstrap discovery fallback |

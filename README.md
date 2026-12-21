@@ -58,7 +58,7 @@ tests/         unit and integration tests
 
 ## Building (Linux desktop)
 
-Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, libsodium/OpenSSL, sqlite3 (bundled), miniupnpc, and Qt 6 base/Widgets (`qt6-base-dev`) plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `libqt6svg6`) for Peeria.
+Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, libsodium/OpenSSL, sqlite3 (bundled), miniupnpc, and Qt 6 base/Widgets (`qt6-base-dev`) plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `libqt6svg6`) for Peeria.
 
 ```sh
 cmake -S . -B build          # configure first
