@@ -340,7 +340,8 @@ std::string retentionPolicyToJson(const RetentionPolicy &policy)
 std::string retentionSettingsToJson(const RetentionSettings &settings)
 {
     std::ostringstream out;
-    out << "{\"v\":" << settings.version << ",\"policy\":"
+    out << "{\"v\":" << settings.version
+        << ",\"updated_at\":" << settings.updated_at << ",\"policy\":"
         << retentionPolicyToJson(settings.policy) << ",\"author_overrides\":{";
     bool first = true;
     for (const auto &kv : settings.author_overrides) {
@@ -496,22 +497,18 @@ bool applyRetentionOverrideJson(const json::Value &root,
     return true;
 }
 
-bool parseRetentionSettingsJson(const std::string &raw,
-                                RetentionSettings &out, std::string &error)
+bool parseRetentionSettingsValue(const json::Value &root,
+                                 RetentionSettings &out, std::string &error)
 {
     error.clear();
     RetentionSettings parsed = defaultRetentionSettings();
-    if (raw.empty()) {
-        out = std::move(parsed);
-        return true;
-    }
-    json::Value root;
-    if (!json::parse(raw, root, &error) || !root.isObject()) {
-        if (error.empty())
-            error = "retention settings must be a JSON object";
+    if (!root.isObject()) {
+        error = "retention settings must be a JSON object";
         return false;
     }
     parsed.version = static_cast<int>(root.getInt("v", 1));
+    const long long updated = root.getInt("updated_at", 0);
+    parsed.updated_at = updated > 0 ? static_cast<uint64_t>(updated) : 0;
     if (const json::Value *policy = root.get("policy")) {
         if (!applyRetentionPolicyJson(*policy, parsed.policy, error))
             return false;
@@ -547,6 +544,23 @@ bool parseRetentionSettingsJson(const std::string &raw,
         return false;
     out = std::move(parsed);
     return true;
+}
+
+bool parseRetentionSettingsJson(const std::string &raw,
+                                RetentionSettings &out, std::string &error)
+{
+    error.clear();
+    if (raw.empty()) {
+        out = defaultRetentionSettings();
+        return true;
+    }
+    json::Value root;
+    if (!json::parse(raw, root, &error)) {
+        if (error.empty())
+            error = "invalid retention settings JSON";
+        return false;
+    }
+    return parseRetentionSettingsValue(root, out, error);
 }
 
 RetentionDecision evaluateRetention(

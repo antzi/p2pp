@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+"""Encrypted own-device sync of retention policy and overrides."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from test_recovery_workflow import Node, wait_until
+
+ROOT = Path(__file__).resolve().parent.parent
+PAIR_SCRIPT = ROOT / "scripts" / "peeria-device-pair.py"
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def main() -> int:
+    p2ppd = sys.argv[1]
+    root = Path(tempfile.mkdtemp(prefix="peeria-retention-sync-"))
+    primary = Node(p2ppd, root / "primary", "retention-sync-primary")
+    device = Node(p2ppd, root / "device", "retention-sync-device")
+    try:
+        primary.start()
+        env = os.environ.copy()
+        env["PEERIA_API_TOKEN"] = primary.token
+        proc = subprocess.run([
+            sys.executable, str(PAIR_SCRIPT), "pair",
+            "--node-url", primary.base, "--data-dir", str(device.data_dir),
+            "--name", "Retention Device", "--kind", "desktop",
+            "--wait-timeout", "30", "--poll-interval", "0.1",
+        ], env=env, text=True, capture_output=True, timeout=60)
+        check(proc.returncode == 0, "delegated device pairs for retention sync")
+        device.start()
+        primary_pk = primary.state()["identity_pk"]
+        device.post("/api/peers/connect", {
+            "pk": primary_pk, "host": "127.0.0.1", "port": primary.tcp})
+        wait_until(lambda: device.state().get("network", {}).get("peers", 0) >= 1,
+                   timeout=25, description="delegated device connects to primary")
+        time.sleep(1.0)
+
+        status, _ = primary.post("/api/retention/policy", {
+            "auto_fetch_on_share": False,
+            "tiers": {"regular_contact": {"ttl_seconds": 4321}},
+        })
+        check(status == 200, "primary updates retention policy")
+
+        def device_has_policy():
+            data = device.get("/api/retention")[1]
+            return data if data.get("policy", {}).get("auto_fetch_on_share") is False and \
+                data.get("policy", {}).get("tiers", {}).get("regular_contact", {}).get("ttl_seconds") == 4321 else None
+
+        wait_until(device_has_policy, timeout=35,
+                   description="retention policy syncs to delegated device")
+        check(True, "primary retention policy reaches delegated device")
+
+        override_post = "c" * 64
+        status, _ = device.post("/api/retention/override", {
+            "scope": "post", "id": override_post, "pin": True})
+        check(status == 200, "delegated device sets a post override")
+
+        def primary_has_override():
+            data = primary.get("/api/retention")[1]
+            return data if data.get("post_overrides", {}).get(override_post, {}).get("pin") is True else None
+
+        wait_until(primary_has_override, timeout=35,
+                   description="device retention override syncs back to primary")
+        check(True, "delegated device override syncs back to primary")
+
+        status, _ = device.post("/api/retention/policy", {
+            "tiers": {"unknown": {"ttl_seconds": 987}}})
+        check(status == 200, "delegated device updates retention policy")
+
+        def primary_has_device_policy():
+            data = primary.get("/api/retention")[1]
+            return data if data.get("policy", {}).get("tiers", {}).get("unknown", {}).get("ttl_seconds") == 987 and \
+                data.get("post_overrides", {}).get(override_post, {}).get("pin") is True else None
+
+        wait_until(primary_has_device_policy, timeout=35,
+                   description="device retention policy syncs to primary")
+        check(True, "device retention policy updates primary cumulatively")
+
+        status, _ = primary.post("/api/retention/override", {
+            "scope": "post", "id": override_post, "clear": True})
+        check(status == 200, "primary clears the synced override")
+
+        def device_cleared():
+            data = device.get("/api/retention")[1]
+            return override_post not in data.get("post_overrides", {})
+
+        wait_until(device_cleared, timeout=35,
+                   description="override clear syncs to delegated device")
+        check(True, "retention override clear propagates across linked devices")
+
+        print("test_retention_sync: all checks passed")
+        return 0
+    finally:
+        device.stop()
+        primary.stop()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

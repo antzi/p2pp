@@ -45,6 +45,7 @@ struct OwnDeviceSyncState {
     QHash<QString, quint64> readState;
     QJsonArray messages;
     QJsonArray endorsements;
+    QJsonObject retention;
     QStringList removedContacts;
 };
 

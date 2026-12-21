@@ -1292,6 +1292,25 @@ void AppController::applyOwnSyncState(const QByteArray &json)
         if (!token.isEmpty() || !withdrawal.isEmpty())
             applyEndorsementToken(token, withdrawal);
     }
+    if (!state.retention.isEmpty() && m_core && m_core->isCatalogReady()) {
+        const std::string raw =
+            QJsonDocument(state.retention).toJson(QJsonDocument::Compact).toStdString();
+        m_core->postCatalogAction([this, raw](p2pp_daemon_t *,
+                                              cat::CatalogClient &catalog) {
+            bool changed = false;
+            std::string err;
+            if (catalog.applyRetentionSettingsSyncJson(raw, changed, err) && changed) {
+                const std::string json = catalog.retentionSettingsJson();
+                QMetaObject::invokeMethod(this, [this, json]() {
+                    m_retentionSettingsJson =
+                        QString::fromStdString(json).trimmed();
+                    m_retentionStatus =
+                        QStringLiteral("Retention policy synced from linked device");
+                    emit retentionSettingsChanged();
+                }, Qt::QueuedConnection);
+            }
+        });
+    }
     if (messagesAdded) {
         savePersistedMessages();
         if (m_currentPeerPk.isEmpty() || touchedPeers.contains(m_currentPeerPk))
@@ -1378,6 +1397,13 @@ void AppController::sendOwnStateSyncNow()
     QStringList removed = m_removedContacts.values();
     removed.sort();
     state.removedContacts = removed;
+    if (!m_retentionSettingsJson.isEmpty()) {
+        QJsonParseError rerr;
+        const QJsonDocument rdoc = QJsonDocument::fromJson(
+            m_retentionSettingsJson.toUtf8(), &rerr);
+        if (rerr.error == QJsonParseError::NoError && rdoc.isObject())
+            state.retention = rdoc.object();
+    }
     const QByteArray json = OwnDeviceSyncCodec::serializeState(state);
     const QByteArray digest =
         QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex();
@@ -2236,6 +2262,7 @@ void AppController::saveRetentionPolicyJson(const QString &jsonText)
                     QString::fromStdString(response).trimmed();
                 m_retentionStatus = QStringLiteral("Retention policy saved");
                 emit retentionSettingsChanged();
+                scheduleOwnStateSync();
                 toast(QStringLiteral("Retention policy saved"));
             } else {
                 m_retentionStatus =
@@ -2277,6 +2304,7 @@ void AppController::saveRetentionOverrideJson(const QString &scope,
                     QString::fromStdString(response).trimmed();
                 m_retentionStatus = QStringLiteral("Retention override saved");
                 emit retentionSettingsChanged();
+                scheduleOwnStateSync();
                 toast(QStringLiteral("Retention override saved"));
             } else {
                 m_retentionStatus =

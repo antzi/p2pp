@@ -112,6 +112,7 @@ bool CatalogClient::applyRetentionPolicyRequest(const std::string &raw,
     }
     if (!applyRetentionPolicyJson(body, updated.policy, error))
         return false;
+    updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
@@ -160,12 +161,31 @@ bool CatalogClient::applyRetentionOverrideRequest(const std::string &raw,
         overrides.erase(id);
     else
         overrides[id] = ov;
+    updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
         saveRetentionSettingsLocked();
     }
     response_json = retentionSettingsJson();
+    return true;
+}
+
+bool CatalogClient::applyRetentionSettingsSyncJson(const std::string &raw,
+                                                   bool &changed,
+                                                   std::string &error)
+{
+    changed = false;
+    error.clear();
+    RetentionSettings remote;
+    if (!parseRetentionSettingsJson(raw, remote, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    if (remote.updated_at <= m_retention_settings.updated_at)
+        return true;
+    m_retention_settings = std::move(remote);
+    saveRetentionSettingsLocked();
+    changed = true;
     return true;
 }
 

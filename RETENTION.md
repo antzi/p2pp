@@ -143,8 +143,14 @@ Implemented in this slice (`0.3.0`):
 - Desktop client integration: `CatalogClient` persists `retention_policy.json`,
   honors policy/override auto-fetch flags, and the desktop Settings page exposes
   the retention policy JSON and per-post/per-author override controls.
+- Encrypted own-device policy sync: retention policy and overrides carry a
+  monotonic `updated_at` timestamp and sync through the existing encrypted
+  own-device state channel between primary Node and delegated devices,
+  including the desktop `OwnDeviceSyncCodec`; newer policy/overrides win and
+  clear operations propagate (`test_retention_sync`, `test_own_device_sync`).
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
-  `test_retention_api`, `test_catalog_client`, updated `test_comments_workflow`.
+  `test_retention_api`, `test_retention_sync`, `test_catalog_client`, updated
+  `test_comments_workflow`.
 
 Next milestones:
 
@@ -152,6 +158,6 @@ Next milestones:
    reason, availability and expiry state) and cross-device override UI polish.
 2. Post-quality assessment peer-review weighting and UI controls separate from
    content reactions.
-3. Encrypted own-device policy/inventory sync, node-role placement and
-   aggregate quota/protection reporting.
+3. Node-role placement and aggregate retention inventory/quota/protection
+   reporting across owned devices and servers (policy sync is implemented).
 4. Legacy `0.2.0` feed comment/reaction migration.

@@ -81,6 +81,7 @@ struct RetentionOverride {
 
 struct RetentionSettings {
     int version = 1;
+    uint64_t updated_at = 0;
     RetentionPolicy policy;
     std::map<std::string, RetentionOverride> author_overrides;
     std::map<std::string, RetentionOverride> post_overrides;
@@ -130,6 +131,8 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
 bool applyRetentionOverrideJson(const json::Value &root,
                                 RetentionOverride &override, bool &cleared,
                                 std::string &error);
+bool parseRetentionSettingsValue(const json::Value &root,
+                                 RetentionSettings &out, std::string &error);
 bool parseRetentionSettingsJson(const std::string &raw,
                                 RetentionSettings &out, std::string &error);
 RetentionDecision evaluateRetention(

@@ -482,6 +482,8 @@ QByteArray OwnDeviceSyncCodec::serializeState(const OwnDeviceSyncState &state)
     obj.insert(QStringLiteral("read_state"), rs);
     obj.insert(QStringLiteral("messages"), state.messages);
     obj.insert(QStringLiteral("endorsements"), state.endorsements);
+    if (!state.retention.isEmpty())
+        obj.insert(QStringLiteral("retention"), state.retention);
     if (!state.removedContacts.isEmpty()) {
         QJsonArray removed;
         for (const QString &pk : state.removedContacts)
@@ -551,6 +553,8 @@ bool OwnDeviceSyncCodec::parseState(const QByteArray &json, OwnDeviceSyncState &
         if (ev.isObject())
             state.endorsements.append(ev);
     }
+    if (obj.value(QStringLiteral("retention")).isObject())
+        state.retention = obj.value(QStringLiteral("retention")).toObject();
     for (const QJsonValue &rv : obj.value(QStringLiteral("removed_contacts")).toArray()) {
         if (!rv.isString())
             continue;

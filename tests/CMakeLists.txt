@@ -138,6 +138,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_retention_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_retention_sync
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_sync.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_retention_sync PROPERTIES TIMEOUT 180)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

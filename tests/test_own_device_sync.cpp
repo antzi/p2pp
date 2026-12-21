@@ -238,6 +238,13 @@ int main()
     endorsement.insert(QStringLiteral("token"), QStringLiteral("peeria-endorsement-v1.x"));
     endorsement.insert(QStringLiteral("withdrawal_token"), QString());
     state.endorsements.append(endorsement);
+    QJsonObject retention;
+    retention.insert(QStringLiteral("v"), 1);
+    retention.insert(QStringLiteral("updated_at"), static_cast<qint64>(now));
+    QJsonObject policy;
+    policy.insert(QStringLiteral("auto_fetch_on_comment"), false);
+    retention.insert(QStringLiteral("policy"), policy);
+    state.retention = retention;
     const QByteArray stateJson = OwnDeviceSyncCodec::serializeState(state);
     const QVector<QByteArray> chunks = OwnDeviceSyncCodec::encodeSyncChunks(stateJson);
     CHECK(chunks.size() > 1, "large sync state is chunked");
@@ -261,8 +268,11 @@ int main()
           parsedState.contacts.size() == 120 &&
           parsedState.readState.value(devHex) == now &&
           parsedState.endorsements.size() == 1 &&
-          parsedState.removedContacts.size() == 1,
-          "parsed sync state preserves contacts/messages/read-state/endorsements");
+          parsedState.removedContacts.size() == 1 &&
+          parsedState.retention.value(QStringLiteral("policy")).toObject()
+                  .value(QStringLiteral("auto_fetch_on_comment")).toBool(true) == false &&
+          static_cast<qint64>(parsedState.retention.value(QStringLiteral("updated_at")).toDouble()) == now,
+          "parsed sync state preserves contacts/messages/read-state/endorsements/retention");
 
     const QByteArray smallJson = OwnDeviceSyncCodec::serializeState(OwnDeviceSyncState{});
     const QVector<QByteArray> oneChunk = OwnDeviceSyncCodec::encodeSyncChunks(smallJson);

@@ -48,6 +48,9 @@ recommends upgrading when the latest published version is newer.
 - Refined availability observation with configurable freshness, deterministic
   jitter, hysteresis grace periods, complete-vs-partial provider counts and
   protected re-fetch in the retention plan/maintenance loop.
+- Added encrypted own-device sync of retention policy and per-post/per-author
+  overrides with monotonic timestamps across primary Node, delegated devices and
+  desktop `OwnDeviceSyncCodec` (`test_retention_sync`).
 
 ## 0.2.0 — 2026-12-21
 

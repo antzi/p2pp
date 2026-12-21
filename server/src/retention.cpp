@@ -81,11 +81,14 @@ bool Node::applyRetentionPolicyRequest(const std::string &raw,
     }
     if (!peeria::catalog::applyRetentionPolicyJson(body, updated.policy, error))
         return false;
+    updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
         saveRetentionSettingsLocked();
     }
+    if (!m_cfg.companion_enabled)
+        syncOwnDevices();
     response_json = retentionSettingsJson();
     return true;
 }
@@ -130,11 +133,14 @@ bool Node::applyRetentionOverrideRequest(const std::string &raw,
     } else {
         overrides[id] = ov;
     }
+    updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
         saveRetentionSettingsLocked();
     }
+    if (!m_cfg.companion_enabled)
+        syncOwnDevices();
     response_json = retentionSettingsJson();
     return true;
 }

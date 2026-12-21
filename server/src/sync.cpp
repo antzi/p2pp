@@ -691,7 +691,11 @@ std::string Node::buildSyncStateJson()
         out << "{\"token\":" << quote(rec.first)
             << ",\"withdrawal_token\":" << quote(rec.second) << "}";
     }
-    out << "]}";
+    std::string retention_json = retentionSettingsJson();
+    while (!retention_json.empty() &&
+           (retention_json.back() == '\n' || retention_json.back() == '\r'))
+        retention_json.pop_back();
+    out << "],\"retention\":" << retention_json << "}";
     return out.str();
 }
 
@@ -701,6 +705,28 @@ void Node::applySyncStateJson(const std::string &json)
     Value root;
     if (!peeria::json::parse(json, root) || !root.isObject()) return;
     if (root.getInt("v", 0) != 1) return;
+    if (const Value *rv = root.get("retention")) {
+        if (rv->isObject()) {
+            peeria::catalog::RetentionSettings remote;
+            std::string rerr;
+            if (peeria::catalog::parseRetentionSettingsValue(*rv, remote, rerr)) {
+                bool changed = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_retention_mutex);
+                    if (remote.updated_at > m_retention_settings.updated_at) {
+                        m_retention_settings = remote;
+                        saveRetentionSettingsLocked();
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    addActivity("settings",
+                                "Retention policy updated by linked device");
+                    sendOwnStateSync();
+                }
+            }
+        }
+    }
     const std::string profile = sanitizeProfileName(root.getString("profile_name", ""));
     if (!profile.empty())
         p2pp_daemon_set_profile_name(m_daemon, profile.c_str());

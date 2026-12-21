@@ -386,6 +386,9 @@ def main() -> int:
           "test_post_activity_swarm" in read("tests/CMakeLists.txt") and
           "test_share_reference" in read("tests/CMakeLists.txt") and
           "test_retention_api" in read("tests/CMakeLists.txt") and
+          "test_retention_sync" in read("tests/CMakeLists.txt") and
+          "state.retention" in read("desktop-qml/src/own_device_sync.cpp") and
+          "\"retention\"" in read("server/src/sync.cpp") and
           "retention.cpp" in read("common/CMakeLists.txt") and
           "retention.cpp" in read("server/CMakeLists.txt") and
           "api/retention" in read("server/src/api.cpp") and

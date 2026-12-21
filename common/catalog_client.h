@@ -117,6 +117,8 @@ public:
     bool applyRetentionOverrideRequest(const std::string &raw,
                                        std::string &response_json,
                                        std::string &error);
+    bool applyRetentionSettingsSyncJson(const std::string &raw, bool &changed,
+                                        std::string &error);
     bool retentionShouldAutoFetch(const std::string &post_id,
                                   const std::string &action) const;
 
