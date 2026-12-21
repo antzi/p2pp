@@ -129,6 +129,12 @@ struct p2pp_config {
     int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
     char advertise_addrs[512]; /* optional comma-separated public host:port list */
     int skip_lan_discovery;   /* non-zero: do not join LAN discovery multicast */
+    /* Optional seed storage callbacks (e.g. Android Keystore). When unset,
+       identity.seed/root.seed/device.seed use private files in data_dir.
+       seed_load: 1 loaded, 0 missing, -1 error. seed_save: 0 ok, -1 error. */
+    void *seed_userdata;
+    int (*seed_load)(void *userdata, const char *name, uint8_t out[32]);
+    int (*seed_save)(void *userdata, const char *name, const uint8_t seed[32]);
 };
 
 p2pp_config_t *p2pp_config_default(void);

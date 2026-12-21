@@ -362,6 +362,17 @@ def main() -> int:
           "acceptSharedContent" in read("qml/pages/FeedPage.qml") and
           "onSharedContentReceived" in main_qml and
           "SAF document picking" in android_readme and
+          "seed_load" in read("core/include/p2pp/daemon.h") and
+          "seed_save" in read("core/include/p2pp/daemon.h") and
+          "daemon_load_seed" in read("core/src/daemon.c") and
+          "daemon_save_seed" in read("core/src/daemon.c") and
+          "AndroidKeyStore" in read("android/package/src/org/peeria/app/PeeriaSeedStore.java") and
+          "AES/GCM/NoPadding" in read("android/package/src/org/peeria/app/PeeriaSeedStore.java") and
+          "loadSeedBytes" in app_cpp and "saveSeedBytes" in app_cpp and
+          "PeeriaSeedStore" in app_cpp and
+          "identity.seed.enc" in app_cpp and
+          "cfg.seed_load" in app_cpp and "cfg.seed_save" in app_cpp and
+          "Android Keystore seed protection" in android_readme and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

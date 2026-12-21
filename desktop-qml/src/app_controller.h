@@ -273,6 +273,12 @@ private:
                      std::function<void(bool, const QJsonObject &, const QString &)> done);
     void pollServerPairing();
     void completeServerPairing(const QJsonObject &status);
+    int loadSeedBytes(const char *name, uint8_t out[32]);
+    int saveSeedBytes(const char *name, const uint8_t seed[32]);
+    static int androidSeedLoadCallback(void *userdata, const char *name,
+                                       uint8_t out[32]);
+    static int androidSeedSaveCallback(void *userdata, const char *name,
+                                       const uint8_t seed[32]);
     void failServerPairing(const QString &message);
     void setupRemotePrimaryLink();
     void pollRemotePrimaryLink();
@@ -308,6 +314,7 @@ private:
     bool m_coreStarted = false;
     QString m_onboardingStatus;
     QString m_onboardingError;
+    void *m_androidSeedContext = nullptr;
     QNetworkAccessManager *m_pairNam = nullptr;
     QTimer *m_pairPollTimer = nullptr;
     bool m_pairPollInFlight = false;

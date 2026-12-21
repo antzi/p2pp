@@ -77,6 +77,12 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   copied on a background thread into app-private `files/incoming/` and
   delivered to QML via JNI. `ACTION_SEND`/`ACTION_SEND_MULTIPLE` text or file
   shares from other apps populate the Feed composer (text + first attachment).
+- Android Keystore seed protection: the core accepts optional seed
+  load/save callbacks (`p2pp_config_t.seed_load`/`seed_save`), and the Android
+  app stores `identity.seed`, `root.seed` and `device.seed` only as
+  AES-256-GCM encrypted `*.seed.enc` blobs via `PeeriaSeedStore` using a
+  non-exportable AndroidKeyStore key (`peeria.identity.seed.v1`). Existing raw
+  seed files are migrated into the Keystore on first load and removed.
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
@@ -86,8 +92,6 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 
 ## Known limitations / next steps
 
-- **Secure storage:** identity/device seed files are currently mode 0600 in
-  app-private storage. Wrap keys with Android Keystore before beta/release.
 - **Folder tree sharing and camera:** Android SAF document picking and share
   intents are implemented, but whole-folder auto-share selection
   (`ACTION_OPEN_DOCUMENT_TREE`) and camera capture are not yet wired.
@@ -98,7 +102,7 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   attach multiple picked items at once.
 - **Background/release hardening:** foreground-service start-on-boot/battery
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
-  policy (or Play `specialUse` review), wake-lock polish, touch sizing,
-  insets/safe areas, media playback on real hardware, opportunistic/limited
-  default retention role, release signing, AAB packaging and CI emulator smoke
-  tests remain.
+  policy (or Play `specialUse` review), wake-lock polish, optional biometric
+  user-auth gating for the Keystore key, touch sizing, insets/safe areas, media
+  playback on real hardware, opportunistic/limited default retention role,
+  release signing, AAB packaging and CI emulator smoke tests remain.

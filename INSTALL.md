@@ -261,7 +261,7 @@ supports native in-app pairing to a dedicated Peeria Node without a Python
 helper, and runs a foreground service/notification so the embedded core keeps
 syncing in the background.
 Prerequisites and full notes/limitations are in [android/README.md](android/README.md).
-The app is currently a developer/sideload spike (no Keystore wrapping yet;
+The app is currently a developer/sideload spike (Keystore-wrapped seed storage,
 SAF document picking and share intents are implemented).
 
 ### Releasing binaries

@@ -51,7 +51,9 @@ recommends upgrading when the latest published version is newer.
   native SAF `ACTION_OPEN_DOCUMENT` media/file picking for Feed/Messages/Share
   (copied into app-private `files/incoming/` on a background thread) and
   `ACTION_SEND`/`ACTION_SEND_MULTIPLE` share-intent import into the Feed
-  composer.
+  composer. Added core seed load/save callbacks and Android Keystore
+  AES-256-GCM encryption of `identity.seed`/`root.seed`/`device.seed`
+  (`*.seed.enc`), migrating and removing legacy raw seed files on first load.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

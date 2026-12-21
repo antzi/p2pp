@@ -2280,6 +2280,26 @@ static int daemon_write_private_file(const char *path, const void *data, size_t 
     return ok ? 0 : -1;
 }
 
+static int daemon_load_seed(p2pp_daemon_t *d, const char *name,
+                            const char *path, uint8_t out[32])
+{
+    if (d->config.seed_load)
+        return d->config.seed_load(d->config.seed_userdata, name, out);
+    FILE *f = fopen(path, "rb");
+    if (!f) return 0;
+    size_t got = fread(out, 1, 32, f);
+    fclose(f);
+    return got == 32 ? 1 : -1;
+}
+
+static int daemon_save_seed(p2pp_daemon_t *d, const char *name,
+                            const char *path, const uint8_t seed[32])
+{
+    if (d->config.seed_save)
+        return d->config.seed_save(d->config.seed_userdata, name, seed);
+    return daemon_write_private_file(path, seed, 32);
+}
+
 /* Extract a compact cert token from device_cert.json (object with a
    "token" string, a JSON string, or a raw token file). */
 static int daemon_extract_cert_token(const char *path, char *out, size_t cap)
@@ -2548,15 +2568,17 @@ static int daemon_load_identity(p2pp_daemon_t *d)
     snprintf(root_seed_path, sizeof(root_seed_path), "%s/root.seed",
              d->config.data_dir);
 
-    FILE *dsf = fopen(device_seed_path, "rb");
-    if (dsf) {
+    uint8_t device_seed_probe[32];
+    int device_seed_rc = daemon_load_seed(d, "device.seed", device_seed_path,
+                                          device_seed_probe);
+    if (device_seed_rc < 0) {
+        P2PP_ERROR("device.seed is not a 32-byte Ed25519 seed");
+        return -1;
+    }
+    if (device_seed_rc > 0) {
         uint8_t device_seed[32];
-        size_t got = fread(device_seed, 1, sizeof(device_seed), dsf);
-        fclose(dsf);
-        if (got != sizeof(device_seed)) {
-            P2PP_ERROR("device.seed is not a 32-byte Ed25519 seed");
-            return -1;
-        }
+        memcpy(device_seed, device_seed_probe, 32);
+        sodium_memzero(device_seed_probe, sizeof(device_seed_probe));
         crypto_sign_seed_keypair(d->device_pk, d->device_sk, device_seed);
         sodium_memzero(device_seed, sizeof(device_seed));
 
@@ -2619,16 +2641,17 @@ static int daemon_load_identity(p2pp_daemon_t *d)
     }
 
     /* Primary/root mode: identity.seed is the genesis device/anchor key. */
-    FILE *sf = fopen(seed_path, "rb");
-    int have_seed = 0;
-    if (sf) {
-        if (fread(d->identity_seed, 1, 32, sf) == 32)
-            have_seed = 1;
-        fclose(sf);
+    int seed_rc = daemon_load_seed(d, "identity.seed", seed_path,
+                                   d->identity_seed);
+    if (seed_rc < 0) {
+        P2PP_ERROR("identity.seed could not be loaded");
+        return -1;
     }
+    int have_seed = seed_rc > 0;
     if (!have_seed) {
         randombytes_buf(d->identity_seed, 32);
-        if (daemon_write_private_file(seed_path, d->identity_seed, 32) != 0)
+        if (daemon_save_seed(d, "identity.seed", seed_path,
+                             d->identity_seed) != 0)
             P2PP_WARN("failed to save identity seed: %s", seed_path);
         else
             P2PP_INFO("identity generated and saved to %s", seed_path);
@@ -2647,15 +2670,16 @@ static int daemon_load_identity(p2pp_daemon_t *d)
     }
     if (d->root_chain_count == 0) {
         uint8_t persisted_root[32] = {0};
-        int have_persisted = 0;
-        FILE *rsf = fopen(root_seed_path, "rb");
-        if (rsf) {
-            if (fread(persisted_root, 1, 32, rsf) == 32)
-                have_persisted = 1;
-            fclose(rsf);
+        int persisted_rc = daemon_load_seed(d, "root.seed", root_seed_path,
+                                            persisted_root);
+        if (persisted_rc < 0) {
+            P2PP_ERROR("root.seed could not be loaded");
+            return -1;
         }
+        int have_persisted = persisted_rc > 0;
         if (!have_persisted) {
-            if (daemon_write_private_file(root_seed_path, d->identity_seed, 32) != 0)
+            if (daemon_save_seed(d, "root.seed", root_seed_path,
+                                 d->identity_seed) != 0)
                 return -1;
             memcpy(persisted_root, d->identity_seed, 32);
         } else if (memcmp(persisted_root, d->identity_seed, 32) != 0) {
@@ -2674,15 +2698,14 @@ static int daemon_load_identity(p2pp_daemon_t *d)
             return -1;
         }
     } else {
-        FILE *rsf = fopen(root_seed_path, "rb");
-        if (!rsf) {
-            P2PP_ERROR("root.seed is required with a rotated root chain");
+        int root_rc = daemon_load_seed(d, "root.seed", root_seed_path,
+                                       d->root_seed);
+        if (root_rc < 0) {
+            P2PP_ERROR("root.seed is not a 32-byte seed");
             return -1;
         }
-        size_t got = fread(d->root_seed, 1, 32, rsf);
-        fclose(rsf);
-        if (got != 32) {
-            P2PP_ERROR("root.seed is not a 32-byte seed");
+        if (root_rc == 0) {
+            P2PP_ERROR("root.seed is required with a rotated root chain");
             return -1;
         }
         crypto_sign_seed_keypair(d->root_pk, d->root_sk, d->root_seed);
@@ -4231,7 +4254,7 @@ int p2pp_daemon_rotate_root(p2pp_daemon_t *d, uint64_t now,
     char root_seed_path[600];
     snprintf(root_seed_path, sizeof(root_seed_path), "%s/root.seed",
              d->config.data_dir);
-    if (daemon_write_private_file(root_seed_path, d->root_seed, 32) != 0 ||
+    if (daemon_save_seed(d, "root.seed", root_seed_path, d->root_seed) != 0 ||
         daemon_save_root_chain_file(d) != 0) {
         free(rot_token);
         return -7;
@@ -4524,14 +4547,16 @@ int p2pp_daemon_regenerate_identity(p2pp_daemon_t *d)
     char seed_path[512];
     snprintf(seed_path, sizeof(seed_path), "%s/identity.seed",
              d->config.data_dir);
-    if (daemon_write_private_file(seed_path, d->identity_seed, 32) != 0) {
+    if (daemon_save_seed(d, "identity.seed", seed_path,
+                         d->identity_seed) != 0) {
         P2PP_ERROR("failed to save identity seed: %s", seed_path);
         return -1;
     }
     char root_seed_path[600];
     snprintf(root_seed_path, sizeof(root_seed_path), "%s/root.seed",
              d->config.data_dir);
-    if (daemon_write_private_file(root_seed_path, d->root_seed, 32) != 0 ||
+    if (daemon_save_seed(d, "root.seed", root_seed_path,
+                         d->root_seed) != 0 ||
         daemon_save_root_chain_file(d) != 0) {
         P2PP_ERROR("failed to save root identity state");
         return -1;

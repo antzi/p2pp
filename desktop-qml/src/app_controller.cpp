@@ -40,6 +40,7 @@
 #include <QUrl>
 #include <sodium.h>
 #ifdef Q_OS_ANDROID
+#include <QJniEnvironment>
 #include <QJniObject>
 #include <QtCore/qcoreapplication_platform.h>
 #include <jni.h>
@@ -600,6 +601,27 @@ AppController::AppController(QObject *parent)
     QDir().mkpath(m_dataDir);
 #ifdef Q_OS_ANDROID
     cfg.skip_upnp = 1;
+    {
+        auto context = QNativeInterface::QAndroidApplication::context();
+        QJniObject contextObj(context);
+        QJniObject appContext = contextObj.callObjectMethod(
+            "getApplicationContext", "()Landroid/content/Context;");
+        jobject ctx = appContext.isValid() && appContext.object<jobject>()
+            ? appContext.object<jobject>() : contextObj.object<jobject>();
+        QJniEnvironment env;
+        if (ctx)
+            m_androidSeedContext = env->NewGlobalRef(ctx);
+        if (env.checkAndClearExceptions() || !m_androidSeedContext) {
+            m_onboardingError = QStringLiteral("Android Keystore context unavailable");
+            if (m_androidSeedContext) {
+                env->DeleteGlobalRef(static_cast<jobject>(m_androidSeedContext));
+                m_androidSeedContext = nullptr;
+            }
+        }
+    }
+    cfg.seed_userdata = this;
+    cfg.seed_load = &AppController::androidSeedLoadCallback;
+    cfg.seed_save = &AppController::androidSeedSaveCallback;
 #endif
     const QByteArray dataDir = m_dataDir.toUtf8();
     const QByteArray dbPath = (m_dataDir + QStringLiteral("/state.db")).toUtf8();
@@ -697,7 +719,9 @@ AppController::AppController(QObject *parent)
         QFile::exists(m_dataDir + QStringLiteral("/onboarding.json"));
     const bool hasExistingIdentity =
         QFile::exists(m_dataDir + QStringLiteral("/identity.seed")) ||
-        QFile::exists(m_dataDir + QStringLiteral("/device.seed"));
+        QFile::exists(m_dataDir + QStringLiteral("/device.seed")) ||
+        QFile::exists(m_dataDir + QStringLiteral("/identity.seed.enc")) ||
+        QFile::exists(m_dataDir + QStringLiteral("/device.seed.enc"));
     // Fresh installs choose the identity anchor before any local identity is
     // created. Existing installations remain device-held without interruption.
     m_onboardingRequired = !hasOnboardingMarker && !hasExistingIdentity;
@@ -741,6 +765,13 @@ AppController::~AppController()
         m_catalogTimer->stop();
     if (m_core)
         m_core->stopAndWait();
+#ifdef Q_OS_ANDROID
+    if (m_androidSeedContext) {
+        QJniEnvironment env;
+        env->DeleteGlobalRef(static_cast<jobject>(m_androidSeedContext));
+        m_androidSeedContext = nullptr;
+    }
+#endif
 }
 
 QString AppController::cleanDisplayName(const QString &pkHex, const QString &name)
@@ -3018,7 +3049,8 @@ void AppController::completeServerPairing(const QJsonObject &status)
     const QJsonArray chain = status.value(QStringLiteral("root_chain")).isArray()
         ? status.value(QStringLiteral("root_chain")).toArray()
         : QJsonArray();
-    if (!writePrivate(QStringLiteral("device.seed"), m_pairSeed) ||
+    if (saveSeedBytes("device.seed",
+                      reinterpret_cast<const uint8_t *>(m_pairSeed.constData())) != 0 ||
         !writePrivate(QStringLiteral("device_cert.json"),
                       QJsonDocument(meta).toJson(QJsonDocument::Indented) + "\n") ||
         !writePrivate(QStringLiteral("root_chain.json"),
@@ -3430,6 +3462,115 @@ void AppController::shareFile(const QString &path, const QString &name)
 void AppController::createPost(const QString &text, const QString &path, const QString &name)
 {
     createPostAdvanced(text, path, name, QStringList(), QStringList(), QString());
+}
+
+int AppController::androidSeedLoadCallback(void *userdata, const char *name,
+                                           uint8_t out[32])
+{
+    if (!userdata)
+        return -1;
+    return static_cast<AppController *>(userdata)->loadSeedBytes(name, out);
+}
+
+int AppController::androidSeedSaveCallback(void *userdata, const char *name,
+                                           const uint8_t seed[32])
+{
+    if (!userdata)
+        return -1;
+    return static_cast<AppController *>(userdata)->saveSeedBytes(name, seed);
+}
+
+int AppController::loadSeedBytes(const char *name, uint8_t out[32])
+{
+    if (!name || !out)
+        return -1;
+#ifdef Q_OS_ANDROID
+    if (!m_androidSeedContext)
+        return -1;
+    const QString seedName = QString::fromLatin1(name);
+    QJniObject jname = QJniObject::fromString(seedName);
+    QJniObject result = QJniObject::callStaticObjectMethod(
+        "org/peeria/app/PeeriaSeedStore",
+        "loadSeed",
+        "(Landroid/content/Context;Ljava/lang/String;)[B",
+        static_cast<jobject>(m_androidSeedContext),
+        jname.object<jstring>());
+    QJniEnvironment env;
+    if (env.checkAndClearExceptions()) {
+        qWarning("Android Keystore seed load failed for %s", name);
+        return -1;
+    }
+    if (!result.isValid() || result.object<jobject>() == nullptr) {
+        /* Seamless migration from raw seed files written by earlier builds. */
+        QFile raw(m_dataDir + QLatin1Char('/') + seedName);
+        if (!raw.exists())
+            return 0;
+        if (raw.size() != 32 || !raw.open(QIODevice::ReadOnly))
+            return -1;
+        const QByteArray data = raw.read(32);
+        raw.close();
+        if (data.size() != 32)
+            return -1;
+        if (saveSeedBytes(name,
+                          reinterpret_cast<const uint8_t *>(data.constData())) != 0)
+            return -1;
+        raw.remove();
+        std::memcpy(out, data.constData(), 32);
+        return 1;
+    }
+    jbyteArray arr = static_cast<jbyteArray>(result.object<jobject>());
+    if (env->GetArrayLength(arr) != 32)
+        return -1;
+    env->GetByteArrayRegion(arr, 0, 32, reinterpret_cast<jbyte *>(out));
+    if (env.checkAndClearExceptions())
+        return -1;
+    return 1;
+#else
+    Q_UNUSED(name);
+    Q_UNUSED(out);
+    return -1;
+#endif
+}
+
+int AppController::saveSeedBytes(const char *name, const uint8_t seed[32])
+{
+    if (!name || !seed)
+        return -1;
+#ifdef Q_OS_ANDROID
+    if (!m_androidSeedContext)
+        return -1;
+    QJniEnvironment env;
+    jbyteArray arr = env->NewByteArray(32);
+    if (!arr)
+        return -1;
+    env->SetByteArrayRegion(arr, 0, 32,
+                            reinterpret_cast<const jbyte *>(seed));
+    QJniObject jname = QJniObject::fromString(QString::fromLatin1(name));
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaSeedStore",
+        "saveSeed",
+        "(Landroid/content/Context;Ljava/lang/String;[B)V",
+        static_cast<jobject>(m_androidSeedContext),
+        jname.object<jstring>(),
+        arr);
+    env->DeleteLocalRef(arr);
+    if (env.checkAndClearExceptions()) {
+        qWarning("Android Keystore seed save failed for %s", name);
+        return -1;
+    }
+    return 0;
+#else
+    QDir().mkpath(m_dataDir);
+    const QString path = m_dataDir + QLatin1Char('/') + QString::fromLatin1(name);
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return -1;
+    if (f.write(reinterpret_cast<const char *>(seed), 32) != 32)
+        return -1;
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return 0;
+#endif
 }
 
 void AppController::pickMediaFile(const QString &purpose)
