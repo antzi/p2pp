@@ -260,9 +260,11 @@ app-private storage, shares the QML UI with compact bottom-tab navigation, and
 supports native in-app pairing to a dedicated Peeria Node without a Python
 helper, and runs a foreground service/notification so the embedded core keeps
 syncing in the background.
-Prerequisites and full notes/limitations are in [android/README.md](android/README.md).
+Prerequisites, release signing/AAB options and full notes/limitations are in
+[android/README.md](android/README.md).
 The app is currently a developer/sideload spike (Keystore-wrapped seed storage,
-SAF document picking and share intents are implemented).
+SAF document picking, share intents, foreground background sync and signed
+release APK/AAB builds are implemented).
 
 ### Releasing binaries
 

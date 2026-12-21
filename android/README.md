@@ -42,6 +42,19 @@ PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
 ```
 
+Signed release APK / Play Store AAB builds use a keystore supplied through
+environment variables (never committed; the script maps them to Qt's
+`QT_ANDROID_KEYSTORE_*` variables and `androiddeployqt --sign`):
+
+```sh
+PEERIA_ANDROID_KEYSTORE_PATH=/path/to/release.jks \
+PEERIA_ANDROID_KEYSTORE_PASSWORD=... \
+PEERIA_ANDROID_KEY_ALIAS=... \
+PEERIA_ANDROID_KEY_PASSWORD=... \
+  ./scripts/build-android.sh --build-dir build-android-release --release --aab
+# omit --aab for a signed APK instead of an AAB
+```
+
 The script configures with `qt-cmake`, builds the `apk` target and prints the
 APK path under `build-android/android/android-build/build/outputs/apk/`.
 Debug builds are signed for `adb install -r`; release builds need a release
@@ -68,9 +81,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   including update checks against the canonical GitHub VERSION URL.
 - Background lifecycle: `PeeriaBackgroundService` (`dataSync` foreground
   service, persistent low-importance notification with tap-to-open and Stop
-  action) is started from the Android entry point so the embedded core keeps
-  syncing/seeding when the activity is backgrounded. On Android 13+ the entry
-  point requests notification permission via the Qt activity.
+  action) is started from the Android entry point and restarted on activity
+  resume after Stop, so the embedded core keeps syncing/seeding when the
+  activity is backgrounded. `android.app.background_running=true` keeps Qt
+  event loops alive while suspended; Android 13+ notification permission is
+  requested via the Qt activity.
 - Native Android document picker and share intents: `PeeriaActivity` extends
   QtActivity and uses Storage Access Framework `ACTION_OPEN_DOCUMENT` to pick
   attachments for Feed posts, Messages and file sharing. Selected content is
@@ -104,5 +119,6 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
   policy (or Play `specialUse` review), wake-lock polish, optional biometric
   user-auth gating for the Keystore key, touch sizing, insets/safe areas, media
-  playback on real hardware, opportunistic/limited default retention role,
-  release signing, AAB packaging and CI emulator smoke tests remain.
+  playback on real hardware, opportunistic/limited default retention role, CI
+  emulator smoke tests and Play Store listing metadata remain. Signed release
+  APK/AAB builds and `--aab` packaging are implemented via `scripts/build-android.sh`.

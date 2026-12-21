@@ -13,14 +13,18 @@
 #   PEERIA_JAVA_HOME    JDK 17 home
 #   ANDROID_SDK_ROOT    Android SDK (default: ~/Android/Sdk)
 #   ANDROID_NDK_ROOT    Android NDK (default: highest dir under SDK/ndk)
+#   PEERIA_ANDROID_KEYSTORE_PATH / PEERIA_ANDROID_KEYSTORE_PASSWORD /
+#   PEERIA_ANDROID_KEY_ALIAS / PEERIA_ANDROID_KEY_PASSWORD
+#                       Optional release signing keystore for --release builds
 #
 # Usage:
-#   scripts/build-android.sh [--build-dir DIR] [--release] [--clean] [--help]
+#   scripts/build-android.sh [--build-dir DIR] [--release] [--aab] [--clean] [--help]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="$ROOT/build-android"
 BUILD_TYPE="Debug"
+TARGET="apk"
 CLEAN=0
 
 while [ "$#" -gt 0 ]; do
@@ -36,9 +40,10 @@ while [ "$#" -gt 0 ]; do
             shift
             ;;
         --release) BUILD_TYPE="Release"; shift ;;
+        --aab) TARGET="aab"; shift ;;
         --clean) CLEAN=1; shift ;;
         --help|-h)
-            sed -n '2,26p' "$0"
+            sed -n '2,30p' "$0"
             exit 0
             ;;
         *)
@@ -156,7 +161,22 @@ echo "Qt Android : $QT_ANDROID"
 echo "Qt host    : $QT_HOST"
 echo "SDK / NDK  : $ANDROID_SDK_ROOT / $ANDROID_NDK_ROOT"
 echo "JDK        : $JAVA_HOME ($JAVA_VERSION)"
-echo "Build      : $BUILD_DIR ($BUILD_TYPE, $ABI)"
+if [ -n "${PEERIA_ANDROID_KEYSTORE_PATH:-}" ]; then
+    if [ -z "${PEERIA_ANDROID_KEY_ALIAS:-}" ] ||
+       [ -z "${PEERIA_ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+        echo "PEERIA_ANDROID_KEY_ALIAS and PEERIA_ANDROID_KEYSTORE_PASSWORD are required with PEERIA_ANDROID_KEYSTORE_PATH." >&2
+        exit 1
+    fi
+    export QT_ANDROID_KEYSTORE_PATH="$PEERIA_ANDROID_KEYSTORE_PATH"
+    export QT_ANDROID_KEYSTORE_ALIAS="$PEERIA_ANDROID_KEY_ALIAS"
+    export QT_ANDROID_KEYSTORE_STORE_PASS="$PEERIA_ANDROID_KEYSTORE_PASSWORD"
+    export QT_ANDROID_KEYSTORE_KEY_PASS="${PEERIA_ANDROID_KEY_PASSWORD:-$PEERIA_ANDROID_KEYSTORE_PASSWORD}"
+    SIGNING_STATUS="signed (PEERIA_ANDROID_KEYSTORE_PATH configured)"
+else
+    SIGNING_STATUS="unsigned (set PEERIA_ANDROID_KEYSTORE_* for signed release)"
+fi
+echo "Build      : $BUILD_DIR ($BUILD_TYPE, $ABI, $TARGET)"
+echo "Signing    : $SIGNING_STATUS"
 
 "$QT_ANDROID/bin/qt-cmake" -S "$ROOT" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
@@ -167,12 +187,22 @@ echo "Build      : $BUILD_DIR ($BUILD_TYPE, $ABI)"
     -DANDROID_PLATFORM=android-24 \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 
-cmake --build "$BUILD_DIR" --target apk -j"$(nproc)"
+cmake --build "$BUILD_DIR" --target "$TARGET" -j"$(nproc)"
 
-APK="$(find "$BUILD_DIR/android/android-build/build/outputs/apk" -type f -name '*.apk' | sort | tail -1)"
-if [ -n "$APK" ]; then
-    echo "APK: $APK"
+if [ "$TARGET" = "aab" ]; then
+    ARTIFACT="$(find "$BUILD_DIR/android/android-build/build/outputs/bundle" -type f -name '*.aab' | sort | tail -1)"
+    if [ -n "$ARTIFACT" ]; then
+        echo "AAB: $ARTIFACT"
+    else
+        echo "Bundle build finished but no aab was found under $BUILD_DIR/android/android-build/build/outputs/bundle" >&2
+        exit 1
+    fi
 else
-    echo "APK build finished but no apk was found under $BUILD_DIR/android/android-build/build/outputs/apk" >&2
-    exit 1
+    ARTIFACT="$(find "$BUILD_DIR/android/android-build/build/outputs/apk" -type f -name '*.apk' | sort | tail -1)"
+    if [ -n "$ARTIFACT" ]; then
+        echo "APK: $ARTIFACT"
+    else
+        echo "APK build finished but no apk was found under $BUILD_DIR/android/android-build/build/outputs/apk" >&2
+        exit 1
+    fi
 fi

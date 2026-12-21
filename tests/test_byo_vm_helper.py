@@ -373,6 +373,17 @@ def main() -> int:
           "identity.seed.enc" in app_cpp and
           "cfg.seed_load" in app_cpp and "cfg.seed_save" in app_cpp and
           "Android Keystore seed protection" in android_readme and
+          "android.app.background_running" in android_manifest and
+          "onResume" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "PeeriaBackgroundService.start(this)" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "QT_ANDROID_SIGN_APK" in android_cmake and
+          "QT_ANDROID_SIGN_AAB" in android_cmake and
+          "PEERIA_ANDROID_KEYSTORE_PATH" in android_script and
+          "QT_ANDROID_KEYSTORE_PATH" in android_script and
+          "QT_ANDROID_KEYSTORE_STORE_PASS" in android_script and
+          "--aab" in android_script and
+          "bundle" in android_script and
+          "--release --aab" in android_readme and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

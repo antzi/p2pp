@@ -51,6 +51,12 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
 
+            <!-- Keep Qt event loops running while the activity is suspended;
+                 the embedded core is hosted by the foreground service. -->
+            <meta-data
+                android:name="android.app.background_running"
+                android:value="true" />
+
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="-- %%INSERT_APP_LIB_NAME%% --" />

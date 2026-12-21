@@ -47,6 +47,13 @@ public class PeeriaActivity extends QtActivity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        // Restart the foreground service if the user returns after tapping Stop.
+        PeeriaBackgroundService.start(this);
+    }
+
+    @Override
     public void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);

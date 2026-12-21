@@ -2,6 +2,15 @@ set(CMAKE_AUTOMOC ON)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+# When signing credentials are supplied through scripts/build-android.sh (which
+# maps PEERIA_ANDROID_KEYSTORE_* to Qt's QT_ANDROID_KEYSTORE_* environment),
+# ask androiddeployqt to sign release APK/AAB packages.
+if(DEFINED ENV{PEERIA_ANDROID_KEYSTORE_PATH} AND
+   NOT "$ENV{PEERIA_ANDROID_KEYSTORE_PATH}" STREQUAL "")
+    set(QT_ANDROID_SIGN_APK ON)
+    set(QT_ANDROID_SIGN_AAB ON)
+endif()
+
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Quick QuickControls2 Qml Multimedia Network)
 
 qt_add_executable(peeria_android
