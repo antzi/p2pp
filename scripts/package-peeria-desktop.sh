@@ -21,7 +21,7 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
-VERSION="${VERSION:-0.2.0}"
+VERSION="${VERSION:-0.3.0}"
 ARCH="$(dpkg --print-architecture)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-deb.XXXXXX")"
 TARSTAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-desktop-tar.XXXXXX")"

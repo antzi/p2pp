@@ -1,0 +1,136 @@
+# Post distribution, post-swarm activity and retention policy
+
+This document records the accepted model for how posts, comments, reactions
+and shares are distributed, and how long their content is seeded/retained.
+
+## Distribution scenarios
+
+1. **Seeing a contact's post.** Signed post metadata reaches the node through
+   catalog sync. The node fetches text/media collections from the original
+   author and other swarm peers; large audio/video blocks can be streamed while
+   downloading. Every block a node holds can be served to other peers in the
+   same post swarm. Link previews remain locally fetched web metadata unless
+   explicitly cached.
+2. **Commenting or reacting on a post.** This includes seeing the post first.
+   Comments, replies, content reactions and post-quality assessments are
+   **post-scoped signed activity records**, not catalog feed entries. They are
+   only exchanged with peers that already hold the referenced post. Comments
+   and reactions therefore never make a post appear in a commenter's
+   contacts' feeds; if a contact receives the post alongside a comment, that is
+   scenario 3 (a share), not a comment.
+3. **Sharing a received post.** This includes seeing the post first. A share
+   is a new signed feed entry by the sharer referencing `repost_of` and carrying
+   the sharer's optional text/media. The original post content is not duplicated
+   or re-signed: contacts receive the reference and resolve the original signed
+   post (and its collection manifests) from the sharer/original author swarm.
+   The sharer's node seeds cached original content according to retention
+   policy.
+
+## Strict post-swarm activity
+
+- Activity records are immutable content-addressed signed objects with kinds
+  `comment`, `reaction` (content reaction, `scope=content`) and `assessment`
+  (post-quality/trust signal such as trust/doubt/spam, `scope=post`). Reaction
+  updates/withdrawals are new signed records.
+- Activity is stored by `post_id` in a separate catalog-store table and
+  exchanged with `want_post_activity` / `post_activity` catalog frames among
+  peers that already hold the post. Requests for posts the receiver does not
+  hold are ignored, so activity cannot leak through unrelated contact feeds.
+- A node records post-swarm peers and requests missing activity when it imports
+  a post; publishing activity pushes new records to known post-swarm peers and
+  the original author, and recipients relay/dedupe to other holders.
+- Comments/reactions are excluded from `/api/catalog/feed`. The APIs are
+  `GET/POST /api/catalog/comments`, `GET /api/catalog/activity?post_id=…` and
+  `POST /api/catalog/reactions` (with optional `scope:"content"|"post"`).
+- Activity follows the post metadata retention lifetime. A user's own activity
+  is retained locally so it can be re-announced when the post is available.
+
+## Retention policy
+
+Retention applies to content blocks and is separate from small signed metadata
+retention. Multiple posts referencing the same collection combine their
+requirements (longest retention, highest priority, any protection reason).
+
+### Factors
+
+- **Author/provenance tier** keyed by root identity (not device keys):
+  own, endorsed contact, regular contact, shared by endorsed contact, shared
+  by regular contact, unknown. The highest-priority provenance path wins.
+- **User engagement:** shared by user, commented by user, positive content
+  reaction, no interaction. Sharing creates a retention reference for as long
+  as the share exists; commenting and positive interaction extend retention.
+- **Content reactions vs post assessments:** content reactions describe how
+  content makes the user feel and never shorten retention (negative content
+  reactions are neutral). Post-quality assessments (`trust`, `doubt`,
+  `informative`, `spam`, `scam`, `off-topic`, etc.) are separate signed
+  signals evaluated locally; negative assessments may lower seeding priority or
+  stop automatic fetching unless overridden. They are never a global score or
+  automatic censorship mechanism.
+- **Availability:** locally observed complete-copy availability from provider
+  hints/PEX/`have_blocks`, with freshness, hysteresis and jitter. Own,
+  endorsed-contact and explicitly protected posts are not removed while
+  observed complete replicas are below the configured floor; if missing they
+  are re-fetched. Partial streamers are tracked separately from complete
+  replicas.
+- **User overrides:** per-post and per-author/root-identity overrides (pin /
+  keep forever, stop seeding, custom duration) take precedence over defaults.
+- **Resources:** per-node quotas, aggregate user quota, bandwidth/concurrency
+  limits and per-post/per-author/global opt-outs.
+
+### Starter defaults (editable)
+
+| Situation | Default intent |
+|---|---|
+| Own post | Archive/pin until removed; protect against eviction |
+| Endorsed contact | Long retention/high priority; availability floor |
+| Shared by user | Retain while share exists |
+| Commented by user | Extended retention and full-media fetch |
+| Positive content reaction | Modest extension and full-media fetch |
+| Regular contact | Moderate retention |
+| Shared by endorsed contact | Longer baseline than regular/unknown share |
+| Shared by regular contact / unknown | Short baseline |
+| Negative content reaction | Neutral for retention |
+| Negative post assessment | Lower priority / stop automatic seeding locally |
+| Availability below floor | Protect beyond TTL or re-fetch important content |
+
+### Cumulative policy across owned devices and servers
+
+- Policy defaults, per-post/per-author overrides and a compact retention
+  inventory sync through encrypted own-device sync.
+- Nodes have roles (archive server, opportunistic desktop, storage-limited
+  device). A placement algorithm selects owned replica holders (servers
+  preferred as always-on anchors) rather than requiring every device to hold
+  every protected collection; protected items target a configurable minimum
+  number of owned copies.
+- Each node enforces local quotas while respecting global protection; if a
+  protected item cannot fit, the UI surfaces an explicit warning instead of
+  silently evicting it.
+
+## Implementation status
+
+Implemented in this slice (`0.3.0`):
+
+- Strict post-scoped signed activity store/protocol, APIs, desktop/Web UI
+  integration, contact highlighting and legacy feed exclusion.
+- Share reference hints (`referenced_author`) and automatic original-feed
+  resolution from the sharer.
+- Retention hooks: commenting, sharing and content reactions ensure original
+  post media is fetched and pinned (subject to explicit unpin/quota/pruning),
+  and verified available blocks become seedable through the existing content
+  protocol.
+- Integration tests: `test_post_activity_swarm`, `test_share_reference`,
+  updated `test_comments_workflow`.
+
+Next milestones:
+
+1. Full tiered retention engine (author/share tiers, engagement/scoring rules,
+   per-post/per-author overrides, configurable defaults, quota-aware priority
+   eviction).
+2. Availability observation/hysteresis/jitter and complete-vs-partial replica
+   tracking with protected availability floors and re-fetch.
+3. Post-quality assessment peer-review weighting and UI controls separate from
+   content reactions.
+4. Encrypted own-device policy/inventory sync, node-role placement and
+   aggregate quota/protection reporting.
+5. Legacy `0.2.0` feed comment/reaction migration and formal retention settings
+   UI/API on desktop and Node.

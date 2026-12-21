@@ -122,6 +122,14 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_comments_workflow.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_comments_workflow PROPERTIES TIMEOUT 120)
+            add_test(NAME test_post_activity_swarm
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_post_activity_swarm.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_post_activity_swarm PROPERTIES TIMEOUT 180)
+            add_test(NAME test_share_reference
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_share_reference.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_share_reference PROPERTIES TIMEOUT 180)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

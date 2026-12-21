@@ -3,6 +3,7 @@
 
 #include "collection.h"
 #include "feed.h"
+#include "post_activity.h"
 
 #include <cstdint>
 #include <mutex>
@@ -58,6 +59,11 @@ struct PendingEntry {
     uint64_t created_at = 0;
 };
 
+struct StoredPostActivity {
+    PostActivity activity;
+    std::string raw;
+};
+
 /* Persistent SQLite catalog: append-only feed segments/entries and immutable
    signed collection manifests. Independent of the active transfer table. */
 class CatalogStore {
@@ -94,6 +100,8 @@ public:
 
     bool getEntry(const std::string &author, uint64_t seq, FeedEntry &out,
                   std::string &error) const;
+    bool getEntryById(const std::string &id, FeedEntry &out,
+                      std::string &error) const;
     bool entriesAfter(const std::string &author, uint64_t after_seq,
                       size_t limit, std::vector<FeedEntry> &out,
                       std::string &error) const;
@@ -111,6 +119,22 @@ public:
     bool pageFeed(const std::vector<std::string> &authors, size_t limit,
                   const FeedCursor &before, std::vector<FeedEntry> &out,
                   FeedCursor &next, std::string &error) const;
+
+    /* Signed post-swarm activity records (comments/reactions/assessments). */
+    bool addPostActivity(const std::string &raw, uint64_t now,
+                         PostActivity *parsed, bool &inserted,
+                         std::string &error);
+    bool getPostActivityRaw(const std::string &id, std::string &raw,
+                            std::string &error) const;
+    bool listPostActivity(const std::string &post_id, size_t limit,
+                          std::vector<StoredPostActivity> &out,
+                          std::string &error) const;
+    bool recordPostActivityPeer(const std::string &post_id,
+                                const std::string &peer_pk, uint64_t now,
+                                std::string &error);
+    bool listPostActivityPeers(const std::string &post_id,
+                               std::vector<std::string> &peers,
+                               std::string &error) const;
 
     /* Verify and store an immutable collection manifest. */
     bool addCollection(const CollectionManifest &manifest, uint64_t now,

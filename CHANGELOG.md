@@ -11,6 +11,23 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.3.0 — 2026-12-21
+
+- Moved comments, replies, content reactions and post-quality assessments to a
+  strict post-swarm signed activity stream (`post_activity` protocol, separate
+  catalog-store table, `/api/catalog/activity`, updated comments/reactions
+  APIs, desktop/Web UI and contact highlighting); activity never enters author
+  catalog feeds and is only exchanged with peers holding the post.
+- Added share reference hints (`referenced_author`) with automatic original
+  post/feed resolution from the sharer, preserving original signatures and
+  avoiding content duplication.
+- Added initial retention hooks: commenting, sharing and content reactions
+  fetch and retain original post media and make verified blocks seedable to
+  other post-swarm peers; documented the accepted versioned distribution and
+  retention model in `RETENTION.md`.
+- Added `test_post_activity_swarm`, `test_share_reference` and updated comment
+  sync tests.
+
 ## 0.2.0 — 2026-12-21
 
 - Added signed catalog post comments and threaded replies (`comment` feed

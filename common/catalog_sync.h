@@ -19,6 +19,8 @@ enum class CatalogSyncType {
     Collections,
     WantCollectionBlocks,
     CollectionBlocks,
+    WantPostActivity,
+    PostActivity,
 };
 
 struct CatalogSyncMessage {
@@ -38,8 +40,13 @@ struct CatalogSyncMessage {
        CollectionBlocks: raw block-hash JSON objects. */
     std::vector<std::string> items;
 
-    /* WantCollections / WantCollectionBlocks: requested collection ids. */
+    /* WantCollections / WantCollectionBlocks: requested collection ids.
+       WantPostActivity: known activity record ids to exclude. */
     std::vector<std::string> ids;
+
+    /* WantPostActivity / PostActivity: target post id. PostActivity carries
+       raw signed activity JSON in items; more signals additional records. */
+    std::string post_id;
 };
 
 const char *catalogSyncTypeName(CatalogSyncType type);
@@ -64,7 +71,9 @@ public:
 
     bool handleMessage(const CatalogSyncMessage &in, uint64_t now,
                        std::vector<CatalogSyncMessage> &replies,
-                       std::string &error);
+                       std::string &error,
+                       std::vector<FeedEntry> *imported_entries = nullptr,
+                       std::vector<PostActivity> *imported_activity = nullptr);
 
 private:
     CatalogStore &m_store;

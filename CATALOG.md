@@ -361,15 +361,30 @@ Initial implementation scope remains local processes/systemd/containers.
   validations. Device revocation remains covered by `device`/`mirror` mailbox
   and directory scenarios.
 
-## Post comments and replies
+## Post-swarm activity (comments, reactions, assessments)
 
-Comments are signed catalog feed entries with `kind="comment"` in the
-author's normal append-only feed log, so they inherit segment signing, catalog
-sync and provenance verification. The canonical `extra` JSON carries
-`{"post_id":"<64 hex>","parent_id":"<64 hex or empty>"}`; `text` and/or catalog
-media references contain the content. `GET /api/catalog/feed` omits comment
-entries from the main post feed, while `GET /api/catalog/comments?post_id=…`
-returns the thread oldest-first. `POST /api/catalog/comments` publishes a
-top-level comment or reply. Desktop Feed and the Node Web UI show per-post
-comment threads with replies; linked devices receive comments through normal
-catalog sync.
+Comments, replies, content reactions and post-quality assessments are signed
+post-scoped activity records stored separately from author feed segments.
+Canonical signed records use `peeria-post-activity-v1` with `kind` = `comment`,
+`reaction` or `assessment`, `post_id`, optional `parent_id`, `author`,
+`root_pk`/`device_pk`/`device_cert`/`root_chain`, `ts`, optional `text`/media,
+`extra` JSON and `sig`. Content reactions use `extra` `{reaction, scope:"content",
+remove}`; post assessments use `kind:"assessment"` with `scope:"post"` (for
+example `trust`, `doubt`, `informative`, `spam`). Activity is only accepted and
+served for posts held locally and is exchanged between post-swarm peers through
+`want_post_activity` / `post_activity` catalog frames. `GET /api/catalog/feed`
+never returns activity. `GET /api/catalog/activity?post_id=…` returns raw signed
+records; `GET /api/catalog/comments?post_id=…` returns comment records; `POST
+/api/catalog/comments` and `POST /api/catalog/reactions` publish activity for a
+locally-held post. Desktop Feed and the Node Web UI render threads/reactivity
+with contacts highlighted.
+
+## Shares referencing original posts
+
+A share/repost is a `post` feed entry with `repost_of` referencing an original
+post held locally. Its `extra` carries `referenced_author` (root identity hint).
+Peers that receive the share entry but lack the original post request the
+referenced author's signed feed segments from the sharer via normal catalog sync
+and verify the original signatures/chain; collection manifests and content are
+then fetched from the sharer/original author swarm without duplicating content.
+See [RETENTION.md](RETENTION.md) for the accepted distribution/retention model.

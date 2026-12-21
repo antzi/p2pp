@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Integration checks for strict post-swarm comments/reactions and retention.
+
+Verifies:
+- comments, content reactions and post assessments are signed post-activity
+  records and never appear in the author's catalog feed;
+- activity is only exchanged between peers that already hold the post;
+- a contact that has the post receives the activity when it joins the swarm;
+- commenting auto-retains the original post media, and the commenter can seed
+  those blocks to another post-swarm peer after the original author goes away.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from test_recovery_workflow import Node, wait_until
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def connect_pair(a, b):
+    a_pk = a.state()["identity_pk"]
+    b_pk = b.state()["identity_pk"]
+    a.post("/api/peers/connect", {"pk": b_pk, "host": "127.0.0.1", "port": b.tcp})
+    b.post("/api/peers/connect", {"pk": a_pk, "host": "127.0.0.1", "port": a.tcp})
+
+
+def main() -> int:
+    p2ppd = sys.argv[1]
+    root = Path(tempfile.mkdtemp(prefix="peeria-activity-swarm-"))
+    alice = Node(p2ppd, root / "alice", "alice-token")
+    bob = Node(p2ppd, root / "bob", "bob-token")
+    carol = Node(p2ppd, root / "carol", "carol-token")
+    try:
+        alice.start()
+        bob.start()
+        carol.start()
+        alice_pk = alice.state()["identity_pk"]
+        bob_pk = bob.state()["identity_pk"]
+        carol_pk = carol.state()["identity_pk"]
+
+        for node, pk, name in [
+            (alice, bob_pk, "Bob"),
+            (bob, alice_pk, "Alice"),
+            (bob, carol_pk, "Carol"),
+            (carol, bob_pk, "Bob"),
+        ]:
+            check(node.post("/api/contacts", {"pk": pk, "name": name})[0] == 200,
+                  f"contact {name} added")
+        connect_pair(alice, bob)
+        connect_pair(bob, carol)
+        time.sleep(1.0)
+
+        asset = root / "original-media.bin"
+        asset.write_bytes(bytes((i * 31 + 7) % 256 for i in range(300 * 1024)))
+        status, made = alice.post("/api/catalog/collections/local", {
+            "title": "Original media",
+            "files": [{
+                "path": str(asset),
+                "collection_path": "media/original-media.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        collection_id = made.get("id", "")
+        check(status == 200 and len(collection_id) == 64,
+              "original author creates media collection")
+        status, post = alice.post("/api/catalog/posts", {
+            "text": "original media post",
+            "media": [{
+                "collection": collection_id,
+                "path": "media/original-media.bin",
+                "name": "original-media.bin",
+                "size": asset.stat().st_size,
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        post_id = post.get("id", "")
+        check(status == 200 and len(post_id) == 64,
+              "original author publishes post")
+
+        wait_until(lambda: any(
+            e.get("id") == post_id
+            for e in bob.get("/api/catalog/feed?limit=50")[1].get("entries", [])),
+            timeout=25, description="Bob receives original post from Alice")
+        check(True, "Bob (Alice contact) receives the original post")
+
+        wait_until(lambda: bob.get(
+            "/api/catalog/collections/" + collection_id)[1].get("blocks_known") is True,
+            timeout=25, description="Bob receives original collection manifest")
+
+        time.sleep(1.5)
+        check(all(e.get("id") != post_id for e in
+                  carol.get("/api/catalog/feed?limit=50")[1].get("entries", [])),
+              "Carol (Bob contact only) does not receive Alice's post")
+
+        status, comment = bob.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "Bob's comment"})
+        comment_id = comment.get("id", "")
+        check(status == 200 and comment.get("kind") == "comment",
+              "Bob publishes a signed post-swarm comment")
+        status, reply = bob.post("/api/catalog/comments", {
+            "post_id": post_id, "parent_id": comment_id,
+            "text": "Bob's reply"})
+        reply_id = reply.get("id", "")
+        check(status == 200 and len(reply_id) == 64,
+              "Bob publishes a threaded reply")
+        status, reaction = bob.post("/api/catalog/reactions", {
+            "post_id": post_id, "reaction": "👍"})
+        check(status == 200 and reaction.get("kind") == "reaction",
+              "Bob publishes a content reaction")
+        status, assessment = bob.post("/api/catalog/reactions", {
+            "post_id": post_id, "reaction": "trust", "scope": "post"})
+        check(status == 200 and assessment.get("kind") == "assessment",
+              "Bob publishes a separate post-quality assessment")
+
+        def alice_has_activity():
+            data = alice.get("/api/catalog/activity?post_id=" + post_id)[1]
+            records = data.get("records", [])
+            kinds = [r.get("kind") for r in records]
+            return data if kinds.count("comment") >= 2 and \
+                "reaction" in kinds and "assessment" in kinds else None
+
+        activity = wait_until(alice_has_activity, timeout=25,
+                              description="author receives Bob post activity")
+        comment_records = [r for r in activity["records"]
+                           if r.get("kind") == "comment"]
+        check({comment_id, reply_id}.issubset({r.get("id") for r in comment_records}) and
+              any(r.get("parent_id") == comment_id for r in comment_records),
+              "comments/replies sync as signed post activity")
+        check(all(r.get("device_cert") and len(r.get("sig", "")) == 128
+                  for r in activity["records"]),
+              "post activity records carry signed device provenance")
+        reaction_extra = json.loads(next(
+            r for r in activity["records"] if r.get("kind") == "reaction")["extra"])
+        assessment_extra = json.loads(next(
+            r for r in activity["records"] if r.get("kind") == "assessment")["extra"])
+        check(reaction_extra.get("scope") == "content" and
+              assessment_extra.get("scope") == "post",
+              "content reactions and post assessments are distinct signed kinds")
+        feed_kinds = {e.get("kind") for e in
+                      alice.get("/api/catalog/feed?limit=50")[1].get("entries", [])}
+        check("comment" not in feed_kinds and "reaction" not in feed_kinds and
+              "assessment" not in feed_kinds,
+              "post activity never appears in author catalog feeds")
+
+        def bob_media_retained():
+            info = bob.get("/api/catalog/collections/" + collection_id)[1]
+            return info if info.get("blocks_known") and \
+                info.get("blocks_present", 0) >= info.get("block_count", 1) and \
+                info.get("pinned") else None
+
+        wait_until(bob_media_retained, timeout=35,
+                   description="commenter fetches and retains original media")
+        check(True, "commenting fetches and pins original post media")
+
+        time.sleep(1.5)
+        carol_records = carol.get(
+            "/api/catalog/activity?post_id=" + post_id)[1].get("records", [])
+        check(carol_records == [],
+              "post activity is not delivered to a contact without the post")
+
+        status, bad = bob.post("/api/catalog/comments", {
+            "post_id": "f" * 64, "text": "unknown post"})
+        check(status == 400 and "post" in bad.get("error", "").lower(),
+              "commenting requires the target post to be held locally")
+
+        # Restart Carol and reconnect to Bob only. Bob now advertises Alice's
+        # feed head (he holds the original post), Carol joins the post swarm,
+        # receives the post metadata/activity and fetches media from Bob while
+        # the original author is offline.
+        carol.stop()
+        alice.stop()
+        carol.start()
+        connect_pair(bob, carol)
+
+        wait_until(lambda: any(
+            e.get("id") == post_id
+            for e in carol.get("/api/catalog/feed?limit=50")[1].get("entries", [])),
+            timeout=35, description="Carol receives original post via Bob")
+        wait_until(lambda: len(carol.get(
+            "/api/catalog/activity?post_id=" + post_id)[1].get("records", [])) >= 4,
+            timeout=35, description="Carol receives Bob activity with the post")
+        check(True, "post-swarm peer receives comments/reactions once it has the post")
+
+        wait_until(lambda: carol.get(
+            "/api/catalog/collections/" + collection_id)[1].get("blocks_known") is True,
+            timeout=35, description="Carol receives collection manifest via Bob")
+        status, fetch = carol.post(
+            "/api/catalog/collections/" + collection_id + "/fetch", {})
+        check(status == 200 and fetch.get("ok") is True,
+              "Carol requests original media from the swarm")
+
+        def carol_complete():
+            info = carol.get("/api/catalog/collections/" + collection_id)[1]
+            return info if info.get("blocks_known") and \
+                info.get("blocks_present", 0) >= info.get("block_count", 1) else None
+
+        wait_until(carol_complete, timeout=35,
+                   description="Carol fetches blocks from Bob after Alice stops")
+        check(True, "commenter acts as a seeder for the original post media")
+
+        print("test_post_activity_swarm: all checks passed")
+        return 0
+    finally:
+        carol.stop()
+        bob.stop()
+        alice.stop()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

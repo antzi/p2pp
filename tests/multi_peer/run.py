@@ -89,6 +89,19 @@ def wait_catalog_entry(node: PeerNode, predicate, timeout: float = 30.0,
                       description=f"{node.name}: {description}")
 
 
+def wait_post_activity(node: PeerNode, post_id: str, predicate,
+                       timeout: float = 30.0,
+                       description: str = "post activity") -> dict[str, Any]:
+    def check():
+        data = node.get("/api/catalog/activity?post_id=" + post_id)
+        for record in data.get("records", []):
+            if predicate(record):
+                return record
+        return None
+    return wait_until(check, timeout=timeout,
+                      description=f"{node.name}: {description}")
+
+
 def expect_api_error(node: PeerNode, method: str, path: str, body: dict[str, Any] | None,
                      status: int, description: str) -> None:
     try:
@@ -726,14 +739,13 @@ def scenario_companion(cluster: Cluster, sshd_bin: str) -> None:
               "contact fetched verified collection media through SSH tunnel")
 
         contact.react(post_id, "❤️")
-        wait_catalog_entry(
-            parent,
-            lambda e: e.get("kind") == "reaction" and
-            e.get("author") == contact_pk and
-            entry_extra(e).get("post_id") == post_id and
-            entry_extra(e).get("reaction") == "❤️",
-            timeout=30, description="reaction entry through SSH tunnel")
-        check(True, "signed reaction entry travels back through the tunnel")
+        wait_post_activity(
+            parent, post_id,
+            lambda r: r.get("kind") == "reaction" and
+            r.get("author") == contact_pk and
+            entry_extra(r).get("reaction") == "❤️",
+            timeout=30, description="reaction activity through SSH tunnel")
+        check(True, "signed reaction activity travels back through the tunnel")
 
         # Optional node-assisted UDP/DHT reachability: the companion node
         # announces the parent's tunnel endpoint in the DHT on its behalf.
@@ -922,17 +934,17 @@ def scenario_social(cluster: Cluster) -> None:
     check(contact_a.collection_file_bytes(collection_id, media_path) == photo_bytes,
           "backup-all contact auto-fetched verified catalog collection")
 
-    # Catalog reactions are signed feed entries in the reactor's feed.
+    # Content reactions are post-swarm activity, not catalog feed entries.
     contact_a.react(post_id, "❤️")
-    reaction = wait_catalog_entry(
-        parent,
-        lambda e: e.get("kind") == "reaction" and
-        e.get("author") == contact_a.identity_pk() and
-        entry_extra(e).get("post_id") == post_id and
-        entry_extra(e).get("reaction") == "❤️" and
-        entry_extra(e).get("remove") is False,
-        timeout=30, description="reaction entry from contact-a")
-    check(reaction.get("kind") == "reaction",
+    reaction = wait_post_activity(
+        parent, post_id,
+        lambda r: r.get("kind") == "reaction" and
+        r.get("author") == contact_a.identity_pk() and
+        entry_extra(r).get("reaction") == "❤️" and
+        entry_extra(r).get("remove") is False,
+        timeout=30, description="reaction activity from contact-a")
+    check(reaction.get("kind") == "reaction" and
+          all(e.get("kind") != "reaction" for e in parent.catalog_feed()),
           "signed catalog reaction delivered to the original author")
 
     # Companion reposts parent's post and attaches the existing media reference.
@@ -958,16 +970,15 @@ def scenario_social(cluster: Cluster) -> None:
     check(contact_b.collection_file_bytes(collection_id, media_path) == photo_bytes,
           "contact-b fetched the shared collection from companion")
 
-    # Reaction on the repost propagates to companion through its feed.
+    # Reaction on the shared post travels as post-swarm activity to its author.
     contact_b.react(reshare_id, "👍")
-    wait_catalog_entry(
-        companion,
-        lambda e: e.get("kind") == "reaction" and
-        e.get("author") == contact_b.identity_pk() and
-        entry_extra(e).get("post_id") == reshare_id and
-        entry_extra(e).get("reaction") == "👍",
-        timeout=30, description="reaction on repost from contact-b")
-    check(True, "reaction on repost delivered to its author through catalog feed")
+    wait_post_activity(
+        companion, reshare_id,
+        lambda r: r.get("kind") == "reaction" and
+        r.get("author") == contact_b.identity_pk() and
+        entry_extra(r).get("reaction") == "👍",
+        timeout=30, description="reaction on share from contact-b")
+    check(True, "reaction on shared post delivered to its author as activity")
 
     # Chat message with embedded media from parent to companion.
     parent.send_message(companion, "look at this photo",
@@ -2002,21 +2013,20 @@ def scenario_device(cluster: Cluster) -> None:
         phone_entry["sig"], cluster.root / "v4-openssl-check"),
         "independent OpenSSL verification of catalog entry canonical bytes succeeds")
 
-    # Contact posts; phone reacts with a signed catalog reaction entry.
+    # Contact posts; phone reacts with a signed post-activity record.
     contact_post = contact.create_post("contact post for phone reaction")
     contact_post_id = contact_post["post_id"]
     phone.wait_post(contact_post_id, timeout=30)
     phone.react(contact_post_id, "👍")
-    reaction = wait_catalog_entry(
-        contact,
-        lambda e: e.get("kind") == "reaction" and
-        e.get("author") == root_pk and
-        e.get("device_pk") == meta["device_pk"] and
-        entry_extra(e).get("post_id") == contact_post_id and
-        entry_extra(e).get("reaction") == "👍",
-        timeout=30, description="delegated device reaction entry")
+    reaction = wait_post_activity(
+        contact, contact_post_id,
+        lambda r: r.get("kind") == "reaction" and
+        r.get("author") == root_pk and
+        r.get("device_pk") == meta["device_pk"] and
+        entry_extra(r).get("reaction") == "👍",
+        timeout=30, description="delegated device reaction activity")
     check(reaction.get("author") == root_pk,
-          "phone signed catalog reaction accepted and attributed to root identity")
+          "phone signed reaction accepted and attributed to root identity")
 
     # Signed message envelopes work both ways and store inner payloads.
     phone.send_message(contact_pk, "hello from the phone")
@@ -2293,16 +2303,15 @@ def scenario_sync(cluster: Cluster) -> None:
           "conversation read state syncs to linked device")
 
     synced_on_phone = phone.wait_post(synced_post_id, timeout=30)
-    phone_reaction = wait_catalog_entry(
-        phone,
-        lambda e: e.get("kind") == "reaction" and
-        e.get("author") == primary_pk and
-        entry_extra(e).get("post_id") == synced_post_id and
-        entry_extra(e).get("reaction") == "🔥",
-        timeout=30, description="synced own reaction entry")
+    phone_reaction = wait_post_activity(
+        phone, synced_post_id,
+        lambda r: r.get("kind") == "reaction" and
+        r.get("author") == primary_pk and
+        entry_extra(r).get("reaction") == "🔥",
+        timeout=30, description="synced own reaction activity")
     check(synced_on_phone.get("author") == primary_pk and
           phone_reaction.get("author") == primary_pk,
-          "own catalog post and reaction entries sync across devices")
+          "own catalog post and post activity sync across devices")
 
     wait_until(lambda: any(
         m.get("text") == "queued from phone"
@@ -3060,7 +3069,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     check(after_seek["blocks_present"] > after_prefix["blocks_present"],
           "seek fetched the corresponding later block on demand")
 
-    # Catalog social events: signed profile update + reaction entries.
+    # Catalog profile remains a signed feed entry; reactions are post activity.
     profile = alice.post("/api/catalog/profile", {"name": "Alice Catalog"})
     check(profile["ok"] and profile["kind"] == "profile" and
           profile.get("pending") is True, "Alice queues signed catalog profile entry")
@@ -3068,7 +3077,7 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
         "post_id": media_post["id"], "reaction": "❤️", "remove": False,
     })
     check(reaction["ok"] and reaction["kind"] == "reaction" and
-          reaction.get("pending") is True, "Bob queues signed catalog reaction entry")
+          not reaction.get("pending"), "Bob publishes a signed reaction activity")
 
     def catalog_has(node, kind, author, needle):
         feed = node.get("/api/catalog/feed?limit=100")
@@ -3079,9 +3088,14 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
 
     wait_until(lambda: catalog_has(bob, "profile", alice_pk, "Alice Catalog"),
                timeout=15, description="Bob syncs catalog profile entry")
-    wait_until(lambda: catalog_has(alice, "reaction", bob_pk, media_post["id"]),
-               timeout=15, description="Alice syncs catalog reaction entry")
-    check(True, "catalog profile and reaction entries sync as signed feed events")
+    wait_post_activity(alice, media_post["id"],
+                       lambda r: r.get("kind") == "reaction" and
+                       r.get("author") == bob_pk and
+                       entry_extra(r).get("reaction") == "❤️",
+                       timeout=15, description="Alice syncs Bob reaction activity")
+    check(not catalog_has(alice, "reaction", bob_pk, media_post["id"]),
+          "reaction is not synced as a catalog feed entry")
+    check(True, "catalog profile entry and post-scoped reaction sync")
 
 
 def scenario_worker_pool(cluster: Cluster) -> None:

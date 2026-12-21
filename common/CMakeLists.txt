@@ -7,6 +7,7 @@ add_library(peeria_catalog STATIC
     collection.cpp
     collection_content.cpp
     feed.cpp
+    post_activity.cpp
     placement.cpp
     worker_directory.cpp
     catalog_store.cpp

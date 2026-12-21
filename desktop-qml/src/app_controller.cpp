@@ -11,7 +11,7 @@
 #include "byo_vm_client.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.2.0"
+#define PEERIA_VERSION "0.3.0"
 #endif
 
 #include <QClipboard>
@@ -1664,55 +1664,91 @@ void AppController::refreshFeed()
         }
 
         QHash<QString, QVariantList> commentsByPost;
+        QSet<QString> activityPostIds;
         for (const cat::FeedEntry &e : entries) {
-            if (e.kind != "comment")
-                continue;
-            QJsonParseError cerr;
-            const QJsonDocument cdoc = QJsonDocument::fromJson(
-                QByteArray::fromStdString(e.extra), &cerr);
-            if (cerr.error != QJsonParseError::NoError || !cdoc.isObject())
-                continue;
-            const QJsonObject co = cdoc.object();
-            const QString postId = lowerStr(
-                co.value(QStringLiteral("post_id")).toString());
-            const QString parentId = lowerStr(
-                co.value(QStringLiteral("parent_id")).toString());
-            if (!checkHexBytes(postId, 32, nullptr))
-                continue;
-            if (!parentId.isEmpty() && !checkHexBytes(parentId, 32, nullptr))
-                continue;
-            const QString author = QString::fromStdString(e.author);
-            QVariantMap cm;
-            cm.insert(QStringLiteral("id"), QString::fromStdString(e.id));
-            cm.insert(QStringLiteral("parentId"), parentId);
-            cm.insert(QStringLiteral("authorPk"), author);
-            cm.insert(QStringLiteral("authorName"), nameFor(author));
-            cm.insert(QStringLiteral("self"), author == selfPk);
-            cm.insert(QStringLiteral("timestamp"), static_cast<qint64>(e.ts));
-            cm.insert(QStringLiteral("text"), QString::fromStdString(e.text));
-            QVariantList cmedia;
-            for (const cat::FeedMediaRef &m : e.media) {
-                cmedia.append(resolveMedia(
-                    QString::fromStdString(m.collection),
-                    QString::fromStdString(m.path),
-                    QString::fromStdString(m.name), m.size,
-                    QString::fromStdString(m.mime),
-                    QString::fromStdString(m.kind), true, true));
-            }
-            cm.insert(QStringLiteral("media"), cmedia);
-            commentsByPost[postId].append(cm);
+            if (e.kind == "post" || e.kind == "repost" || e.kind.empty())
+                activityPostIds.insert(QString::fromStdString(e.id));
         }
-        for (auto it = commentsByPost.begin(); it != commentsByPost.end(); ++it) {
-            std::sort(it.value().begin(), it.value().end(),
-                      [](const QVariant &a, const QVariant &b) {
-                          const QVariantMap am = a.toMap();
-                          const QVariantMap bm = b.toMap();
-                          const qint64 at = am.value(QStringLiteral("timestamp")).toLongLong();
-                          const qint64 bt = bm.value(QStringLiteral("timestamp")).toLongLong();
-                          if (at != bt) return at < bt;
-                          return am.value(QStringLiteral("id")).toString() <
-                                 bm.value(QStringLiteral("id")).toString();
-                      });
+        for (const QString &postKey : activityPostIds) {
+            std::vector<cat::StoredPostActivity> records;
+            std::string aerr;
+            if (!catalog.listPostActivity(postKey.toStdString(), 1000, records,
+                                          aerr))
+                continue;
+            if (records.empty()) {
+                catalog.requestPostActivity(postKey.toStdString());
+                continue;
+            }
+            for (const cat::StoredPostActivity &record : records) {
+                const cat::PostActivity &a = record.activity;
+                const QString author = QString::fromStdString(a.author);
+                if (a.kind == "comment") {
+                    QVariantMap cm;
+                    cm.insert(QStringLiteral("id"), QString::fromStdString(a.id));
+                    cm.insert(QStringLiteral("parentId"),
+                              QString::fromStdString(a.parent_id));
+                    cm.insert(QStringLiteral("authorPk"), author);
+                    cm.insert(QStringLiteral("authorName"), nameFor(author));
+                    cm.insert(QStringLiteral("self"), author == selfPk);
+                    cm.insert(QStringLiteral("fromContact"),
+                              contactNames.contains(author) && author != selfPk);
+                    cm.insert(QStringLiteral("timestamp"),
+                              static_cast<qint64>(a.ts));
+                    cm.insert(QStringLiteral("text"),
+                              QString::fromStdString(a.text));
+                    QVariantList cmedia;
+                    for (const cat::FeedMediaRef &m : a.media) {
+                        cmedia.append(resolveMedia(
+                            QString::fromStdString(m.collection),
+                            QString::fromStdString(m.path),
+                            QString::fromStdString(m.name), m.size,
+                            QString::fromStdString(m.mime),
+                            QString::fromStdString(m.kind), true, true));
+                    }
+                    cm.insert(QStringLiteral("media"), cmedia);
+                    commentsByPost[postKey].append(cm);
+                } else if (a.kind == "reaction") {
+                    QJsonParseError rerr;
+                    const QJsonDocument rdoc = QJsonDocument::fromJson(
+                        QByteArray::fromStdString(a.extra), &rerr);
+                    if (rerr.error != QJsonParseError::NoError || !rdoc.isObject())
+                        continue;
+                    const QJsonObject ro = rdoc.object();
+                    const QString reaction =
+                        ro.value(QStringLiteral("reaction")).toString();
+                    const bool remove =
+                        ro.value(QStringLiteral("remove")).toBool(false);
+                    if (reaction.isEmpty())
+                        continue;
+                    auto &counts = reactionCounts[postKey];
+                    if (remove) {
+                        if (counts.value(reaction, 0) > 0)
+                            counts[reaction] -= 1;
+                        if (counts.value(reaction, 0) <= 0)
+                            counts.remove(reaction);
+                        if (author == selfPk &&
+                            myReaction.value(postKey) == reaction)
+                            myReaction.remove(postKey);
+                    } else {
+                        counts[reaction] = counts.value(reaction, 0) + 1;
+                        if (author == selfPk)
+                            myReaction[postKey] = reaction;
+                    }
+                }
+            }
+            if (commentsByPost.contains(postKey)) {
+                auto &list = commentsByPost[postKey];
+                std::sort(list.begin(), list.end(),
+                          [](const QVariant &av, const QVariant &bv) {
+                              const QVariantMap am = av.toMap();
+                              const QVariantMap bm = bv.toMap();
+                              const qint64 at = am.value(QStringLiteral("timestamp")).toLongLong();
+                              const qint64 bt = bm.value(QStringLiteral("timestamp")).toLongLong();
+                              if (at != bt) return at < bt;
+                              return am.value(QStringLiteral("id")).toString() <
+                                     bm.value(QStringLiteral("id")).toString();
+                          });
+            }
         }
 
         QVariantList catalogCollections;
@@ -2855,23 +2891,16 @@ void AppController::reactToPost(const QString &postId, const QString &infohash,
     const QString emoji = reaction.isEmpty() ? QStringLiteral("❤️") : reaction;
     m_core->postCatalogAction(
         [this, postId, emoji, remove](p2pp_daemon_t *, cat::CatalogClient &catalog) {
-            QJsonObject o;
-            o.insert(QStringLiteral("post_id"), postId);
-            o.insert(QStringLiteral("reaction"), emoji);
-            o.insert(QStringLiteral("remove"), remove);
-            const std::string extra =
-                QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString();
-            cat::FeedEntry entry;
+            cat::PostActivity activity;
             std::string err;
-            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            bool ok = catalog.publishEntry("reaction", "", {}, "", extra, entry, err);
-            if (ok)
-                ok = catalog.flushPending(now, err);
+            const bool ok = catalog.publishReaction(
+                postId.toStdString(), emoji.toStdString(), remove, "content",
+                activity, err);
             const QString message = ok ? QString() : QString::fromStdString(err);
             QMetaObject::invokeMethod(this, [this, ok, remove, message]() {
                 if (ok) {
                     toast(remove ? QStringLiteral("Reaction removed")
-                                 : QStringLiteral("Reaction queued"));
+                                 : QStringLiteral("Reaction added"));
                     refreshFeed();
                 } else {
                     toast(QStringLiteral("Reaction failed: %1").arg(message));
@@ -2905,18 +2934,11 @@ void AppController::createComment(const QString &postId,
     }
     m_core->postCatalogAction(
         [this, pid, parent, body](p2pp_daemon_t *, cat::CatalogClient &catalog) {
-            QJsonObject o;
-            o.insert(QStringLiteral("post_id"), pid);
-            o.insert(QStringLiteral("parent_id"), parent);
-            const std::string extra =
-                QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString();
-            cat::FeedEntry entry;
+            cat::PostActivity activity;
             std::string err;
-            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            bool ok = catalog.publishEntry("comment", body.toStdString(), {},
-                                           "", extra, entry, err);
-            if (ok)
-                ok = catalog.flushPending(now, err);
+            const bool ok = catalog.publishComment(
+                pid.toStdString(), parent.toStdString(), body.toStdString(), {},
+                activity, err);
             const QString message = ok ? QString() : QString::fromStdString(err);
             const bool isReply = !parent.isEmpty();
             QMetaObject::invokeMethod(this, [this, ok, message, isReply]() {

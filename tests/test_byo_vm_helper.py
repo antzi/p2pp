@@ -376,8 +376,18 @@ def main() -> int:
           "QVariantList comments" in feed_model_h and
           "postCard.postComments" in feed_page_qml and
           "app.createComment" in feed_page_qml and "Reply" in feed_page_qml and
-          "test_comments_workflow" in read("tests/CMakeLists.txt"),
-          "signed post comments/replies API, desktop UI, Web UI and tests are wired")
+          "test_comments_workflow" in read("tests/CMakeLists.txt") and
+          "post_activity.cpp" in read("common/CMakeLists.txt") and
+          "catalogPostActivityJson" in catalog_cpp and
+          "catalog/activity" in read("server/src/api.cpp") and
+          "post_activity" in read("common/catalog_sync.cpp") and
+          "PostActivity" in app_cpp and
+          "referenced_author" in catalog_cpp and
+          "test_post_activity_swarm" in read("tests/CMakeLists.txt") and
+          "test_share_reference" in read("tests/CMakeLists.txt") and
+          (ROOT / "RETENTION.md").is_file() and
+          "Strict post-swarm activity" in read("RETENTION.md"),
+          "signed post-swarm activity, share references, retention design and tests are wired")
     check("appVersion" in app_h and "checkForUpdates" in app_h and
           "checkForUpdates" in app_cpp and "version_check.json" in app_cpp and
           "PEERIA_VERSION_CHECK_URL" in app_cpp and
@@ -385,8 +395,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.2.0" and
-          "VERSION 0.2.0" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.3.0" and
+          "VERSION 0.3.0" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

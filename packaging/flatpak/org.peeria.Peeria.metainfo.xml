@@ -15,7 +15,7 @@
     </p>
     <p>
       The desktop app includes a signed catalog feed with batched posts,
-      reactions, comments/replies and re-shares, multi-file Merkle-verified media collections
+      post-swarm comments/reactions, shares referencing original posts, multi-file Merkle-verified media collections
       with inline image/video/audio previews and cached video posters, private
       messaging, contacts, cross-person endorsements, catalog collection pins,
       and an optional paired companion node for always-on backup and NAT
@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-21">
+      <description>
+        <p>Strict post-swarm signed comments/reactions/assessments, share reference resolution with original-post distribution, automatic media retention on comment/share/reaction, and the accepted retention policy design (RETENTION.md).</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-21">
       <description>
         <p>Signed post comments and threaded replies, desktop/Node update checks, identity recovery/migration, encrypted backup vaults/state snapshots, and desktop own-device sync.</p>

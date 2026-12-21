@@ -268,6 +268,7 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .comments-list { display: flex; flex-direction: column; gap: 6px; }
 .comment-item { padding: 6px 8px; border-radius: 8px; background: var(--surface-alt, rgba(255,255,255,0.03)); }
 .comment-item.reply { margin-left: 18px; border-left: 2px solid var(--accent); }
+.comment-item.from-contact { border-left: 2px solid var(--accent); }
 .comment-item .comment-text { margin-top: 2px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .repost-banner .meta { flex: 1; min-width: 0; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
@@ -593,7 +594,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.2.0</span></div>
+      <div>Peeria Node <span id="about-version">0.3.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -642,6 +643,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   let state = null;
   let catalogFeedData = null;
+  let catalogActivityData = {};
   let catalogCollectionsData = null;
   let selectedPeer = "";
   let activeTab = "overview";
@@ -991,6 +993,17 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   async function refreshCatalog() {
     try {
       catalogFeedData = await apiFetch("/api/catalog/feed?limit=50");
+      const postIds = (catalogFeedData.entries || []).filter(function (e) {
+        return (!e.kind || e.kind === "post") && e.id;
+      }).map(function (e) { return e.id; });
+      const activityPairs = await Promise.all(postIds.map(async function (id) {
+        try {
+          const data = await apiFetch("/api/catalog/activity?post_id=" + encodeURIComponent(id));
+          return [id, data.records || []];
+        } catch (_) { return [id, []]; }
+      }));
+      catalogActivityData = {};
+      activityPairs.forEach(function (pair) { catalogActivityData[pair[0]] = pair[1]; });
       catalogCollectionsData = await apiFetch("/api/catalog/collections?limit=200");
       renderCatalog();
       renderCatalogCollections();
@@ -1094,21 +1107,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     ordered.forEach(function (e) {
       let extra = {};
       try { extra = JSON.parse(e.extra || "{}") || {}; } catch (_) { extra = {}; }
-      if (e.kind === "profile") {
-        if (extra.name) profileNames[e.author] = extra.name;
-      } else if (e.kind === "reaction") {
-        if (!extra.post_id || !extra.reaction) return;
-        const m = reactions[extra.post_id] ||
-          (reactions[extra.post_id] = { counts: {}, own: "" });
+      if (e.kind === "profile" && extra.name) profileNames[e.author] = extra.name;
+    });
+    Object.keys(catalogActivityData).forEach(function (postKey) {
+      const records = catalogActivityData[postKey] || [];
+      const m = reactions[postKey] || (reactions[postKey] = { counts: {}, own: "" });
+      records.forEach(function (a) {
+        if (a.kind !== "reaction") return;
+        let extra = {};
+        try { extra = JSON.parse(a.extra || "{}") || {}; } catch (_) { extra = {}; }
+        if (!extra.reaction) return;
         m.counts[extra.reaction] = m.counts[extra.reaction] || 0;
         if (extra.remove) {
           m.counts[extra.reaction] = Math.max(0, m.counts[extra.reaction] - 1);
-          if (e.author === selfPk && m.own === extra.reaction) m.own = "";
+          if (a.author === selfPk && m.own === extra.reaction) m.own = "";
         } else {
           m.counts[extra.reaction] += 1;
-          if (e.author === selfPk) m.own = extra.reaction;
+          if (a.author === selfPk) m.own = extra.reaction;
         }
-      }
+      });
     });
     const posts = entries.filter(function (e) { return !e.kind || e.kind === "post"; });
     if (!posts.length) {
@@ -1137,19 +1154,33 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '">' + emoji + (count > 0 ? " " + count : "") + '</button>';
       }).join(" ");
       const postId = esc(e.id || "");
+      const records = catalogActivityData[e.id] || [];
+      const comments = records.filter(function (a) { return a.kind === "comment"; });
+      const commentHtml = comments.length ? comments.map(function (c) {
+        const isReply = !!(c.parent_id && c.parent_id.length);
+        const fromContact = !!(state && (state.contacts || []).some(function (ct) {
+          return ct.pk === c.author;
+        })) && c.author !== selfPk;
+        const cname = profileNames[c.author] || peerLabel(c.author);
+        const when = c.ts ? new Date(c.ts * 1000).toLocaleString() : "";
+        return '<div class="comment-item' + (isReply ? ' reply' : '') +
+          (fromContact ? ' from-contact' : '') + '">' +
+          '<div class="meta">' + esc(cname) + (fromContact ? ' · contact' : '') +
+          (isReply ? ' · reply' : '') + (when ? ' · ' + esc(when) : '') + '</div>' +
+          '<div class="comment-text">' + linkifyText(c.text || "") + '</div></div>';
+      }).join("") : '<div class="hint" style="margin-top:6px">No comments yet.</div>';
       return '<div class="card"><div class="meta">' + esc(author) + ' · ' + esc(ts) +
         '</div><div style="margin-top:6px" class="post-text">' + linkifyText(e.text || "") + '</div>' +
         renderLinkPlaceholders(e.text || "", false) + media +
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
         '<div class="comment-section" data-post-id="' + postId + '">' +
-        '<div class="comments-list" id="comments-' + postId + '"></div>' +
+        '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
         '<div class="form-row" style="margin-top:8px">' +
         '<input id="comment-input-' + postId + '" maxlength="4000" placeholder="Write a comment…">' +
         '<button class="btn small primary" data-action="catalog-comment" data-post-id="' + postId + '">Comment</button>' +
         '</div></div></div>';
     }).join("");
     hydrateLinkPreviews(el);
-    posts.forEach(function (e) { if (e.id) loadCommentsForPost(e.id); });
   }
 
   async function loadCommentsForPost(postId) {
@@ -2046,7 +2077,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await postJson("/api/catalog/comments", { post_id: postId, text: text });
         if (input) input.value = "";
         showToast("Comment published");
-        setTimeout(function () { loadCommentsForPost(postId); }, 1300);
+        await refreshCatalog();
       } catch (e) { showToast(e.message || "Comment failed", true); }
     } else if (action === "catalog-react") {
       const postId = el.getAttribute("data-post-id") || "";
@@ -2056,8 +2087,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await postJson("/api/catalog/reactions", {
           post_id: postId, reaction: reaction, remove: remove,
         });
-        showToast(remove ? "Reaction removed" : "Reaction queued");
-        setTimeout(function () { refreshCatalog(); }, 1300);
+        showToast(remove ? "Reaction removed" : "Reaction added");
+        await refreshCatalog();
       } catch (e) { showToast(e.message || "Reaction failed", true); }
     } else if (action === "catalog-fetch") {
       const collection = el.getAttribute("data-collection") || "";

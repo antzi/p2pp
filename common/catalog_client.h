@@ -114,6 +114,24 @@ public:
                       FeedEntry &out_entry, std::string &error);
     bool flushPending(uint64_t now, std::string &error);
 
+    /* Post-swarm signed activity (comments/reactions/assessments). */
+    bool publishComment(const std::string &post_id,
+                        const std::string &parent_id, const std::string &text,
+                        const std::vector<FeedMediaRef> &media,
+                        PostActivity &out_activity, std::string &error,
+                        uint64_t now = 0);
+    bool publishReaction(const std::string &post_id,
+                         const std::string &reaction, bool remove,
+                         const std::string &scope,
+                         PostActivity &out_activity, std::string &error,
+                         uint64_t now = 0);
+    bool listPostActivity(const std::string &post_id, size_t limit,
+                          std::vector<StoredPostActivity> &out,
+                          std::string &error) const;
+    void requestPostActivity(const std::string &post_id,
+                             const std::string &recipient_pk_hex = "");
+    void ensurePostMediaRetained(const std::string &post_id, uint64_t now);
+
     /* Publish a local multi-file collection and announce available blocks. */
     bool publishLocalCollection(const std::string &title,
                                 const std::vector<ContentFileSource> &sources,
@@ -188,6 +206,10 @@ private:
                         const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
                         const std::string &exclude_pk_hex = "");
     void broadcastHeadUpdate(const FeedHead &head);
+    bool signAndStorePostActivity(PostActivity &activity, uint64_t now,
+                                  std::string &error);
+    void broadcastPostActivity(const PostActivity &activity,
+                               const std::string &exclude_pk_hex = "");
     void retryContentBlock(const std::string &key,
                            const std::string &failed_provider, uint64_t now);
 
@@ -202,6 +224,7 @@ private:
     uint64_t m_blocks_received = 0;
     uint64_t m_blocks_served = 0;
     uint64_t m_retries = 0;
+    std::map<std::string, uint64_t> m_activity_requested;
 };
 
 } // namespace catalog

@@ -1338,12 +1338,13 @@ Item {
                                             }
                                             Text {
                                                 text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
-                                                color: theme.text
+                                                color: modelData.fromContact ? theme.accent : theme.text
                                                 font.pixelSize: 11
                                                 font.weight: Font.DemiBold
                                             }
                                             Text {
                                                 text: root.formatTimestamp(modelData.timestamp || 0) +
+                                                      (modelData.fromContact ? " · contact" : "") +
                                                       (isReply ? " · reply" : "")
                                                 color: theme.textMuted
                                                 font.pixelSize: 10

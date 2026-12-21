@@ -1,0 +1,337 @@
+#include "post_activity.h"
+
+#include "collection.h"
+#include "json.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <sstream>
+
+namespace peeria {
+namespace catalog {
+
+namespace {
+
+bool validateReactionExtra(const std::string &extra, const std::string &kind,
+                           std::string &error)
+{
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = kind + " requires JSON extra metadata";
+        return false;
+    }
+    const std::string reaction = root.getString("reaction", "");
+    if (reaction.empty() || reaction.size() > 64) {
+        error = kind + " requires a reaction value (max 64 bytes)";
+        return false;
+    }
+    const std::string scope = root.getString("scope", "");
+    if (!scope.empty() && scope != "content" && scope != "post") {
+        error = "reaction scope must be content or post";
+        return false;
+    }
+    if (kind == "assessment" && !scope.empty() && scope != "post") {
+        error = "assessment scope must be post";
+        return false;
+    }
+    return true;
+}
+
+bool validateMedia(const std::vector<FeedMediaRef> &media, std::string &error)
+{
+    if (media.size() > 1024) {
+        error = "post activity has too many media references";
+        return false;
+    }
+    for (const FeedMediaRef &m : media) {
+        if (!isHex(m.collection, 64)) {
+            error = "activity media reference collection id must be 64 hex";
+            return false;
+        }
+        if (!isSafeCollectionPath(m.path)) {
+            error = "activity media reference has unsafe path: " + m.path;
+            return false;
+        }
+        if (m.name.empty() || m.name.size() > 512 || m.mime.size() > 128 ||
+            m.kind.size() > 32) {
+            error = "invalid activity media reference metadata";
+            return false;
+        }
+    }
+    return true;
+}
+
+void appendMedia(std::string &out, const std::vector<FeedMediaRef> &media)
+{
+    appendField(out, static_cast<uint64_t>(media.size()));
+    for (const FeedMediaRef &m : media) {
+        appendField(out, m.collection);
+        appendField(out, m.path);
+        appendField(out, m.name);
+        appendField(out, m.size);
+        appendField(out, m.mime);
+        appendField(out, m.kind);
+    }
+}
+
+} // namespace
+
+const char *postActivityCapability(const std::string &kind)
+{
+    if (kind == "reaction" || kind == "assessment")
+        return "react";
+    return "post";
+}
+
+std::string postActivityPayload(const PostActivity &a)
+{
+    std::string out = "peeria-post-activity-v1\n";
+    appendField(out, static_cast<int>(a.version));
+    appendField(out, a.kind);
+    appendField(out, a.post_id);
+    appendField(out, a.parent_id);
+    appendField(out, a.author);
+    appendField(out, a.ts);
+    appendField(out, a.text);
+    appendMedia(out, a.media);
+    appendField(out, a.extra);
+    return out;
+}
+
+std::string computePostActivityId(const PostActivity &a)
+{
+    return sha256Hex(postActivityPayload(a));
+}
+
+bool preparePostActivity(PostActivity &a, std::string &signing_bytes,
+                         std::string &error)
+{
+    error.clear();
+    signing_bytes.clear();
+    a.version = 1;
+    if (a.kind != "comment" && a.kind != "reaction" && a.kind != "assessment") {
+        error = "unsupported post activity kind";
+        return false;
+    }
+    if (!isHex(a.post_id, 64)) {
+        error = "activity post_id must be 32-byte hex";
+        return false;
+    }
+    if (!a.parent_id.empty() && !isHex(a.parent_id, 64)) {
+        error = "activity parent_id must be empty or 32-byte hex";
+        return false;
+    }
+    if (!isHex(a.author, 64)) {
+        error = "activity author must be 32-byte hex identity";
+        return false;
+    }
+    if (a.ts == 0) {
+        error = "activity timestamp is missing";
+        return false;
+    }
+    if (a.text.size() > 64 * 1024 || a.extra.size() > 64 * 1024) {
+        error = "post activity payload is too large";
+        return false;
+    }
+    if (!validateMedia(a.media, error))
+        return false;
+    if (a.kind == "comment") {
+        if (a.text.empty() && a.media.empty()) {
+            error = "comment requires text or media";
+            return false;
+        }
+    } else {
+        if (!validateReactionExtra(a.extra, a.kind, error))
+            return false;
+        if (!a.text.empty()) {
+            error = a.kind + " cannot carry comment text";
+            return false;
+        }
+        if (!a.parent_id.empty()) {
+            error = a.kind + " cannot carry a parent comment id";
+            return false;
+        }
+        if (!a.media.empty()) {
+            error = a.kind + " cannot carry media attachments";
+            return false;
+        }
+    }
+    if (!isHex(a.auth.root_pk, 64) || !isHex(a.auth.device_pk, 64) ||
+        a.auth.device_cert.empty()) {
+        error = "activity auth fields are incomplete";
+        return false;
+    }
+    a.id = computePostActivityId(a);
+    const std::string payload = postActivityPayload(a);
+    a.auth.sig.clear();
+    return envelopeSigningBytes("peeria-post-activity-v1", payload, a.author,
+                                a.auth.root_pk, a.auth.device_pk,
+                                a.auth.device_cert, a.auth.root_chain,
+                                signing_bytes, error);
+}
+
+bool buildPostActivity(PostActivity &a, const uint8_t signing_sk[64],
+                       std::string &error)
+{
+    std::string signing_bytes;
+    if (!preparePostActivity(a, signing_bytes, error))
+        return false;
+    return signBytesDetached(signing_bytes, signing_sk, a.auth.sig, error);
+}
+
+std::string buildPostActivityJson(const PostActivity &a)
+{
+    std::ostringstream out;
+    out << "{\"v\":1,\"type\":\"post_activity\",\"kind\":"
+        << json::quote(a.kind) << ",\"id\":" << json::quote(a.id)
+        << ",\"post_id\":" << json::quote(a.post_id)
+        << ",\"parent_id\":" << json::quote(a.parent_id)
+        << ",\"author\":" << json::quote(a.author)
+        << ",\"root_pk\":" << json::quote(a.auth.root_pk)
+        << ",\"device_pk\":" << json::quote(a.auth.device_pk)
+        << ",\"device_cert\":" << json::quote(a.auth.device_cert)
+        << ",\"root_chain\":[";
+    bool first = true;
+    for (const std::string &tok : a.auth.root_chain) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(tok);
+    }
+    out << "],\"ts\":" << a.ts << ",\"text\":" << json::quote(a.text)
+        << ",\"media\":[";
+    first = true;
+    for (const FeedMediaRef &m : a.media) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"collection\":" << json::quote(m.collection)
+            << ",\"path\":" << json::quote(m.path)
+            << ",\"name\":" << json::quote(m.name)
+            << ",\"size\":" << m.size
+            << ",\"mime\":" << json::quote(m.mime)
+            << ",\"kind\":" << json::quote(m.kind) << "}";
+    }
+    out << "],\"extra\":" << json::quote(a.extra)
+        << ",\"sig\":" << json::quote(a.auth.sig) << "}\n";
+    return out.str();
+}
+
+bool parsePostActivityJson(const std::string &raw, PostActivity &out,
+                           std::string &error)
+{
+    error.clear();
+    json::Value root;
+    if (!json::parse(raw, root) || !root.isObject()) {
+        error = "invalid post activity JSON";
+        return false;
+    }
+    if (root.getInt("v", 0) != 1 ||
+        root.getString("type", "") != "post_activity") {
+        error = "unsupported post activity format";
+        return false;
+    }
+    PostActivity a;
+    a.version = 1;
+    a.kind = root.getString("kind", "");
+    a.id = root.getString("id", "");
+    a.post_id = root.getString("post_id", "");
+    a.parent_id = root.getString("parent_id", "");
+    a.author = root.getString("author", "");
+    a.auth.root_pk = root.getString("root_pk", "");
+    a.auth.device_pk = root.getString("device_pk", "");
+    a.auth.device_cert = root.getString("device_cert", "");
+    if (const json::Value *chain = root.get("root_chain")) {
+        if (chain->isArray()) {
+            for (const json::Value &v : chain->array)
+                if (v.isString() && !v.string.empty())
+                    a.auth.root_chain.push_back(v.string);
+        }
+    }
+    a.ts = static_cast<uint64_t>(root.getInt("ts", 0));
+    a.text = root.getString("text", "");
+    a.extra = root.getString("extra", "");
+    a.auth.sig = root.getString("sig", "");
+    const json::Value *media = root.get("media");
+    if (media && media->isArray()) {
+        for (const json::Value &mv : media->array) {
+            if (!mv.isObject()) {
+                error = "activity media reference is not an object";
+                return false;
+            }
+            FeedMediaRef m;
+            m.collection = mv.getString("collection", "");
+            m.path = mv.getString("path", "");
+            m.name = mv.getString("name", "");
+            m.size = static_cast<uint64_t>(mv.getInt("size", 0));
+            m.mime = mv.getString("mime", "");
+            m.kind = mv.getString("kind", "");
+            a.media.push_back(std::move(m));
+        }
+    }
+    if (a.kind.empty() || a.kind.size() > 32 || !isHex(a.author, 64) ||
+        !isHex(a.post_id, 64) || a.ts == 0 ||
+        (!a.parent_id.empty() && !isHex(a.parent_id, 64))) {
+        error = "post activity is missing required fields";
+        return false;
+    }
+    if (a.text.size() > 64 * 1024 || a.extra.size() > 64 * 1024) {
+        error = "post activity exceeds size limits";
+        return false;
+    }
+    if (!validateMedia(a.media, error))
+        return false;
+    if (a.id != computePostActivityId(a)) {
+        error = "post activity id does not match canonical payload";
+        return false;
+    }
+    out = std::move(a);
+    return true;
+}
+
+bool verifyPostActivity(const PostActivity &a, uint64_t now,
+                        uint64_t skew_seconds, std::string &error)
+{
+    error.clear();
+    if (a.version != 1 ||
+        (a.kind != "comment" && a.kind != "reaction" &&
+         a.kind != "assessment")) {
+        error = "post activity is malformed";
+        return false;
+    }
+    if (!isHex(a.post_id, 64) || !isHex(a.author, 64) || a.ts == 0 ||
+        (!a.parent_id.empty() && !isHex(a.parent_id, 64))) {
+        error = "post activity has invalid identifiers";
+        return false;
+    }
+    if (a.text.size() > 64 * 1024 || a.extra.size() > 64 * 1024) {
+        error = "post activity exceeds size limits";
+        return false;
+    }
+    if (!validateMedia(a.media, error))
+        return false;
+    if (a.kind == "comment") {
+        if (a.text.empty() && a.media.empty()) {
+            error = "comment requires text or media";
+            return false;
+        }
+    } else {
+        if (!validateReactionExtra(a.extra, a.kind, error))
+            return false;
+        if (!a.text.empty() || !a.parent_id.empty() || !a.media.empty()) {
+            error = "reaction records cannot carry comment fields";
+            return false;
+        }
+    }
+    if (a.id != computePostActivityId(a)) {
+        error = "post activity id mismatch";
+        return false;
+    }
+    const std::string payload = postActivityPayload(a);
+    return verifyEnvelopePayload("peeria-post-activity-v1", payload, a.author,
+                                 a.auth.root_pk, a.auth.device_pk,
+                                 a.auth.device_cert, a.auth.root_chain,
+                                 a.auth.sig, postActivityCapability(a.kind),
+                                 now, skew_seconds, error);
+}
+
+} // namespace catalog
+} // namespace peeria

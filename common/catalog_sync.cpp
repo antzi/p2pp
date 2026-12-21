@@ -1,6 +1,7 @@
 #include "catalog_sync.h"
 #include "catalog_protocol.h"
 #include "collection_content.h"
+#include "json.h"
 
 #include <cstdlib>
 #include <set>
@@ -75,6 +76,8 @@ const char *catalogSyncTypeName(CatalogSyncType type)
     case CatalogSyncType::Collections: return "collections";
     case CatalogSyncType::WantCollectionBlocks: return "want_collection_blocks";
     case CatalogSyncType::CollectionBlocks: return "collection_blocks";
+    case CatalogSyncType::WantPostActivity: return "want_post_activity";
+    case CatalogSyncType::PostActivity: return "post_activity";
     }
     return "unknown";
 }
@@ -91,6 +94,10 @@ bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out)
         out = CatalogSyncType::WantCollectionBlocks;
     else if (name == "collection_blocks")
         out = CatalogSyncType::CollectionBlocks;
+    else if (name == "want_post_activity")
+        out = CatalogSyncType::WantPostActivity;
+    else if (name == "post_activity")
+        out = CatalogSyncType::PostActivity;
     else return false;
     return true;
 }
@@ -220,6 +227,44 @@ bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
                 bencode_list_append(ids, makeString(id));
             }
             bencode_dict_insert(root, "ids", ids);
+        }
+        break;
+    case CatalogSyncType::WantPostActivity:
+        if (!isHex(message.post_id, 64) ||
+            message.ids.size() > kMaxIds) {
+            freeTree(root);
+            error = "invalid want_post_activity request";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        {
+            bencode_t *known = bencode_new_list();
+            for (const std::string &id : message.ids) {
+                if (!isHex(id, 64)) {
+                    freeTree(known);
+                    freeTree(root);
+                    error = "invalid activity id in want_post_activity";
+                    return false;
+                }
+                bencode_list_append(known, makeString(id));
+            }
+            bencode_dict_insert(root, "ids", known);
+        }
+        break;
+    case CatalogSyncType::PostActivity:
+        if (!isHex(message.post_id, 64) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid post_activity response";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
         }
         break;
     default:
@@ -398,6 +443,58 @@ bool decodeCatalogSyncMessage(const std::string &raw,
         }
         break;
     }
+    case CatalogSyncType::WantPostActivity: {
+        const bencode_t *ids = nullptr;
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64) ||
+            !getListField(root, "ids", ids) ||
+            ids->u.list.count > kMaxIds) {
+            freeTree(root);
+            error = "malformed want_post_activity request";
+            return false;
+        }
+        for (size_t i = 0; i < ids->u.list.count; ++i) {
+            const bencode_t *iv = ids->u.list.items[i];
+            if (!iv || iv->type != BENCODE_STRING) {
+                freeTree(root);
+                error = "malformed activity id in want_post_activity";
+                return false;
+            }
+            std::string id(iv->u.string.data, iv->u.string.len);
+            if (!isHex(id, 64)) {
+                freeTree(root);
+                error = "malformed activity id in want_post_activity";
+                return false;
+            }
+            msg.ids.push_back(std::move(id));
+        }
+        break;
+    }
+    case CatalogSyncType::PostActivity: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed post_activity response";
+            return false;
+        }
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING ||
+                it->u.string.len == 0 || it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed post activity item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
     }
     freeTree(root);
     out = std::move(msg);
@@ -426,7 +523,9 @@ CatalogSyncMessage CatalogSyncSession::makeHeadUpdate(const FeedHead &head)
 bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
                                        uint64_t now,
                                        std::vector<CatalogSyncMessage> &replies,
-                                       std::string &error)
+                                       std::string &error,
+                                       std::vector<FeedEntry> *imported_entries,
+                                       std::vector<PostActivity> *imported_activity)
 {
     error.clear();
     replies.clear();
@@ -501,6 +600,7 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
         }
         uint64_t last_seq = 0;
         std::set<std::string> missing_collections;
+        std::set<std::string> missing_reference_authors;
         for (const std::string &raw : in.items) {
             FeedSegment parsed;
             if (!parseFeedSegmentJson(raw, parsed, error))
@@ -516,12 +616,29 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
                 FeedEntry entry;
                 if (!parseFeedEntryJson(eraw, entry, error))
                     return false;
+                if (imported_entries)
+                    imported_entries->push_back(entry);
                 for (const FeedMediaRef &m : entry.media) {
                     bool exists = false;
                     if (!m_store.hasCollection(m.collection, exists, error))
                         return false;
                     if (!exists)
                         missing_collections.insert(m.collection);
+                }
+                if (!entry.repost_of.empty() &&
+                    isHex(entry.repost_of, 64)) {
+                    FeedEntry target;
+                    if (!m_store.getEntryById(entry.repost_of, target, error)) {
+                        error.clear();
+                        json::Value extra;
+                        if (json::parse(entry.extra, extra) &&
+                            extra.isObject()) {
+                            const std::string ref_author =
+                                extra.getString("referenced_author", "");
+                            if (isHex(ref_author, 64))
+                                missing_reference_authors.insert(ref_author);
+                        }
+                    }
                 }
             }
         }
@@ -534,6 +651,22 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
                     break;
             }
             replies.push_back(std::move(want));
+        }
+        for (const std::string &ref_author : missing_reference_authors) {
+            if (replies.size() >= 12)
+                break;
+            FeedHead local;
+            if (!m_store.head(ref_author, local, error)) {
+                error.clear();
+                local = FeedHead();
+                local.author = ref_author;
+            }
+            CatalogSyncMessage req;
+            req.type = CatalogSyncType::WantSegments;
+            req.author = ref_author;
+            req.after_seq = local.head_seq;
+            req.limit = kDefaultSegmentBatch;
+            replies.push_back(std::move(req));
         }
         if (in.more && last_seq > 0) {
             CatalogSyncMessage req;
@@ -647,6 +780,88 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
             if (!m_store.setCollectionBlockHashes(collection_id, raw, now,
                                                   error))
                 return false;
+        }
+        return true;
+    }
+    case CatalogSyncType::WantPostActivity: {
+        if (!isHex(in.post_id, 64) || in.ids.size() > kMaxIds) {
+            error = "invalid want_post_activity request";
+            return false;
+        }
+        FeedEntry target;
+        if (!m_store.getEntryById(in.post_id, target, error)) {
+            /* Never reveal or accept activity for a post this node does not
+               hold; the requester may simply not be in this post swarm. */
+            error.clear();
+            return true;
+        }
+        std::set<std::string> known(in.ids.begin(), in.ids.end());
+        std::vector<StoredPostActivity> records;
+        if (!m_store.listPostActivity(in.post_id, 2048, records, error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::PostActivity;
+        out.post_id = in.post_id;
+        size_t bytes = 0;
+        bool remaining = false;
+        for (const StoredPostActivity &record : records) {
+            if (known.count(record.activity.id))
+                continue;
+            if (out.items.size() >= kMaxItems ||
+                (!out.items.empty() &&
+                 bytes + record.raw.size() > kMaxResponseBytes)) {
+                remaining = true;
+                continue;
+            }
+            if (record.raw.size() > kMaxResponseBytes) {
+                error = "stored post activity exceeds sync frame limit";
+                return false;
+            }
+            bytes += record.raw.size();
+            out.items.push_back(record.raw);
+        }
+        out.more = remaining;
+        if (!out.items.empty() || out.more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::PostActivity: {
+        if (!isHex(in.post_id, 64) || in.items.size() > kMaxItems) {
+            error = "invalid post_activity response";
+            return false;
+        }
+        FeedEntry target;
+        if (!m_store.getEntryById(in.post_id, target, error)) {
+            error.clear();
+            return true;
+        }
+        std::set<std::string> missing_collections;
+        for (const std::string &raw : in.items) {
+            PostActivity parsed;
+            bool inserted = false;
+            if (!m_store.addPostActivity(raw, now, &parsed, inserted, error))
+                return false;
+            if (inserted && imported_activity)
+                imported_activity->push_back(parsed);
+            if (!inserted)
+                continue;
+            for (const FeedMediaRef &m : parsed.media) {
+                bool exists = false;
+                if (!m_store.hasCollection(m.collection, exists, error))
+                    return false;
+                if (!exists)
+                    missing_collections.insert(m.collection);
+            }
+        }
+        if (!missing_collections.empty()) {
+            CatalogSyncMessage want;
+            want.type = CatalogSyncType::WantCollections;
+            for (const std::string &id : missing_collections) {
+                want.ids.push_back(id);
+                if (want.ids.size() >= kMaxIds)
+                    break;
+            }
+            replies.push_back(std::move(want));
         }
         return true;
     }

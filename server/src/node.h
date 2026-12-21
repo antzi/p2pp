@@ -264,9 +264,12 @@ public:
         std::string &response_json, std::string &error);
     bool catalogCommentsJson(const std::string &post_id, size_t limit,
                              std::string &response_json, std::string &error);
+    bool catalogPostActivityJson(const std::string &post_id, size_t limit,
+                                 std::string &response_json, std::string &error);
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
-                                std::string &response_json, std::string &error);
+                                std::string &response_json, std::string &error,
+                                const std::string &scope = "content");
     bool publishCatalogProfile(const std::string &name,
                                std::string &response_json, std::string &error);
     bool importCatalogCollectionRaw(const std::string &raw,
@@ -607,6 +610,15 @@ private:
                              const std::string &repost_of,
                              const std::string &extra,
                              std::string &response_json, std::string &error);
+    bool signAndStorePostActivity(peeria::catalog::PostActivity &activity,
+                                  std::string &error);
+    void broadcastPostActivity(const peeria::catalog::PostActivity &activity,
+                               const std::string &exclude_peer = "",
+                               p2pp_daemon_t *direct_daemon = nullptr);
+    void requestPostActivity(const std::string &post_id,
+                             const std::string &peer_pk = "",
+                             p2pp_daemon_t *direct_daemon = nullptr);
+    void ensurePostMediaRetained(const std::string &post_id);
     void flushPendingCatalog();
     bool saveWorkersLocked(std::string &error) const;
     bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);

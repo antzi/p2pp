@@ -155,6 +155,22 @@ bool CatalogStore::initSchema()
         "  PRIMARY KEY(author, seq));"
         "CREATE INDEX IF NOT EXISTS idx_pending_entries_author_seq "
         "  ON pending_entries(author, seq);"
+        "CREATE TABLE IF NOT EXISTS post_activity ("
+        "  id TEXT PRIMARY KEY,"
+        "  post_id TEXT NOT NULL,"
+        "  parent_id TEXT NOT NULL DEFAULT '',"
+        "  author TEXT NOT NULL,"
+        "  kind TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_post_activity_post "
+        "  ON post_activity(post_id, ts ASC, id ASC);"
+        "CREATE TABLE IF NOT EXISTS post_activity_peers ("
+        "  post_id TEXT NOT NULL,"
+        "  peer_pk TEXT NOT NULL,"
+        "  last_seen INTEGER NOT NULL,"
+        "  PRIMARY KEY(post_id, peer_pk));"
         "CREATE TABLE IF NOT EXISTS collections ("
         "  id TEXT PRIMARY KEY,"
         "  author TEXT NOT NULL,"
@@ -631,6 +647,232 @@ bool CatalogStore::getEntry(const std::string &author, uint64_t seq,
         return false;
     }
     return parseFeedEntryJson(colText(sel.stmt, 0), out, error);
+}
+
+bool CatalogStore::getEntryById(const std::string &id, FeedEntry &out,
+                                std::string &error) const
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(id, 64)) {
+        error = "entry id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const char *sql : {
+             "SELECT raw FROM entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM pending_entries WHERE id = ? LIMIT 1;",
+         }) {
+        Stmt sel;
+        if (!prepare(m_db, sql, sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW)
+            return parseFeedEntryJson(colText(sel.stmt, 0), out, error);
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    error = "entry not found";
+    return false;
+}
+
+bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
+                                   PostActivity *parsed, bool &inserted,
+                                   std::string &error)
+{
+    error.clear();
+    inserted = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    PostActivity activity;
+    if (!parsePostActivityJson(raw, activity, error))
+        return false;
+    if (!verifyPostActivity(activity, now, 300, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    {
+        Stmt exists;
+        if (!prepare(m_db, "SELECT raw FROM post_activity WHERE id = ?;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, activity.id);
+        int rc = sqlite3_step(exists.stmt);
+        if (rc == SQLITE_ROW) {
+            if (parsed)
+                *parsed = std::move(activity);
+            return true;
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO post_activity(id, post_id, parent_id, author, "
+                 "kind, ts, raw, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, activity.id);
+    bindText(ins.stmt, 2, activity.post_id);
+    bindText(ins.stmt, 3, activity.parent_id);
+    bindText(ins.stmt, 4, activity.author);
+    bindText(ins.stmt, 5, activity.kind);
+    sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(activity.ts));
+    bindText(ins.stmt, 7, raw);
+    sqlite3_bind_int64(ins.stmt, 8, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    inserted = true;
+    if (parsed)
+        *parsed = std::move(activity);
+    return true;
+}
+
+bool CatalogStore::getPostActivityRaw(const std::string &id, std::string &raw,
+                                      std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, "SELECT raw FROM post_activity WHERE id = ?;", sel,
+                 error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        raw = colText(sel.stmt, 0);
+        return true;
+    }
+    error = rc == SQLITE_DONE ? "post activity not found" : sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::listPostActivity(const std::string &post_id, size_t limit,
+                                    std::vector<StoredPostActivity> &out,
+                                    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    if (limit == 0)
+        limit = 200;
+    if (limit > 2048)
+        limit = 2048;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw FROM post_activity WHERE post_id = ? "
+                 "ORDER BY ts ASC, id ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, post_id);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            StoredPostActivity item;
+            item.raw = colText(sel.stmt, 0);
+            if (!parsePostActivityJson(item.raw, item.activity, error))
+                return false;
+            out.push_back(std::move(item));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::recordPostActivityPeer(const std::string &post_id,
+                                          const std::string &peer_pk,
+                                          uint64_t now, std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(post_id, 64) || !isHex(peer_pk, 64)) {
+        error = "post id and peer pk must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO post_activity_peers(post_id, peer_pk, last_seen) "
+                 "VALUES(?, ?, ?) ON CONFLICT(post_id, peer_pk) DO UPDATE SET "
+                 "last_seen = excluded.last_seen;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, post_id);
+    bindText(ins.stmt, 2, peer_pk);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::listPostActivityPeers(const std::string &post_id,
+                                         std::vector<std::string> &peers,
+                                         std::string &error) const
+{
+    error.clear();
+    peers.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT peer_pk FROM post_activity_peers WHERE post_id = ? "
+                 "ORDER BY last_seen DESC, peer_pk ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, post_id);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            peers.push_back(colText(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
 }
 
 bool CatalogStore::entriesAfter(const std::string &author, uint64_t after_seq,

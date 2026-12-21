@@ -23,7 +23,7 @@
 #include "web_ui_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.2.0"
+#define PEERIA_VERSION "0.3.0"
 #endif
 
 namespace {
@@ -1106,6 +1106,18 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             limit = static_cast<size_t>(std::strtoull(lit->second.c_str(), nullptr, 10));
         std::string response, err;
         if (!node.catalogCommentsJson(post_id, limit, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/activity" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        size_t limit = 500;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end() && !lit->second.empty())
+            limit = static_cast<size_t>(std::strtoull(lit->second.c_str(), nullptr, 10));
+        std::string response, err;
+        if (!node.catalogPostActivityJson(post_id, limit, response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
@@ -2203,9 +2215,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         const std::string post_id = rbody.getString("post_id", "");
         const std::string reaction = rbody.getString("reaction", "");
         const bool remove = rbody.getBool("remove", false);
+        const std::string scope = rbody.getString("scope", "content");
         std::string response, err;
         if (!node.publishCatalogReaction(post_id, reaction, remove, response,
-                                         err))
+                                         err, scope))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

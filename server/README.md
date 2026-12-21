@@ -246,10 +246,10 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |
 | GET | `/api/files` | — | Files available in the auto-share folder (for message attachments) |
-| GET | `/api/catalog/comments` | query `post_id` (64 hex), optional `limit` | List signed comment/reply feed entries for a post, oldest-first, with `post_id`/`parent_id` metadata |
-| POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed `comment` feed entry (validated against post/parent ids; synced through catalog protocol and excluded from the main feed) |
-| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`reaction`/`profile`; `comment` entries excluded from the main feed) with cursor pagination and author feed heads |
-| GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply feed entries for a post, oldest-first, with `post_id`/`parent_id` metadata |
+| GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
+| GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply activity records for a post, oldest-first |
+| POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post; exchanged only within the post swarm, never in author feeds |
+| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments excluded from the main feed) with cursor pagination and author feed heads |
 | GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
 | GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
 | GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking and progressively serves still-downloading audio/video by requesting/awaiting only the blocks needed for the requested range). If API token auth is on, use `?token=<token>` in media URLs. |
@@ -269,9 +269,9 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/endorsements` | `{"subject":"<hex64>","claims":[{"type":"identity_verified"},{"type":"name","value":"Alice"},{"type":"role","value":"moderator"},{"type":"custom.x","value":"…"}],"note":"…","visibility":"public","expires_days":730}` | Sign and publish an endorsement (root key on primary, or delegated/rotated device cert with `endorse` capability); notifies subject, contacts and linked devices |
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact catalog collection auto-fetch |
-| POST | `/api/catalog/posts` | `{"text":"…","media":[{"collection":"<64 hex>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}],"repost_of":"<entry id>"}` | Queue a signed catalog post/repost entry (sealed into a feed segment within ~1s) |
-| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"<optional comment id>","text":"…","media":[…]}` | Queue a signed `comment` feed entry/reply; validated post/parent ids, excluded from main feed, synced through catalog protocol |
-| POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false}` | Queue a signed catalog reaction entry in the author feed |
+| POST | `/api/catalog/posts` | `{"text":"…","media":[{"collection":"<64 hex>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}],"repost_of":"<entry id>"}` | Queue a signed catalog post/share entry (sealed within ~1s); `repost_of` must reference a locally held post and carries a signed `referenced_author` hint so contacts resolve the original post/feed from the sharer |
+| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"<optional comment id>","text":"…","media":[…]}` | Publish a signed post-swarm comment/reply activity record; target post and parent must be held locally; never enters author feeds |
+| POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false,"scope":"content|post"}` | Publish signed post-swarm activity: `scope:"content"` stores a `reaction`; `scope:"post"` stores an `assessment` (trust/doubt/quality signals) |
 | POST | `/api/catalog/profile` | `{"name":"…"}` | Queue a signed catalog profile entry |
 | POST | `/api/catalog/collections/local` | `{"title":"…","files":[{"path":"/shared/photo.jpg","collection_path":"media/photo.jpg"}]}` | Publish a signed local collection from files (Merkle block root + hashes) |
 | POST | `/api/catalog/collections/folder` | `{"folder":"/shared/album","recursive":true,"title":"…","max_files":64,"max_bytes":…}` | Share a folder as bounded signed collections |

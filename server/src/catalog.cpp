@@ -12,6 +12,7 @@
 #include "json.h"
 #include "media.h"
 #include "companion.h"
+#include "post_activity.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -86,28 +87,67 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
     uint8_t sender_pk[32];
     if (!parsePkHex(sender_pk_hex, sender_pk))
         return;
+    const std::string sender = lower(sender_pk_hex);
     cat::CatalogSyncMessage incoming;
     std::string error;
     if (!cat::decodeCatalogSyncMessage(raw, incoming, error)) {
         P2PP_WARN("rejecting malformed catalog frame from %s: %s",
-                  sender_pk_hex.substr(0, 12).c_str(), error.c_str());
+                  sender.substr(0, 12).c_str(), error.c_str());
         return;
     }
-    if (!filterCompanionCatalogMessage(lower(sender_pk_hex), incoming))
+    if (!filterCompanionCatalogMessage(sender, incoming))
         return;
-    std::lock_guard<std::mutex> lock(m_catalog_mutex);
-    if (!m_catalog_sync || !m_daemon)
-        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     std::vector<cat::CatalogSyncMessage> replies;
-    if (!m_catalog_sync->handleMessage(incoming, static_cast<uint64_t>(std::time(nullptr)),
-                                       replies, error)) {
-        P2PP_WARN("catalog sync handling failed for %s: %s",
-                  sender_pk_hex.substr(0, 12).c_str(), error.c_str());
-        return;
+    std::vector<cat::FeedEntry> imported_entries;
+    std::vector<cat::PostActivity> imported_activity;
+    p2pp_daemon_t *daemon = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_catalog_mutex);
+        if (!m_catalog_sync || !m_daemon)
+            return;
+        daemon = m_daemon;
+        if (!m_catalog_sync->handleMessage(incoming, now, replies, error,
+                                           &imported_entries,
+                                           &imported_activity)) {
+            P2PP_WARN("catalog sync handling failed for %s: %s",
+                      sender.substr(0, 12).c_str(), error.c_str());
+            return;
+        }
+        for (const cat::CatalogSyncMessage &reply : replies) {
+            if (!sendCatalogFrame(daemon, sender_pk, reply, error))
+                P2PP_DEBUG("catalog reply not delivered: %s", error.c_str());
+        }
     }
-    for (const cat::CatalogSyncMessage &reply : replies) {
-        if (!sendCatalogFrame(m_daemon, sender_pk, reply, error))
-            P2PP_DEBUG("catalog reply not delivered: %s", error.c_str());
+    if (!m_catalog)
+        return;
+
+    /* Remember peers that belong to a post's swarm.  Activity requests for
+       unknown posts are dropped by the sync session, so nothing leaks to
+       contacts that do not hold the post. */
+    if ((incoming.type == cat::CatalogSyncType::WantPostActivity ||
+         incoming.type == cat::CatalogSyncType::PostActivity) &&
+        cat::isHex(incoming.post_id, 64)) {
+        cat::FeedEntry target;
+        std::string err;
+        if (m_catalog->getEntryById(incoming.post_id, target, err))
+            m_catalog->recordPostActivityPeer(incoming.post_id, sender, now, err);
+    }
+    for (const cat::FeedEntry &entry : imported_entries) {
+        if (!(entry.kind == "post" || entry.kind == "repost" ||
+              entry.kind.empty()))
+            continue;
+        std::string err;
+        m_catalog->recordPostActivityPeer(entry.id, sender, now, err);
+        requestPostActivity(entry.id, sender, daemon);
+    }
+    for (const cat::PostActivity &activity : imported_activity) {
+        broadcastPostActivity(activity, sender, daemon);
+        std::ostringstream ev;
+        ev << "{\"type\":\"post_activity\",\"id\":" << quote(activity.id)
+           << ",\"post_id\":" << quote(activity.post_id)
+           << ",\"kind\":" << quote(activity.kind) << "}";
+        publishStreamEvent("catalog", ev.str());
     }
 }
 
@@ -137,11 +177,203 @@ bool Node::requestCatalogCollectionMessage(const std::string &peer_pk_hex,
 bool Node::publishCatalogPost(
     const std::string &text,
     const std::vector<cat::FeedMediaRef> &media,
-    const std::string &repost_of,
+    const std::string &raw_repost_of,
     std::string &response_json, std::string &error)
 {
-    return publishCatalogEntry("post", text, media, repost_of, "", response_json,
-                               error);
+    error.clear();
+    const std::string repost_of = lower(raw_repost_of);
+    std::string extra;
+    if (!repost_of.empty()) {
+        if (!cat::isHex(repost_of, 64)) {
+            error = "repost_of must be 64 hexadecimal characters";
+            return false;
+        }
+        cat::FeedEntry target;
+        if (!m_catalog || !m_catalog->getEntryById(repost_of, target, error)) {
+            error = "shared post not found locally; sync the post before sharing";
+            return false;
+        }
+        extra = "{\"referenced_author\":" + quote(lower(target.author)) + "}";
+    }
+    const bool ok = publishCatalogEntry("post", text, media, repost_of, extra,
+                                        response_json, error);
+    if (ok && cat::isHex(repost_of, 64))
+        ensurePostMediaRetained(repost_of);
+    return ok;
+}
+
+bool Node::signAndStorePostActivity(cat::PostActivity &activity,
+                                    std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!cat::isHex(m_identity_pk_hex, 64) || !cat::isHex(m_root_pk_hex, 64) ||
+        !cat::isHex(m_device_pk_hex, 64) || m_device_cert_token.empty()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    activity.author = m_identity_pk_hex;
+    if (activity.ts == 0)
+        activity.ts = static_cast<uint64_t>(std::time(nullptr));
+    activity.auth.root_pk = m_root_pk_hex;
+    activity.auth.device_pk = m_device_pk_hex;
+    activity.auth.device_cert = m_device_cert_token;
+    activity.auth.root_chain = m_root_chain_tokens;
+    std::string signing_bytes;
+    if (!cat::preparePostActivity(activity, signing_bytes, error))
+        return false;
+    bool signed_ok = false;
+    const bool synced = callSync([&](p2pp_daemon_t *d) {
+        uint8_t sig[64] = {0};
+        if (p2pp_daemon_sign(
+                d, reinterpret_cast<const unsigned char *>(signing_bytes.data()),
+                signing_bytes.size(), sig) == 0) {
+            activity.auth.sig = cat::toHex(sig, sizeof(sig));
+            signed_ok = true;
+        }
+    }, 10000);
+    if (!synced || !signed_ok) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    const std::string raw = cat::buildPostActivityJson(activity);
+    bool inserted = false;
+    if (!m_catalog->addPostActivity(raw,
+                                    static_cast<uint64_t>(std::time(nullptr)),
+                                    nullptr, inserted, error))
+        return false;
+    return true;
+}
+
+void Node::broadcastPostActivity(const cat::PostActivity &activity,
+                                 const std::string &exclude_peer,
+                                 p2pp_daemon_t *direct_daemon)
+{
+    if (!m_catalog || !m_catalog_sync || !cat::isHex(activity.post_id, 64))
+        return;
+    std::vector<std::string> peers;
+    std::string err;
+    m_catalog->listPostActivityPeers(activity.post_id, peers, err);
+    cat::FeedEntry target;
+    if (m_catalog->getEntryById(activity.post_id, target, err) &&
+        cat::isHex(target.author, 64))
+        peers.push_back(lower(target.author));
+    cat::CatalogSyncMessage msg;
+    msg.type = cat::CatalogSyncType::PostActivity;
+    msg.post_id = activity.post_id;
+    msg.items.push_back(cat::buildPostActivityJson(activity));
+    std::string wire;
+    if (!cat::encodeCatalogSyncMessage(msg, wire, err))
+        return;
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!cat::isHex(peer, 64) || peer == exclude_peer ||
+            !sent.insert(peer).second)
+            continue;
+        uint8_t pk[32];
+        if (!parsePkHex(peer, pk))
+            continue;
+        if (direct_daemon) {
+            p2pp_send_catalog_message(direct_daemon, pk, wire.data(),
+                                      wire.size());
+        } else {
+            callSync([&](p2pp_daemon_t *d) {
+                p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+            }, 10000);
+        }
+    }
+}
+
+void Node::requestPostActivity(const std::string &post_id,
+                               const std::string &peer_pk,
+                               p2pp_daemon_t *direct_daemon)
+{
+    if (!m_catalog || !m_catalog_sync || !cat::isHex(post_id, 64))
+        return;
+    cat::CatalogSyncMessage req;
+    req.type = cat::CatalogSyncType::WantPostActivity;
+    req.post_id = post_id;
+    std::vector<cat::StoredPostActivity> records;
+    std::string err;
+    if (m_catalog->listPostActivity(post_id, 2048, records, err)) {
+        const size_t start = records.size() > 64 ? records.size() - 64 : 0;
+        for (size_t i = start; i < records.size(); ++i)
+            req.ids.push_back(records[i].activity.id);
+    }
+    std::string wire;
+    if (!cat::encodeCatalogSyncMessage(req, wire, err))
+        return;
+    std::vector<std::string> peers;
+    if (cat::isHex(peer_pk, 64)) {
+        peers.push_back(lower(peer_pk));
+    } else {
+        m_catalog->listPostActivityPeers(post_id, peers, err);
+        cat::FeedEntry target;
+        if (m_catalog->getEntryById(post_id, target, err) &&
+            cat::isHex(target.author, 64))
+            peers.push_back(lower(target.author));
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!cat::isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        uint8_t pk[32];
+        if (!parsePkHex(peer, pk))
+            continue;
+        if (direct_daemon) {
+            p2pp_send_catalog_message(direct_daemon, pk, wire.data(),
+                                      wire.size());
+        } else {
+            callSync([&](p2pp_daemon_t *d) {
+                p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+            }, 10000);
+        }
+    }
+}
+
+void Node::ensurePostMediaRetained(const std::string &post_id)
+{
+    if (!m_catalog || !cat::isHex(post_id, 64))
+        return;
+    cat::FeedEntry target;
+    std::string err;
+    if (!m_catalog->getEntryById(post_id, target, err))
+        return;
+    std::set<std::string> seen;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    for (const cat::FeedMediaRef &ref : target.media) {
+        if (!seen.insert(ref.collection).second)
+            continue;
+        cat::CollectionManifest manifest;
+        if (!m_catalog->getCollection(ref.collection, manifest, err))
+            continue;
+        bool blocks_known = false;
+        if (!m_catalog->hasCollectionBlockHashes(ref.collection, blocks_known,
+                                                 err) ||
+            !blocks_known)
+            continue;
+        uint64_t present = 0;
+        if (!m_catalog->countPresentBlocks(ref.collection, present, err))
+            continue;
+        const uint64_t count =
+            manifest.block_size > 0
+                ? (manifest.total_size + manifest.block_size - 1) /
+                      manifest.block_size
+                : 0;
+        /* Retain original media for comments/shares; the user can unpin it
+           explicitly until the full retention-policy tiering is wired in. */
+        m_catalog->setCollectionPinned(ref.collection, true, now, err);
+        if (count == 0 || present >= count)
+            continue;
+        std::string response;
+        std::string fetch_err;
+        fetchCatalogCollectionContent(ref.collection, {}, response, fetch_err);
+    }
 }
 
 bool Node::publishCatalogComment(
@@ -150,6 +382,7 @@ bool Node::publishCatalogComment(
     const std::vector<cat::FeedMediaRef> &media,
     std::string &response_json, std::string &error)
 {
+    error.clear();
     const std::string pid = lower(post_id);
     const std::string parent = lower(parent_id);
     if (!cat::isHex(pid, 64)) {
@@ -165,17 +398,59 @@ bool Node::publishCatalogComment(
         error = "comment text or media is required";
         return false;
     }
-    std::string extra = "{\"post_id\":" + quote(pid) +
-                        ",\"parent_id\":" + quote(parent) + "}";
-    return publishCatalogEntry("comment", clean_text, media, "", extra,
-                               response_json, error);
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::FeedEntry target;
+    if (!m_catalog->getEntryById(pid, target, error)) {
+        error = "post not found locally; sync the post before commenting";
+        return false;
+    }
+    if (!parent.empty()) {
+        std::string praw;
+        cat::PostActivity parent_activity;
+        if (!m_catalog->getPostActivityRaw(parent, praw, error) ||
+            !cat::parsePostActivityJson(praw, parent_activity, error) ||
+            parent_activity.kind != "comment" ||
+            parent_activity.post_id != pid) {
+            error = "parent comment not found on this post";
+            return false;
+        }
+    }
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    cat::PostActivity activity;
+    activity.kind = "comment";
+    activity.post_id = pid;
+    activity.parent_id = parent;
+    activity.text = clean_text;
+    activity.media = media;
+    activity.ts = static_cast<uint64_t>(std::time(nullptr));
+    activity.extra = "{\"post_id\":" + quote(pid) +
+                     ",\"parent_id\":" + quote(parent) + "}";
+    if (!signAndStorePostActivity(activity, error))
+        return false;
+    const std::string raw = trimTrailingNewline(cat::buildPostActivityJson(activity));
+    std::ostringstream out;
+    out << "{\"ok\":true,\"id\":" << quote(activity.id)
+        << ",\"kind\":\"comment\",\"post_id\":" << quote(pid)
+        << ",\"parent_id\":" << quote(parent)
+        << ",\"ts\":" << activity.ts
+        << ",\"pending\":false,\"activity\":" << raw << "}\n";
+    response_json = out.str();
+    broadcastPostActivity(activity);
+    ensurePostMediaRetained(pid);
+    addActivity("catalog", "Published comment " + activity.id.substr(0, 12));
+    return true;
 }
 
 bool Node::publishCatalogReaction(const std::string &post_id,
                                   const std::string &reaction, bool remove,
                                   std::string &response_json,
-                                  std::string &error)
+                                  std::string &error,
+                                  const std::string &scope)
 {
+    error.clear();
     std::string pid = lower(post_id);
     if (!cat::isHex(pid, 64)) {
         error = "post_id must be 64 hexadecimal characters";
@@ -185,11 +460,49 @@ bool Node::publishCatalogReaction(const std::string &post_id,
         error = "reaction is required";
         return false;
     }
-    std::string extra = "{\"post_id\":" + quote(pid) +
-                        ",\"reaction\":" + quote(reaction) +
-                        ",\"remove\":" + (remove ? "true" : "false") + "}";
-    return publishCatalogEntry("reaction", "", {}, "", extra, response_json,
-                               error);
+    std::string clean_scope = lower(scope);
+    if (clean_scope.empty())
+        clean_scope = "content";
+    if (clean_scope != "content" && clean_scope != "post") {
+        error = "reaction scope must be content or post";
+        return false;
+    }
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::FeedEntry target;
+    if (!m_catalog->getEntryById(pid, target, error)) {
+        error = "post not found locally; sync the post before reacting";
+        return false;
+    }
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    cat::PostActivity activity;
+    activity.kind = clean_scope == "post" ? "assessment" : "reaction";
+    activity.post_id = pid;
+    activity.ts = static_cast<uint64_t>(std::time(nullptr));
+    activity.extra = "{\"post_id\":" + quote(pid) +
+                     ",\"reaction\":" + quote(reaction) +
+                     ",\"scope\":" + quote(clean_scope) +
+                     ",\"remove\":" + (remove ? "true" : "false") + "}";
+    if (!signAndStorePostActivity(activity, error))
+        return false;
+    const std::string raw = trimTrailingNewline(cat::buildPostActivityJson(activity));
+    std::ostringstream out;
+    out << "{\"ok\":true,\"id\":" << quote(activity.id)
+        << ",\"kind\":" << quote(activity.kind)
+        << ",\"post_id\":" << quote(pid)
+        << ",\"scope\":" << quote(clean_scope)
+        << ",\"reaction\":" << quote(reaction)
+        << ",\"remove\":" << (remove ? "true" : "false")
+        << ",\"pending\":false,\"activity\":" << raw << "}\n";
+    response_json = out.str();
+    broadcastPostActivity(activity);
+    if (activity.kind == "reaction" && !remove)
+        ensurePostMediaRetained(pid);
+    addActivity("catalog", "Published " + activity.kind + " " +
+                               activity.id.substr(0, 12));
+    return true;
 }
 
 bool Node::publishCatalogProfile(const std::string &name,
@@ -713,7 +1026,8 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     out << "{\"ok\":true,\"entries\":[";
     bool first = true;
     for (const cat::FeedEntry &e : entries) {
-        if (e.kind == "comment")
+        if (e.kind == "comment" || e.kind == "reaction" ||
+            e.kind == "assessment")
             continue;
         if (!first) out << ",";
         first = false;
@@ -739,9 +1053,45 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     return true;
 }
 
+bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
+                                   std::string &response_json,
+                                   std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    if (!cat::isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (limit == 0)
+        limit = 500;
+    if (limit > 2048)
+        limit = 2048;
+    std::vector<cat::StoredPostActivity> records;
+    if (!m_catalog->listPostActivity(pid, limit, records, error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"post_id\":" << quote(pid)
+        << ",\"records\":[";
+    bool first = true;
+    for (const cat::StoredPostActivity &record : records) {
+        if (!first) out << ",";
+        first = false;
+        out << trimTrailingNewline(record.raw);
+    }
+    out << "]}\n";
+    response_json = out.str();
+    return true;
+}
+
 bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
                                std::string &response_json, std::string &error)
 {
+    error.clear();
     if (!m_catalog) {
         error = "catalog store unavailable";
         return false;
@@ -755,50 +1105,25 @@ bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
         limit = 200;
     if (limit > 1000)
         limit = 1000;
-    std::vector<cat::FeedHead> heads;
-    if (!m_catalog->listFeeds(1024, heads, error))
+    std::vector<cat::StoredPostActivity> records;
+    std::vector<const cat::StoredPostActivity *> comments;
+    if (!m_catalog->listPostActivity(pid, 2048, records, error))
         return false;
-    std::vector<cat::FeedEntry> comments;
-    for (const cat::FeedHead &head : heads) {
-        uint64_t after = 0;
-        while (comments.size() < limit * 4) {
-            std::vector<cat::FeedEntry> batch;
-            if (!m_catalog->entriesAfter(head.author, after, 200, batch, error))
-                break;
-            if (batch.empty())
-                break;
-            for (const cat::FeedEntry &e : batch) {
-                after = std::max(after, e.seq);
-                if (e.kind != "comment")
-                    continue;
-                // parse extra post_id
-                peeria::json::Value extra;
-                if (!peeria::json::parse(e.extra, extra) || !extra.isObject())
-                    continue;
-                if (lower(extra.getString("post_id", "")) != pid)
-                    continue;
-                comments.push_back(e);
-            }
-            if (batch.size() < 200)
-                break;
-        }
+    for (const cat::StoredPostActivity &record : records) {
+        if (record.activity.kind != "comment")
+            continue;
+        comments.push_back(&record);
+        if (comments.size() >= limit)
+            break;
     }
-    std::sort(comments.begin(), comments.end(),
-              [](const cat::FeedEntry &a, const cat::FeedEntry &b) {
-                  if (a.ts != b.ts) return a.ts < b.ts;
-                  if (a.seq != b.seq) return a.seq < b.seq;
-                  return a.id < b.id;
-              });
-    if (comments.size() > limit)
-        comments.resize(limit);
     std::ostringstream out;
     out << "{\"ok\":true,\"post_id\":" << quote(pid)
         << ",\"count\":" << comments.size() << ",\"comments\":[";
     bool first = true;
-    for (const cat::FeedEntry &e : comments) {
+    for (const cat::StoredPostActivity *record : comments) {
         if (!first) out << ",";
         first = false;
-        out << trimTrailingNewline(cat::buildFeedEntryJson(e));
+        out << trimTrailingNewline(record->raw);
     }
     out << "]}\n";
     response_json = out.str();
@@ -877,6 +1202,9 @@ bool Node::catalogCollectionJson(const std::string &id,
     uint64_t blocks_present = 0;
     if (!m_catalog->countPresentBlocks(id, blocks_present, error))
         return false;
+    bool pinned = false;
+    if (!m_catalog->isCollectionPinned(id, pinned, error))
+        return false;
     const uint64_t block_count = manifest.block_size > 0
         ? (manifest.total_size + manifest.block_size - 1) / manifest.block_size
         : 0;
@@ -886,7 +1214,9 @@ bool Node::catalogCollectionJson(const std::string &id,
                     (blocks_known ? "true" : "false") +
                     ",\"block_count\":" + std::to_string(block_count) +
                     ",\"blocks_present\":" +
-                    std::to_string(blocks_present) + "}\n";
+                    std::to_string(blocks_present) +
+                    ",\"pinned\":" +
+                    (pinned ? "true" : "false") + "}\n";
     return true;
 }
 

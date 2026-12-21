@@ -1,4 +1,6 @@
 #include "catalog_client.h"
+#include "post_activity.h"
+#include "json.h"
 
 #include <algorithm>
 #include <array>
@@ -123,20 +125,43 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
 {
     if (!m_store || !m_sync || !isHex(sender_pk_hex, 64) || raw.empty())
         return;
+    const std::string sender = lower(sender_pk_hex);
     CatalogSyncMessage incoming;
     std::string error;
     if (!decodeCatalogSyncMessage(raw, incoming, error))
         return;
     std::vector<CatalogSyncMessage> replies;
-    if (!m_sync->handleMessage(incoming, now, replies, error))
+    std::vector<FeedEntry> imported_entries;
+    std::vector<PostActivity> imported_activity;
+    if (!m_sync->handleMessage(incoming, now, replies, error,
+                               &imported_entries, &imported_activity))
         return;
-    if (!m_cb.send_catalog)
-        return;
-    for (const CatalogSyncMessage &reply : replies) {
-        std::string wire;
-        if (encodeCatalogSyncMessage(reply, wire, error))
-            m_cb.send_catalog(sender_pk_hex, wire);
+    if (m_cb.send_catalog) {
+        for (const CatalogSyncMessage &reply : replies) {
+            std::string wire;
+            if (encodeCatalogSyncMessage(reply, wire, error))
+                m_cb.send_catalog(sender, wire);
+        }
     }
+
+    if ((incoming.type == CatalogSyncType::WantPostActivity ||
+         incoming.type == CatalogSyncType::PostActivity) &&
+        isHex(incoming.post_id, 64)) {
+        FeedEntry target;
+        std::string err;
+        if (m_store->getEntryById(incoming.post_id, target, err))
+            m_store->recordPostActivityPeer(incoming.post_id, sender, now, err);
+    }
+    for (const FeedEntry &entry : imported_entries) {
+        if (!(entry.kind == "post" || entry.kind == "repost" ||
+              entry.kind.empty()))
+            continue;
+        std::string err;
+        m_store->recordPostActivityPeer(entry.id, sender, now, err);
+        requestPostActivity(entry.id, sender);
+    }
+    for (const PostActivity &activity : imported_activity)
+        broadcastPostActivity(activity, sender);
 }
 
 bool CatalogClient::publishEntry(const std::string &kind,
@@ -156,6 +181,45 @@ bool CatalogClient::publishEntry(const std::string &kind,
         return false;
     }
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const std::string normalized_repost = lower(repost_of);
+    std::string merged_extra = extra;
+    if (!normalized_repost.empty()) {
+        if (!isHex(normalized_repost, 64)) {
+            error = "repost_of must be 64 hexadecimal characters";
+            return false;
+        }
+        FeedEntry target;
+        if (!m_store->getEntryById(normalized_repost, target, error)) {
+            error = "shared post not found locally; sync the post before sharing";
+            return false;
+        }
+        bool have_extra_obj = !merged_extra.empty();
+        bool have_ref_author = false;
+        if (have_extra_obj) {
+            json::Value parsed;
+            if (!json::parse(merged_extra, parsed, &error) || !parsed.isObject()) {
+                error = "post extra metadata must be a JSON object";
+                return false;
+            }
+            have_ref_author = parsed.has("referenced_author");
+        }
+        if (!have_ref_author) {
+            const std::string field =
+                "\"referenced_author\":" + json::quote(lower(target.author));
+            if (!have_extra_obj) {
+                merged_extra = "{" + field + "}";
+            } else {
+                size_t pos = merged_extra.find_last_of('}');
+                std::string before = merged_extra.substr(0, pos);
+                while (!before.empty() &&
+                       (before.back() == ' ' || before.back() == '\n' ||
+                        before.back() == '\r' || before.back() == '\t'))
+                    before.pop_back();
+                const bool empty_obj = !before.empty() && before.back() == '{';
+                merged_extra = before + (empty_obj ? "" : ",") + field + "}";
+            }
+        }
+    }
     uint64_t seq = 0;
     if (!m_store->allocateSeq(m_identity.identity_pk, seq, error))
         return false;
@@ -166,8 +230,8 @@ bool CatalogClient::publishEntry(const std::string &kind,
     entry.ts = now;
     entry.text = text;
     entry.media = media;
-    entry.repost_of = repost_of;
-    entry.extra = extra;
+    entry.repost_of = normalized_repost.empty() ? repost_of : normalized_repost;
+    entry.extra = merged_extra;
     entry.auth = authFields();
     std::string signing_bytes;
     if (!prepareFeedEntry(entry, signing_bytes, error))
@@ -182,6 +246,8 @@ bool CatalogClient::publishEntry(const std::string &kind,
     if (!m_store->addPendingEntry(entry, raw, now, error))
         return false;
     out_entry = entry;
+    if (isHex(normalized_repost, 64))
+        ensurePostMediaRetained(normalized_repost, now);
     return true;
 }
 
@@ -271,6 +337,275 @@ bool CatalogClient::flushPending(uint64_t now, std::string &error)
             break;
     }
     return true;
+}
+
+bool CatalogClient::signAndStorePostActivity(PostActivity &activity,
+                                             uint64_t now,
+                                             std::string &error)
+{
+    error.clear();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!identityReady()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    activity.author = m_identity.identity_pk;
+    if (activity.ts == 0)
+        activity.ts = now == 0 ? static_cast<uint64_t>(std::time(nullptr)) : now;
+    activity.auth = authFields();
+    std::string signing_bytes;
+    if (!preparePostActivity(activity, signing_bytes, error))
+        return false;
+    std::string sig_hex;
+    if (!signWithCallbacks(signing_bytes, sig_hex)) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    activity.auth.sig = sig_hex;
+    const std::string raw = buildPostActivityJson(activity);
+    bool inserted = false;
+    if (!m_store->addPostActivity(raw, now == 0 ? static_cast<uint64_t>(std::time(nullptr)) : now,
+                                  nullptr, inserted, error))
+        return false;
+    return true;
+}
+
+void CatalogClient::broadcastPostActivity(const PostActivity &activity,
+                                          const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || !isHex(activity.post_id, 64))
+        return;
+    std::vector<std::string> peers;
+    std::string error;
+    m_store->listPostActivityPeers(activity.post_id, peers, error);
+    FeedEntry target;
+    if (m_store->getEntryById(activity.post_id, target, error) &&
+        isHex(target.author, 64))
+        peers.push_back(lower(target.author));
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::PostActivity;
+    msg.post_id = activity.post_id;
+    msg.items.push_back(buildPostActivityJson(activity));
+    std::string wire;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == exclude_pk_hex ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+bool CatalogClient::publishComment(const std::string &post_id,
+                                   const std::string &parent_id,
+                                   const std::string &text,
+                                   const std::vector<FeedMediaRef> &media,
+                                   PostActivity &out_activity,
+                                   std::string &error, uint64_t now)
+{
+    error.clear();
+    if (!m_store || !m_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    const std::string parent = lower(parent_id);
+    if (!isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (!parent.empty() && !isHex(parent, 64)) {
+        error = "parent_id must be empty or 64 hexadecimal characters";
+        return false;
+    }
+    if (text.empty() && media.empty()) {
+        error = "comment text or media is required";
+        return false;
+    }
+    FeedEntry target;
+    if (!m_store->getEntryById(pid, target, error)) {
+        error = "post not found locally; sync the post before commenting";
+        return false;
+    }
+    if (!parent.empty()) {
+        std::string praw;
+        PostActivity parent_activity;
+        if (!m_store->getPostActivityRaw(parent, praw, error) ||
+            !parsePostActivityJson(praw, parent_activity, error) ||
+            parent_activity.kind != "comment" ||
+            parent_activity.post_id != pid) {
+            error = "parent comment not found on this post";
+            return false;
+        }
+    }
+    if (now == 0)
+        now = static_cast<uint64_t>(std::time(nullptr));
+    PostActivity activity;
+    activity.kind = "comment";
+    activity.post_id = pid;
+    activity.parent_id = parent;
+    activity.text = text;
+    activity.media = media;
+    activity.ts = now;
+    activity.extra = "{\"post_id\":" + json::quote(pid) +
+                     ",\"parent_id\":" + json::quote(parent) + "}";
+    if (!signAndStorePostActivity(activity, now, error))
+        return false;
+    out_activity = activity;
+    broadcastPostActivity(activity);
+    ensurePostMediaRetained(pid, now);
+    return true;
+}
+
+bool CatalogClient::publishReaction(const std::string &post_id,
+                                    const std::string &reaction, bool remove,
+                                    const std::string &scope,
+                                    PostActivity &out_activity,
+                                    std::string &error, uint64_t now)
+{
+    error.clear();
+    if (!m_store || !m_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    if (!isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (reaction.empty() || reaction.size() > 64) {
+        error = "reaction is required";
+        return false;
+    }
+    const std::string clean_scope =
+        scope.empty() ? std::string("content") : lower(scope);
+    if (clean_scope != "content" && clean_scope != "post") {
+        error = "reaction scope must be content or post";
+        return false;
+    }
+    FeedEntry target;
+    if (!m_store->getEntryById(pid, target, error)) {
+        error = "post not found locally; sync the post before reacting";
+        return false;
+    }
+    if (now == 0)
+        now = static_cast<uint64_t>(std::time(nullptr));
+    PostActivity activity;
+    activity.kind = clean_scope == "post" ? "assessment" : "reaction";
+    activity.post_id = pid;
+    activity.ts = now;
+    activity.extra = "{\"post_id\":" + json::quote(pid) +
+                     ",\"reaction\":" + json::quote(reaction) +
+                     ",\"scope\":" + json::quote(clean_scope) +
+                     ",\"remove\":" + (remove ? "true" : "false") + "}";
+    if (!signAndStorePostActivity(activity, now, error))
+        return false;
+    out_activity = activity;
+    broadcastPostActivity(activity);
+    if (activity.kind == "reaction" && !remove)
+        ensurePostMediaRetained(pid, now);
+    return true;
+}
+
+bool CatalogClient::listPostActivity(const std::string &post_id,
+                                     size_t limit,
+                                     std::vector<StoredPostActivity> &out,
+                                     std::string &error) const
+{
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    return m_store->listPostActivity(post_id, limit, out, error);
+}
+
+void CatalogClient::requestPostActivity(const std::string &post_id,
+                                        const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog ||
+        !isHex(post_id, 64))
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    auto last = m_activity_requested.find(post_id);
+    if (last != m_activity_requested.end() && now < last->second + 15)
+        return;
+    m_activity_requested[post_id] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantPostActivity;
+    req.post_id = post_id;
+    std::vector<StoredPostActivity> records;
+    std::string error;
+    if (m_store->listPostActivity(post_id, 2048, records, error)) {
+        const size_t start = records.size() > 64 ? records.size() - 64 : 0;
+        for (size_t i = start; i < records.size(); ++i)
+            req.ids.push_back(records[i].activity.id);
+    }
+    std::string wire;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        m_store->listPostActivityPeers(post_id, peers, error);
+        FeedEntry target;
+        if (m_store->getEntryById(post_id, target, error) &&
+            isHex(target.author, 64))
+            peers.push_back(lower(target.author));
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::ensurePostMediaRetained(const std::string &post_id,
+                                            uint64_t now)
+{
+    if (!m_store || !isHex(post_id, 64))
+        return;
+    FeedEntry target;
+    std::string error;
+    if (!m_store->getEntryById(post_id, target, error))
+        return;
+    if (now == 0)
+        now = static_cast<uint64_t>(std::time(nullptr));
+    std::set<std::string> seen;
+    for (const FeedMediaRef &ref : target.media) {
+        if (!seen.insert(ref.collection).second)
+            continue;
+        CollectionManifest manifest;
+        if (!m_store->getCollection(ref.collection, manifest, error))
+            continue;
+        bool blocks_known = false;
+        if (!m_store->hasCollectionBlockHashes(ref.collection, blocks_known,
+                                               error) ||
+            !blocks_known)
+            continue;
+        uint64_t present = 0;
+        if (!m_store->countPresentBlocks(ref.collection, present, error))
+            continue;
+        const uint64_t count =
+            manifest.block_size > 0
+                ? (manifest.total_size + manifest.block_size - 1) /
+                      manifest.block_size
+                : 0;
+        m_store->setCollectionPinned(ref.collection, true, now, error);
+        if (count == 0 || present >= count)
+            continue;
+        CatalogFetchResult result;
+        std::string fetch_error;
+        fetchCollection(ref.collection, {}, now, result, fetch_error);
+    }
 }
 
 void CatalogClient::sendHaveBlocks(

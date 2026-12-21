@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Integration checks for signed catalog post comments and replies.
+"""Integration checks for signed post-swarm comments, reactions and replies.
 
-Covers publishing top-level comments/replies, validation, feed exclusion,
-catalog-sync propagation to a paired delegated device, and comments published
-from the delegated device syncing back to the primary.
+Covers publishing top-level comments/replies/content reactions/post assessments,
+validation, feed exclusion, catalog-sync propagation to a paired delegated
+device, and activity published from the delegated device syncing back to the
+primary.
 """
 
 from __future__ import annotations
@@ -75,19 +76,46 @@ def main() -> int:
               second.get("text") == "reply comment" and
               first.get("device_cert") and len(first.get("sig", "")) == 128 and
               second.get("device_cert") and len(second.get("sig", "")) == 128,
-              "comments are signed feed entries with text and parent metadata")
+              "comments are signed post-activity records with text and parent metadata")
         reply_extra = json.loads(second.get("extra", "{}"))
         check(reply_extra.get("post_id") == post_id and
               reply_extra.get("parent_id") == comment_id,
               "reply stores post_id and parent_id metadata")
+        status, reaction = primary.post("/api/catalog/reactions", {
+            "post_id": post_id, "reaction": "👍"})
+        check(status == 200 and reaction.get("kind") == "reaction",
+              "primary publishes a content reaction activity")
+        status, assessment = primary.post("/api/catalog/reactions", {
+            "post_id": post_id, "reaction": "trust", "scope": "post"})
+        check(status == 200 and assessment.get("kind") == "assessment",
+              "primary publishes a post-quality assessment activity")
+
+        def primary_activity():
+            status, data = primary.get("/api/catalog/activity?post_id=" + post_id)
+            kinds = [r.get("kind") for r in data.get("records", [])]
+            return data if status == 200 and "reaction" in kinds and \
+                "assessment" in kinds else None
+
+        act = wait_until(primary_activity, timeout=15,
+                         description="activity API exposes reactions and assessments")
+        scopes = {r.get("kind"): json.loads(r.get("extra", "{}")).get("scope")
+                  for r in act.get("records", []) if r.get("kind") != "comment"}
+        check(scopes.get("reaction") == "content" and
+              scopes.get("assessment") == "post",
+              "activity API separates content reactions from post assessments")
+
         _, feed = primary.get("/api/catalog/feed?limit=50")
-        check(all(e.get("kind") != "comment" for e in feed.get("entries", [])) and
+        feed_kinds = {e.get("kind") for e in feed.get("entries", [])}
+        check(not ({"comment", "reaction", "assessment"} & feed_kinds) and
               any(e.get("id") == post_id for e in feed.get("entries", [])),
-              "main feed excludes comment entries while keeping the post")
+              "main feed excludes post activity while keeping the post")
 
         status, _ = primary.post("/api/catalog/comments", {
             "post_id": "not-a-post", "text": "bad"})
         check(status == 400, "comment rejects invalid post_id")
+        status, _ = primary.post("/api/catalog/comments", {
+            "post_id": "f" * 64, "text": "unknown"})
+        check(status == 400, "comment rejects post that is not held locally")
         status, _ = primary.post("/api/catalog/comments", {
             "post_id": post_id, "text": "   "})
         check(status == 400, "comment rejects empty text")
