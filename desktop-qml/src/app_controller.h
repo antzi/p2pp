@@ -60,6 +60,12 @@ class AppController : public QObject {
     Q_PROPERTY(QString onboardingError READ onboardingError NOTIFY onboardingChanged)
     Q_PROPERTY(QString primaryLinkStatus READ primaryLinkStatus NOTIFY primaryLinkStatusChanged)
     Q_PROPERTY(bool primaryLinkConnected READ primaryLinkConnected NOTIFY primaryLinkStatusChanged)
+    Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY versionCheckChanged)
+    Q_PROPERTY(QString versionCheckStatus READ versionCheckStatus NOTIFY versionCheckChanged)
+    Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY versionCheckChanged)
+    Q_PROPERTY(bool versionCheckBusy READ versionCheckBusy NOTIFY versionCheckChanged)
+    Q_PROPERTY(QString updateUrl READ updateUrl NOTIFY versionCheckChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
 
@@ -103,6 +109,12 @@ public:
     QString onboardingError() const { return m_onboardingError; }
     QString primaryLinkStatus() const { return m_primaryLinkStatus; }
     bool primaryLinkConnected() const { return m_primaryLinkConnected; }
+    QString appVersion() const { return QStringLiteral(PEERIA_VERSION); }
+    QString latestVersion() const { return m_latestVersion; }
+    QString versionCheckStatus() const { return m_versionCheckStatus; }
+    bool updateAvailable() const { return m_updateAvailable; }
+    bool versionCheckBusy() const { return m_versionCheckBusy; }
+    QString updateUrl() const { return m_updateUrl; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
 
@@ -116,6 +128,9 @@ public:
     Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
                                  const QString &authorPk, const QString &reaction,
                                  bool remove);
+    Q_INVOKABLE void createComment(const QString &postId,
+                                   const QString &parentId,
+                                   const QString &text);
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
@@ -126,6 +141,7 @@ public:
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
+    Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
     Q_INVOKABLE void completeDeviceHeldOnboarding();
     Q_INVOKABLE void completeServerHeldOnboarding(const QString &serverUrl,
@@ -181,6 +197,7 @@ signals:
     void identityAnchorChanged();
     void onboardingChanged();
     void primaryLinkStatusChanged();
+    void versionCheckChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -231,6 +248,7 @@ private:
     void setupRemotePrimaryLink();
     void pollRemotePrimaryLink();
     void setPrimaryLinkStatus(const QString &status, bool connected);
+    void saveVersionCheckResult() const;
     QString devicePairHelperPath() const;
     void updateUnreadTotal();
     void loadAutoShare();
@@ -274,6 +292,12 @@ private:
     QString m_primaryLinkStatus;
     qint64 m_lastPrimaryP2pAttemptAt = 0;
     QString m_lastPrimaryP2pTarget;
+    QNetworkAccessManager *m_versionNam = nullptr;
+    QString m_latestVersion;
+    QString m_versionCheckStatus;
+    bool m_updateAvailable = false;
+    bool m_versionCheckBusy = false;
+    QString m_updateUrl = QStringLiteral("https://github.com/antzi/p2pp/releases/latest");
     OwnDeviceDirectoryState m_ownDirectory;
     OwnDeviceSyncChunkMap m_syncChunks;
     QHash<QString, quint64> m_readState;

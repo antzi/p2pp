@@ -264,6 +264,11 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .chip-remove { flex: none; width: 22px; height: 22px; border-radius: 999px; border: 0; background: transparent; color: var(--muted); cursor: pointer; font-size: 13px; line-height: 1; }
 .chip-remove:hover { background: var(--surface-hover); color: var(--text); }
 .repost-banner { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--accent-soft); border: 1px solid #1e5e59; display: flex; align-items: center; gap: 10px; }
+.comment-section { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border); }
+.comments-list { display: flex; flex-direction: column; gap: 6px; }
+.comment-item { padding: 6px 8px; border-radius: 8px; background: var(--surface-alt, rgba(255,255,255,0.03)); }
+.comment-item.reply { margin-left: 18px; border-left: 2px solid var(--accent); }
+.comment-item .comment-text { margin-top: 2px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .repost-banner .meta { flex: 1; min-width: 0; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
 .media-grid.single { grid-template-columns: 1fr; }
@@ -588,10 +593,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.1.0</span></div>
+      <div>Peeria Node <span id="about-version">0.2.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
+      <div class="form-row" style="margin-top:10px">
+        <button class="btn small" data-action="check-updates">Check for updates</button>
+        <span id="version-check-status" class="hint"></span>
+      </div>
     </div>
   </section>
 </main>
@@ -1127,12 +1136,45 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '" data-reaction="' + esc(emoji) + '" data-remove="' + (active ? "true" : "false") +
           '">' + emoji + (count > 0 ? " " + count : "") + '</button>';
       }).join(" ");
+      const postId = esc(e.id || "");
       return '<div class="card"><div class="meta">' + esc(author) + ' · ' + esc(ts) +
         '</div><div style="margin-top:6px" class="post-text">' + linkifyText(e.text || "") + '</div>' +
         renderLinkPlaceholders(e.text || "", false) + media +
-        '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div></div>';
+        '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
+        '<div class="comment-section" data-post-id="' + postId + '">' +
+        '<div class="comments-list" id="comments-' + postId + '"></div>' +
+        '<div class="form-row" style="margin-top:8px">' +
+        '<input id="comment-input-' + postId + '" maxlength="4000" placeholder="Write a comment…">' +
+        '<button class="btn small primary" data-action="catalog-comment" data-post-id="' + postId + '">Comment</button>' +
+        '</div></div></div>';
     }).join("");
     hydrateLinkPreviews(el);
+    posts.forEach(function (e) { if (e.id) loadCommentsForPost(e.id); });
+  }
+
+  async function loadCommentsForPost(postId) {
+    if (!postId) return;
+    try {
+      const data = await apiFetch("/api/catalog/comments?post_id=" + encodeURIComponent(postId));
+      const target = $("comments-" + postId);
+      if (!target) return;
+      const comments = data.comments || [];
+      if (!comments.length) {
+        target.innerHTML = '<div class="hint" style="margin-top:6px">No comments yet.</div>';
+        return;
+      }
+      target.innerHTML = comments.map(function (c) {
+        let extra = {};
+        try { extra = JSON.parse(c.extra || "{}") || {}; } catch (_) { extra = {}; }
+        const author = ((c.author || "").substring(0, 12) + "…");
+        const isReply = !!(extra.parent_id && extra.parent_id.length);
+        const when = c.ts ? new Date(c.ts * 1000).toLocaleString() : "";
+        return '<div class="comment-item' + (isReply ? ' reply' : '') + '">' +
+          '<div class="meta">' + esc(author) + (isReply ? ' · reply' : '') +
+          (when ? ' · ' + esc(when) : '') + '</div>' +
+          '<div class="comment-text">' + linkifyText(c.text || "") + '</div></div>';
+      }).join("");
+    } catch (e) { /* ignore */ }
   }
 
   async function refreshFiles() {
@@ -1404,6 +1446,30 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     listEl.scrollTop = listEl.scrollHeight;
   }
 
+  let versionCheckStarted = false;
+  async function checkForUpdates(force) {
+    const statusEl = $("version-check-status");
+    if (statusEl) statusEl.textContent = "Checking for updates…";
+    try {
+      const res = await apiFetch("/api/version/check" + (force ? "?force=1" : ""));
+      const latest = res.latest_version || "";
+      const current = res.current_version || (state && state.version) || "";
+      if (statusEl) {
+        if (res.update_available) {
+          const url = res.update_url || "https://github.com/antzi/p2pp/releases/latest";
+          statusEl.innerHTML = 'Update available: <b>v' + esc(latest) +
+            '</b> (you have v' + esc(current) + ') — <a href="' + esc(url) +
+            '" target="_blank" rel="noopener">download</a>';
+        } else {
+          statusEl.textContent = res.status || ("You are running the latest version (v" + current + ")");
+        }
+      }
+      if (res.update_available) showToast("Update available: v" + latest, true);
+    } catch (e) {
+      if (statusEl) statusEl.textContent = "Could not check for updates: " + (e.message || "offline");
+    }
+  }
+
   function syncSettings() {
     if (!state) return;
     $("about-version").textContent = state.version || "";
@@ -1427,6 +1493,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       $("contact-auto").checked = !!state.backup_all;
     }
     renderProfileCatalogState();
+    if (!versionCheckStarted) {
+      versionCheckStarted = true;
+      setTimeout(function () { checkForUpdates(false); }, 800);
+    }
   }
 
   function syncCache() {
@@ -1965,6 +2035,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await refreshCatalog();
         await refresh();
       } catch (e) { showToast(e.message || "Folder share failed", true); }
+    } else if (action === "check-updates") {
+      checkForUpdates(true);
+    } else if (action === "catalog-comment") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const input = $("comment-input-" + postId);
+      const text = input ? input.value.trim() : "";
+      if (!postId || !text) { showToast("Write a comment first", true); return; }
+      try {
+        await postJson("/api/catalog/comments", { post_id: postId, text: text });
+        if (input) input.value = "";
+        showToast("Comment published");
+        setTimeout(function () { loadCommentsForPost(postId); }, 1300);
+      } catch (e) { showToast(e.message || "Comment failed", true); }
     } else if (action === "catalog-react") {
       const postId = el.getAttribute("data-post-id") || "";
       const reaction = el.getAttribute("data-reaction") || "❤️";

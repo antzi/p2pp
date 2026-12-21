@@ -1000,8 +1000,25 @@ Item {
                 readonly property var postLinks: model.links || []
                 readonly property var embeddedPosts: model.embedded || []
                 readonly property var postStats: model.stats || ({})
+                readonly property var postComments: model.comments || []
                 readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
                 readonly property bool reshared: !!postStats.resharedByMe
+                property bool showComments: false
+                property string commentDraft: ""
+                property string replyTargetId: ""
+                property string replyTargetName: ""
+                function submitComment() {
+                    if (commentDraft.trim().length === 0)
+                        return;
+                    app.createComment(model.postId, replyTargetId, commentDraft);
+                    commentDraft = "";
+                    replyTargetId = "";
+                    replyTargetName = "";
+                }
+                function startReply(c) {
+                    replyTargetId = c.id || "";
+                    replyTargetName = c.authorName || (c.authorPk || "").substring(0, 8);
+                }
                 readonly property string reactionBreakdown: {
                     var r = postStats.reactions || {};
                     var keys = Object.keys(r);
@@ -1243,6 +1260,15 @@ Item {
                                                         model.authorPk, model.authorName,
                                                         model.text, model.title)
                         }
+                        AppButton {
+                            text: postCard.showComments
+                                  ? "Comments (" + postCard.postComments.length + ") ▴"
+                                  : "Comments (" + postCard.postComments.length + ") ▾"
+                            iconName: "messages"
+                            small: true
+                            accessibleName: "Toggle comments for this post"
+                            onClicked: postCard.showComments = !postCard.showComments
+                        }
                         Item { Layout.fillWidth: true }
                         Text {
                             visible: (postCard.postStats.reacted || 0) > 0 ||
@@ -1255,6 +1281,135 @@ Item {
                             font.pixelSize: 11
                             elide: Text.ElideRight
                             Layout.maximumWidth: 420
+                        }
+                    }
+
+                    Rectangle {
+                        visible: postCard.showComments
+                        Layout.fillWidth: true
+                        implicitHeight: commentsCol.implicitHeight + 24
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
+
+                        ColumnLayout {
+                            id: commentsCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 12
+                            spacing: 8
+
+                            Text {
+                                visible: postCard.postComments.length === 0
+                                text: "No comments yet. Start the discussion."
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                            }
+
+                            Repeater {
+                                model: postCard.postComments
+                                delegate: Rectangle {
+                                    readonly property bool isReply: (modelData.parentId || "").length > 0
+                                    Layout.fillWidth: true
+                                    Layout.leftMargin: isReply ? 18 : 0
+                                    implicitHeight: commentRow.implicitHeight + 14
+                                    radius: 8
+                                    color: isReply ? theme.surface : "transparent"
+                                    border.width: isReply ? 1 : 0
+                                    border.color: theme.border
+
+                                    ColumnLayout {
+                                        id: commentRow
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: isReply ? 8 : 0
+                                        spacing: 4
+
+                                        RowLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 6
+                                            Avatar {
+                                                name: modelData.authorName || ""
+                                                pk: modelData.authorPk || ""
+                                                size: 20
+                                            }
+                                            Text {
+                                                text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
+                                                color: theme.text
+                                                font.pixelSize: 11
+                                                font.weight: Font.DemiBold
+                                            }
+                                            Text {
+                                                text: root.formatTimestamp(modelData.timestamp || 0) +
+                                                      (isReply ? " · reply" : "")
+                                                color: theme.textMuted
+                                                font.pixelSize: 10
+                                            }
+                                            Item { Layout.fillWidth: true }
+                                            AppButton {
+                                                text: "Reply"
+                                                variant: "ghost"
+                                                small: true
+                                                accessibleName: "Reply to comment"
+                                                onClicked: postCard.startReply(modelData)
+                                            }
+                                        }
+                                        LinkifiedText {
+                                            visible: (modelData.text || "").length > 0
+                                            Layout.fillWidth: true
+                                            plainText: modelData.text || ""
+                                            color: theme.text
+                                            font.pixelSize: 12
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                visible: postCard.replyTargetId.length > 0
+                                Layout.fillWidth: true
+                                text: "Replying to " + postCard.replyTargetName
+                                color: theme.accent
+                                font.pixelSize: 10
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppTextField {
+                                    id: commentInput
+                                    Layout.fillWidth: true
+                                    placeholderText: postCard.replyTargetId.length > 0
+                                                     ? "Write a reply…" : "Write a comment…"
+                                    text: postCard.commentDraft
+                                    accessibleName: "Comment text"
+                                    onTextChanged: {
+                                        if (postCard.commentDraft !== text)
+                                            postCard.commentDraft = text;
+                                    }
+                                    onAccepted: postCard.submitComment()
+                                }
+                                AppButton {
+                                    text: "Post"
+                                    variant: "primary"
+                                    small: true
+                                    enabled: postCard.commentDraft.trim().length > 0
+                                    accessibleName: "Post comment"
+                                    onClicked: postCard.submitComment()
+                                }
+                                AppButton {
+                                    visible: postCard.replyTargetId.length > 0
+                                    text: "Cancel"
+                                    variant: "ghost"
+                                    small: true
+                                    onClicked: {
+                                        postCard.replyTargetId = "";
+                                        postCard.replyTargetName = "";
+                                    }
+                                }
+                            }
                         }
                     }
                 }

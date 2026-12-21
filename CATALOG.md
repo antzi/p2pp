@@ -360,3 +360,16 @@ Initial implementation scope remains local processes/systemd/containers.
   auto-scaling and multi-provider/credential-rotation/budget provisioner
   validations. Device revocation remains covered by `device`/`mirror` mailbox
   and directory scenarios.
+
+## Post comments and replies
+
+Comments are signed catalog feed entries with `kind="comment"` in the
+author's normal append-only feed log, so they inherit segment signing, catalog
+sync and provenance verification. The canonical `extra` JSON carries
+`{"post_id":"<64 hex>","parent_id":"<64 hex or empty>"}`; `text` and/or catalog
+media references contain the content. `GET /api/catalog/feed` omits comment
+entries from the main post feed, while `GET /api/catalog/comments?post_id=…`
+returns the thread oldest-first. `POST /api/catalog/comments` publishes a
+top-level comment or reply. Desktop Feed and the Node Web UI show per-post
+comment threads with replies; linked devices receive comments through normal
+catalog sync.

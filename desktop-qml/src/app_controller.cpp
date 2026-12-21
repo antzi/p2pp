@@ -10,6 +10,10 @@
 #include "worker_controller_client.h"
 #include "byo_vm_client.h"
 
+#ifndef PEERIA_VERSION
+#define PEERIA_VERSION "0.2.0"
+#endif
+
 #include <QClipboard>
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -58,6 +62,51 @@ struct ParsedMessage {
 QString lowerStr(const QString &s)
 {
     return s.toLower();
+}
+
+bool parseVersionParts(const QString &raw, QVector<int> &parts)
+{
+    parts.clear();
+    QString v = raw.trimmed();
+    if (v.startsWith(QLatin1Char('v')) || v.startsWith(QLatin1Char('V')))
+        v.remove(0, 1);
+    int cut = v.size();
+    for (const QChar sep : {QLatin1Char('-'), QLatin1Char('+'), QLatin1Char(' ')}) {
+        const int idx = v.indexOf(sep);
+        if (idx >= 0 && idx < cut)
+            cut = idx;
+    }
+    v = v.left(cut);
+    if (v.isEmpty())
+        return false;
+    const QStringList bits = v.split(QLatin1Char('.'), Qt::KeepEmptyParts);
+    if (bits.isEmpty() || bits.size() > 4)
+        return false;
+    for (const QString &bit : bits) {
+        if (bit.isEmpty() || bit.size() > 6)
+            return false;
+        bool ok = false;
+        const int n = bit.toInt(&ok);
+        if (!ok || n < 0)
+            return false;
+        parts.append(n);
+    }
+    return true;
+}
+
+int compareVersionParts(const QString &a, const QString &b)
+{
+    QVector<int> av, bv;
+    if (!parseVersionParts(a, av) || !parseVersionParts(b, bv))
+        return 0;
+    const int n = std::max(av.size(), bv.size());
+    for (int i = 0; i < n; ++i) {
+        const int ai = i < av.size() ? av[i] : 0;
+        const int bi = i < bv.size() ? bv[i] : 0;
+        if (ai != bi)
+            return ai < bi ? -1 : 1;
+    }
+    return 0;
 }
 
 QString mimeForName(const QString &name)
@@ -590,6 +639,10 @@ AppController::AppController(QObject *parent)
             QStringLiteral("Choose what your identity should be linked to");
     } else {
         startCoreAfterOnboarding();
+    }
+    if (qEnvironmentVariable("PEERIA_DISABLE_UPDATE_CHECK") != QLatin1String("1")) {
+        QTimer::singleShot(m_onboardingRequired ? 4000 : 1500, this,
+                           &AppController::checkForUpdates);
     }
 }
 
@@ -1610,6 +1663,58 @@ void AppController::refreshFeed()
             chatMediaInfo.insert(collection + QStringLiteral(":") + path, info);
         }
 
+        QHash<QString, QVariantList> commentsByPost;
+        for (const cat::FeedEntry &e : entries) {
+            if (e.kind != "comment")
+                continue;
+            QJsonParseError cerr;
+            const QJsonDocument cdoc = QJsonDocument::fromJson(
+                QByteArray::fromStdString(e.extra), &cerr);
+            if (cerr.error != QJsonParseError::NoError || !cdoc.isObject())
+                continue;
+            const QJsonObject co = cdoc.object();
+            const QString postId = lowerStr(
+                co.value(QStringLiteral("post_id")).toString());
+            const QString parentId = lowerStr(
+                co.value(QStringLiteral("parent_id")).toString());
+            if (!checkHexBytes(postId, 32, nullptr))
+                continue;
+            if (!parentId.isEmpty() && !checkHexBytes(parentId, 32, nullptr))
+                continue;
+            const QString author = QString::fromStdString(e.author);
+            QVariantMap cm;
+            cm.insert(QStringLiteral("id"), QString::fromStdString(e.id));
+            cm.insert(QStringLiteral("parentId"), parentId);
+            cm.insert(QStringLiteral("authorPk"), author);
+            cm.insert(QStringLiteral("authorName"), nameFor(author));
+            cm.insert(QStringLiteral("self"), author == selfPk);
+            cm.insert(QStringLiteral("timestamp"), static_cast<qint64>(e.ts));
+            cm.insert(QStringLiteral("text"), QString::fromStdString(e.text));
+            QVariantList cmedia;
+            for (const cat::FeedMediaRef &m : e.media) {
+                cmedia.append(resolveMedia(
+                    QString::fromStdString(m.collection),
+                    QString::fromStdString(m.path),
+                    QString::fromStdString(m.name), m.size,
+                    QString::fromStdString(m.mime),
+                    QString::fromStdString(m.kind), true, true));
+            }
+            cm.insert(QStringLiteral("media"), cmedia);
+            commentsByPost[postId].append(cm);
+        }
+        for (auto it = commentsByPost.begin(); it != commentsByPost.end(); ++it) {
+            std::sort(it.value().begin(), it.value().end(),
+                      [](const QVariant &a, const QVariant &b) {
+                          const QVariantMap am = a.toMap();
+                          const QVariantMap bm = b.toMap();
+                          const qint64 at = am.value(QStringLiteral("timestamp")).toLongLong();
+                          const qint64 bt = bm.value(QStringLiteral("timestamp")).toLongLong();
+                          if (at != bt) return at < bt;
+                          return am.value(QStringLiteral("id")).toString() <
+                                 bm.value(QStringLiteral("id")).toString();
+                      });
+        }
+
         QVariantList catalogCollections;
         {
             std::vector<cat::CollectionMeta> metas;
@@ -1730,6 +1835,7 @@ void AppController::refreshFeed()
             st.insert(QStringLiteral("myReaction"), myReaction.value(post.id));
             st.insert(QStringLiteral("resharedByMe"), myReshares.contains(post.id));
             post.stats = st;
+            post.comments = commentsByPost.value(post.id);
             built.append({post.id, post});
 
             QVariantMap pm;
@@ -1940,6 +2046,121 @@ void AppController::setExpertMode(bool enabled)
     m_expertMode = enabled;
     saveAppPreferences();
     emit expertModeChanged();
+}
+
+void AppController::saveVersionCheckResult() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonObject obj;
+    obj.insert(QStringLiteral("current_version"), QStringLiteral(PEERIA_VERSION));
+    obj.insert(QStringLiteral("latest_version"), m_latestVersion);
+    obj.insert(QStringLiteral("update_available"), m_updateAvailable);
+    obj.insert(QStringLiteral("status"), m_versionCheckStatus);
+    obj.insert(QStringLiteral("update_url"), m_updateUrl);
+    obj.insert(QStringLiteral("checked_at"),
+               static_cast<qint64>(QDateTime::currentSecsSinceEpoch()));
+    QFile f(m_dataDir + QStringLiteral("/version_check.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::checkForUpdates()
+{
+    if (m_versionCheckBusy)
+        return;
+    m_versionCheckBusy = true;
+    m_versionCheckStatus = QStringLiteral("Checking for updates…");
+    emit versionCheckChanged();
+    if (!m_versionNam)
+        m_versionNam = new QNetworkAccessManager(this);
+    QString url = qEnvironmentVariable("PEERIA_VERSION_CHECK_URL").trimmed();
+    if (url.isEmpty())
+        url = QStringLiteral("https://raw.githubusercontent.com/antzi/p2pp/master/VERSION");
+    QUrl parsed(url);
+    if (!parsed.isValid() || parsed.host().isEmpty() ||
+        (parsed.scheme() != QLatin1String("http") &&
+         parsed.scheme() != QLatin1String("https"))) {
+        m_versionCheckBusy = false;
+        m_versionCheckStatus = QStringLiteral("Update check URL is invalid");
+        emit versionCheckChanged();
+        return;
+    }
+    QNetworkRequest req(parsed);
+    req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
+                     QNetworkRequest::NoLessSafeRedirectPolicy);
+    req.setRawHeader("User-Agent", "Peeria-Desktop/" PEERIA_VERSION);
+    req.setTransferTimeout(7000);
+    QNetworkReply *reply = m_versionNam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+        m_versionCheckBusy = false;
+        reply->deleteLater();
+        const int httpStatus = reply->attribute(
+            QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const QByteArray raw = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError ||
+            httpStatus < 200 || httpStatus >= 300) {
+            m_versionCheckStatus =
+                QStringLiteral("Could not check for updates (offline or service unavailable)");
+            m_updateAvailable = false;
+            saveVersionCheckResult();
+            emit versionCheckChanged();
+            return;
+        }
+        QString latest;
+        const QByteArray trimmed = raw.trimmed();
+        if (trimmed.startsWith('{')) {
+            QJsonParseError perr;
+            const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &perr);
+            if (perr.error == QJsonParseError::NoError && doc.isObject()) {
+                const QJsonObject obj = doc.object();
+                latest = obj.value(QStringLiteral("latest_version")).toString(
+                    obj.value(QStringLiteral("version")).toString(
+                        obj.value(QStringLiteral("tag_name")).toString()));
+            }
+        } else {
+            latest = QString::fromUtf8(trimmed)
+                         .section(QLatin1Char('\n'), 0, 0)
+                         .trimmed();
+        }
+        if (latest.startsWith(QLatin1Char('v')) ||
+            latest.startsWith(QLatin1Char('V')))
+            latest.remove(0, 1);
+        QVector<int> parts;
+        if (!parseVersionParts(latest, parts)) {
+            m_versionCheckStatus =
+                QStringLiteral("Could not parse latest version information");
+            m_updateAvailable = false;
+            saveVersionCheckResult();
+            emit versionCheckChanged();
+            return;
+        }
+        const QString current = QStringLiteral(PEERIA_VERSION);
+        const QString envUpdate = qEnvironmentVariable("PEERIA_UPDATE_URL").trimmed();
+        if (!envUpdate.isEmpty())
+            m_updateUrl = envUpdate;
+        m_latestVersion = latest;
+        const int cmp = compareVersionParts(current, latest);
+        m_updateAvailable = cmp < 0;
+        if (m_updateAvailable) {
+            m_versionCheckStatus =
+                QStringLiteral("Update available: v%1 (you have v%2)")
+                    .arg(latest, current);
+            toast(QStringLiteral("Update available: v%1 (you have v%2)")
+                      .arg(latest, current));
+        } else if (cmp == 0) {
+            m_versionCheckStatus =
+                QStringLiteral("You are running the latest version (v%1)").arg(current);
+        } else {
+            m_versionCheckStatus =
+                QStringLiteral("Development build v%1 (latest release v%2)")
+                    .arg(current, latest);
+        }
+        saveVersionCheckResult();
+        emit versionCheckChanged();
+    });
 }
 
 bool AppController::setIdentityAnchor(const QString &anchor)
@@ -2654,6 +2875,57 @@ void AppController::reactToPost(const QString &postId, const QString &infohash,
                     refreshFeed();
                 } else {
                     toast(QStringLiteral("Reaction failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::createComment(const QString &postId,
+                                   const QString &parentId,
+                                   const QString &text)
+{
+    const QString body = text.trimmed();
+    const QString pid = lowerStr(postId.trimmed());
+    const QString parent = lowerStr(parentId.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr)) {
+        toast(QStringLiteral("Invalid post reference"));
+        return;
+    }
+    if (!parent.isEmpty() && !checkHexBytes(parent, 32, nullptr)) {
+        toast(QStringLiteral("Invalid reply reference"));
+        return;
+    }
+    if (body.isEmpty()) {
+        toast(QStringLiteral("Write a comment first"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    m_core->postCatalogAction(
+        [this, pid, parent, body](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            QJsonObject o;
+            o.insert(QStringLiteral("post_id"), pid);
+            o.insert(QStringLiteral("parent_id"), parent);
+            const std::string extra =
+                QJsonDocument(o).toJson(QJsonDocument::Compact).toStdString();
+            cat::FeedEntry entry;
+            std::string err;
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            bool ok = catalog.publishEntry("comment", body.toStdString(), {},
+                                           "", extra, entry, err);
+            if (ok)
+                ok = catalog.flushPending(now, err);
+            const QString message = ok ? QString() : QString::fromStdString(err);
+            const bool isReply = !parent.isEmpty();
+            QMetaObject::invokeMethod(this, [this, ok, message, isReply]() {
+                if (ok) {
+                    toast(isReply ? QStringLiteral("Reply added")
+                                  : QStringLiteral("Comment added"));
+                    refreshFeed();
+                } else {
+                    toast(QStringLiteral("Comment failed: %1").arg(message));
                 }
             }, Qt::QueuedConnection);
         });

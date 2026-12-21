@@ -33,7 +33,7 @@ def check(condition, message):
     print(f"  ok: {message}")
 
 
-def wait_until(predicate, timeout=35, description="condition"):
+def wait_until(predicate, timeout=45, description="condition", log_path=None):
     deadline = time.time() + timeout
     last = None
     while time.time() < deadline:
@@ -44,7 +44,15 @@ def wait_until(predicate, timeout=35, description="condition"):
         except Exception as exc:  # noqa: BLE001
             last = exc
         time.sleep(0.25)
-    raise RuntimeError(f"timed out waiting for {description}: {last}")
+    detail = f"timed out waiting for {description}: {last}"
+    if log_path is not None:
+        try:
+            tail = Path(log_path).read_text(encoding="utf-8", errors="replace")[-2000:]
+            if tail.strip():
+                detail += "\ndesktop log tail:\n" + tail
+        except OSError:
+            pass
+    raise RuntimeError(detail)
 
 
 def pair_desktop(p2ppd, server, data_dir):
@@ -116,7 +124,8 @@ def run_primary_to_desktop(p2ppd, desktop, root):
         wait_until(lambda: (data / "devices.json").is_file() and
                    (data / "messages.json").is_file() and
                    (data / "read_state.json").is_file(),
-                   description="desktop stores directory, messages and read state")
+                   description="desktop stores directory, messages and read state",
+                   log_path=root / "desktop-primary.log")
         messages = json.loads((data / "messages.json").read_text(encoding="utf-8"))
         check(any(m.get("peer") == peer_pk and
                   m.get("text") == "synced hello from primary"

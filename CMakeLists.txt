@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(p2pp VERSION 0.1.0 LANGUAGES C CXX)
+project(p2pp VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -35,6 +35,11 @@ if(NOT ANDROID AND NOT CMAKE_CROSSCOMPILING)
                             ${CMAKE_SOURCE_DIR}/tests/test_desktop_sync.py
                             $<TARGET_FILE:p2ppd> $<TARGET_FILE:peeria_desktop>)
                 set_tests_properties(test_desktop_sync PROPERTIES TIMEOUT 150)
+                add_test(NAME test_version_check
+                    COMMAND ${PEERIA_TEST_PYTHON3_ANY}
+                            ${CMAKE_SOURCE_DIR}/tests/test_version_check.py
+                            $<TARGET_FILE:p2ppd> $<TARGET_FILE:peeria_desktop>)
+                set_tests_properties(test_version_check PROPERTIES TIMEOUT 120)
             endif()
         else()
             message(WARNING

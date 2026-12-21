@@ -787,9 +787,41 @@ Item {
                         font.weight: Font.DemiBold
                     }
                     Text {
-                        text: "Peeria 0.1.0"
+                        text: "Peeria " + app.appVersion
                         color: theme.text
                         font.pixelSize: 13
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: app.versionCheckStatus.length > 0
+                                  ? app.versionCheckStatus
+                                  : "Check whether a newer Peeria version is available."
+                            color: app.updateAvailable ? theme.amber : theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Version status: " + text
+                        }
+                        AppButton {
+                            text: app.versionCheckBusy ? "Checking…" : "Check for updates"
+                            iconName: "check"
+                            small: true
+                            enabled: !app.versionCheckBusy
+                            accessibleName: "Check for Peeria updates"
+                            onClicked: app.checkForUpdates()
+                        }
+                        AppButton {
+                            visible: app.updateAvailable
+                            text: "Open download page"
+                            iconName: "share"
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Open Peeria download page"
+                            onClicked: app.openExternalUrl(app.updateUrl)
+                        }
                     }
                     Text {
                         Layout.fillWidth: true

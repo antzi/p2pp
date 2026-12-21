@@ -16,6 +16,10 @@
 #include "byo_vm_client.h"
 #include "theme.h"
 
+#ifndef PEERIA_VERSION
+#define PEERIA_VERSION "0.2.0"
+#endif
+
 static void copyDirRecursive(const QString &src, const QString &dst)
 {
     QDir srcDir(src);
@@ -40,7 +44,7 @@ int main(int argc, char *argv[])
     app.setApplicationName(QStringLiteral("Peeria"));
     app.setApplicationDisplayName(QStringLiteral("Peeria"));
     app.setOrganizationName(QStringLiteral("Peeria"));
-    app.setApplicationVersion(QStringLiteral("0.1.0"));
+    app.setApplicationVersion(QStringLiteral(PEERIA_VERSION));
     app.setDesktopFileName(QStringLiteral("peeria"));
 
     QQuickStyle::setStyle(QStringLiteral("Basic"));

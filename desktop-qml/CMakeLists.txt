@@ -24,6 +24,7 @@ add_executable(peeria_desktop
 
 target_compile_definitions(peeria_desktop PRIVATE
     PEERIA_SOURCE_SCRIPTS_DIR="${CMAKE_SOURCE_DIR}/scripts"
+    PEERIA_VERSION="${PROJECT_VERSION}"
 )
 
 target_include_directories(peeria_desktop PRIVATE

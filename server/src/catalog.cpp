@@ -55,6 +55,14 @@ std::string trimTrailingNewline(std::string text)
     return text;
 }
 
+std::string trimWhitespace(const std::string &text)
+{
+    size_t a = 0, b = text.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(text[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(text[b - 1]))) --b;
+    return text.substr(a, b - a);
+}
+
 } // namespace
 
 void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
@@ -134,6 +142,33 @@ bool Node::publishCatalogPost(
 {
     return publishCatalogEntry("post", text, media, repost_of, "", response_json,
                                error);
+}
+
+bool Node::publishCatalogComment(
+    const std::string &post_id, const std::string &parent_id,
+    const std::string &text,
+    const std::vector<cat::FeedMediaRef> &media,
+    std::string &response_json, std::string &error)
+{
+    const std::string pid = lower(post_id);
+    const std::string parent = lower(parent_id);
+    if (!cat::isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (!parent.empty() && !cat::isHex(parent, 64)) {
+        error = "parent_id must be empty or 64 hexadecimal characters";
+        return false;
+    }
+    const std::string clean_text = trimWhitespace(text);
+    if (clean_text.empty() && media.empty()) {
+        error = "comment text or media is required";
+        return false;
+    }
+    std::string extra = "{\"post_id\":" + quote(pid) +
+                        ",\"parent_id\":" + quote(parent) + "}";
+    return publishCatalogEntry("comment", clean_text, media, "", extra,
+                               response_json, error);
 }
 
 bool Node::publishCatalogReaction(const std::string &post_id,
@@ -678,6 +713,8 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     out << "{\"ok\":true,\"entries\":[";
     bool first = true;
     for (const cat::FeedEntry &e : entries) {
+        if (e.kind == "comment")
+            continue;
         if (!first) out << ",";
         first = false;
         out << trimTrailingNewline(cat::buildFeedEntryJson(e));
@@ -696,6 +733,72 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
         out << "{\"author\":" << quote(h.author)
             << ",\"head_seq\":" << h.head_seq
             << ",\"head_segment\":" << quote(h.head_segment) << "}";
+    }
+    out << "]}\n";
+    response_json = out.str();
+    return true;
+}
+
+bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
+                               std::string &response_json, std::string &error)
+{
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    if (!cat::isHex(pid, 64)) {
+        error = "post_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (limit == 0)
+        limit = 200;
+    if (limit > 1000)
+        limit = 1000;
+    std::vector<cat::FeedHead> heads;
+    if (!m_catalog->listFeeds(1024, heads, error))
+        return false;
+    std::vector<cat::FeedEntry> comments;
+    for (const cat::FeedHead &head : heads) {
+        uint64_t after = 0;
+        while (comments.size() < limit * 4) {
+            std::vector<cat::FeedEntry> batch;
+            if (!m_catalog->entriesAfter(head.author, after, 200, batch, error))
+                break;
+            if (batch.empty())
+                break;
+            for (const cat::FeedEntry &e : batch) {
+                after = std::max(after, e.seq);
+                if (e.kind != "comment")
+                    continue;
+                // parse extra post_id
+                peeria::json::Value extra;
+                if (!peeria::json::parse(e.extra, extra) || !extra.isObject())
+                    continue;
+                if (lower(extra.getString("post_id", "")) != pid)
+                    continue;
+                comments.push_back(e);
+            }
+            if (batch.size() < 200)
+                break;
+        }
+    }
+    std::sort(comments.begin(), comments.end(),
+              [](const cat::FeedEntry &a, const cat::FeedEntry &b) {
+                  if (a.ts != b.ts) return a.ts < b.ts;
+                  if (a.seq != b.seq) return a.seq < b.seq;
+                  return a.id < b.id;
+              });
+    if (comments.size() > limit)
+        comments.resize(limit);
+    std::ostringstream out;
+    out << "{\"ok\":true,\"post_id\":" << quote(pid)
+        << ",\"count\":" << comments.size() << ",\"comments\":[";
+    bool first = true;
+    for (const cat::FeedEntry &e : comments) {
+        if (!first) out << ",";
+        first = false;
+        out << trimTrailingNewline(cat::buildFeedEntryJson(e));
     }
     out << "]}\n";
     response_json = out.str();

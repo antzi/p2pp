@@ -12,6 +12,10 @@
 #include <sstream>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <mutex>
+#include <vector>
+
+#include <curl/curl.h>
 
 #include "json.h"
 #include "media.h"
@@ -19,7 +23,7 @@
 #include "web_ui_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.1.0"
+#define PEERIA_VERSION "0.2.0"
 #endif
 
 namespace {
@@ -47,6 +51,157 @@ HttpResponse jsonResponse(int status, const std::string &body)
 HttpResponse jsonError(int status, const std::string &message)
 {
     return jsonResponse(status, "{\"ok\":false,\"error\":" + quote(message) + "}\n");
+}
+
+std::string trimVersionText(const std::string &raw)
+{
+    size_t a = 0, b = raw.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(raw[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(raw[b - 1]))) --b;
+    return raw.substr(a, b - a);
+}
+
+bool parseVersionNumbers(const std::string &raw, std::vector<int> &parts)
+{
+    parts.clear();
+    std::string v = trimVersionText(raw);
+    if (v.size() > 1 && (v[0] == 'v' || v[0] == 'V'))
+        v = v.substr(1);
+    const size_t cut = v.find_first_of("+- ");
+    if (cut != std::string::npos)
+        v = v.substr(0, cut);
+    if (v.empty()) return false;
+    size_t pos = 0;
+    while (pos <= v.size()) {
+        const size_t dot = v.find('.', pos);
+        const std::string part = v.substr(pos, dot == std::string::npos
+                                                ? std::string::npos
+                                                : dot - pos);
+        if (part.empty() || part.size() > 6) return false;
+        for (unsigned char c : part)
+            if (!std::isdigit(c)) return false;
+        parts.push_back(std::atoi(part.c_str()));
+        if (dot == std::string::npos) break;
+        pos = dot + 1;
+    }
+    return !parts.empty() && parts.size() <= 4;
+}
+
+int compareVersions(const std::string &a, const std::string &b)
+{
+    std::vector<int> av, bv;
+    if (!parseVersionNumbers(a, av) || !parseVersionNumbers(b, bv))
+        return 0;
+    const size_t n = std::max(av.size(), bv.size());
+    for (size_t i = 0; i < n; ++i) {
+        const int ai = i < av.size() ? av[i] : 0;
+        const int bi = i < bv.size() ? bv[i] : 0;
+        if (ai != bi) return ai < bi ? -1 : 1;
+    }
+    return 0;
+}
+
+size_t versionCurlWrite(char *ptr, size_t size, size_t nmemb, void *userdata)
+{
+    auto *out = static_cast<std::string *>(userdata);
+    const size_t total = size * nmemb;
+    if (out->size() + total > 64 * 1024)
+        return 0;
+    out->append(ptr, total);
+    return total;
+}
+
+bool fetchVersionText(const std::string &url, std::string &out, std::string &error)
+{
+    out.clear();
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        error = "libcurl unavailable";
+        return false;
+    }
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 3L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 4L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 6L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Peeria-VersionCheck/1.0");
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, versionCurlWrite);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
+    const CURLcode rc = curl_easy_perform(curl);
+    long status = 0;
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_cleanup(curl);
+    if (rc != CURLE_OK) {
+        error = std::string("version check request failed: ") +
+                curl_easy_strerror(rc);
+        return false;
+    }
+    if (status < 200 || status >= 300) {
+        error = "version check HTTP " + std::to_string(status);
+        return false;
+    }
+    return true;
+}
+
+std::string serverVersionCheckJson(bool force, std::string &error)
+{
+    static std::mutex mutex;
+    static time_t cached_at = 0;
+    static std::string cached;
+    std::lock_guard<std::mutex> lock(mutex);
+    const time_t now = std::time(nullptr);
+    if (!force && !cached.empty() && now - cached_at < 3600)
+        return cached;
+    const char *env_url = std::getenv("PEERIA_VERSION_CHECK_URL");
+    std::string url = env_url && env_url[0]
+        ? env_url
+        : "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION";
+    std::string raw;
+    if (!fetchVersionText(url, raw, error))
+        return std::string();
+    std::string latest;
+    const std::string trimmed = trimVersionText(raw);
+    if (!trimmed.empty() && trimmed[0] == '{') {
+        Value obj;
+        if (peeria::json::parse(trimmed, obj) && obj.isObject()) {
+            latest = obj.getString("latest_version",
+                                   obj.getString("version",
+                                                 obj.getString("tag_name", "")));
+        }
+    } else {
+        const size_t nl = trimmed.find_first_of("\r\n");
+        latest = nl == std::string::npos ? trimmed : trimmed.substr(0, nl);
+    }
+    latest = trimVersionText(latest);
+    if (latest.size() > 1 && (latest[0] == 'v' || latest[0] == 'V'))
+        latest = latest.substr(1);
+    std::vector<int> parsed;
+    if (!parseVersionNumbers(latest, parsed)) {
+        error = "could not parse latest version";
+        return std::string();
+    }
+    const std::string current = PEERIA_VERSION;
+    const bool update_available = compareVersions(current, latest) < 0;
+    std::string status;
+    if (update_available)
+        status = "Update available: v" + latest + " (you have v" + current + ")";
+    else if (compareVersions(current, latest) == 0)
+        status = "You are running the latest version (v" + current + ")";
+    else
+        status = "Development build v" + current + " (latest release v" + latest + ")";
+    const char *env_update = std::getenv("PEERIA_UPDATE_URL");
+    const std::string update_url = env_update && env_update[0]
+        ? env_update : "https://github.com/antzi/p2pp/releases/latest";
+    std::ostringstream out;
+    out << "{\"ok\":true,\"current_version\":" << quote(current)
+        << ",\"latest_version\":" << quote(latest)
+        << ",\"update_available\":" << (update_available ? "true" : "false")
+        << ",\"status\":" << quote(status)
+        << ",\"update_url\":" << quote(update_url) << "}\n";
+    cached = out.str();
+    cached_at = now;
+    return cached;
 }
 
 HttpResponse jsonOk(const std::string &fields = "")
@@ -671,6 +826,22 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonError(401, "unauthorized: provide X-Peeria-Token or ?token=");
     }
 
+    if (path == "/api/version" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"version\":" +
+                                 quote(PEERIA_VERSION) + "}\n");
+    }
+    if (path == "/api/version/check" && method == "GET") {
+        bool force = false;
+        auto fit = req.query.find("force");
+        if (fit != req.query.end() && (fit->second == "1" || fit->second == "true"))
+            force = true;
+        std::string err;
+        const std::string response = serverVersionCheckJson(force, err);
+        if (response.empty())
+            return jsonError(502, err.empty() ? "version check failed" : err);
+        return jsonResponse(200, response);
+    }
+
     if (path == "/api/state" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok)
@@ -923,6 +1094,18 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         std::string response, err;
         if (!node.catalogFeedJson(limit, before_ts, before_id, authors,
                                   response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/comments" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        size_t limit = 200;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end() && !lit->second.empty())
+            limit = static_cast<size_t>(std::strtoull(lit->second.c_str(), nullptr, 10));
+        std::string response, err;
+        if (!node.catalogCommentsJson(post_id, limit, response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
@@ -1969,6 +2152,44 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, "text, media or repost_of is required");
         std::string response, err;
         if (!node.publishCatalogPost(text, media, repost_of, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/comments" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot publish catalog comments");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        const std::string post_id = cbody.getString("post_id", "");
+        const std::string parent_id = cbody.getString("parent_id", "");
+        const std::string text = cbody.getString("text", "");
+        std::vector<peeria::catalog::FeedMediaRef> media;
+        if (const Value *mv = cbody.get("media")) {
+            if (!mv->isArray())
+                return jsonError(400, "media must be an array");
+            for (const Value &item : mv->array) {
+                if (!item.isObject())
+                    return jsonError(400, "media entries must be objects");
+                peeria::catalog::FeedMediaRef ref;
+                ref.collection = lower(item.getString("collection", ""));
+                ref.path = item.getString("path", "");
+                ref.name = item.getString("name", "");
+                ref.size = static_cast<uint64_t>(item.getInt("size", 0));
+                ref.mime = item.getString("mime", "application/octet-stream");
+                ref.kind = item.getString("kind", "file");
+                if (!peeria::catalog::isHex(ref.collection, 64) ||
+                    ref.path.empty() || ref.name.empty())
+                    return jsonError(400, "invalid catalog media reference");
+                media.push_back(std::move(ref));
+            }
+        }
+        if (text.empty() && media.empty())
+            return jsonError(400, "comment text or media is required");
+        std::string response, err;
+        if (!node.publishCatalogComment(post_id, parent_id, text, media,
+                                        response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

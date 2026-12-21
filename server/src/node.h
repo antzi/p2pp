@@ -257,6 +257,13 @@ public:
                             const std::vector<peeria::catalog::FeedMediaRef> &media,
                             const std::string &repost_of,
                             std::string &response_json, std::string &error);
+    bool publishCatalogComment(
+        const std::string &post_id, const std::string &parent_id,
+        const std::string &text,
+        const std::vector<peeria::catalog::FeedMediaRef> &media,
+        std::string &response_json, std::string &error);
+    bool catalogCommentsJson(const std::string &post_id, size_t limit,
+                             std::string &response_json, std::string &error);
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
                                 std::string &response_json, std::string &error);

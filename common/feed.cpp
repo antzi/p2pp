@@ -15,7 +15,29 @@ const char *feedEntryCapability(const std::string &kind)
         return "react";
     if (kind == "profile")
         return "profile";
+    if (kind == "comment")
+        return "post";
     return "post";
+}
+
+static bool validateCommentExtra(const std::string &extra, std::string &error)
+{
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "comment entry requires JSON extra metadata";
+        return false;
+    }
+    const std::string post_id = root.getString("post_id", "");
+    const std::string parent_id = root.getString("parent_id", "");
+    if (!isHex(post_id, 64)) {
+        error = "comment post_id must be 64 hex";
+        return false;
+    }
+    if (!parent_id.empty() && !isHex(parent_id, 64)) {
+        error = "comment parent_id must be empty or 64 hex";
+        return false;
+    }
+    return true;
 }
 
 std::string genesisFeedHash()
@@ -104,6 +126,14 @@ bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
     if (entry.repost_of.size() > 256) {
         error = "repost reference is too long";
         return false;
+    }
+    if (entry.kind == "comment") {
+        if (entry.text.empty() && entry.media.empty()) {
+            error = "comment requires text or media";
+            return false;
+        }
+        if (!validateCommentExtra(entry.extra, error))
+            return false;
     }
     entry.id = computeFeedEntryId(entry);
     const std::string payload = feedEntryPayload(entry);
@@ -247,6 +277,14 @@ bool verifyFeedEntry(const FeedEntry &entry, uint64_t now,
         entry.extra.size() > 256 * 1024 || entry.media.size() > 1024) {
         error = "feed entry is malformed";
         return false;
+    }
+    if (entry.kind == "comment") {
+        if (entry.text.empty() && entry.media.empty()) {
+            error = "comment requires text or media";
+            return false;
+        }
+        if (!validateCommentExtra(entry.extra, error))
+            return false;
     }
     if (entry.id != computeFeedEntryId(entry)) {
         error = "feed entry id mismatch";

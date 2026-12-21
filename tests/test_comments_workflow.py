@@ -1,0 +1,150 @@
+#!/usr/bin/env python3
+"""Integration checks for signed catalog post comments and replies.
+
+Covers publishing top-level comments/replies, validation, feed exclusion,
+catalog-sync propagation to a paired delegated device, and comments published
+from the delegated device syncing back to the primary.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from test_recovery_workflow import Node, wait_until
+
+ROOT = Path(__file__).resolve().parent.parent
+PAIR_SCRIPT = ROOT / "scripts" / "peeria-device-pair.py"
+
+
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def main() -> int:
+    p2ppd = sys.argv[1]
+    root = Path(tempfile.mkdtemp(prefix="peeria-comments-test-"))
+    primary = Node(p2ppd, root / "primary", "comments-primary-token")
+    device = Node(p2ppd, root / "device", "comments-device-token")
+    try:
+        primary.start()
+        status, post = primary.post("/api/catalog/posts", {
+            "text": "post with comments"})
+        post_id = post.get("id", "")
+        check(status == 200 and len(post_id) == 64,
+              "primary publishes a catalog post for comment threads")
+        wait_until(lambda: any(
+            e.get("id") == post_id
+            for e in primary.get("/api/catalog/feed?limit=20")[1].get("entries", [])),
+            timeout=15, description="post flushes into catalog feed")
+
+        status, comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "first comment"})
+        comment_id = comment.get("id", "")
+        check(status == 200 and len(comment_id) == 64 and
+              comment.get("kind") == "comment",
+              "primary publishes signed top-level comment")
+        wait_until(lambda: any(
+            c.get("id") == comment_id
+            for c in primary.get("/api/catalog/comments?post_id=" + post_id)[1].get("comments", [])),
+            timeout=15, description="top-level comment flushes")
+        status, reply = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "parent_id": comment_id, "text": "reply comment"})
+        reply_id = reply.get("id", "")
+        check(status == 200 and len(reply_id) == 64,
+              "primary publishes threaded reply comment")
+
+        def primary_comments():
+            status, data = primary.get("/api/catalog/comments?post_id=" + post_id)
+            comments = data.get("comments", [])
+            return data if status == 200 and len(comments) >= 2 else None
+
+        data = wait_until(primary_comments, timeout=15,
+                          description="reply comment flushes into comments API")
+        rows = {c.get("id"): c for c in data.get("comments", [])}
+        first = rows.get(comment_id, {})
+        second = rows.get(reply_id, {})
+        check(first.get("text") == "first comment" and
+              second.get("text") == "reply comment" and
+              first.get("device_cert") and len(first.get("sig", "")) == 128 and
+              second.get("device_cert") and len(second.get("sig", "")) == 128,
+              "comments are signed feed entries with text and parent metadata")
+        reply_extra = json.loads(second.get("extra", "{}"))
+        check(reply_extra.get("post_id") == post_id and
+              reply_extra.get("parent_id") == comment_id,
+              "reply stores post_id and parent_id metadata")
+        _, feed = primary.get("/api/catalog/feed?limit=50")
+        check(all(e.get("kind") != "comment" for e in feed.get("entries", [])) and
+              any(e.get("id") == post_id for e in feed.get("entries", [])),
+              "main feed excludes comment entries while keeping the post")
+
+        status, _ = primary.post("/api/catalog/comments", {
+            "post_id": "not-a-post", "text": "bad"})
+        check(status == 400, "comment rejects invalid post_id")
+        status, _ = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "   "})
+        check(status == 400, "comment rejects empty text")
+        status, _ = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "parent_id": "bad-parent", "text": "bad"})
+        check(status == 400, "comment rejects invalid parent_id")
+
+        # Pair a delegated device and verify comments sync over catalog sync.
+        env = os.environ.copy()
+        env["PEERIA_API_TOKEN"] = primary.token
+        proc = subprocess.run([
+            sys.executable, str(PAIR_SCRIPT), "pair",
+            "--node-url", primary.base, "--data-dir", str(device.data_dir),
+            "--name", "Comment Device", "--kind", "desktop",
+            "--wait-timeout", "30", "--poll-interval", "0.1",
+        ], env=env, text=True, capture_output=True, timeout=60)
+        check(proc.returncode == 0,
+              "delegated device pairs for comment sync")
+        device.start()
+        primary_state = primary.state()
+        device.post("/api/peers/connect", {
+            "pk": primary_state["identity_pk"],
+            "host": "127.0.0.1", "port": primary.tcp})
+
+        def device_has_comments():
+            status, d = device.get("/api/catalog/comments?post_id=" + post_id)
+            ids = {c.get("id") for c in d.get("comments", [])}
+            return {comment_id, reply_id}.issubset(ids)
+
+        wait_until(device_has_comments, timeout=35,
+                   description="delegated device syncs comments via catalog protocol")
+        check(True, "delegated device receives synced comments and reply threading")
+
+        status, delegated_comment = device.post("/api/catalog/comments", {
+            "post_id": post_id, "parent_id": reply_id,
+            "text": "comment from delegated device"})
+        delegated_id = delegated_comment.get("id", "")
+        check(status == 200 and len(delegated_id) == 64,
+              "delegated device publishes a signed comment")
+
+        def primary_has_delegated_comment():
+            status, d = primary.get("/api/catalog/comments?post_id=" + post_id)
+            return any(c.get("id") == delegated_id and
+                       c.get("text") == "comment from delegated device"
+                       for c in d.get("comments", []))
+
+        wait_until(primary_has_delegated_comment, timeout=35,
+                   description="delegated comment syncs back to primary")
+        check(True, "delegated device comment syncs back to the primary")
+
+        print("test_comments_workflow: all checks passed")
+        return 0
+    finally:
+        device.stop()
+        primary.stop()
+        shutil.rmtree(root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

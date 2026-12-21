@@ -21,6 +21,7 @@ struct FeedPost {
     QVariantList media;    /* maps: infohash,name,mime,kind,size,available,progress,fileUrl,textPreview */
     QVariantList embedded; /* maps: id,infohash,authorPk,authorName,timestamp,text,media */
     QVariantList links;    /* maps: url + link preview fields */
+    QVariantList comments; /* maps: id,parentId,authorPk,authorName,self,timestamp,text,media */
     QVariantMap stats;     /* seen,reacted,reshares,reactions,myReaction,resharedByMe */
 };
 
@@ -43,6 +44,7 @@ public:
         EmbeddedRole,
         StatsRole,
         LinksRole,
+        CommentsRole,
     };
 
     explicit FeedModel(QObject *parent = nullptr);

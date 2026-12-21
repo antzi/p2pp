@@ -360,6 +360,39 @@ def main() -> int:
           ".pre-migration.bak" in pair_script and
           "test_identity_migration" in read("tests/CMakeLists.txt"),
           "explicit standalone/server identity migration helpers and tests are wired")
+    feed_page_qml = read("qml/pages/FeedPage.qml")
+    feed_model_h = read("desktop-qml/src/feed_model.h")
+    catalog_cpp = read("server/src/catalog.cpp")
+    check("publishCatalogComment" in catalog_cpp and
+          "catalogCommentsJson" in catalog_cpp and
+          "catalog/comments" in read("server/src/api.cpp") and
+          "publishCatalogComment" in read("server/src/node.h") and
+          "comment" in read("common/feed.cpp") and
+          "catalog-comment" in server_web and "loadCommentsForPost" in server_web and
+          "comments-list" in server_web and
+          "createComment" in app_h and "createComment" in app_cpp and
+          "CommentsRole" in feed_model_h and
+          "CommentsRole" in read("desktop-qml/src/feed_model.cpp") and
+          "QVariantList comments" in feed_model_h and
+          "postCard.postComments" in feed_page_qml and
+          "app.createComment" in feed_page_qml and "Reply" in feed_page_qml and
+          "test_comments_workflow" in read("tests/CMakeLists.txt"),
+          "signed post comments/replies API, desktop UI, Web UI and tests are wired")
+    check("appVersion" in app_h and "checkForUpdates" in app_h and
+          "checkForUpdates" in app_cpp and "version_check.json" in app_cpp and
+          "PEERIA_VERSION_CHECK_URL" in app_cpp and
+          "/api/version/check" in server_api and "/api/version" in server_api and
+          "version-check-status" in server_web and "check-updates" in server_web and
+          "Check for updates" in settings_qml and
+          (ROOT / "VERSION").is_file() and
+          (ROOT / "VERSION").read_text().strip() == "0.2.0" and
+          "VERSION 0.2.0" in read("CMakeLists.txt") and
+          "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
+          "test_version_check" in read("CMakeLists.txt") and
+          "semantic versioning" in read("CHANGELOG.md").lower() and
+          (ROOT / "AI.md").is_file() and "AI.md" in read("README.md") and
+          "AI.md" in read("PLAN.md"),
+          "application version bump, version checks, changelog policy and AI queue docs are wired")
     check("auto_rotate_on_compromise" in server_api and
           "auto_rotate_on_compromise" in server_web and
           "save-auto-rotate" in server_web and

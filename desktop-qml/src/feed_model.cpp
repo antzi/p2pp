@@ -24,6 +24,7 @@ bool FeedModel::samePost(const FeedPost &a, const FeedPost &b)
            a.media == b.media &&
            a.embedded == b.embedded &&
            a.links == b.links &&
+           a.comments == b.comments &&
            a.stats == b.stats;
 }
 
@@ -47,6 +48,7 @@ QVariant FeedModel::data(const QModelIndex &index, int role) const
     case EmbeddedRole: return p.embedded;
     case StatsRole: return p.stats;
     case LinksRole: return p.links;
+    case CommentsRole: return p.comments;
     default: return QVariant();
     }
 }
@@ -68,6 +70,7 @@ QHash<int, QByteArray> FeedModel::roleNames() const
         {EmbeddedRole, "embedded"},
         {StatsRole, "stats"},
         {LinksRole, "links"},
+        {CommentsRole, "comments"},
     };
 }
 
