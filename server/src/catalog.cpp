@@ -198,7 +198,7 @@ bool Node::publishCatalogPost(
     const bool ok = publishCatalogEntry("post", text, media, repost_of, extra,
                                         response_json, error);
     if (ok && cat::isHex(repost_of, 64))
-        ensurePostMediaRetained(repost_of);
+        ensurePostMediaRetained(repost_of, "share");
     return ok;
 }
 
@@ -336,9 +336,12 @@ void Node::requestPostActivity(const std::string &post_id,
     }
 }
 
-void Node::ensurePostMediaRetained(const std::string &post_id)
+void Node::ensurePostMediaRetained(const std::string &post_id,
+                                   const std::string &action)
 {
     if (!m_catalog || !cat::isHex(post_id, 64))
+        return;
+    if (!action.empty() && !retentionShouldAutoFetch(post_id, action))
         return;
     cat::FeedEntry target;
     std::string err;
@@ -439,7 +442,7 @@ bool Node::publishCatalogComment(
         << ",\"pending\":false,\"activity\":" << raw << "}\n";
     response_json = out.str();
     broadcastPostActivity(activity);
-    ensurePostMediaRetained(pid);
+    ensurePostMediaRetained(pid, "comment");
     addActivity("catalog", "Published comment " + activity.id.substr(0, 12));
     return true;
 }
@@ -498,8 +501,9 @@ bool Node::publishCatalogReaction(const std::string &post_id,
         << ",\"pending\":false,\"activity\":" << raw << "}\n";
     response_json = out.str();
     broadcastPostActivity(activity);
-    if (activity.kind == "reaction" && !remove)
-        ensurePostMediaRetained(pid);
+    if (activity.kind == "reaction" && !remove &&
+        cat::isPositiveContentReaction(reaction))
+        ensurePostMediaRetained(pid, "positive_reaction");
     addActivity("catalog", "Published " + activity.kind + " " +
                                activity.id.substr(0, 12));
     return true;

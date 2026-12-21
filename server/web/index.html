@@ -558,6 +558,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Retention policy</div>
+      <div class="hint">Defaults for seeding decisions and auto-fetch, with per-post/per-author overrides. Use <code>pin</code>, <code>stop_seeding</code>, <code>priority</code>, <code>auto_fetch</code>, <code>ttl_seconds</code>, <code>expires_at</code> or <code>{"clear":true}</code> in the override JSON.</div>
+      <textarea id="retention-policy-json" class="mono" rows="7" style="width:100%;margin-top:8px" aria-label="Retention policy JSON"></textarea>
+      <div class="form-row" style="margin-top:8px">
+        <button class="btn primary" data-action="save-retention-policy">Save policy</button>
+        <span id="retention-status" class="hint"></span>
+      </div>
+      <div class="form-row" style="margin-top:10px">
+        <select id="retention-override-scope" aria-label="Override target scope">
+          <option value="post">Post</option>
+          <option value="author">Author / OP</option>
+        </select>
+        <input id="retention-override-id" class="mono" placeholder="64-hex post id or author identity">
+        <input id="retention-override-json" class="mono" placeholder='{"pin":true}'>
+        <button class="btn" data-action="save-retention-override">Save override</button>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Devices &amp; identity</div>
       <div class="hint">One root identity across devices. Approve pairing requests, renew or revoke device certificates, rotate the root key, or export an encrypted recovery backup.</div>
       <div id="devices-body"></div>
@@ -644,6 +663,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let state = null;
   let catalogFeedData = null;
   let catalogActivityData = {};
+  let retentionSettingsData = null;
+  let retentionLoaded = false;
   let catalogCollectionsData = null;
   let selectedPeer = "";
   let activeTab = "overview";
@@ -1501,6 +1522,25 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  async function refreshRetentionSettings() {
+    try {
+      retentionSettingsData = await apiFetch("/api/retention");
+      const ta = $("retention-policy-json");
+      if (ta && document.activeElement !== ta && retentionSettingsData.policy)
+        ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
+      const status = $("retention-status");
+      if (status) {
+        const po = retentionSettingsData.post_overrides || {};
+        const ao = retentionSettingsData.author_overrides || {};
+        status.textContent = Object.keys(po).length + " post override(s), " +
+          Object.keys(ao).length + " author override(s)";
+      }
+    } catch (e) {
+      const status = $("retention-status");
+      if (status) status.textContent = "Retention settings unavailable: " + (e.message || "error");
+    }
+  }
+
   function syncSettings() {
     if (!state) return;
     $("about-version").textContent = state.version || "";
@@ -1527,6 +1567,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!versionCheckStarted) {
       versionCheckStarted = true;
       setTimeout(function () { checkForUpdates(false); }, 800);
+    }
+    if (!retentionLoaded) {
+      retentionLoaded = true;
+      setTimeout(function () { refreshRetentionSettings(); }, 600);
     }
   }
 
@@ -2066,6 +2110,32 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await refreshCatalog();
         await refresh();
       } catch (e) { showToast(e.message || "Folder share failed", true); }
+    } else if (action === "save-retention-policy") {
+      const ta = $("retention-policy-json");
+      let parsed;
+      try { parsed = JSON.parse((ta && ta.value) || "{}"); }
+      catch (e) { showToast("Invalid retention policy JSON", true); return; }
+      try {
+        retentionSettingsData = await postJson("/api/retention/policy", parsed);
+        if (ta && retentionSettingsData.policy)
+          ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
+        showToast("Retention policy saved");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention policy failed", true); }
+    } else if (action === "save-retention-override") {
+      const scope = ($("retention-override-scope") || {}).value || "post";
+      const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();
+      const raw = (($("retention-override-json") || {}).value || "").trim();
+      let parsed;
+      try { parsed = JSON.parse(raw || "{}"); }
+      catch (e) { showToast("Invalid override JSON", true); return; }
+      parsed.scope = scope;
+      parsed.id = id;
+      try {
+        retentionSettingsData = await postJson("/api/retention/override", parsed);
+        showToast("Retention override saved");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention override failed", true); }
     } else if (action === "check-updates") {
       checkForUpdates(true);
     } else if (action === "catalog-comment") {

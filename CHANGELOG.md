@@ -21,12 +21,17 @@ recommends upgrading when the latest published version is newer.
 - Added share reference hints (`referenced_author`) with automatic original
   post/feed resolution from the sharer, preserving original signatures and
   avoiding content duplication.
-- Added initial retention hooks: commenting, sharing and content reactions
-  fetch and retain original post media and make verified blocks seedable to
-  other post-swarm peers; documented the accepted versioned distribution and
-  retention model in `RETENTION.md`.
-- Added `test_post_activity_swarm`, `test_share_reference` and updated comment
-  sync tests.
+- Added initial retention hooks: commenting, sharing and positive content
+  reactions fetch and retain original post media and make verified blocks
+  seedable to other post-swarm peers; documented the accepted versioned
+  distribution and retention model in `RETENTION.md`.
+- Added the retention evaluation engine (`common/retention.{h,cpp}`) with
+  editable default tiers, provenance/engagement/content-reaction vs
+  post-assessment/availability-floor decisions and per-post/per-author
+  overrides, plus Node policy/override APIs persisted to mode-0600
+  `retention_policy.json` and respected by auto-fetch hooks.
+- Added `test_post_activity_swarm`, `test_share_reference`,
+  `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 
 ## 0.2.0 — 2026-12-21
 

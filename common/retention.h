@@ -1,0 +1,138 @@
+#ifndef PEERIA_COMMON_RETENTION_H
+#define PEERIA_COMMON_RETENTION_H
+
+#include "json.h"
+
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace peeria {
+namespace catalog {
+
+enum class RetentionRelation {
+    Own,
+    EndorsedContact,
+    RegularContact,
+    SharedByEndorsed,
+    SharedByRegular,
+    Unknown,
+};
+
+const char *retentionRelationName(RetentionRelation relation);
+bool retentionRelationFromName(const std::string &name,
+                               RetentionRelation &out);
+
+struct RetentionTierPolicy {
+    uint64_t ttl_seconds = 0; /* 0 = retain indefinitely while allowed */
+    int priority = 0;         /* higher survives quota pressure longer */
+    bool protected_tier = false; /* own/endorsed: availability floor applies */
+    bool auto_fetch = false;  /* proactively fetch complete media */
+    uint64_t min_complete_replicas = 0; /* observed complete swarm copies */
+};
+
+struct RetentionPolicy {
+    RetentionTierPolicy own;
+    RetentionTierPolicy endorsed_contact;
+    RetentionTierPolicy regular_contact;
+    RetentionTierPolicy shared_by_endorsed;
+    RetentionTierPolicy shared_by_regular;
+    RetentionTierPolicy unknown;
+
+    uint64_t shared_retention_seconds = 0;
+    uint64_t commented_retention_seconds = 0;
+    uint64_t positive_reaction_retention_seconds = 0;
+    uint64_t positive_assessment_retention_seconds = 0;
+    uint64_t negative_assessment_retention_seconds = 0;
+
+    int shared_priority = 0;
+    int commented_priority = 0;
+    int positive_reaction_priority = 0;
+    int positive_assessment_priority = 0;
+    int negative_assessment_priority = 0;
+
+    bool auto_fetch_on_share = true;
+    bool auto_fetch_on_comment = true;
+    bool auto_fetch_on_positive_reaction = true;
+    bool negative_content_reaction_neutral = true;
+};
+
+struct RetentionOverride {
+    bool set = false;
+    bool pin = false;
+    bool stop_seeding = false;
+    bool has_priority = false;
+    int priority = 0;
+    bool has_auto_fetch = false;
+    bool auto_fetch = false;
+    bool has_ttl = false;
+    uint64_t ttl_seconds = 0;
+    bool has_expires_at = false;
+    int64_t expires_at = 0;
+};
+
+struct RetentionSettings {
+    int version = 1;
+    RetentionPolicy policy;
+    std::map<std::string, RetentionOverride> author_overrides;
+    std::map<std::string, RetentionOverride> post_overrides;
+};
+
+struct RetentionPostSignals {
+    RetentionRelation author_relation = RetentionRelation::Unknown;
+    RetentionRelation share_relation = RetentionRelation::Unknown;
+    bool shared_by_user = false;
+    bool commented_by_user = false;
+    bool positive_content_reaction = false;
+    bool negative_content_reaction = false;
+    bool positive_post_assessment = false;
+    bool negative_post_assessment = false;
+    int64_t post_ts = 0;
+    int64_t shared_by_user_ts = 0;
+    int64_t commented_ts = 0;
+    int64_t positive_reaction_ts = 0;
+    int64_t positive_assessment_ts = 0;
+    int64_t negative_assessment_ts = 0;
+    int64_t now = 0;
+    uint64_t observed_complete_replicas = 0;
+};
+
+struct RetentionDecision {
+    bool keep = true;
+    bool evict_allowed = false;
+    bool protected_item = false;
+    bool availability_hold = false;
+    bool auto_fetch = false;
+    bool stop_seeding = false;
+    uint64_t retain_until = 0; /* 0 = no time expiry */
+    int priority = 0;
+    uint64_t min_complete_replicas = 0;
+    std::vector<std::string> reasons;
+};
+
+RetentionPolicy defaultRetentionPolicy();
+RetentionSettings defaultRetentionSettings();
+std::string retentionPolicyToJson(const RetentionPolicy &policy);
+std::string retentionSettingsToJson(const RetentionSettings &settings);
+bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
+                              std::string &error);
+bool applyRetentionOverrideJson(const json::Value &root,
+                                RetentionOverride &override, bool &cleared,
+                                std::string &error);
+bool parseRetentionSettingsJson(const std::string &raw,
+                                RetentionSettings &out, std::string &error);
+RetentionDecision evaluateRetention(
+    const RetentionPolicy &policy, const RetentionPostSignals &signals,
+    const RetentionOverride *post_override = nullptr,
+    const RetentionOverride *author_override = nullptr);
+
+bool isPositiveContentReaction(const std::string &reaction);
+bool isNegativeContentReaction(const std::string &reaction);
+bool isPositivePostAssessment(const std::string &value);
+bool isNegativePostAssessment(const std::string &value);
+
+} // namespace catalog
+} // namespace peeria
+
+#endif

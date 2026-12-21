@@ -242,6 +242,9 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/version` | — | Current Peeria Node application version |
 | GET | `/api/version/check` | optional `?force=1` | Best-effort update check against `PEERIA_VERSION_CHECK_URL` (default GitHub `VERSION`), returns `current_version`, `latest_version`, `update_available`, status and update URL (cached 1h unless forced; `PEERIA_UPDATE_URL` overrides download URL) |
+| GET | `/api/retention` | — | Effective retention policy defaults and per-post/per-author overrides (`retention_policy.json`) |
+| POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities, auto-fetch flags) | Update retention defaults; persisted mode 0600 |
+| POST | `/api/retention/override` | `{"scope":"post"|"author","id":"<64 hex>","pin":true|"stop_seeding":true|"priority":N|"auto_fetch":bool|"ttl_seconds":N|"expires_at":N|"clear":true}` | Set/clear a per-post or per-author retention override |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |

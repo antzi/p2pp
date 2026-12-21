@@ -163,6 +163,7 @@ bool Node::start(std::string &error)
 
     loadMessages();
     loadContactAutoDownloadPrefs();
+    loadRetentionSettings();
     {
         bool lp_enabled = m_cfg.link_previews;
         std::ifstream lp_file(m_cfg.data_dir + "/link_previews");

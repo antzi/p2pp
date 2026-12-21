@@ -385,6 +385,12 @@ def main() -> int:
           "referenced_author" in catalog_cpp and
           "test_post_activity_swarm" in read("tests/CMakeLists.txt") and
           "test_share_reference" in read("tests/CMakeLists.txt") and
+          "test_retention_api" in read("tests/CMakeLists.txt") and
+          "retention.cpp" in read("common/CMakeLists.txt") and
+          "retention.cpp" in read("server/CMakeLists.txt") and
+          "api/retention" in read("server/src/api.cpp") and
+          "retentionShouldAutoFetch" in catalog_cpp and
+          "test_retention_policy" in read("tests/CMakeLists.txt") and
           (ROOT / "RETENTION.md").is_file() and
           "Strict post-swarm activity" in read("RETENTION.md"),
           "signed post-swarm activity, share references, retention design and tests are wired")

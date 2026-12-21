@@ -1062,6 +1062,9 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonError(404, "endorsement not found");
     }
 
+    if (path == "/api/retention" && method == "GET") {
+        return jsonResponse(200, node.retentionSettingsJson());
+    }
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
@@ -2397,6 +2400,20 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                       ",\"profile_published\":" + (snap.profile_published ? "true" : "false"));
     }
 
+    if (path == "/api/retention/policy" && method == "POST") {
+        std::string response, err;
+        if (!node.applyRetentionPolicyRequest(req.body, response, err))
+            return jsonError(400, err);
+        node.addActivity("settings", "Retention policy updated");
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/retention/override" && method == "POST") {
+        std::string response, err;
+        if (!node.applyRetentionOverrideRequest(req.body, response, err))
+            return jsonError(400, err);
+        node.addActivity("settings", "Retention override updated");
+        return jsonResponse(200, response);
+    }
     if (path == "/api/settings") {
         if (cfg.companion_enabled)
             return jsonError(400, "auto-share and backup-all settings are disabled in companion mode");

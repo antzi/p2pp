@@ -71,6 +71,10 @@ add_executable(test_catalog_client test_catalog_client.cpp)
 target_link_libraries(test_catalog_client PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog_client COMMAND test_catalog_client)
 
+add_executable(test_retention_policy test_retention_policy.cpp)
+target_link_libraries(test_retention_policy PRIVATE peeria_catalog sodium)
+add_test(NAME test_retention_policy COMMAND test_retention_policy)
+
 # Redesign-only parser fuzz/security harness (run via scripts/validate-redesign.sh).
 add_executable(test_catalog_fuzz test_catalog_fuzz.cpp)
 target_link_libraries(test_catalog_fuzz PRIVATE peeria_catalog sodium)
@@ -130,6 +134,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_share_reference.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_share_reference PROPERTIES TIMEOUT 180)
+            add_test(NAME test_retention_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_retention_api PROPERTIES TIMEOUT 120)
         endif()
     endif()
     if(PEERIA_TEST_BASH AND PEERIA_TEST_PYTHON3)

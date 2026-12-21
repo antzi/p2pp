@@ -19,6 +19,7 @@
 #include "collection_content.h"
 #include "content_sync.h"
 #include "catalog_sync.h"
+#include "retention.h"
 #include "worker_directory.h"
 #include "config.h"
 #include "media.h"
@@ -266,6 +267,15 @@ public:
                              std::string &response_json, std::string &error);
     bool catalogPostActivityJson(const std::string &post_id, size_t limit,
                                  std::string &response_json, std::string &error);
+    std::string retentionSettingsJson() const;
+    bool applyRetentionPolicyRequest(const std::string &raw,
+                                     std::string &response_json,
+                                     std::string &error);
+    bool applyRetentionOverrideRequest(const std::string &raw,
+                                       std::string &response_json,
+                                       std::string &error);
+    bool retentionShouldAutoFetch(const std::string &post_id,
+                                  const std::string &action) const;
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
                                 std::string &response_json, std::string &error,
@@ -618,7 +628,8 @@ private:
     void requestPostActivity(const std::string &post_id,
                              const std::string &peer_pk = "",
                              p2pp_daemon_t *direct_daemon = nullptr);
-    void ensurePostMediaRetained(const std::string &post_id);
+    void ensurePostMediaRetained(const std::string &post_id,
+                                 const std::string &action = "");
     void flushPendingCatalog();
     bool saveWorkersLocked(std::string &error) const;
     bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);
@@ -812,6 +823,10 @@ private:
     std::unique_ptr<WorkerController> m_worker_controller;
     mutable std::mutex m_catalog_mutex;
     std::mutex m_catalog_publish_mutex;
+    mutable std::mutex m_retention_mutex;
+    peeria::catalog::RetentionSettings m_retention_settings;
+    void loadRetentionSettings();
+    void saveRetentionSettingsLocked() const;
     std::thread m_content_thread;
     std::atomic<bool> m_content_stop{false};
     std::mutex m_content_cv_mutex;

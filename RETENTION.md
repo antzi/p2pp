@@ -118,19 +118,30 @@ Implemented in this slice (`0.3.0`):
   post media is fetched and pinned (subject to explicit unpin/quota/pruning),
   and verified available blocks become seedable through the existing content
   protocol.
+- Retention evaluation engine (`common/retention.{h,cpp}`): editable default
+  tiers (author/share provenance, engagement, positive/negative content
+  reactions vs post assessments, availability floors, priorities) and
+  per-post/per-author overrides with JSON persistence; unit coverage in
+  `test_retention_policy`.
+- Node persistence and API: `GET /api/retention`, `POST /api/retention/policy`
+  and `POST /api/retention/override` expose/edit defaults and overrides
+  (`retention_policy.json` mode 0600), and auto-fetch hooks honor policy flags
+  and per-post/per-author opt-outs (`test_retention_api`). The Node Web UI
+  Settings page includes a retention policy and override editor.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
-  updated `test_comments_workflow`.
+  `test_retention_api`, updated `test_comments_workflow`.
 
 Next milestones:
 
-1. Full tiered retention engine (author/share tiers, engagement/scoring rules,
-   per-post/per-author overrides, configurable defaults, quota-aware priority
-   eviction).
-2. Availability observation/hysteresis/jitter and complete-vs-partial replica
-   tracking with protected availability floors and re-fetch.
+1. Wire retention decisions into storage maintenance: TTL expiry, priority
+   selection under quota, policy-managed retention instead of unconditional
+   pinning, availability observation/hysteresis/jitter with complete-vs-partial
+   replica tracking and protected re-fetch.
+2. Desktop Settings controls and explainability views for retention decisions
+   (per-tier/override reason, availability and expiry state).
 3. Post-quality assessment peer-review weighting and UI controls separate from
    content reactions.
 4. Encrypted own-device policy/inventory sync, node-role placement and
    aggregate quota/protection reporting.
-5. Legacy `0.2.0` feed comment/reaction migration and formal retention settings
-   UI/API on desktop and Node.
+5. Legacy `0.2.0` feed comment/reaction migration and removal of the bootstrap
+   pin hooks.
