@@ -231,6 +231,16 @@ bool rangesCoverAll(const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
     return next >= block_count;
 }
 
+uint64_t stableHash(const std::string &text)
+{
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : text) {
+        h ^= c;
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
 void appendReasons(std::ostringstream &out,
                    const std::vector<std::string> &reasons)
 {
@@ -246,28 +256,35 @@ void appendReasons(std::ostringstream &out,
 
 } // namespace
 
-uint64_t Node::observedCompleteReplicas(const std::string &raw_collection,
-                                        uint64_t block_count) const
+void Node::observedReplicaCounts(const std::string &raw_collection,
+                                 uint64_t block_count,
+                                 uint64_t freshness_seconds,
+                                 uint64_t &complete, uint64_t &partial) const
 {
+    complete = 0;
+    partial = 0;
     if (block_count == 0)
-        return 0;
+        return;
     const std::string collection = lower(raw_collection);
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-    uint64_t count = 0;
     std::lock_guard<std::mutex> lock(m_content_mutex);
     auto it = m_content_providers.find(collection);
     if (it == m_content_providers.end())
-        return 0;
+        return;
     for (const auto &kv : it->second) {
         if (kv.first == m_identity_pk_hex)
             continue;
         const ContentProviderHint &hint = kv.second;
-        if (hint.last_seen > 0 && now > hint.last_seen + 1800)
+        if (freshness_seconds > 0 && hint.last_seen > 0 &&
+            now > hint.last_seen + freshness_seconds)
+            continue;
+        if (hint.ranges.empty())
             continue;
         if (rangesCoverAll(hint.ranges, block_count))
-            ++count;
+            ++complete;
+        else
+            ++partial;
     }
-    return count;
 }
 
 void Node::buildRetentionPlan(
@@ -286,6 +303,11 @@ void Node::buildRetentionPlan(
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         settings = m_retention_settings;
+    }
+    std::map<std::string, uint64_t> grace_map;
+    {
+        std::lock_guard<std::mutex> lock(m_availability_state_mutex);
+        grace_map = m_availability_hold_until;
     }
     NodeSnapshot snap = snapshot();
     const std::string self = lower(snap.identity_pk_hex);
@@ -354,7 +376,17 @@ void Node::buildRetentionPlan(
     std::map<std::string, std::vector<peeria::catalog::RetentionDecision>>
         collection_decisions;
     std::map<std::string, uint64_t> collection_observed;
+    std::map<std::string, uint64_t> collection_partial;
+    std::map<std::string, int> collection_jitter;
     const int64_t now_ts = static_cast<int64_t>(std::time(nullptr));
+    auto jitterFor = [&](const std::string &cid) -> int {
+        const int percent = settings.policy.availability_jitter_percent;
+        if (percent <= 0)
+            return 0;
+        const int span = percent * 2 + 1;
+        const uint64_t h = stableHash(self + ":" + cid);
+        return static_cast<int>(h % static_cast<uint64_t>(span)) - percent;
+    };
 
     for (const auto &pk : post_entries) {
         const peeria::catalog::FeedEntry &post = pk.second;
@@ -454,9 +486,15 @@ void Node::buildRetentionPlan(
                 block_count = (manifest.total_size + manifest.block_size - 1) /
                               manifest.block_size;
             }
-            const uint64_t observed =
-                observedCompleteReplicas(cid, block_count);
+            uint64_t observed = 0;
+            uint64_t partial = 0;
+            observedReplicaCounts(
+                cid, block_count,
+                settings.policy.availability_freshness_seconds, observed,
+                partial);
             col_observed.emplace_back(cid, observed);
+            collection_partial[cid] = partial;
+            collection_jitter[cid] = jitterFor(cid);
             if (!have_observed || observed < min_observed)
                 min_observed = observed;
             have_observed = true;
@@ -485,6 +523,8 @@ void Node::buildRetentionPlan(
         for (const auto &obs : col_observed) {
             peeria::catalog::RetentionPostSignals csum = signals;
             csum.observed_complete_replicas = obs.second;
+            csum.availability_grace_until = grace_map[obs.first];
+            csum.availability_jitter_offset = collection_jitter[obs.first];
             collection_decisions[obs.first].push_back(
                 peeria::catalog::evaluateRetention(
                     settings.policy, csum, post_override, author_override));
@@ -505,6 +545,8 @@ void Node::buildRetentionPlan(
         cp.has_references = true;
         cp.observed_complete_replicas =
             collection_observed.count(kv.first) ? collection_observed[kv.first] : 0;
+        cp.observed_partial_replicas =
+            collection_partial.count(kv.first) ? collection_partial[kv.first] : 0;
         bool any_keep = false;
         bool any_stop = false;
         bool any_protected = false;
@@ -515,6 +557,7 @@ void Node::buildRetentionPlan(
         uint64_t max_until = 0;
         int max_priority = INT_MIN;
         uint64_t max_min_replicas = 0;
+        uint64_t max_hold_until = 0;
         std::set<std::string> seen_reasons;
         for (const peeria::catalog::RetentionDecision &d : kv.second) {
             for (const std::string &reason : d.reasons) {
@@ -527,7 +570,11 @@ void Node::buildRetentionPlan(
                 continue;
             any_keep = true;
             any_protected = any_protected || d.protected_item;
-            any_hold = any_hold || d.availability_hold;
+            if (d.availability_hold) {
+                any_hold = true;
+                max_hold_until =
+                    std::max(max_hold_until, d.availability_hold_until);
+            }
             any_auto = any_auto || (d.auto_fetch && !d.stop_seeding);
             if (d.retain_until == 0)
                 any_indef = true;
@@ -543,6 +590,7 @@ void Node::buildRetentionPlan(
         cp.stop_seeding = !any_keep && any_stop;
         cp.protected_item = any_protected;
         cp.availability_hold = any_hold;
+        cp.availability_hold_until = any_hold ? max_hold_until : 0;
         cp.auto_fetch = any_auto;
         cp.retain_until = any_keep ? (any_indef ? 0 : max_until) : 0;
         cp.priority = has_priority ? max_priority : 0;
@@ -562,6 +610,14 @@ void Node::buildRetentionPlan(
             cp.complete = blocks_known && block_count > 0 && present >= block_count;
         }
         m_catalog->isCollectionPinned(kv.first, cp.pinned, err);
+        if (cp.availability_hold && cp.availability_hold_until > 0)
+            grace_map[kv.first] = cp.availability_hold_until;
+        else
+            grace_map.erase(kv.first);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_availability_state_mutex);
+        m_availability_hold_until = std::move(grace_map);
     }
 }
 
@@ -595,6 +651,8 @@ std::string Node::retentionPlanJson(const std::string &post_id)
             << (p.decision.protected_item ? "true" : "false")
             << ",\"availability_hold\":"
             << (p.decision.availability_hold ? "true" : "false")
+            << ",\"availability_hold_until\":"
+            << p.decision.availability_hold_until
             << ",\"auto_fetch\":"
             << (p.decision.auto_fetch ? "true" : "false")
             << ",\"stop_seeding\":"
@@ -622,6 +680,8 @@ std::string Node::retentionPlanJson(const std::string &post_id)
             << (c.protected_item ? "true" : "false")
             << ",\"availability_hold\":"
             << (c.availability_hold ? "true" : "false")
+            << ",\"availability_hold_until\":"
+            << c.availability_hold_until
             << ",\"auto_fetch\":" << (c.auto_fetch ? "true" : "false")
             << ",\"stop_seeding\":"
             << (c.stop_seeding ? "true" : "false")
@@ -632,7 +692,9 @@ std::string Node::retentionPlanJson(const std::string &post_id)
             << ",\"priority\":" << c.priority
             << ",\"min_complete_replicas\":" << c.min_complete_replicas
             << ",\"observed_complete_replicas\":"
-            << c.observed_complete_replicas << ",\"reasons\":";
+            << c.observed_complete_replicas
+            << ",\"observed_partial_replicas\":"
+            << c.observed_partial_replicas << ",\"reasons\":";
         appendReasons(out, c.reasons);
         out << "}";
     }
@@ -714,8 +776,11 @@ void Node::runRetentionMaintenance()
             ++removed;
             continue;
         }
-        if (!(cp.keep && cp.auto_fetch && !cp.stop_seeding &&
-              cp.blocks_known && !cp.complete))
+        const bool protected_refetch =
+            cp.protected_item && cp.observed_complete_replicas <
+                                     cp.min_complete_replicas;
+        if (!(cp.keep && (cp.auto_fetch || protected_refetch) &&
+              !cp.stop_seeding && cp.blocks_known && !cp.complete))
             continue;
         bool attempt = false;
         {

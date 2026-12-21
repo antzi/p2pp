@@ -56,6 +56,13 @@ struct RetentionPolicy {
     bool auto_fetch_on_comment = true;
     bool auto_fetch_on_positive_reaction = true;
     bool negative_content_reaction_neutral = true;
+
+    /* Locally observed provider hints older than this are ignored. */
+    uint64_t availability_freshness_seconds = 0;
+    /* Keep protected content for this long after recently being below floor. */
+    uint64_t availability_hysteresis_seconds = 0;
+    /* Deterministic per-node +/- percent jitter on required replica floor. */
+    int availability_jitter_percent = 0;
 };
 
 struct RetentionOverride {
@@ -96,6 +103,8 @@ struct RetentionPostSignals {
     int64_t negative_assessment_ts = 0;
     int64_t now = 0;
     uint64_t observed_complete_replicas = 0;
+    uint64_t availability_grace_until = 0;
+    int availability_jitter_offset = 0;
 };
 
 struct RetentionDecision {
@@ -103,6 +112,7 @@ struct RetentionDecision {
     bool evict_allowed = false;
     bool protected_item = false;
     bool availability_hold = false;
+    uint64_t availability_hold_until = 0;
     bool auto_fetch = false;
     bool stop_seeding = false;
     uint64_t retain_until = 0; /* 0 = no time expiry */

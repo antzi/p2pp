@@ -272,6 +272,9 @@ RetentionPolicy defaultRetentionPolicy()
     p.auto_fetch_on_comment = true;
     p.auto_fetch_on_positive_reaction = true;
     p.negative_content_reaction_neutral = true;
+    p.availability_freshness_seconds = 30 * 60;
+    p.availability_hysteresis_seconds = 6 * kHour;
+    p.availability_jitter_percent = 10;
     return p;
 }
 
@@ -324,6 +327,12 @@ std::string retentionPolicyToJson(const RetentionPolicy &policy)
         << (policy.auto_fetch_on_positive_reaction ? "true" : "false")
         << ",\"negative_content_reaction_neutral\":"
         << (policy.negative_content_reaction_neutral ? "true" : "false")
+        << ",\"availability_freshness_seconds\":"
+        << policy.availability_freshness_seconds
+        << ",\"availability_hysteresis_seconds\":"
+        << policy.availability_hysteresis_seconds
+        << ",\"availability_jitter_percent\":"
+        << policy.availability_jitter_percent
         << "}";
     return out.str();
 }
@@ -415,7 +424,11 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
         !applyU64("positive_assessment_retention_seconds",
                   policy.positive_assessment_retention_seconds) ||
         !applyU64("negative_assessment_retention_seconds",
-                  policy.negative_assessment_retention_seconds))
+                  policy.negative_assessment_retention_seconds) ||
+        !applyU64("availability_freshness_seconds",
+                  policy.availability_freshness_seconds) ||
+        !applyU64("availability_hysteresis_seconds",
+                  policy.availability_hysteresis_seconds))
         return false;
     applyInt("shared_priority", policy.shared_priority);
     applyInt("commented_priority", policy.commented_priority);
@@ -429,6 +442,14 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
               policy.auto_fetch_on_positive_reaction);
     applyBool("negative_content_reaction_neutral",
               policy.negative_content_reaction_neutral);
+    if (root.has("availability_jitter_percent")) {
+        const long long j = root.getInt("availability_jitter_percent", 0);
+        if (j < 0 || j > 50) {
+            error = "policy.availability_jitter_percent must be between 0 and 50";
+            return false;
+        }
+        policy.availability_jitter_percent = static_cast<int>(j);
+    }
     return true;
 }
 
@@ -640,20 +661,38 @@ RetentionDecision evaluateRetention(
         decision.keep = false;
         decision.evict_allowed = true;
         decision.availability_hold = false;
+        decision.availability_hold_until = 0;
     } else {
+        const uint64_t now_u =
+            static_cast<uint64_t>(std::max<int64_t>(0, now));
         const bool expired =
-            decision.retain_until != 0 &&
-            static_cast<uint64_t>(std::max<int64_t>(0, now)) >=
-                decision.retain_until;
+            decision.retain_until != 0 && now_u >= decision.retain_until;
+        const int64_t effective_floor =
+            std::max<int64_t>(
+                0, static_cast<int64_t>(decision.min_complete_replicas) +
+                       post_signals.availability_jitter_offset);
         const bool floor_unmet =
-            decision.min_complete_replicas > 0 &&
+            effective_floor > 0 &&
             post_signals.observed_complete_replicas <
-                decision.min_complete_replicas;
-        decision.availability_hold =
-            expired && decision.protected_item && floor_unmet;
+                static_cast<uint64_t>(effective_floor);
+        const bool in_grace =
+            post_signals.availability_grace_until > now_u;
+        if (expired && decision.protected_item &&
+            (floor_unmet || in_grace)) {
+            decision.availability_hold = true;
+            if (floor_unmet) {
+                decision.availability_hold_until =
+                    policy.availability_hysteresis_seconds > 0
+                        ? now_u + policy.availability_hysteresis_seconds
+                        : 0;
+            } else {
+                decision.availability_hold_until =
+                    post_signals.availability_grace_until;
+            }
+            decision.reasons.push_back(
+                floor_unmet ? "availability_hold" : "availability_hysteresis");
+        }
         decision.evict_allowed = expired && !decision.availability_hold;
-        if (decision.availability_hold)
-            decision.reasons.push_back("availability_hold");
         decision.keep = !decision.evict_allowed;
     }
     if (decision.priority < -1000)

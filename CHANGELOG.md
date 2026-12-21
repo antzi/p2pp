@@ -45,6 +45,9 @@ recommends upgrading when the latest published version is newer.
 - Replaced bootstrap media auto-pinning with policy-managed retention: media is
   fetched for comments/shares/positive reactions but kept/evicted by the
   retention policy, availability floor, quotas and explicit overrides.
+- Refined availability observation with configurable freshness, deterministic
+  jitter, hysteresis grace periods, complete-vs-partial provider counts and
+  protected re-fetch in the retention plan/maintenance loop.
 
 ## 0.2.0 — 2026-12-21
 

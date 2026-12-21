@@ -843,6 +843,8 @@ private:
         int priority = 0;
         uint64_t min_complete_replicas = 0;
         uint64_t observed_complete_replicas = 0;
+        uint64_t observed_partial_replicas = 0;
+        uint64_t availability_hold_until = 0;
         std::vector<std::string> reasons;
     };
     struct RetentionPostPlan {
@@ -857,12 +859,16 @@ private:
         const std::string &post_filter,
         std::vector<RetentionPostPlan> &posts,
         std::map<std::string, RetentionCollectionPlan> &collections);
-    uint64_t observedCompleteReplicas(const std::string &collection,
-                                      uint64_t block_count) const;
+    void observedReplicaCounts(const std::string &collection,
+                               uint64_t block_count,
+                               uint64_t freshness_seconds,
+                               uint64_t &complete, uint64_t &partial) const;
     void loadRetentionSettings();
     void saveRetentionSettingsLocked() const;
     std::atomic<uint64_t> m_last_retention_maintenance{0};
     std::map<std::string, uint64_t> m_retention_fetch_attempts;
+    mutable std::mutex m_availability_state_mutex;
+    std::map<std::string, uint64_t> m_availability_hold_until;
     std::thread m_content_thread;
     std::atomic<bool> m_content_stop{false};
     std::mutex m_content_cv_mutex;

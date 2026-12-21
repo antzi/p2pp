@@ -36,6 +36,10 @@ int main()
               policy.shared_by_regular.ttl_seconds == 14 * day &&
               policy.unknown.ttl_seconds == 7 * day,
           "contact/share/unknown baseline durations");
+    CHECK(policy.availability_freshness_seconds == 1800 &&
+              policy.availability_hysteresis_seconds == 6 * 3600 &&
+              policy.availability_jitter_percent == 10,
+          "availability observation freshness/hysteresis/jitter defaults");
     RetentionSettings settings = defaultRetentionSettings();
     settings.post_overrides["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] =
         RetentionOverride();
@@ -83,6 +87,36 @@ int main()
     d = evaluateRetention(policy, sig);
     CHECK(!d.availability_hold && d.evict_allowed && !d.keep,
           "endorsed post may expire once complete replica floor is met");
+    // Hysteresis keeps protected content during the grace period after the
+    // floor recovers, and drops it once the grace period has elapsed.
+    sig.availability_grace_until = static_cast<uint64_t>(sig.now + 3600);
+    d = evaluateRetention(policy, sig);
+    CHECK(d.availability_hold && !d.evict_allowed &&
+              d.availability_hold_until ==
+                  static_cast<uint64_t>(sig.now + 3600) &&
+              "availability_hysteresis" == d.reasons.back(),
+          "availability hysteresis keeps protected content during grace");
+    sig.availability_grace_until = static_cast<uint64_t>(sig.now - 1);
+    d = evaluateRetention(policy, sig);
+    CHECK(!d.availability_hold && d.evict_allowed,
+          "availability hysteresis releases content after grace expires");
+    sig.availability_grace_until = 0;
+    // Deterministic jitter shifts the effective protected floor per node.
+    sig.observed_complete_replicas = 2;
+    sig.availability_jitter_offset = -1;
+    d = evaluateRetention(policy, sig);
+    CHECK(!d.availability_hold && d.evict_allowed,
+          "negative availability jitter lowers effective floor");
+    sig.availability_jitter_offset = 1;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.availability_hold && !d.evict_allowed,
+          "positive availability jitter raises effective floor");
+    sig.availability_jitter_offset = 0;
+    sig.observed_complete_replicas = 1;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.availability_hold && d.availability_hold_until ==
+              static_cast<uint64_t>(sig.now + policy.availability_hysteresis_seconds),
+          "floor violation records hysteresis grace deadline");
 
     // Share propagation tiers: a share by an endorsed contact outranks a
     // shared-by-regular path and extends a regular author's post.
@@ -248,6 +282,22 @@ int main()
               "{\"tiers\":{\"own\":{\"ttl_seconds\":-5}}}", bad_patch) &&
               !applyRetentionPolicyJson(bad_patch, patched, err),
           "negative ttl rejected in policy JSON");
+    peeria::json::Value availability_patch;
+    CHECK(peeria::json::parse(
+              "{\"availability_freshness_seconds\":600,"
+              "\"availability_hysteresis_seconds\":300,"
+              "\"availability_jitter_percent\":20}",
+              availability_patch) &&
+              applyRetentionPolicyJson(availability_patch, patched, err) &&
+              patched.availability_freshness_seconds == 600 &&
+              patched.availability_hysteresis_seconds == 300 &&
+              patched.availability_jitter_percent == 20,
+          "availability policy fields update from JSON");
+    peeria::json::Value bad_jitter;
+    CHECK(peeria::json::parse(
+              "{\"availability_jitter_percent\":90}", bad_jitter) &&
+              !applyRetentionPolicyJson(bad_jitter, patched, err),
+          "availability jitter outside 0-50 rejected");
 
     // Reaction/assessment classifiers.
     CHECK(isPositiveContentReaction("❤️") &&

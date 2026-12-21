@@ -129,12 +129,17 @@ Implemented in this slice (`0.3.0`):
   and per-post/per-author opt-outs (`test_retention_api`). The Node Web UI
   Settings page includes a retention policy and override editor.
 - Explainability and maintenance: `GET /api/retention/plan` reports per-post and
-  per-collection decisions with reasons, availability hold, priority, expiry,
-  completeness and pin state; `POST /api/retention/run` and a periodic content
-  maintenance pass apply expiry/`stop_seeding` removal (blocks/files removed,
-  metadata retained), quota pruning ordered by stop/priority/expiry/received
-  time while skipping protected items and manual pins, and throttled
-  quota-aware auto-fetch for missing blocks of retained posts.
+  per-collection decisions with reasons, availability hold/deadline, complete
+  and partial replica counts, priority, expiry, completeness and pin state;
+  `POST /api/retention/run` and a periodic content maintenance pass apply
+  expiry/`stop_seeding` removal (blocks/files removed, metadata retained), quota
+  pruning ordered by stop/priority/expiry/received time while skipping
+  protected items and manual pins, and throttled quota-aware auto-fetch for
+  missing blocks of retained/protected posts.
+- Availability observation uses configurable provider-hint freshness,
+  deterministic per-node jitter on the required protected replica floor, and a
+  hysteresis grace period so protected content stays seeded while availability
+  recovers; complete and partial providers are tracked separately.
 - Desktop client integration: `CatalogClient` persists `retention_policy.json`,
   honors policy/override auto-fetch flags, and the desktop Settings page exposes
   the retention policy JSON and per-post/per-author override controls.
@@ -143,12 +148,10 @@ Implemented in this slice (`0.3.0`):
 
 Next milestones:
 
-1. Availability observation refinement (hysteresis/jitter, complete-vs-partial
-   replica freshness policy, protected re-fetch).
-2. Desktop explainability views for retention decisions (per-tier/override
+1. Desktop explainability views for retention decisions (per-tier/override
    reason, availability and expiry state) and cross-device override UI polish.
-3. Post-quality assessment peer-review weighting and UI controls separate from
+2. Post-quality assessment peer-review weighting and UI controls separate from
    content reactions.
-4. Encrypted own-device policy/inventory sync, node-role placement and
+3. Encrypted own-device policy/inventory sync, node-role placement and
    aggregate quota/protection reporting.
-5. Legacy `0.2.0` feed comment/reaction migration.
+4. Legacy `0.2.0` feed comment/reaction migration.
