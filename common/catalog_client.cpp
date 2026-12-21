@@ -767,7 +767,6 @@ void CatalogClient::ensurePostMediaRetained(const std::string &post_id,
                 ? (manifest.total_size + manifest.block_size - 1) /
                       manifest.block_size
                 : 0;
-        m_store->setCollectionPinned(ref.collection, true, now, error);
         if (count == 0 || present >= count)
             continue;
         CatalogFetchResult result;

@@ -125,11 +125,10 @@ def main() -> int:
         def bob_media_retained():
             info = bob.get("/api/catalog/collections/" + collection_id)[1]
             return info if info.get("blocks_known") and \
-                info.get("blocks_present", 0) >= info.get("block_count", 1) and \
-                info.get("pinned") else None
+                info.get("blocks_present", 0) >= info.get("block_count", 1) else None
 
         wait_until(bob_media_retained, timeout=35,
-                   description="sharer fetches and retains original media")
+                   description="sharer fetches original media")
 
         alice.stop()
         status, fetch = carol.post(

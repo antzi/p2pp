@@ -161,12 +161,17 @@ def main() -> int:
         def bob_media_retained():
             info = bob.get("/api/catalog/collections/" + collection_id)[1]
             return info if info.get("blocks_known") and \
-                info.get("blocks_present", 0) >= info.get("block_count", 1) and \
-                info.get("pinned") else None
+                info.get("blocks_present", 0) >= info.get("block_count", 1) else None
 
         wait_until(bob_media_retained, timeout=35,
-                   description="commenter fetches and retains original media")
-        check(True, "commenting fetches and pins original post media")
+                   description="commenter fetches original media")
+        status, bob_plan = bob.get("/api/retention/plan?post_id=" + post_id)
+        bob_post_plan = next((p for p in bob_plan.get("posts", [])
+                              if p.get("post_id") == post_id), {})
+        check(status == 200 and
+              bob_post_plan.get("decision", {}).get("auto_fetch") is True and
+              "commented_by_user" in bob_post_plan.get("decision", {}).get("reasons", []),
+              "commenting fetches original post media under retention policy")
 
         time.sleep(1.5)
         carol_records = carol.get(

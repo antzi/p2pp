@@ -42,6 +42,9 @@ recommends upgrading when the latest published version is newer.
   overrides limited to tests/private mirrors.
 - Added desktop retention policy persistence/auto-fetch opt-out handling in the
   shared catalog client and a Settings retention editor with override controls.
+- Replaced bootstrap media auto-pinning with policy-managed retention: media is
+  fetched for comments/shares/positive reactions but kept/evicted by the
+  retention policy, availability floor, quotas and explicit overrides.
 
 ## 0.2.0 — 2026-12-21
 

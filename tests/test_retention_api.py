@@ -23,12 +23,21 @@ def check(condition, message):
     print(f"  ok: {message}")
 
 
+def connect_pair(a, b):
+    a_pk = a.state()["identity_pk"]
+    b_pk = b.state()["identity_pk"]
+    a.post("/api/peers/connect", {"pk": b_pk, "host": "127.0.0.1", "port": b.tcp})
+    b.post("/api/peers/connect", {"pk": a_pk, "host": "127.0.0.1", "port": a.tcp})
+
+
 def main() -> int:
     p2ppd = sys.argv[1]
     root = Path(tempfile.mkdtemp(prefix="peeria-retention-api-"))
     node = Node(p2ppd, root / "node", "retention-token")
+    author = Node(p2ppd, root / "author", "author-token")
     try:
         node.start()
+        author.start()
         status, settings = node.get("/api/retention")
         check(status == 200 and settings.get("v") == 1 and
               settings.get("policy", {}).get("tiers", {}).get("own", {}).get("protected_tier") is True and
@@ -48,7 +57,7 @@ def main() -> int:
               updated["policy"]["commented_retention_seconds"] == 777,
               "retention policy accepts partial user edits")
 
-        status, bad = node.post("/api/retention/policy", {
+        status, _ = node.post("/api/retention/policy", {
             "tiers": {"regular_contact": {"ttl_seconds": -1}}})
         check(status == 400, "retention policy rejects negative TTL")
 
@@ -76,71 +85,121 @@ def main() -> int:
               stat.S_IMODE(settings_path.stat().st_mode) == 0o600,
               "retention policy file is persisted mode 0600")
 
-        # Auto-fetch opt-out controls media retention on comment.  The test node
-        # owns the collection so blocks are present; the hook's pin marks that
-        # the policy allowed automatic retention.
-        asset = root / "retention-media.bin"
-        asset.write_bytes(bytes((i * 13 + 1) % 256 for i in range(180 * 1024)))
-        status, made = node.post("/api/catalog/collections/local", {
-            "title": "Retention media",
+        # Own post plan: protected indefinite retention.
+        own_asset = root / "own-retention.bin"
+        own_asset.write_bytes(b"own" * 4096)
+        status, own_made = node.post("/api/catalog/collections/local", {
+            "title": "Own retention media",
             "files": [{
-                "path": str(asset),
-                "collection_path": "media/retention-media.bin",
+                "path": str(own_asset),
+                "collection_path": "media/own-retention.bin",
                 "mime": "application/octet-stream",
                 "kind": "file",
             }],
         })
-        collection_id = made.get("id", "")
-        status, post = node.post("/api/catalog/posts", {
-            "text": "retention policy post",
+        own_collection = own_made.get("id", "")
+        status, own_post = node.post("/api/catalog/posts", {
+            "text": "own retention plan post",
             "media": [{
-                "collection": collection_id,
-                "path": "media/retention-media.bin",
-                "name": "retention-media.bin",
-                "size": asset.stat().st_size,
+                "collection": own_collection,
+                "path": "media/own-retention.bin",
+                "name": "own-retention.bin",
+                "size": own_asset.stat().st_size,
                 "mime": "application/octet-stream",
                 "kind": "file",
             }],
         })
-        post_id = post.get("id", "")
-        check(status == 200 and len(post_id) == 64,
-              "retention test post created")
+        own_post_id = own_post.get("id", "")
         wait_until(lambda: any(
-            e.get("id") == post_id
+            e.get("id") == own_post_id
             for e in node.get("/api/catalog/feed?limit=20")[1].get("entries", [])),
-            timeout=20, description="retention post flushes")
+            timeout=20, description="own retention post flushes")
+        status, plan = node.get("/api/retention/plan?post_id=" + own_post_id)
+        own_plan = next((p for p in plan.get("posts", [])
+                         if p.get("post_id") == own_post_id), {})
+        own_col_plan = next((c for c in plan.get("collections", [])
+                             if c.get("collection") == own_collection), {})
+        check(status == 200 and
+              own_plan.get("decision", {}).get("protected_item") is True and
+              own_plan.get("decision", {}).get("keep") is True and
+              "author:own" in own_plan.get("decision", {}).get("reasons", []) and
+              own_col_plan.get("complete") is True,
+              "retention plan exposes explainable post and collection decisions")
 
-        # auto_fetch_on_comment is currently disabled by the policy edit above.
+        # Remote media post: auto_fetch_on_comment is currently disabled, so
+        # commenting must not fetch or pin the original blocks.
+        node_pk = node.state()["identity_pk"]
+        author_pk = author.state()["identity_pk"]
+        node.post("/api/contacts", {"pk": author_pk, "name": "Author"})
+        author.post("/api/contacts", {"pk": node_pk, "name": "Node"})
+        connect_pair(node, author)
+        remote_asset = root / "remote-retention.bin"
+        remote_asset.write_bytes(bytes((i * 29 + 5) % 256 for i in range(200 * 1024)))
+        status, made = author.post("/api/catalog/collections/local", {
+            "title": "Remote retention media",
+            "files": [{
+                "path": str(remote_asset),
+                "collection_path": "media/remote-retention.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        remote_collection = made.get("id", "")
+        status, post = author.post("/api/catalog/posts", {
+            "text": "remote retention policy post",
+            "media": [{
+                "collection": remote_collection,
+                "path": "media/remote-retention.bin",
+                "name": "remote-retention.bin",
+                "size": remote_asset.stat().st_size,
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        remote_post_id = post.get("id", "")
+        check(status == 200 and len(remote_post_id) == 64,
+              "remote retention test post created")
+        wait_until(lambda: any(
+            e.get("id") == remote_post_id
+            for e in node.get("/api/catalog/feed?limit=20")[1].get("entries", [])),
+            timeout=25, description="node receives remote retention post")
+        wait_until(lambda: node.get(
+            "/api/catalog/collections/" + remote_collection)[1].get("blocks_known") is True,
+            timeout=25, description="node receives remote collection manifest")
+
         status, _ = node.post("/api/catalog/comments", {
-            "post_id": post_id, "text": "comment with auto-fetch opted out"})
+            "post_id": remote_post_id,
+            "text": "comment with auto-fetch opted out"})
         check(status == 200, "comment accepted with auto-fetch opted out")
-        time.sleep(1.0)
-        info = node.get("/api/catalog/collections/" + collection_id)[1]
-        check(info.get("pinned") is False,
-              "auto-fetch opt-out does not pin original media")
+        time.sleep(1.5)
+        info = node.get("/api/catalog/collections/" + remote_collection)[1]
+        check(info.get("blocks_present", 1) == 0 and info.get("pinned") is False,
+              "auto-fetch opt-out does not fetch or pin original media")
 
         # Explicit post override auto_fetch=true beats global opt-out.
         status, _ = node.post("/api/retention/override", {
-            "scope": "post", "id": post_id, "auto_fetch": True})
+            "scope": "post", "id": remote_post_id, "auto_fetch": True})
         check(status == 200, "post auto_fetch override set")
         status, _ = node.post("/api/catalog/comments", {
-            "post_id": post_id, "text": "comment with explicit post fetch override"})
+            "post_id": remote_post_id,
+            "text": "comment with explicit post fetch override"})
         check(status == 200, "second comment accepted")
         wait_until(lambda: node.get(
-            "/api/catalog/collections/" + collection_id)[1].get("pinned") is True,
-            timeout=15, description="post auto_fetch override pins media")
+            "/api/catalog/collections/" + remote_collection)[1].get("blocks_present", 0) >=
+            node.get("/api/catalog/collections/" + remote_collection)[1].get("block_count", 1),
+            timeout=25, description="post auto_fetch override fetches media")
 
-        status, plan = node.get("/api/retention/plan?post_id=" + post_id)
-        post_plan = next((p for p in plan.get("posts", [])
-                          if p.get("post_id") == post_id), {})
-        col_plan = next((c for c in plan.get("collections", [])
-                         if c.get("collection") == collection_id), {})
+        status, plan = node.get("/api/retention/plan?post_id=" + remote_post_id)
+        remote_plan = next((p for p in plan.get("posts", [])
+                            if p.get("post_id") == remote_post_id), {})
+        remote_col_plan = next((c for c in plan.get("collections", [])
+                                if c.get("collection") == remote_collection), {})
         check(status == 200 and
-              post_plan.get("decision", {}).get("protected_item") is True and
-              post_plan.get("decision", {}).get("keep") is True and
-              "author:own" in post_plan.get("decision", {}).get("reasons", []) and
-              col_plan.get("pinned") is True and col_plan.get("complete") is True,
-              "retention plan exposes explainable post and collection decisions")
+              remote_plan.get("decision", {}).get("auto_fetch") is True and
+              remote_plan.get("decision", {}).get("keep") is True and
+              remote_col_plan.get("complete") is True and
+              remote_col_plan.get("pinned") is False,
+              "policy-managed fetch retains media without forcing a manual pin")
 
         # Persistence across restart.
         node.stop()
@@ -149,7 +208,8 @@ def main() -> int:
         check(status == 200 and
               reloaded["policy"]["auto_fetch_on_comment"] is False and
               reloaded["post_overrides"][override_post].get("pin") is True and
-              reloaded["author_overrides"][override_author].get("stop_seeding") is True,
+              reloaded["author_overrides"][override_author].get("stop_seeding") is True and
+              reloaded["post_overrides"][remote_post_id].get("auto_fetch") is True,
               "retention policy and overrides survive restart")
 
         status, cleared = node.post("/api/retention/override", {
@@ -160,6 +220,7 @@ def main() -> int:
         print("test_retention_api: all checks passed")
         return 0
     finally:
+        author.stop()
         node.stop()
         shutil.rmtree(root, ignore_errors=True)
 

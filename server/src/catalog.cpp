@@ -348,7 +348,6 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
     if (!m_catalog->getEntryById(post_id, target, err))
         return;
     std::set<std::string> seen;
-    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     for (const cat::FeedMediaRef &ref : target.media) {
         if (!seen.insert(ref.collection).second)
             continue;
@@ -368,9 +367,9 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
                 ? (manifest.total_size + manifest.block_size - 1) /
                       manifest.block_size
                 : 0;
-        /* Retain original media for comments/shares; the user can unpin it
-           explicitly until the full retention-policy tiering is wired in. */
-        m_catalog->setCollectionPinned(ref.collection, true, now, err);
+        /* Fetch original media for comments/shares/positive reactions. Its
+           retention is managed by the retention policy engine and maintenance
+           pass rather than by forcing a permanent manual pin. */
         if (count == 0 || present >= count)
             continue;
         std::string response;

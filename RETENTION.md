@@ -114,10 +114,10 @@ Implemented in this slice (`0.3.0`):
   integration, contact highlighting and legacy feed exclusion.
 - Share reference hints (`referenced_author`) and automatic original-feed
   resolution from the sharer.
-- Retention hooks: commenting, sharing and content reactions ensure original
-  post media is fetched and pinned (subject to explicit unpin/quota/pruning),
-  and verified available blocks become seedable through the existing content
-  protocol.
+- Retention hooks: commenting, sharing and positive content reactions fetch
+  original post media under policy/override control without forcing permanent
+  manual pins; policy maintenance retains, auto-fetches, or evicts it, and
+  verified available blocks become seedable through the content protocol.
 - Retention evaluation engine (`common/retention.{h,cpp}`): editable default
   tiers (author/share provenance, engagement, positive/negative content
   reactions vs post assessments, availability floors, priorities) and
@@ -144,13 +144,11 @@ Implemented in this slice (`0.3.0`):
 Next milestones:
 
 1. Availability observation refinement (hysteresis/jitter, complete-vs-partial
-   replica freshness policy, protected re-fetch), and replacing the bootstrap
-   media pin hook with pure policy-managed retention state.
+   replica freshness policy, protected re-fetch).
 2. Desktop explainability views for retention decisions (per-tier/override
    reason, availability and expiry state) and cross-device override UI polish.
 3. Post-quality assessment peer-review weighting and UI controls separate from
    content reactions.
 4. Encrypted own-device policy/inventory sync, node-role placement and
    aggregate quota/protection reporting.
-5. Legacy `0.2.0` feed comment/reaction migration and removal of the bootstrap
-   pin hooks.
+5. Legacy `0.2.0` feed comment/reaction migration.
