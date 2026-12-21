@@ -1676,11 +1676,21 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           " stop=" + !!c.stop_seeding + " priority=" + (c.priority || 0) +
           " until=" + until + " reasons=" + ((c.reasons || []).join(", ")));
       });
+      const warnings = plan.warnings || [];
+      warnings.forEach(function (w) {
+        lines.unshift("WARNING [" + (w.code || "retention") + "] " +
+          String(w.collection || "") + ": " + (w.message || "") +
+          (w.size_bytes ? " (size " + fmtSize(Number(w.size_bytes)) + ")" : ""));
+      });
       if (out) {
         out.textContent = lines.length ? lines.join("\n") : "No posts/collections in plan.";
         out.classList.remove("hidden");
       }
-      if (status) status.textContent = lines.length + " item(s)";
+      if (status) {
+        status.textContent = (plan.posts || []).length + " post(s), " +
+          (plan.collections || []).length + " collection(s)" +
+          (warnings.length ? ", " + warnings.length + " warning(s)" : "");
+      }
     } catch (e) {
       if (status) status.textContent = "Retention plan unavailable: " + (e.message || "error");
     }

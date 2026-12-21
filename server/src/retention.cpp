@@ -1259,6 +1259,71 @@ std::string Node::retentionPlanJson(const std::string &post_id)
         appendReasons(out, c.reasons);
         out << "}";
     }
+    out << "]";
+    /* Explicit warnings instead of silently leaving protected content
+       unretained when no owned device has room within its quota. */
+    uint64_t local_used = 0;
+    uint64_t local_pinned = 0;
+    std::string stats_err;
+    if (!catalogCacheStats(local_used, local_pinned, stats_err))
+        local_used = 0;
+    uint64_t local_quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        local_quota = m_cache_quota_bytes;
+    }
+    std::string local_role;
+    std::vector<uint64_t> remote_quotas;
+    std::vector<uint64_t> remote_used;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        local_role = m_retention_role;
+        for (const auto &kv : m_remote_retention_inventories) {
+            if (kv.second.role == "limited")
+                continue;
+            remote_quotas.push_back(kv.second.quota_bytes);
+            remote_used.push_back(kv.second.used_bytes);
+        }
+    }
+    (void)local_pinned;
+    auto fitsQuota = [](uint64_t used, uint64_t quota, uint64_t size) {
+        if (quota == 0)
+            return true;
+        if (used > quota)
+            return false;
+        return size <= quota - used;
+    };
+    out << ",\"warnings\":[";
+    bool first_warning = true;
+    for (const auto &kv : collections) {
+        const RetentionCollectionPlan &c = kv.second;
+        if (!((c.protected_item || c.pinned) && !c.complete))
+            continue;
+        peeria::catalog::CollectionManifest manifest;
+        std::string cerr;
+        if (!m_catalog || !m_catalog->getCollection(c.collection, manifest, cerr) ||
+            manifest.total_size == 0)
+            continue;
+        bool any_capacity =
+            local_role != "limited" &&
+            fitsQuota(local_used, local_quota, manifest.total_size);
+        for (size_t i = 0; !any_capacity && i < remote_quotas.size(); ++i)
+            any_capacity = fitsQuota(remote_used[i], remote_quotas[i],
+                                     manifest.total_size);
+        if (any_capacity)
+            continue;
+        if (!first_warning)
+            out << ",";
+        first_warning = false;
+        out << "{\"code\":\"protected_item_cannot_fit\",\"collection\":"
+            << peeria::json::quote(c.collection)
+            << ",\"message\":\"Protected collection cannot fit within owned-device retention quotas\""
+            << ",\"size_bytes\":" << manifest.total_size
+            << ",\"protected_item\":" << (c.protected_item ? "true" : "false")
+            << ",\"pinned\":" << (c.pinned ? "true" : "false")
+            << ",\"local_used_bytes\":" << local_used
+            << ",\"local_quota_bytes\":" << local_quota << "}";
+    }
     out << "]}\n";
     return out.str();
 }

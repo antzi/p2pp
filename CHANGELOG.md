@@ -33,8 +33,9 @@ recommends upgrading when the latest published version is newer.
 - Added explainable retention plan and maintenance: `GET /api/retention/plan`,
   `POST /api/retention/run`, periodic expiry/`stop_seeding` block eviction
   (metadata retained), priority/expiry-aware quota pruning that preserves
-  protected items and manual pins, and throttled quota-aware auto-fetch for
-  retained posts.
+  protected items and manual pins, throttled quota-aware auto-fetch for
+  retained posts, and explicit plan warnings when protected content cannot fit
+  any owned-device quota (shown in Node Web UI).
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

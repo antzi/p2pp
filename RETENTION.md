@@ -135,7 +135,10 @@ Implemented in this slice (`0.3.0`):
   expiry/`stop_seeding` removal (blocks/files removed, metadata retained), quota
   pruning ordered by stop/priority/expiry/received time while skipping
   protected items and manual pins, and throttled quota-aware auto-fetch for
-  missing blocks of retained/protected posts.
+  missing blocks of retained/protected posts. The plan reports explicit
+  `warnings` when a protected/pinned incomplete collection cannot fit within
+  any owned device's remaining quota instead of silently evicting it; Node Web
+  UI displays these warnings in the plan viewer.
 - Availability observation uses configurable provider-hint freshness,
   deterministic per-node jitter on the required protected replica floor, and a
   hysteresis grace period so protected content stays seeded while availability

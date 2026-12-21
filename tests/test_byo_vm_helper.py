@@ -410,6 +410,8 @@ def main() -> int:
           "shortRetentionId" in settings_qml and
           "refresh-retention-plan" in server_web and
           "refreshRetentionPlan" in server_web and
+          "protected_item_cannot_fit" in read("server/src/retention.cpp") and
+          "plan.warnings" in server_web and
           "retention_inventory" in read("server/src/sync.cpp") and
           "state.retention" in read("desktop-qml/src/own_device_sync.cpp") and
           "\"retention\"" in read("server/src/sync.cpp") and

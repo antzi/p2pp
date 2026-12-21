@@ -201,6 +201,58 @@ def main() -> int:
               remote_col_plan.get("pinned") is False,
               "policy-managed fetch retains media without forcing a manual pin")
 
+        # Protected content that cannot fit any owned quota is surfaced as an
+        # explicit warning rather than silently evicted/left unretained.
+        big_asset = root / "big-retention.bin"
+        big_asset.write_bytes(bytes((i * 17 + 3) % 256
+                                    for i in range(1200 * 1024)))
+        status, big_made = author.post("/api/catalog/collections/local", {
+            "title": "Big retention media",
+            "files": [{
+                "path": str(big_asset),
+                "collection_path": "media/big-retention.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        big_collection = big_made.get("id", "")
+        status, big_post = author.post("/api/catalog/posts", {
+            "text": "big protected retention post",
+            "media": [{
+                "collection": big_collection,
+                "path": "media/big-retention.bin",
+                "name": "big-retention.bin",
+                "size": big_asset.stat().st_size,
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        big_post_id = big_post.get("id", "")
+        check(status == 200 and len(big_post_id) == 64,
+              "big protected retention test post created")
+        wait_until(lambda: any(
+            e.get("id") == big_post_id
+            for e in node.get("/api/catalog/feed?limit=20")[1].get("entries", [])),
+            timeout=25, description="node receives big protected post")
+        wait_until(lambda: node.get(
+            "/api/catalog/collections/" + big_collection)[1].get("blocks_known") is True,
+            timeout=25, description="node receives big collection manifest")
+        status, _ = node.post("/api/retention/override", {
+            "scope": "post", "id": big_post_id, "pin": True})
+        check(status == 200, "big post protected by pin override")
+        status, _ = node.post("/api/settings", {"cache_quota_mb": 1})
+        check(status == 200, "node quota lowered below protected media size")
+        status, plan = node.get(
+            "/api/retention/plan?post_id=" + big_post_id)
+        warnings = plan.get("warnings", [])
+        check(status == 200 and any(
+            w.get("code") == "protected_item_cannot_fit" and
+            w.get("collection") == big_collection and
+            int(w.get("size_bytes", 0)) >= 1200 * 1024
+            for w in warnings),
+            "retention plan warns when protected content cannot fit owned quota")
+        node.post("/api/settings", {"cache_quota_mb": 0})
+
         # Persistence across restart.
         node.stop()
         node.start()
