@@ -347,20 +347,9 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
     std::string err;
     if (!m_catalog->getEntryById(post_id, target, err))
         return;
-    std::string role;
-    {
-        std::lock_guard<std::mutex> lock(m_retention_mutex);
-        role = m_retention_role;
-    }
     std::set<std::string> seen;
     for (const cat::FeedMediaRef &ref : target.media) {
         if (!seen.insert(ref.collection).second)
-            continue;
-        const uint64_t remote_archives =
-            remoteArchiveCompleteCount(ref.collection);
-        if (role != "archive" && remote_archives > 0)
-            continue;
-        if (role == "archive" && remote_archives >= 3)
             continue;
         cat::CollectionManifest manifest;
         if (!m_catalog->getCollection(ref.collection, manifest, err))
@@ -382,6 +371,9 @@ void Node::ensurePostMediaRetained(const std::string &post_id,
            retention is managed by the retention policy engine and maintenance
            pass rather than by forcing a permanent manual pin. */
         if (count == 0 || present >= count)
+            continue;
+        if (!retentionPlacementAllowsFetch(ref.collection,
+                                           manifest.total_size, true, 3))
             continue;
         std::string response;
         std::string fetch_err;

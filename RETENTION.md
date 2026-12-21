@@ -176,14 +176,15 @@ Implemented in this slice (`0.3.0`):
   opportunistic/limited nodes skip duplicate automatic fetches when a synced
   archive node already holds a complete copy, and archive nodes stop adding
   duplicate copies once the observed owned archive count meets the protected
-  replica floor (`test_retention_placement`).
+  replica floor (`test_retention_placement`). Capacity-aware assignment filters
+  eligible archive nodes by remaining quota and uses deterministic rendezvous
+  ranking over `(collection, device)` so only the needed archive nodes fetch a
+  missing protected copy.
 - Integration tests: `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_api`, `test_retention_sync`, `test_retention_placement`,
   `test_catalog_client`, updated `test_comments_workflow`.
 
 Next milestones:
 
-1. Placement planner refinement beyond archive preference/replica caps
-   (full storage-capacity-aware multi-node assignment).
-2. Further retention UI polish (per-collection explainability and richer
+1. Further retention UI polish (per-collection explainability and richer
    cross-device override controls; per-post plan display is implemented).

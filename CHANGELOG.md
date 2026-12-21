@@ -63,9 +63,9 @@ recommends upgrading when the latest published version is newer.
   encrypted own-device retention inventory sync/reporting
   (`/api/retention/inventory`, `/api/retention/node`, Web UI role/inventory
   controls), with archive-preferred placement so non-archive nodes skip
-  duplicate fetches when an archive owner holds a complete copy, and archive
-  owners cap duplicate copies at the protected replica floor
-  (`test_retention_placement`).
+  duplicate fetches when an archive owner holds a complete copy; archive
+  owners cap duplicate copies at the protected replica floor with
+  quota-aware deterministic rendezvous assignment (`test_retention_placement`).
 
 ## 0.2.0 — 2026-12-21
 

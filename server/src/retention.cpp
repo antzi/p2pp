@@ -977,21 +977,93 @@ std::string Node::retentionInventorySyncJson()
     return out.str();
 }
 
-uint64_t Node::remoteArchiveCompleteCount(const std::string &collection) const
+bool Node::retentionPlacementAllowsFetch(const std::string &collection,
+                                         uint64_t size, bool protected_item,
+                                         uint64_t min_replicas) const
 {
-    uint64_t count = 0;
-    std::lock_guard<std::mutex> lock(m_retention_mutex);
-    for (const auto &kv : m_remote_retention_inventories) {
-        if (kv.second.role != "archive")
+    std::string role;
+    std::string local_device;
+    std::map<std::string, RemoteRetentionInventory> remotes;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+        local_device = m_device_pk_hex;
+        remotes = m_remote_retention_inventories;
+    }
+    if (role == "limited")
+        return false;
+    uint64_t local_quota = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_pins_mutex);
+        local_quota = m_cache_quota_bytes;
+    }
+    bool local_capacity = true;
+    if (local_quota > 0) {
+        uint64_t used = 0, pinned = 0;
+        std::string stats_err;
+        if (catalogCacheStats(used, pinned, stats_err) &&
+            used + size > local_quota)
+            local_capacity = false;
+    }
+    std::set<std::string> remote_complete, all_complete;
+    for (const auto &kv : remotes) {
+        const RemoteRetentionInventory &r = kv.second;
+        if (r.role != "archive")
             continue;
-        for (const std::string &cid : kv.second.complete_collection_ids) {
+        for (const std::string &cid : r.complete_collection_ids) {
             if (cid == collection) {
-                ++count;
+                remote_complete.insert(kv.first);
+                all_complete.insert(kv.first);
                 break;
             }
         }
     }
-    return count;
+    if (role != "archive") {
+        /* Opportunistic nodes defer to an archive owner; if no archive holds a
+           complete copy (or for unprotected fetches), they may seed locally. */
+        return !protected_item || remote_complete.empty();
+    }
+    const uint64_t target =
+        protected_item ? std::max<uint64_t>(1, min_replicas) : 1;
+    if (all_complete.size() >= target)
+        return false;
+    std::vector<std::string> eligible;
+    if (local_capacity && !local_device.empty())
+        eligible.push_back(local_device);
+    for (const auto &kv : remotes) {
+        const RemoteRetentionInventory &r = kv.second;
+        if (r.role != "archive")
+            continue;
+        if (all_complete.count(kv.first))
+            continue;
+        if (r.quota_bytes > 0 && r.used_bytes + size > r.quota_bytes)
+            continue;
+        eligible.push_back(kv.first);
+    }
+    struct Ranked {
+        uint64_t hash = 0;
+        std::string device;
+    };
+    std::vector<Ranked> ranked;
+    for (const std::string &dev : eligible) {
+        Ranked r;
+        r.hash = stableHash(collection + ":" + dev);
+        r.device = dev;
+        ranked.push_back(std::move(r));
+    }
+    std::sort(ranked.begin(), ranked.end(),
+              [](const Ranked &a, const Ranked &b) {
+                  if (a.hash != b.hash) return a.hash < b.hash;
+                  return a.device < b.device;
+              });
+    uint64_t need = target - all_complete.size();
+    for (const Ranked &r : ranked) {
+        if (need == 0) break;
+        if (r.device == local_device)
+            return true;
+        --need;
+    }
+    return false;
 }
 
 std::string Node::retentionInventoryJson()
@@ -1275,13 +1347,6 @@ void Node::runRetentionMaintenance()
                                      cp.min_complete_replicas;
         if (role == "limited")
             continue;
-        const uint64_t remote_archives =
-            remoteArchiveCompleteCount(cp.collection);
-        if (role != "archive" && remote_archives > 0)
-            continue;
-        if (role == "archive" && cp.protected_item &&
-            remote_archives >= std::max<uint64_t>(1, cp.min_complete_replicas))
-            continue;
         if (!(cp.keep && (cp.auto_fetch || protected_refetch) &&
               !cp.stop_seeding && cp.blocks_known && !cp.complete))
             continue;
@@ -1300,6 +1365,10 @@ void Node::runRetentionMaintenance()
         peeria::catalog::CollectionManifest manifest;
         std::string err;
         if (!m_catalog->getCollection(cp.collection, manifest, err))
+            continue;
+        if (!retentionPlacementAllowsFetch(
+                cp.collection, manifest.total_size, cp.protected_item,
+                cp.min_complete_replicas))
             continue;
         if (quota > 0 && used + manifest.total_size > quota)
             continue;

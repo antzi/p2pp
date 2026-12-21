@@ -395,7 +395,7 @@ def main() -> int:
           "test_retention_sync" in read("tests/CMakeLists.txt") and
           "test_retention_placement" in read("tests/CMakeLists.txt") and
           "complete_collection_ids" in read("server/src/retention.cpp") and
-          "remoteArchiveCompleteCount" in read("server/src/catalog.cpp") and
+          "retentionPlacementAllowsFetch" in read("server/src/catalog.cpp") and
           "api/retention/inventory" in read("server/src/api.cpp") and
           "api/retention/node" in read("server/src/api.cpp") and
           "retentionInventoryJson" in read("server/src/retention.cpp") and
