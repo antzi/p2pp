@@ -1926,15 +1926,58 @@ void WorkerController::syncAndAssign(const std::vector<std::string> &worker_ids)
                 if (!p) continue;
                 inst = *p;
             }
+            /* The feed head sequence can update as soon as catalog segments
+               are imported, before the worker has fetched the referenced
+               collection manifest and block index in the follow-up sync
+               exchange.  Wait for those before asking the worker to fetch
+               content, otherwise the request races catalog sync and the
+               collection is never replicated. */
+            const bool metadata_ready = waitUntil([&]() {
+                long status = 0;
+                std::string response, werr;
+                if (!httpRequest("GET",
+                        inst.http_url + "/api/catalog/collections/" + cid,
+                        "", inst.worker_api_token, status, response, werr, 5) ||
+                    status < 200 || status >= 300)
+                    return false;
+                Value info;
+                return peeria::json::parse(response, info) &&
+                       info.getBool("blocks_known", false);
+            }, 15000, 250, &m_stop);
+            if (!metadata_ready) {
+                appendAudit("assign_failed", {
+                    {"collection", cid}, {"worker_id", wid},
+                    {"error", "worker collection metadata not ready"}});
+                continue;
+            }
             Value body = objectValue();
+            bool assigned = false;
             long status = 0;
             std::string response, werr;
-            if (httpRequest("POST", inst.http_url + "/api/catalog/collections/" +
-                            cid + "/fetch", jsonString(body),
-                            inst.worker_api_token,
-                            status, response, werr, 30) &&
-                status >= 200 && status < 300) {
+            for (int attempt = 0; attempt < 3 && !m_stop.load(); ++attempt) {
+                status = 0;
+                response.clear();
+                werr.clear();
+                if (httpRequest("POST",
+                        inst.http_url + "/api/catalog/collections/" + cid +
+                            "/fetch", jsonString(body), inst.worker_api_token,
+                        status, response, werr, 30) &&
+                    status >= 200 && status < 300) {
+                    assigned = true;
+                    break;
+                }
+                if (attempt + 1 < 3)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            if (assigned) {
                 appendAudit("assigned", {{"collection", cid}, {"worker_id", wid}});
+            } else {
+                const std::string fetch_error = werr.empty()
+                    ? "worker fetch HTTP " + std::to_string(status)
+                    : werr;
+                appendAudit("assign_failed", {
+                    {"collection", cid}, {"worker_id", wid},
+                    {"error", fetch_error.substr(0, 200)}});
             }
         }
     }
