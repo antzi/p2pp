@@ -435,6 +435,9 @@ def main() -> int:
           "onFolderPicked" in settings_qml and
           "ACTION_OPEN_DOCUMENT_TREE" in android_readme and
           "refreshImportedAutoShareTree" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "autoShareRefreshRunnable" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "AUTO_SHARE_WATCH_INTERVAL_MS" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "onPause" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "AUTO_SHARE_PREFS" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "deleteRecursive" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "trace" not in "x" and

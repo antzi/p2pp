@@ -9,6 +9,8 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -39,10 +41,20 @@ public class PeeriaActivity extends QtActivity {
     private static final String KEY_TREE_PATH = "tree_path";
     private static final String KEY_LAST_SYNC = "last_sync_ms";
     private static final long AUTO_SHARE_REFRESH_MS = 60000L;
+    private static final long AUTO_SHARE_WATCH_INTERVAL_MS = 60000L;
+    private static final Object AUTO_SHARE_LOCK = new Object();
     public static final int PURPOSE_POST = 1;
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
 
+    private final Handler autoShareHandler = new Handler(Looper.getMainLooper());
+    private final Runnable autoShareRefreshRunnable = new Runnable() {
+        @Override
+        public void run() {
+            new Thread(PeeriaActivity.this::refreshImportedAutoShareTree).start();
+            autoShareHandler.postDelayed(this, AUTO_SHARE_WATCH_INTERVAL_MS);
+        }
+    };
     private int pendingPickPurpose = PURPOSE_POST;
     private int pendingCapturePurpose = PURPOSE_POST;
     private String pendingCapturePath = "";
@@ -76,7 +88,20 @@ public class PeeriaActivity extends QtActivity {
         super.onResume();
         // Restart the foreground service if the user returns after tapping Stop.
         PeeriaBackgroundService.start(this);
-        new Thread(this::refreshImportedAutoShareTree).start();
+        autoShareHandler.removeCallbacks(autoShareRefreshRunnable);
+        autoShareHandler.post(autoShareRefreshRunnable);
+    }
+
+    @Override
+    protected void onPause() {
+        autoShareHandler.removeCallbacks(autoShareRefreshRunnable);
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        autoShareHandler.removeCallbacks(autoShareRefreshRunnable);
+        super.onDestroy();
     }
 
     @Override
@@ -185,13 +210,15 @@ public class PeeriaActivity extends QtActivity {
             if (!root.exists() && !root.mkdirs())
                 throw new IOException("Could not create auto-share directory");
             File dest = new File(root, "imported-" + System.currentTimeMillis());
-            copyTreeSnapshot(treeUri, dest);
-            SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
-            prefs.edit()
-                    .putString(KEY_TREE_URI, treeUri.toString())
-                    .putString(KEY_TREE_PATH, dest.getAbsolutePath())
-                    .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
-                    .apply();
+            synchronized (AUTO_SHARE_LOCK) {
+                copyTreeSnapshot(treeUri, dest);
+                SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
+                prefs.edit()
+                        .putString(KEY_TREE_URI, treeUri.toString())
+                        .putString(KEY_TREE_PATH, dest.getAbsolutePath())
+                        .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
+                        .apply();
+            }
             String treeId = DocumentsContract.getTreeDocumentId(treeUri);
             String name = "Imported folder";
             if (treeId != null && !treeId.isEmpty()) {
@@ -218,31 +245,33 @@ public class PeeriaActivity extends QtActivity {
 
     /** Refresh the imported auto-share folder snapshot from its SAF tree URI. */
     private void refreshImportedAutoShareTree() {
-        try {
-            SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
-            final String uriText = prefs.getString(KEY_TREE_URI, "");
-            final String path = prefs.getString(KEY_TREE_PATH, "");
-            if (uriText.isEmpty() || path.isEmpty())
-                return;
-            final long now = System.currentTimeMillis();
-            if (now - prefs.getLong(KEY_LAST_SYNC, 0L) < AUTO_SHARE_REFRESH_MS)
-                return;
-            final File dest = new File(path);
-            final File root = new File(getFilesDir(), "autoshare");
-            if (!dest.getAbsolutePath().startsWith(root.getAbsolutePath() + File.separator))
-                return;
-            final File temp = new File(path + ".sync");
-            deleteRecursive(temp);
-            copyTreeSnapshot(Uri.parse(uriText), temp);
-            deleteRecursive(dest);
-            if (!temp.renameTo(dest)) {
-                Log.w("PeeriaActivity", "Could not replace auto-share folder snapshot");
+        synchronized (AUTO_SHARE_LOCK) {
+            try {
+                SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
+                final String uriText = prefs.getString(KEY_TREE_URI, "");
+                final String path = prefs.getString(KEY_TREE_PATH, "");
+                if (uriText.isEmpty() || path.isEmpty())
+                    return;
+                final long now = System.currentTimeMillis();
+                if (now - prefs.getLong(KEY_LAST_SYNC, 0L) < AUTO_SHARE_REFRESH_MS)
+                    return;
+                final File dest = new File(path);
+                final File root = new File(getFilesDir(), "autoshare");
+                if (!dest.getAbsolutePath().startsWith(root.getAbsolutePath() + File.separator))
+                    return;
+                final File temp = new File(path + ".sync");
                 deleteRecursive(temp);
-                return;
+                copyTreeSnapshot(Uri.parse(uriText), temp);
+                deleteRecursive(dest);
+                if (!temp.renameTo(dest)) {
+                    Log.w("PeeriaActivity", "Could not replace auto-share folder snapshot");
+                    deleteRecursive(temp);
+                    return;
+                }
+                prefs.edit().putLong(KEY_LAST_SYNC, now).apply();
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not refresh auto-share folder", exc);
             }
-            prefs.edit().putLong(KEY_LAST_SYNC, now).apply();
-        } catch (Exception exc) {
-            Log.w("PeeriaActivity", "Could not refresh auto-share folder", exc);
         }
     }
 

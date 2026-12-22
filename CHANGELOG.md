@@ -68,7 +68,8 @@ recommends upgrading when the latest published version is newer.
   attachments (published as one multi-file catalog collection) and
   `ACTION_SEND_MULTIPLE` share bundles import all streams. Android Settings can
   import a selected SAF folder tree snapshot for auto-share scanning; the
-  persisted tree URI is refreshed atomically on activity resume (throttled).
+  persisted tree URI is refreshed atomically on resume and periodically while
+  the activity is foregrounded.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

@@ -101,9 +101,10 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   `ACTION_OPEN_DOCUMENT_TREE` picker to import a recursive snapshot of the
   selected folder into app-private `files/autoshare/imported-*` for local
   auto-share scanning. The selected tree URI is persisted and the snapshot is
-  refreshed atomically on activity resume (throttled to once per minute), so
-  later additions/changes/deletions in the provider tree propagate on reopen.
-  The manifest declares only the permissions Peeria needs
+  refreshed atomically every minute while the activity is in the foreground
+  (and immediately on resume), so later additions/changes/deletions in the
+  provider tree propagate while using the app or on reopen. The manifest
+  declares only the permissions Peeria needs
   (internet/network, wake lock, foreground service, notifications, Wi-Fi
   multicast); Qt's default camera/audio/storage permissions are not inserted.
 - Android Keystore seed protection: the core accepts optional seed
@@ -130,10 +131,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 ## Known limitations / next steps
 
 - **Folder tree sharing:** SAF folder selection imports a snapshot into
-  app-private storage for auto-share and refreshes it on activity resume
-  (throttled); continuous live watching while the app remains foregrounded is
-  not implemented. Desktop-only BYO-VM provisioning is hidden on mobile; the
-  worker/child-node pages are not in the mobile navigation yet.
+  app-private storage for auto-share and refreshes it periodically while
+  foregrounded / on resume; changes made while the app is fully backgrounded
+  propagate on the next foreground refresh. Desktop-only BYO-VM provisioning
+  is hidden on mobile; the worker/child-node pages are not in the mobile
+  navigation yet.
 - **Background/release hardening:** foreground-service start-on-boot/battery
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
   policy (or Play `specialUse` review), wake-lock polish, optional biometric
