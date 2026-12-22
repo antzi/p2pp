@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
@@ -33,6 +34,11 @@ public class PeeriaActivity extends QtActivity {
     private static final int REQUEST_PICK_FILE = 4301;
     private static final int REQUEST_CAPTURE_PHOTO = 4302;
     private static final int REQUEST_PICK_FOLDER = 4303;
+    private static final String AUTO_SHARE_PREFS = "peeria_autoshare";
+    private static final String KEY_TREE_URI = "tree_uri";
+    private static final String KEY_TREE_PATH = "tree_path";
+    private static final String KEY_LAST_SYNC = "last_sync_ms";
+    private static final long AUTO_SHARE_REFRESH_MS = 60000L;
     public static final int PURPOSE_POST = 1;
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
@@ -70,6 +76,7 @@ public class PeeriaActivity extends QtActivity {
         super.onResume();
         // Restart the foreground service if the user returns after tapping Stop.
         PeeriaBackgroundService.start(this);
+        new Thread(this::refreshImportedAutoShareTree).start();
     }
 
     @Override
@@ -163,18 +170,29 @@ public class PeeriaActivity extends QtActivity {
         });
     }
 
+    private void copyTreeSnapshot(Uri treeUri, File dest) throws IOException {
+        if (!dest.exists() && !dest.mkdirs())
+            throw new IOException("Could not create folder " + dest.getName());
+        String treeId = DocumentsContract.getTreeDocumentId(treeUri);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri, treeId);
+        copyTreeChildren(treeUri, childrenUri, dest);
+    }
+
     private void copyPickedFolder(final Uri treeUri) {
         try {
             File root = new File(getFilesDir(), "autoshare");
             if (!root.exists() && !root.mkdirs())
                 throw new IOException("Could not create auto-share directory");
             File dest = new File(root, "imported-" + System.currentTimeMillis());
-            if (!dest.mkdirs())
-                throw new IOException("Could not create imported folder");
+            copyTreeSnapshot(treeUri, dest);
+            SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
+            prefs.edit()
+                    .putString(KEY_TREE_URI, treeUri.toString())
+                    .putString(KEY_TREE_PATH, dest.getAbsolutePath())
+                    .putLong(KEY_LAST_SYNC, System.currentTimeMillis())
+                    .apply();
             String treeId = DocumentsContract.getTreeDocumentId(treeUri);
-            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
-                    treeUri, treeId);
-            copyTreeChildren(treeUri, childrenUri, dest);
             String name = "Imported folder";
             if (treeId != null && !treeId.isEmpty()) {
                 String cleaned = treeId;
@@ -196,6 +214,48 @@ public class PeeriaActivity extends QtActivity {
                     ? exc.getMessage() : "Could not import selected folder";
             runOnUiThread(() -> nativeFolderPickFailed(message));
         }
+    }
+
+    /** Refresh the imported auto-share folder snapshot from its SAF tree URI. */
+    private void refreshImportedAutoShareTree() {
+        try {
+            SharedPreferences prefs = getSharedPreferences(AUTO_SHARE_PREFS, MODE_PRIVATE);
+            final String uriText = prefs.getString(KEY_TREE_URI, "");
+            final String path = prefs.getString(KEY_TREE_PATH, "");
+            if (uriText.isEmpty() || path.isEmpty())
+                return;
+            final long now = System.currentTimeMillis();
+            if (now - prefs.getLong(KEY_LAST_SYNC, 0L) < AUTO_SHARE_REFRESH_MS)
+                return;
+            final File dest = new File(path);
+            final File root = new File(getFilesDir(), "autoshare");
+            if (!dest.getAbsolutePath().startsWith(root.getAbsolutePath() + File.separator))
+                return;
+            final File temp = new File(path + ".sync");
+            deleteRecursive(temp);
+            copyTreeSnapshot(Uri.parse(uriText), temp);
+            deleteRecursive(dest);
+            if (!temp.renameTo(dest)) {
+                Log.w("PeeriaActivity", "Could not replace auto-share folder snapshot");
+                deleteRecursive(temp);
+                return;
+            }
+            prefs.edit().putLong(KEY_LAST_SYNC, now).apply();
+        } catch (Exception exc) {
+            Log.w("PeeriaActivity", "Could not refresh auto-share folder", exc);
+        }
+    }
+
+    private static void deleteRecursive(File file) {
+        if (file == null || !file.exists())
+            return;
+        File[] children = file.listFiles();
+        if (children != null) {
+            for (File child : children)
+                deleteRecursive(child);
+        }
+        //noinspection ResultOfMethodCallIgnored
+        file.delete();
     }
 
     private void copyTreeChildren(Uri treeUri, Uri childrenUri, File destDir)

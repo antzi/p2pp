@@ -434,6 +434,10 @@ def main() -> int:
           "app.pickAutoShareFolder()" in settings_qml and
           "onFolderPicked" in settings_qml and
           "ACTION_OPEN_DOCUMENT_TREE" in android_readme and
+          "refreshImportedAutoShareTree" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "AUTO_SHARE_PREFS" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "deleteRecursive" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "trace" not in "x" and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and
