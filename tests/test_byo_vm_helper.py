@@ -440,7 +440,11 @@ def main() -> int:
           "onPause" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "AUTO_SHARE_PREFS" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "deleteRecursive" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
-          "trace" not in "x" and
+          (ROOT / ".github/workflows/android.yml").is_file() and
+          "test-android-emulator.sh" in read(".github/workflows/android.yml") and
+          "android-emulator-runner" in read(".github/workflows/android.yml") and
+          "aqt install-qt linux android 6.6.3" in read(".github/workflows/android.yml") and
+          "build-android-openssl.sh" in read(".github/workflows/android.yml") and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

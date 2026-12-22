@@ -57,6 +57,9 @@ Smoke-test a debug APK on a connected emulator (KVM-accelerated AVD):
   --apk build-android/android/android-build/build/outputs/apk/debug/android-build-debug.apk
 ```
 
+The same script runs in CI via `.github/workflows/android.yml` after building
+the x86_64 debug APK with Qt for Android and the bundled OpenSSL libraries.
+
 ## Multi-peer test harness
 
 Peeria Node can be run as several isolated headless peers on one machine to

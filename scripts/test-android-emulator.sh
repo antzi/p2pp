@@ -134,21 +134,38 @@ adb_cmd shell am start -n "$ACTIVITY" >/dev/null
 wait_for "activity resumed" 20 activity_resumed
 wait_for "foreground service" 20 service_foreground
 
-# Tap the first-run "Start on my devices" button (layout ratio stable on the
-# standard 1080x2400 test emulator; only used for fresh onboarding).
+# Tap the first-run "Start on my devices" button. The ratio is stable across
+# the common emulator profiles; retry a few times if the initial QML layout
+# has not settled yet.
 SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk -F': ' '/Physical size/ {print $2}' | tail -1)"
 if [ -z "$SIZE" ]; then
     SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk '/Override size/ {print $NF}' | tail -1)"
 fi
 WIDTH="${SIZE%x*}"
 HEIGHT="${SIZE#*x}"
-# Give QML time to finish initial layout before tapping the onboarding button.
 sleep 4
-if [[ "$WIDTH" =~ ^[0-9]+$ ]] && [[ "$HEIGHT" =~ ^[0-9]+$ ]]; then
-    adb_cmd shell input tap $((WIDTH * 34 / 100)) $((HEIGHT * 62 / 100))
+onboarding_started=0
+for attempt in 1 2 3 4; do
+    if onboarding_file_exists onboarding.json; then
+        onboarding_started=1
+        break
+    fi
+    if [[ "$WIDTH" =~ ^[0-9]+$ ]] && [[ "$HEIGHT" =~ ^[0-9]+$ ]]; then
+        adb_cmd shell input tap $((WIDTH * 34 / 100)) $((HEIGHT * 62 / 100))
+    fi
+    for tick in $(seq 1 8); do
+        if onboarding_file_exists onboarding.json; then
+            onboarding_started=1
+            break 2
+        fi
+        sleep 1
+    done
+    sleep 1
+done
+if [ "$onboarding_started" != "1" ]; then
+    echo "Timed out waiting for fresh-onboarding Start button" >&2
+    exit 1
 fi
-
-wait_for "onboarding marker" 25 onboarding_file_exists onboarding.json
 wait_for "encrypted identity seed" 25 onboarding_file_exists identity.seed.enc
 wait_for "embedded daemon startup" 30 daemon_started
 

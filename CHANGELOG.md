@@ -69,7 +69,8 @@ recommends upgrading when the latest published version is newer.
   `ACTION_SEND_MULTIPLE` share bundles import all streams. Android Settings can
   import a selected SAF folder tree snapshot for auto-share scanning; the
   persisted tree URI is refreshed atomically on resume and periodically while
-  the activity is foregrounded.
+  the activity is foregrounded. Added an Android CI workflow that builds the
+  x86_64 debug APK and runs the emulator smoke test.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

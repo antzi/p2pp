@@ -136,10 +136,16 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   propagate on the next foreground refresh. Desktop-only BYO-VM provisioning
   is hidden on mobile; the worker/child-node pages are not in the mobile
   navigation yet.
-- **Background/release hardening:** foreground-service start-on-boot/battery
-  optimization guidance, Android 15 `dataSync` foreground-service time-limit
-  policy (or Play `specialUse` review), wake-lock polish, optional biometric
-  user-auth gating for the Keystore key, touch sizing, insets/safe areas, media
-  playback on real hardware, opportunistic/limited default retention role, CI
-  emulator smoke tests and Play Store listing metadata remain. Signed release
-  APK/AAB builds and `--aab` packaging are implemented via `scripts/build-android.sh`.
+- **Background/release hardening:** background start-on-boot is not
+  implemented (Android does not allow starting the Qt activity from a boot
+  receiver); the app targets SDK 34, so Android 15's 6-hour `dataSync`
+  foreground-service timeout is not yet triggered, but bumping to targetSdk 35
+  will require an explicit `Service.onTimeout` fallback or a Play-reviewed
+  `specialUse`/other foreground-service strategy. The in-app Background sync
+  card links to app/notification/battery settings for OEM battery managers.
+  Optional biometric user-auth gating for the Keystore key, final touch/
+  safe-area polish, media playback on real hardware, opportunistic/limited
+  default retention role and Play Store listing metadata remain. Signed
+  release APK/AAB builds and `--aab` packaging are implemented via
+  `scripts/build-android.sh`; `.github/workflows/android.yml` builds the
+  x86_64 debug APK and runs the emulator smoke test in CI.

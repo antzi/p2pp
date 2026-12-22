@@ -1,0 +1,91 @@
+name: Android CI
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'android/**'
+      - 'qml/**'
+      - 'desktop-qml/**'
+      - 'common/**'
+      - 'core/**'
+      - 'scripts/build-android.sh'
+      - 'scripts/build-android-openssl.sh'
+      - 'scripts/test-android-emulator.sh'
+      - '.github/workflows/android.yml'
+  pull_request:
+    paths:
+      - 'android/**'
+      - 'qml/**'
+      - 'desktop-qml/**'
+      - 'common/**'
+      - 'core/**'
+      - 'scripts/build-android.sh'
+      - 'scripts/build-android-openssl.sh'
+      - 'scripts/test-android-emulator.sh'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  android-build-and-smoke:
+    name: Build Android debug APK and run emulator smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform, build-tools and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;25.1.8937393"
+
+      - name: Install Qt 6.6.3 for Android (arm64, x86_64 and host tools)
+        run: |
+          python3 -m pip install --user aqtinstall
+          export PATH="$HOME/.local/bin:$PATH"
+          aqt install-qt linux android 6.6.3 android_arm64_v8a \
+            -m qtmultimedia --autodesktop \
+            -O "$HOME/.local/qt-android" \
+            -b https://ftp.fau.de/qtproject --timeout 60
+          aqt install-qt linux android 6.6.3 android_x86_64 \
+            -m qtmultimedia --autodesktop \
+            -O "$HOME/.local/qt-android" \
+            -b https://ftp.fau.de/qtproject --timeout 60
+
+      - name: Build OpenSSL 3 TLS libraries for the x86_64 emulator
+        run: ./scripts/build-android-openssl.sh --abi x86_64
+
+      - name: Build x86_64 debug APK
+        run: |
+          export PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64"
+          ./scripts/build-android.sh --build-dir build-android-x86
+
+      - name: Run emulator smoke test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 31
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            ANDROID_SERIAL=emulator-5554 ./scripts/test-android-emulator.sh \
+              --apk build-android-x86/android/android-build/build/outputs/apk/debug/android-build-debug.apk
