@@ -97,7 +97,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   `ACTION_SEND`/`ACTION_SEND_MULTIPLE` text or file shares from other apps
   populate the Feed composer; multiple stream attachments are copied and
   attached together (published as one multi-file catalog collection on the
-  post or message). The manifest declares only the permissions Peeria needs
+  post or message). Settings' auto-share "Choose folder" uses the SAF
+  `ACTION_OPEN_DOCUMENT_TREE` picker to import a recursive snapshot of the
+  selected folder into app-private `files/autoshare/imported-*` for local
+  auto-share scanning (live watching of the original SAF tree is not yet
+  implemented). The manifest declares only the permissions Peeria needs
   (internet/network, wake lock, foreground service, notifications, Wi-Fi
   multicast); Qt's default camera/audio/storage permissions are not inserted.
 - Android Keystore seed protection: the core accepts optional seed
@@ -123,11 +127,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 
 ## Known limitations / next steps
 
-- **Folder tree sharing:** Android SAF file picking, camera capture and share
-  intents are implemented, but whole-folder auto-share selection
-  (`ACTION_OPEN_DOCUMENT_TREE`) is not yet wired. Desktop-only BYO-VM
-  provisioning is hidden on mobile; the worker/child-node pages are not in
-  the mobile navigation yet.
+- **Folder tree sharing:** SAF folder selection imports a snapshot into
+  app-private storage for auto-share; continuous changes in the original
+  provider tree are not watched/synced live. Desktop-only BYO-VM provisioning
+  is hidden on mobile; the worker/child-node pages are not in the mobile
+  navigation yet.
 - **Background/release hardening:** foreground-service start-on-boot/battery
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
   policy (or Play `specialUse` review), wake-lock polish, optional biometric

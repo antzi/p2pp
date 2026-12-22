@@ -141,6 +141,7 @@ public:
     Q_INVOKABLE void captureMediaPhoto(const QString &purpose);
     Q_INVOKABLE void openAndroidAppSettings();
     Q_INVOKABLE void openAndroidNotificationSettings();
+    Q_INVOKABLE void pickAutoShareFolder();
     Q_INVOKABLE void reactToPost(const QString &postId, const QString &infohash,
                                  const QString &authorPk, const QString &reaction,
                                  bool remove);
@@ -204,6 +205,8 @@ public:
     void onAndroidSharedContentBatch(const QString &text,
                                      const QStringList &paths,
                                      const QStringList &names);
+    void onAndroidFolderPicked(const QString &path, const QString &name);
+    void onAndroidFolderPickFailed(const QString &error);
 
 signals:
     void identityPkHexChanged();
@@ -227,6 +230,8 @@ signals:
     void sharedContentBatchReceived(const QString &text,
                                     const QStringList &paths,
                                     const QStringList &names);
+    void folderPicked(const QString &path, const QString &name);
+    void folderPickFailed(const QString &error);
     void postShared();
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);

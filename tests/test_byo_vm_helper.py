@@ -425,6 +425,15 @@ def main() -> int:
           "onSharedContentBatchReceived" in main_qml and
           "android.intent.action.SEND_MULTIPLE" in android_manifest and
           "multiple stream attachments" in android_readme and
+          "ACTION_OPEN_DOCUMENT_TREE" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "pickFolderTree" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "copyTreeChildren" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "nativeFolderPicked" in app_cpp and "nativeFolderPickFailed" in app_cpp and
+          "pickAutoShareFolder" in app_h and "pickAutoShareFolder" in app_cpp and
+          "folderPicked" in app_h and "folderPickFailed" in app_h and
+          "app.pickAutoShareFolder()" in settings_qml and
+          "onFolderPicked" in settings_qml and
+          "ACTION_OPEN_DOCUMENT_TREE" in android_readme and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

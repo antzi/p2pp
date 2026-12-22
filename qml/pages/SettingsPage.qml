@@ -366,7 +366,7 @@ Item {
                             enabled: root.draftEnabled
                             onClicked: {
                                 if (root.mobilePlatform)
-                                    app.showToast("Folder auto-share selection is not available on Android yet; attach files from Feed or Messages instead");
+                                    app.pickAutoShareFolder();
                                 else
                                     folderDialog.open();
                             }
@@ -1103,6 +1103,16 @@ Item {
         function onRetentionSettingsChanged() {
             if (!retentionPolicyArea.activeFocus)
                 retentionPolicyArea.text = app.retentionSettingsJson;
+        }
+        function onFolderPicked(path, name) {
+            root.draftFolder = path;
+            folderField.text = path;
+            root.dirty = true;
+            app.showToast("Folder imported for auto-share" +
+                          (name && name.length > 0 ? ": " + name : ""));
+        }
+        function onFolderPickFailed(error) {
+            app.showToast(error);
         }
     }
 

@@ -644,6 +644,33 @@ Java_org_peeria_app_PeeriaActivity_nativeSharedContent(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeFolderPicked(
+    JNIEnv *env, jclass, jstring path, jstring name)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const QString qpath = androidJString(env, path);
+    const QString qname = androidJString(env, name);
+    QMetaObject::invokeMethod(app, [app, qpath, qname]() {
+        app->onAndroidFolderPicked(qpath, qname);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeFolderPickFailed(
+    JNIEnv *env, jclass, jstring error)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const QString qerror = androidJString(env, error);
+    QMetaObject::invokeMethod(app, [app, qerror]() {
+        app->onAndroidFolderPickFailed(qerror);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_org_peeria_app_PeeriaActivity_nativeSharedContentBatch(
     JNIEnv *env, jclass, jstring text, jobjectArray paths, jobjectArray names)
 {
@@ -3715,6 +3742,24 @@ void AppController::captureMediaPhoto(const QString &purpose)
 #endif
 }
 
+void AppController::pickAutoShareFolder()
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Folder picker requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "pickFolderTree",
+        "(Landroid/app/Activity;)V",
+        context);
+#else
+    toast(QStringLiteral("Folder picker is only available in the Android app"));
+#endif
+}
+
 void AppController::openAndroidAppSettings()
 {
 #ifdef Q_OS_ANDROID
@@ -3781,6 +3826,17 @@ void AppController::onAndroidSharedContentBatch(const QString &text,
                                                 const QStringList &names)
 {
     emit sharedContentBatchReceived(text, paths, names);
+}
+
+void AppController::onAndroidFolderPicked(const QString &path,
+                                          const QString &name)
+{
+    emit folderPicked(path, name);
+}
+
+void AppController::onAndroidFolderPickFailed(const QString &error)
+{
+    emit folderPickFailed(error);
 }
 
 void AppController::createPostAdvanced(const QString &text, const QString &path,

@@ -8,6 +8,7 @@ import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
@@ -31,6 +32,7 @@ import java.util.List;
 public class PeeriaActivity extends QtActivity {
     private static final int REQUEST_PICK_FILE = 4301;
     private static final int REQUEST_CAPTURE_PHOTO = 4302;
+    private static final int REQUEST_PICK_FOLDER = 4303;
     public static final int PURPOSE_POST = 1;
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
@@ -54,6 +56,8 @@ public class PeeriaActivity extends QtActivity {
     private static native void nativeSharedContentBatch(String text,
                                                         String[] paths,
                                                         String[] names);
+    private static native void nativeFolderPicked(String path, String name);
+    private static native void nativeFolderPickFailed(String error);
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -77,6 +81,21 @@ public class PeeriaActivity extends QtActivity {
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_PICK_FOLDER) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+                nativeFolderPickFailed("No folder selected");
+                return;
+            }
+            final Uri treeUri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(treeUri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // The snapshot copy below still works with the temporary grant.
+            }
+            new Thread(() -> copyPickedFolder(treeUri)).start();
+            return;
+        }
         if (requestCode == REQUEST_CAPTURE_PHOTO) {
             final int purpose = pendingCapturePurpose;
             final String path = pendingCapturePath;
@@ -121,6 +140,138 @@ public class PeeriaActivity extends QtActivity {
             runOnUiThread(() -> nativeFilePicked(purpose, false, "", "",
                     message));
         }
+    }
+
+    /** Called from C++ through JNI to pick a folder tree and import a snapshot. */
+    public static void pickFolderTree(Activity activity) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            if (!(activity instanceof PeeriaActivity)) {
+                nativeFolderPickFailed("Folder picking requires the Peeria activity");
+                return;
+            }
+            PeeriaActivity peeria = (PeeriaActivity) activity;
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION |
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            try {
+                peeria.startActivityForResult(intent, REQUEST_PICK_FOLDER);
+            } catch (ActivityNotFoundException exc) {
+                nativeFolderPickFailed("No folder picker available on this device");
+            }
+        });
+    }
+
+    private void copyPickedFolder(final Uri treeUri) {
+        try {
+            File root = new File(getFilesDir(), "autoshare");
+            if (!root.exists() && !root.mkdirs())
+                throw new IOException("Could not create auto-share directory");
+            File dest = new File(root, "imported-" + System.currentTimeMillis());
+            if (!dest.mkdirs())
+                throw new IOException("Could not create imported folder");
+            String treeId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    treeUri, treeId);
+            copyTreeChildren(treeUri, childrenUri, dest);
+            String name = "Imported folder";
+            if (treeId != null && !treeId.isEmpty()) {
+                String cleaned = treeId;
+                int colon = cleaned.lastIndexOf(':');
+                if (colon >= 0 && colon + 1 < cleaned.length())
+                    cleaned = cleaned.substring(colon + 1);
+                int slash = cleaned.lastIndexOf('/');
+                if (slash >= 0 && slash + 1 < cleaned.length())
+                    cleaned = cleaned.substring(slash + 1);
+                if (!cleaned.isEmpty())
+                    name = cleaned;
+            }
+            final String finalName = name;
+            final String finalPath = dest.getAbsolutePath();
+            runOnUiThread(() -> nativeFolderPicked(finalPath, finalName));
+        } catch (Exception exc) {
+            Log.w("PeeriaActivity", "Could not import folder tree", exc);
+            final String message = exc.getMessage() != null
+                    ? exc.getMessage() : "Could not import selected folder";
+            runOnUiThread(() -> nativeFolderPickFailed(message));
+        }
+    }
+
+    private void copyTreeChildren(Uri treeUri, Uri childrenUri, File destDir)
+            throws IOException {
+        ContentResolver resolver = getContentResolver();
+        String[] projection = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(childrenUri, projection, null, null, null);
+            if (cursor == null)
+                return;
+            while (cursor.moveToNext()) {
+                String docId = cursor.getString(0);
+                String display = cursor.getString(1);
+                String mime = cursor.getString(2);
+                if (docId == null)
+                    continue;
+                String safe = sanitizeFileName(
+                        display == null || display.isEmpty() ? "file" : display);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    File sub = uniqueChild(destDir, safe, true);
+                    if (!sub.exists() && !sub.mkdirs())
+                        throw new IOException("Could not create folder " + safe);
+                    Uri childChildren =
+                            DocumentsContract.buildChildDocumentsUriUsingTree(
+                                    treeUri, docId);
+                    copyTreeChildren(treeUri, childChildren, sub);
+                } else {
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(
+                            treeUri, docId);
+                    File out = uniqueChild(destDir, safe, false);
+                    InputStream in = resolver.openInputStream(docUri);
+                    if (in == null)
+                        throw new IOException("Could not open " + safe);
+                    try (InputStream input = in;
+                         FileOutputStream output = new FileOutputStream(out)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = input.read(buffer)) > 0)
+                            output.write(buffer, 0, read);
+                    } catch (IOException exc) {
+                        //noinspection ResultOfMethodCallIgnored
+                        out.delete();
+                        throw exc;
+                    }
+                }
+            }
+        } finally {
+            if (cursor != null)
+                cursor.close();
+        }
+    }
+
+    private static File uniqueChild(File dir, String name, boolean directory) {
+        File candidate = new File(dir, name);
+        if (!candidate.exists())
+            return candidate;
+        String base = name;
+        String ext = "";
+        if (!directory) {
+            int dot = name.lastIndexOf('.');
+            if (dot > 0) {
+                base = name.substring(0, dot);
+                ext = name.substring(dot);
+            }
+        }
+        for (int i = 2; i < 10000; ++i) {
+            candidate = new File(dir, base + "-" + i + ext);
+            if (!candidate.exists())
+                return candidate;
+        }
+        return new File(dir, base + "-" + System.currentTimeMillis() + ext);
     }
 
     /** Called from C++ through JNI to capture a photo with the camera app. */
