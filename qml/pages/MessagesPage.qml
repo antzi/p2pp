@@ -7,8 +7,7 @@ Item {
     id: root
     objectName: "messagesPage"
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
-    property string attachedPath: ""
-    property string attachedName: ""
+    property var localAttachments: []
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
 
@@ -19,7 +18,7 @@ Item {
     Shortcut {
         sequence: "Ctrl+Return"
         enabled: root.visible && app.currentPeerPk.length > 0 &&
-                 (msgInput.text.trim().length > 0 || root.attachedPath.length > 0)
+                 (msgInput.text.trim().length > 0 || root.localAttachments.length > 0)
         onActivated: root.sendCurrent()
     }
 
@@ -36,17 +35,45 @@ Item {
         return idx >= 0 ? s.substring(idx + 1) : s;
     }
 
+    function addLocalAttachment(path, name) {
+        if (!path || path.length === 0)
+            return;
+        var list = root.localAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].path === path)
+                return;
+        }
+        list.push({
+            path: path,
+            name: (name && name.length > 0) ? name : root.fileNameFromPath(path)
+        });
+        root.localAttachments = list;
+    }
+
+    function removeLocalAttachment(index) {
+        var list = root.localAttachments.slice();
+        list.splice(index, 1);
+        root.localAttachments = list;
+    }
+
     function sendCurrent() {
         var text = msgInput.text.trim();
-        if (app.currentPeerPk.length === 0 || (text.length === 0 && root.attachedPath.length === 0))
+        if (app.currentPeerPk.length === 0 ||
+                (text.length === 0 && root.localAttachments.length === 0))
             return;
-        if (root.attachedPath.length > 0)
-            app.sendMessageWithMedia(text, root.attachedPath, root.attachedName);
-        else
+        if (root.localAttachments.length > 0) {
+            var paths = [];
+            var names = [];
+            for (var i = 0; i < root.localAttachments.length; i++) {
+                paths.push(root.localAttachments[i].path);
+                names.push(root.localAttachments[i].name);
+            }
+            app.sendMessageWithMediaList(text, paths, names);
+        } else {
             app.sendMessage(text);
+        }
         msgInput.text = "";
-        root.attachedPath = "";
-        root.attachedName = "";
+        root.localAttachments = [];
     }
 
     PageHeader {
@@ -434,78 +461,79 @@ Item {
                                 iconName: "send"
                                 variant: "primary"
                                 enabled: app.currentPeerPk.length > 0 &&
-                                         (msgInput.text.trim().length > 0 || root.attachedPath.length > 0)
+                                         (msgInput.text.trim().length > 0 || root.localAttachments.length > 0)
                                 onClicked: root.sendCurrent()
                             }
                         }
 
-                        RowLayout {
-                            visible: root.attachedPath.length > 0
+                        Flow {
+                            visible: root.localAttachments.length > 0
                             Layout.fillWidth: true
                             spacing: 8
 
-                            Rectangle {
-                                height: 28
-                                radius: 14
-                                color: theme.accentSoft
-                                border.width: 1
-                                border.color: "#1E5E59"
-                                implicitWidth: attachChipRow.implicitWidth + 20
+                            Repeater {
+                                model: root.localAttachments
+                                delegate: Rectangle {
+                                    height: 28
+                                    radius: 14
+                                    color: theme.accentSoft
+                                    border.width: 1
+                                    border.color: "#1E5E59"
+                                    implicitWidth: attachChipRow.implicitWidth + 20
 
-                                RowLayout {
-                                    id: attachChipRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    Text {
-                                        text: root.attachedName.length > 0 ? root.attachedName : "media"
-                                        color: theme.accent
-                                        font.pixelSize: 12
-                                        font.weight: Font.DemiBold
-                                    }
-                                    Item {
-                                        width: 22
-                                        height: 22
-                                        activeFocusOnTab: true
-                                        Accessible.role: Accessible.Button
-                                        Accessible.name: "Remove attachment"
-                                        Accessible.focusable: true
-                                        Accessible.focused: activeFocus
-                                        Keys.onPressed: function(event) {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
-                                                event.key === Qt.Key_Space) {
-                                                root.attachedPath = "";
-                                                root.attachedName = "";
-                                                event.accepted = true;
-                                            }
-                                        }
-                                        Rectangle {
-                                            anchors.fill: parent
-                                            radius: 11
-                                            color: "transparent"
-                                            border.width: 2
-                                            border.color: theme.accent
-                                            visible: parent.activeFocus
-                                        }
+                                    RowLayout {
+                                        id: attachChipRow
+                                        anchors.centerIn: parent
+                                        spacing: 6
                                         Text {
-                                            anchors.centerIn: parent
-                                            text: "✕"
-                                            color: theme.textMuted
+                                            text: modelData.name.length > 0
+                                                  ? modelData.name : "media"
+                                            color: theme.accent
                                             font.pixelSize: 12
+                                            font.weight: Font.DemiBold
                                         }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            anchors.margins: -4
-                                            cursorShape: Qt.PointingHandCursor
-                                            onClicked: {
-                                                parent.forceActiveFocus();
-                                                root.attachedPath = "";
-                                                root.attachedName = "";
+                                        Item {
+                                            width: 22
+                                            height: 22
+                                            activeFocusOnTab: true
+                                            Accessible.role: Accessible.Button
+                                            Accessible.name: "Remove attachment"
+                                            Accessible.focusable: true
+                                            Accessible.focused: activeFocus
+                                            Keys.onPressed: function(event) {
+                                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                                                    event.key === Qt.Key_Space) {
+                                                    root.removeLocalAttachment(index);
+                                                    event.accepted = true;
+                                                }
+                                            }
+                                            Rectangle {
+                                                anchors.fill: parent
+                                                radius: 11
+                                                color: "transparent"
+                                                border.width: 2
+                                                border.color: theme.accent
+                                                visible: parent.activeFocus
+                                            }
+                                            Text {
+                                                anchors.centerIn: parent
+                                                text: "✕"
+                                                color: theme.textMuted
+                                                font.pixelSize: 12
+                                            }
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                anchors.margins: -4
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: {
+                                                    parent.forceActiveFocus();
+                                                    root.removeLocalAttachment(index);
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                            Item { Layout.fillWidth: true }
                         }
                     }
                 }
@@ -523,8 +551,8 @@ Item {
         id: attachDialog
         title: "Attach media to message"
         onAccepted: {
-            root.attachedPath = root.urlToPath(selectedFile);
-            root.attachedName = root.fileNameFromPath(root.attachedPath);
+            var path = root.urlToPath(selectedFile);
+            root.addLocalAttachment(path, root.fileNameFromPath(path));
         }
     }
 
@@ -542,15 +570,11 @@ Item {
         }
         function onCurrentPeerChanged() {
             msgInput.text = "";
-            root.attachedPath = "";
-            root.attachedName = "";
+            root.localAttachments = [];
         }
         function onMediaFilePicked(purpose, path, name) {
-            if (purpose === "message") {
-                root.attachedPath = path;
-                root.attachedName = name.length > 0
-                        ? name : root.fileNameFromPath(path);
-            }
+            if (purpose === "message")
+                root.addLocalAttachment(path, name);
         }
         function onMediaPickFailed(purpose, error) {
             if (purpose === "message")

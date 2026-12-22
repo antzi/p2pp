@@ -412,6 +412,19 @@ def main() -> int:
           "test-android-emulator.sh" in read("scripts/README.md") and
           "Android emulator smoke test passed" in read("scripts/test-android-emulator.sh") and
           "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
+          "nativeSharedContentBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "queueShareBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "createPostAdvancedMulti" in app_h and "createPostAdvancedMulti" in app_cpp and
+          "sendMessageWithMediaList" in app_h and "sendMessageWithMediaList" in app_cpp and
+          "sharedContentBatchReceived" in app_h and
+          "publishLocalMediaFiles" in app_cpp and
+          "localAttachments" in read("qml/pages/FeedPage.qml") and
+          "localAttachments" in read("qml/pages/MessagesPage.qml") and
+          "createPostAdvancedMulti(" in read("qml/pages/FeedPage.qml") and
+          "sendMessageWithMediaList(" in read("qml/pages/MessagesPage.qml") and
+          "onSharedContentBatchReceived" in main_qml and
+          "android.intent.action.SEND_MULTIPLE" in android_manifest and
+          "multiple stream attachments" in android_readme and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
           "GridLayout" in onboarding_qml and

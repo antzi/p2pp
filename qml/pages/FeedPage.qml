@@ -7,8 +7,7 @@ import "../components"
 Item {
     id: root
     objectName: "feedPage"
-    property string attachedPath: ""
-    property string attachedName: ""
+    property var localAttachments: []
     property var pendingAttachMedia: []
     property var pendingAttachPosts: []
     property var repostTarget: null
@@ -25,9 +24,6 @@ Item {
     property real galleryHoverBottom: 0
     property bool galleryTooltipVisible: false
     readonly property var galleryItem: root.galleryHoverItem || ({})
-    readonly property var attachedPreview: root.attachedPath.length > 0
-                                             ? app.localMediaPreview(root.attachedPath, root.attachedName)
-                                             : ({})
     onAttachPanelOpenChanged: {
         if (!attachPanelOpen)
             endGalleryHover();
@@ -74,6 +70,31 @@ Item {
         var s = p.replace(/\\/g, "/");
         var idx = s.lastIndexOf("/");
         return idx >= 0 ? s.substring(idx + 1) : s;
+    }
+
+    function addLocalAttachment(path, name) {
+        if (!path || path.length === 0)
+            return;
+        var list = root.localAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].path === path)
+                return;
+        }
+        list.push({
+            path: path,
+            name: (name && name.length > 0) ? name : root.fileNameFromPath(path)
+        });
+        root.localAttachments = list;
+    }
+
+    function removeLocalAttachment(index) {
+        var list = root.localAttachments.slice();
+        list.splice(index, 1);
+        root.localAttachments = list;
+    }
+
+    function clearLocalAttachments() {
+        root.localAttachments = [];
     }
 
     function formatTimestamp(ts) {
@@ -207,11 +228,17 @@ Item {
             postText.text = postText.text.length > 0
                     ? postText.text + "\n" + text : text;
         }
-        if (path && path.length > 0) {
-            root.attachedPath = path;
-            root.attachedName = (name && name.length > 0)
-                    ? name : root.fileNameFromPath(path);
+        if (path && path.length > 0)
+            root.addLocalAttachment(path, name);
+    }
+
+    function acceptSharedBatch(text, paths, names) {
+        if (text && text.length > 0) {
+            postText.text = postText.text.length > 0
+                    ? postText.text + "\n" + text : text;
         }
+        for (var i = 0; i < (paths || []).length; i++)
+            root.addLocalAttachment(paths[i], (names || [])[i] || "");
     }
 
     function submitPost() {
@@ -221,9 +248,15 @@ Item {
         var postIds = [];
         for (var j = 0; j < pendingAttachPosts.length; j++)
             postIds.push(pendingAttachPosts[j].id);
-        app.createPostAdvanced(postText.text, root.attachedPath, root.attachedName,
-                               mediaIhs, postIds,
-                               root.repostTarget ? root.repostTarget.id : "");
+        var paths = [];
+        var names = [];
+        for (var k = 0; k < root.localAttachments.length; k++) {
+            paths.push(root.localAttachments[k].path);
+            names.push(root.localAttachments[k].name);
+        }
+        app.createPostAdvancedMulti(postText.text, paths, names,
+                                    mediaIhs, postIds,
+                                    root.repostTarget ? root.repostTarget.id : "");
     }
 
     PageHeader {
@@ -744,7 +777,8 @@ Item {
                     text: "Post"
                     iconName: "send"
                     variant: "primary"
-                    enabled: postText.text.trim().length > 0 || root.attachedPath.length > 0 ||
+                    enabled: postText.text.trim().length > 0 ||
+                             root.localAttachments.length > 0 ||
                              root.pendingAttachMedia.length > 0 ||
                              root.pendingAttachPosts.length > 0 ||
                              root.repostTarget !== null
@@ -756,70 +790,75 @@ Item {
             Flow {
                 id: pendingFlow
                 visible: root.pendingAttachMedia.length + root.pendingAttachPosts.length +
-                         (root.attachedPath.length > 0 ? 1 : 0) > 0
+                         root.localAttachments.length > 0
                 Layout.fillWidth: true
                 spacing: 8
 
-                /* Freshly picked local media file */
-                Rectangle {
-                    visible: root.attachedPath.length > 0
-                    width: 270
-                    height: 76
-                    radius: 10
-                    color: theme.surfaceAlt
-                    border.width: 1
-                    border.color: "#1E5E59"
+                /* Freshly picked local media files */
+                Repeater {
+                    model: root.localAttachments
+                    delegate: Rectangle {
+                        id: localTile
+                        width: 270
+                        height: 76
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: "#1E5E59"
+                        readonly property var localPreview:
+                            app.localMediaPreview(modelData.path, modelData.name)
 
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 9
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            spacing: 9
 
-                        MediaThumb {
-                            Layout.preferredWidth: 58
-                            Layout.preferredHeight: 58
-                            media: root.attachedPreview
-                        }
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            spacing: 2
-                            Text {
-                                Layout.fillWidth: true
-                                text: root.attachedName.length > 0 ? root.attachedName : "media"
-                                color: theme.text
-                                font.pixelSize: 12
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideMiddle
+                            MediaThumb {
+                                Layout.preferredWidth: 58
+                                Layout.preferredHeight: 58
+                                media: localTile.localPreview
                             }
-                            Text {
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                text: root.kindLabel(root.attachedPreview.kind) + " · " +
-                                      root.fmtSize(root.attachedPreview.size) + " · new"
-                                color: theme.textMuted
-                                font.pixelSize: 10
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name.length > 0
+                                          ? modelData.name : "media"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideMiddle
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.kindLabel(localTile.localPreview.kind || "file") +
+                                          " · " + root.fmtSize(localTile.localPreview.size) +
+                                          " · new"
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                }
+                                Text {
+                                    visible: (localTile.localPreview.kind || "") === "text" &&
+                                             (localTile.localPreview.textPreview || "").length > 0
+                                    Layout.fillWidth: true
+                                    text: root.previewSnippet(
+                                              localTile.localPreview.textPreview || "", 90)
+                                    color: theme.textMuted
+                                    font.family: "monospace"
+                                    font.pixelSize: 9
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
+                                    textFormat: Text.PlainText
+                                }
                             }
-                            Text {
-                                visible: root.attachedPreview.kind === "text" &&
-                                         (root.attachedPreview.textPreview || "").length > 0
-                                Layout.fillWidth: true
-                                text: root.previewSnippet(root.attachedPreview.textPreview, 90)
-                                color: theme.textMuted
-                                font.family: "monospace"
-                                font.pixelSize: 9
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
-                                textFormat: Text.PlainText
-                            }
-                        }
-                        AppButton {
-                            iconName: "close"
-                            variant: "ghost"
-                            small: true
-                            accessibleName: "Remove attached media"
-                            onClicked: {
-                                root.attachedPath = "";
-                                root.attachedName = "";
+                            AppButton {
+                                iconName: "close"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Remove attached media"
+                                onClicked: root.removeLocalAttachment(index)
                             }
                         }
                     }
@@ -1689,8 +1728,8 @@ Item {
         id: attachDialog
         title: "Attach media to post"
         onAccepted: {
-            root.attachedPath = root.urlToPath(selectedFile);
-            root.attachedName = root.fileNameFromPath(root.attachedPath);
+            var path = root.urlToPath(selectedFile);
+            root.addLocalAttachment(path, root.fileNameFromPath(path));
         }
     }
 
@@ -1774,19 +1813,15 @@ Item {
         target: app
         function onPostShared() {
             postText.text = "";
-            root.attachedPath = "";
-            root.attachedName = "";
+            root.localAttachments = [];
             root.pendingAttachMedia = [];
             root.pendingAttachPosts = [];
             root.repostTarget = null;
             root.attachPanelOpen = false;
         }
         function onMediaFilePicked(purpose, path, name) {
-            if (purpose === "post") {
-                root.attachedPath = path;
-                root.attachedName = name.length > 0
-                        ? name : root.fileNameFromPath(path);
-            }
+            if (purpose === "post")
+                root.addLocalAttachment(path, name);
         }
         function onMediaPickFailed(purpose, error) {
             if (purpose === "post")

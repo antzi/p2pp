@@ -20,6 +20,7 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -42,12 +43,17 @@ public class PeeriaActivity extends QtActivity {
     private static String pendingShareText = "";
     private static String pendingSharePath = "";
     private static String pendingShareName = "";
+    private static final ArrayList<String> pendingSharePaths = new ArrayList<>();
+    private static final ArrayList<String> pendingShareNames = new ArrayList<>();
 
     private static native void nativeFilePicked(int purpose, boolean ok,
                                                 String path, String name,
                                                 String error);
     private static native void nativeSharedContent(String text, String path,
                                                    String name);
+    private static native void nativeSharedContentBatch(String text,
+                                                        String[] paths,
+                                                        String[] names);
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -208,35 +214,53 @@ public class PeeriaActivity extends QtActivity {
                 !Intent.ACTION_SEND_MULTIPLE.equals(action))
             return;
         final String text = intent.getStringExtra(Intent.EXTRA_TEXT);
-        Uri stream = null;
+        final ArrayList<Uri> streams = new ArrayList<>();
         if (intent.getClipData() != null && intent.getClipData().getItemCount() > 0) {
-            stream = intent.getClipData().getItemAt(0).getUri();
+            for (int i = 0; i < intent.getClipData().getItemCount(); ++i) {
+                Uri uri = intent.getClipData().getItemAt(i).getUri();
+                if (uri != null && !streams.contains(uri))
+                    streams.add(uri);
+            }
         }
-        if (stream == null) {
+        if (streams.isEmpty()) {
             Object extra = intent.getParcelableExtra(Intent.EXTRA_STREAM);
-            if (extra instanceof Uri)
-                stream = (Uri) extra;
+            if (extra instanceof Uri) {
+                streams.add((Uri) extra);
+            } else if (extra instanceof ArrayList) {
+                for (Object item : (ArrayList<?>) extra) {
+                    if (item instanceof Uri && !streams.contains(item))
+                        streams.add((Uri) item);
+                }
+            }
         }
-        if ((text == null || text.isEmpty()) && stream == null)
+        if ((text == null || text.isEmpty()) && streams.isEmpty())
             return;
-        final Uri uri = stream;
         setIntent(new Intent(Intent.ACTION_MAIN));
-        if (uri == null) {
+        if (streams.isEmpty()) {
             queueShare(text == null ? "" : text, "", "");
             return;
         }
+        final String shareText = text == null ? "" : text;
         new Thread(() -> {
-            String path = "";
-            String name = "";
-            try {
-                CopiedFile copied = copyUriToIncoming(uri, "shared");
-                path = copied.path;
-                name = copied.name;
-            } catch (Exception exc) {
-                // Text-only share still works if a remote stream cannot be read.
-                Log.w("PeeriaActivity", "Could not import shared stream", exc);
+            final ArrayList<String> paths = new ArrayList<>();
+            final ArrayList<String> names = new ArrayList<>();
+            for (Uri uri : streams) {
+                try {
+                    CopiedFile copied = copyUriToIncoming(uri, "shared");
+                    paths.add(copied.path);
+                    names.add(copied.name);
+                } catch (Exception exc) {
+                    // Keep importing the rest; text-only share still works.
+                    Log.w("PeeriaActivity", "Could not import shared stream", exc);
+                }
             }
-            queueShare(text == null ? "" : text, path, name);
+            if (paths.size() == 1) {
+                queueShare(shareText, paths.get(0), names.get(0));
+            } else if (paths.size() > 1) {
+                queueShareBatch(shareText, paths, names);
+            } else {
+                queueShare(shareText, "", "");
+            }
         }).start();
     }
 
@@ -245,21 +269,44 @@ public class PeeriaActivity extends QtActivity {
         pendingShareText = text;
         pendingSharePath = path;
         pendingShareName = name;
+        pendingSharePaths.clear();
+        pendingShareNames.clear();
+        dispatchPendingShare();
+    }
+
+    private static synchronized void queueShareBatch(String text,
+                                                     ArrayList<String> paths,
+                                                     ArrayList<String> names) {
+        pendingShareText = text;
+        pendingSharePath = "";
+        pendingShareName = "";
+        pendingSharePaths.clear();
+        pendingShareNames.clear();
+        pendingSharePaths.addAll(paths);
+        pendingShareNames.addAll(names);
         dispatchPendingShare();
     }
 
     private static synchronized void dispatchPendingShare() {
         if (!qtReady)
             return;
-        if (pendingShareText.isEmpty() && pendingSharePath.isEmpty())
+        if (pendingShareText.isEmpty() && pendingSharePath.isEmpty() &&
+                pendingSharePaths.isEmpty())
             return;
         final String text = pendingShareText;
         final String path = pendingSharePath;
         final String name = pendingShareName;
+        final String[] paths = pendingSharePaths.toArray(new String[0]);
+        final String[] names = pendingShareNames.toArray(new String[0]);
         pendingShareText = "";
         pendingSharePath = "";
         pendingShareName = "";
-        nativeSharedContent(text, path, name);
+        pendingSharePaths.clear();
+        pendingShareNames.clear();
+        if (paths.length > 1)
+            nativeSharedContentBatch(text, paths, names);
+        else
+            nativeSharedContent(text, path, name);
     }
 
     private static final class CopiedFile {

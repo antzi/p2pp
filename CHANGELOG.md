@@ -64,7 +64,9 @@ recommends upgrading when the latest published version is newer.
   "Background sync" card linking to Android notification and app/battery
   settings, and `scripts/test-android-emulator.sh` for automated debug-APK
   emulator smoke checks (launch, foreground service, onboarding, encrypted
-  seeds, daemon startup).
+  seeds, daemon startup). Feed and Messages now support multiple local
+  attachments (published as one multi-file catalog collection) and
+  `ACTION_SEND_MULTIPLE` share bundles import all streams.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

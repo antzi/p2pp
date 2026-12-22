@@ -175,6 +175,74 @@ QString sanitizeMediaName(const QString &name)
     return out;
 }
 
+bool publishLocalMediaFiles(cat::CatalogClient &catalog,
+                            const QStringList &rawPaths,
+                            const QStringList &rawNames,
+                            uint64_t now,
+                            std::vector<cat::FeedMediaRef> &out,
+                            QString &error)
+{
+    std::vector<cat::ContentFileSource> sources;
+    QStringList displayNames;
+    std::set<std::string> usedPaths;
+    for (int i = 0; i < rawPaths.size(); ++i) {
+        QString clean = rawPaths.at(i).trimmed();
+        if (clean.isEmpty())
+            continue;
+        if (clean.startsWith(QStringLiteral("file://")))
+            clean = QUrl(clean).toLocalFile();
+        const QFileInfo fi(clean);
+        if (!fi.isFile()) {
+            error = QStringLiteral("The selected media file does not exist");
+            return false;
+        }
+        QString safe = sanitizeMediaName(rawNames.value(i).trimmed());
+        QString display = rawNames.value(i).trimmed();
+        if (display.isEmpty() || safe == QLatin1String("file")) {
+            safe = sanitizeMediaName(fi.fileName());
+            display = safe;
+        }
+        std::string colPath = "media/" + safe.toStdString();
+        int suffix = 2;
+        while (!usedPaths.insert(colPath).second)
+            colPath = "media/" + std::to_string(suffix++) + "-" +
+                      safe.toStdString();
+        cat::ContentFileSource src;
+        src.path = colPath;
+        src.source_path = clean.toStdString();
+        src.mime = mimeForName(safe).toStdString();
+        src.kind = kindForName(safe).toStdString();
+        sources.push_back(std::move(src));
+        displayNames.push_back(display);
+    }
+    if (sources.empty())
+        return true;
+    const QString title = sources.size() == 1
+        ? displayNames.first() : QStringLiteral("Shared media");
+    cat::CollectionManifest manifest;
+    std::string err;
+    if (!catalog.publishLocalCollection(title.toStdString(), sources, now,
+                                        manifest, err)) {
+        error = QString::fromStdString(err);
+        return false;
+    }
+    const size_t n = std::min(manifest.files.size(), sources.size());
+    for (size_t i = 0; i < n; ++i) {
+        const cat::CollectionFile &f = manifest.files[i];
+        const cat::ContentFileSource &src = sources[i];
+        QString displayName = displayNames.value(static_cast<int>(i));
+        cat::FeedMediaRef ref;
+        ref.collection = manifest.id;
+        ref.path = f.path;
+        ref.name = f.name.empty() ? displayName.toStdString() : f.name;
+        ref.size = f.size;
+        ref.mime = f.mime.empty() ? src.mime : f.mime;
+        ref.kind = f.kind.empty() ? src.kind : f.kind;
+        out.push_back(std::move(ref));
+    }
+    return true;
+}
+
 QString readTextLimited(const QString &path, int maxBytes)
 {
     QFile f(path);
@@ -572,6 +640,38 @@ Java_org_peeria_app_PeeriaActivity_nativeSharedContent(
     const QString qname = androidJString(env, name);
     QMetaObject::invokeMethod(app, [app, qtext, qpath, qname]() {
         app->onAndroidSharedContent(qtext, qpath, qname);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeSharedContentBatch(
+    JNIEnv *env, jclass, jstring text, jobjectArray paths, jobjectArray names)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const QString qtext = androidJString(env, text);
+    QStringList qpaths, qnames;
+    if (env && paths) {
+        const jsize count = env->GetArrayLength(paths);
+        for (jsize i = 0; i < count; ++i) {
+            jobject p = env->GetObjectArrayElement(paths, i);
+            qpaths.append(androidJString(env, static_cast<jstring>(p)));
+            if (p)
+                env->DeleteLocalRef(p);
+        }
+    }
+    if (env && names) {
+        const jsize count = env->GetArrayLength(names);
+        for (jsize i = 0; i < count; ++i) {
+            jobject n = env->GetObjectArrayElement(names, i);
+            qnames.append(androidJString(env, static_cast<jstring>(n)));
+            if (n)
+                env->DeleteLocalRef(n);
+        }
+    }
+    QMetaObject::invokeMethod(app, [app, qtext, qpaths, qnames]() {
+        app->onAndroidSharedContentBatch(qtext, qpaths, qnames);
     }, Qt::QueuedConnection);
 }
 #endif
@@ -3676,21 +3776,38 @@ void AppController::onAndroidSharedContent(const QString &text,
     emit sharedContentReceived(text, path, name);
 }
 
+void AppController::onAndroidSharedContentBatch(const QString &text,
+                                                const QStringList &paths,
+                                                const QStringList &names)
+{
+    emit sharedContentBatchReceived(text, paths, names);
+}
+
 void AppController::createPostAdvanced(const QString &text, const QString &path,
                                        const QString &name,
                                        const QStringList &attachMediaInfohashes,
                                        const QStringList &attachPostIds,
                                        const QString &repostOfId)
 {
+    QStringList paths;
+    QStringList names;
+    if (!path.trimmed().isEmpty()) {
+        paths.append(path);
+        names.append(name);
+    }
+    createPostAdvancedMulti(text, paths, names, attachMediaInfohashes,
+                            attachPostIds, repostOfId);
+}
+
+void AppController::createPostAdvancedMulti(const QString &text,
+                                            const QStringList &paths,
+                                            const QStringList &names,
+                                            const QStringList &attachMediaInfohashes,
+                                            const QStringList &attachPostIds,
+                                            const QString &repostOfId)
+{
     QString body = text.trimmed();
-    QString cleanPath = path.trimmed();
-    if (cleanPath.startsWith(QStringLiteral("file://")))
-        cleanPath = QUrl(cleanPath).toLocalFile();
-    QString mediaName = sanitizeMediaName(name.trimmed());
-    if (!cleanPath.isEmpty() &&
-        (name.trimmed().isEmpty() || mediaName == QLatin1String("file")))
-        mediaName = sanitizeMediaName(QFileInfo(cleanPath).fileName());
-    if (body.isEmpty() && cleanPath.isEmpty() && attachMediaInfohashes.isEmpty() &&
+    if (body.isEmpty() && paths.isEmpty() && attachMediaInfohashes.isEmpty() &&
         attachPostIds.isEmpty() && repostOfId.isEmpty()) {
         toast(QStringLiteral("Write something, attach media or share an item first"));
         return;
@@ -3712,45 +3829,18 @@ void AppController::createPostAdvanced(const QString &text, const QString &path,
     }
 
     m_core->postCatalogAction(
-        [this, body, cleanPath, mediaName, attached, embeddedIds, repostOfId](
+        [this, body, paths, names, attached, embeddedIds, repostOfId](
             p2pp_daemon_t *, cat::CatalogClient &catalog) {
             std::vector<cat::FeedMediaRef> refs;
             std::string err;
             const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            if (!cleanPath.isEmpty()) {
-                const QFileInfo fi(cleanPath);
-                if (!fi.isFile()) {
-                    QMetaObject::invokeMethod(this, [this]() {
-                        toast(QStringLiteral("The selected media file does not exist"));
-                    }, Qt::QueuedConnection);
-                    return;
-                }
-                const QString safe = sanitizeMediaName(mediaName);
-                cat::ContentFileSource src;
-                src.path = std::string("media/") + safe.toStdString();
-                src.source_path = cleanPath.toStdString();
-                src.mime = mimeForName(safe).toStdString();
-                src.kind = kindForName(safe).toStdString();
-                cat::CollectionManifest manifest;
-                if (!catalog.publishLocalCollection(
-                        mediaName.toStdString(), {src}, now, manifest, err)) {
-                    const QString message = QString::fromStdString(err);
-                    QMetaObject::invokeMethod(this, [this, message]() {
-                        toast(QStringLiteral("Failed to share media: %1").arg(message));
-                    }, Qt::QueuedConnection);
-                    return;
-                }
-                if (!manifest.files.empty()) {
-                    const cat::CollectionFile &f = manifest.files.front();
-                    cat::FeedMediaRef ref;
-                    ref.collection = manifest.id;
-                    ref.path = f.path;
-                    ref.name = f.name.empty() ? safe.toStdString() : f.name;
-                    ref.size = f.size;
-                    ref.mime = f.mime.empty() ? src.mime : f.mime;
-                    ref.kind = f.kind.empty() ? src.kind : f.kind;
-                    refs.push_back(std::move(ref));
-                }
+            QString localError;
+            if (!publishLocalMediaFiles(catalog, paths, names, now, refs,
+                                        localError)) {
+                QMetaObject::invokeMethod(this, [this, localError]() {
+                    toast(QStringLiteral("Failed to share media: %1").arg(localError));
+                }, Qt::QueuedConnection);
+                return;
             }
             for (const QVariantMap &m : attached) {
                 cat::FeedMediaRef ref;
@@ -4561,82 +4651,62 @@ void AppController::sendMessage(const QString &text)
 void AppController::sendMessageWithMedia(const QString &text, const QString &path,
                                          const QString &name)
 {
+    QStringList paths;
+    QStringList names;
+    if (!path.trimmed().isEmpty()) {
+        paths.append(path);
+        names.append(name);
+    }
+    sendMessageWithMediaList(text, paths, names);
+}
+
+void AppController::sendMessageWithMediaList(const QString &text,
+                                             const QStringList &paths,
+                                             const QStringList &names)
+{
     const QString body = text.trimmed();
     if (m_currentPeerPk.isEmpty())
         return;
-    QString cleanPath = path.trimmed();
-    if (cleanPath.startsWith(QStringLiteral("file://")))
-        cleanPath = QUrl(cleanPath).toLocalFile();
-    if (body.isEmpty() && cleanPath.isEmpty())
+    if (body.isEmpty() && paths.isEmpty())
         return;
     if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
         toast(QStringLiteral("The core is still starting up"));
         return;
     }
-    QFileInfo fi(cleanPath);
-    if (!cleanPath.isEmpty() && !fi.isFile()) {
-        toast(QStringLiteral("The selected media file does not exist"));
-        return;
-    }
-    QString mediaName = sanitizeMediaName(name.trimmed());
-    if (!cleanPath.isEmpty() &&
-        (name.trimmed().isEmpty() || mediaName == QLatin1String("file")))
-        mediaName = sanitizeMediaName(fi.fileName());
     const QByteArray pk = QByteArray::fromHex(m_currentPeerPk.toLatin1());
     if (pk.size() != 32)
         return;
     const QString peer = m_currentPeerPk;
 
     m_core->postCatalogAction(
-        [this, peer, pk, body, cleanPath, mediaName](
+        [this, peer, pk, body, paths, names](
             p2pp_daemon_t *d, cat::CatalogClient &catalog) {
             QVariantList refs;
-            std::string err;
             const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
-            if (!cleanPath.isEmpty()) {
-                const QFileInfo fi(cleanPath);
-                if (!fi.isFile()) {
-                    QMetaObject::invokeMethod(this, [this]() {
-                        toast(QStringLiteral("The selected media file does not exist"));
-                    }, Qt::QueuedConnection);
-                    return;
-                }
-                const QString safe = sanitizeMediaName(mediaName);
-                cat::ContentFileSource src;
-                src.path = std::string("media/") + safe.toStdString();
-                src.source_path = cleanPath.toStdString();
-                src.mime = mimeForName(safe).toStdString();
-                src.kind = kindForName(safe).toStdString();
-                cat::CollectionManifest manifest;
-                if (!catalog.publishLocalCollection(
-                        mediaName.toStdString(), {src}, now, manifest, err)) {
-                    const QString message = QString::fromStdString(err);
-                    QMetaObject::invokeMethod(this, [this, message]() {
-                        toast(QStringLiteral("Failed to share media for the message: %1")
-                                  .arg(message));
-                    }, Qt::QueuedConnection);
-                    return;
-                }
-                if (!manifest.files.empty()) {
-                    const cat::CollectionFile &f = manifest.files.front();
-                    QVariantMap m;
-                    const QString collection = QString::fromStdString(manifest.id);
-                    const QString mpath = QString::fromStdString(f.path);
-                    const QString mname = QString::fromStdString(
-                        f.name.empty() ? safe.toStdString() : f.name);
-                    m.insert(QStringLiteral("collection"), collection);
-                    m.insert(QStringLiteral("path"), mpath);
-                    m.insert(QStringLiteral("infohash"),
-                             collection + QStringLiteral(":") + mpath);
-                    m.insert(QStringLiteral("name"), mname);
-                    m.insert(QStringLiteral("size"),
-                             QVariant::fromValue<qulonglong>(f.size));
-                    m.insert(QStringLiteral("mime"), QString::fromStdString(
-                        f.mime.empty() ? src.mime : f.mime));
-                    m.insert(QStringLiteral("kind"), QString::fromStdString(
-                        f.kind.empty() ? src.kind : f.kind));
-                    refs.append(m);
-                }
+            std::vector<cat::FeedMediaRef> localRefs;
+            QString localError;
+            if (!publishLocalMediaFiles(catalog, paths, names, now, localRefs,
+                                        localError)) {
+                QMetaObject::invokeMethod(this, [this, localError]() {
+                    toast(QStringLiteral("Failed to share media for the message: %1")
+                              .arg(localError));
+                }, Qt::QueuedConnection);
+                return;
+            }
+            for (const cat::FeedMediaRef &ref : localRefs) {
+                QVariantMap m;
+                const QString collection = QString::fromStdString(ref.collection);
+                const QString mpath = QString::fromStdString(ref.path);
+                m.insert(QStringLiteral("collection"), collection);
+                m.insert(QStringLiteral("path"), mpath);
+                m.insert(QStringLiteral("infohash"),
+                         collection + QStringLiteral(":") + mpath);
+                m.insert(QStringLiteral("name"), QString::fromStdString(ref.name));
+                m.insert(QStringLiteral("size"),
+                         QVariant::fromValue<qulonglong>(ref.size));
+                m.insert(QStringLiteral("mime"), QString::fromStdString(ref.mime));
+                m.insert(QStringLiteral("kind"), QString::fromStdString(ref.kind));
+                refs.append(m);
             }
             const QByteArray payload = refs.isEmpty()
                                            ? body.toUtf8()

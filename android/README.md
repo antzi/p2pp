@@ -95,10 +95,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   `MediaStore.ACTION_IMAGE_CAPTURE` with a FileProvider output URI, grants URI
   write permission to camera handlers and imports the captured JPEG.
   `ACTION_SEND`/`ACTION_SEND_MULTIPLE` text or file shares from other apps
-  populate the Feed composer (text + first attachment). The manifest declares
-  only the permissions Peeria needs (internet/network, wake lock, foreground
-  service, notifications, Wi-Fi multicast); Qt's default camera/audio/storage
-  permissions are not inserted.
+  populate the Feed composer; multiple stream attachments are copied and
+  attached together (published as one multi-file catalog collection on the
+  post or message). The manifest declares only the permissions Peeria needs
+  (internet/network, wake lock, foreground service, notifications, Wi-Fi
+  multicast); Qt's default camera/audio/storage permissions are not inserted.
 - Android Keystore seed protection: the core accepts optional seed
   load/save callbacks (`p2pp_config_t.seed_load`/`seed_save`), and the Android
   app stores `identity.seed`, `root.seed` and `device.seed` only as
@@ -127,9 +128,6 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   (`ACTION_OPEN_DOCUMENT_TREE`) is not yet wired. Desktop-only BYO-VM
   provisioning is hidden on mobile; the worker/child-node pages are not in
   the mobile navigation yet.
-- **Shared media batches:** share intents currently import the first stream
-  attachment plus optional text; multi-file share bundles can be extended to
-  attach multiple picked items at once.
 - **Background/release hardening:** foreground-service start-on-boot/battery
   optimization guidance, Android 15 `dataSync` foreground-service time-limit
   policy (or Play `specialUse` review), wake-lock polish, optional biometric

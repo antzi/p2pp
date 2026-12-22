@@ -356,5 +356,10 @@ ApplicationWindow {
             feedPage.acceptSharedContent(text, path, name);
             toast.show("Shared content is ready to post");
         }
+        function onSharedContentBatchReceived(text, paths, names) {
+            window.goToPage(0);
+            feedPage.acceptSharedBatch(text, paths, names);
+            toast.show("Shared content is ready to post");
+        }
     }
 }

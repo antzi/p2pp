@@ -128,6 +128,15 @@ public:
                                         const QStringList &attachMediaInfohashes,
                                         const QStringList &attachPostIds,
                                         const QString &repostOfId);
+    Q_INVOKABLE void createPostAdvancedMulti(const QString &text,
+                                             const QStringList &paths,
+                                             const QStringList &names,
+                                             const QStringList &attachMediaInfohashes,
+                                             const QStringList &attachPostIds,
+                                             const QString &repostOfId);
+    Q_INVOKABLE void sendMessageWithMediaList(const QString &text,
+                                              const QStringList &paths,
+                                              const QStringList &names);
     Q_INVOKABLE void pickMediaFile(const QString &purpose);
     Q_INVOKABLE void captureMediaPhoto(const QString &purpose);
     Q_INVOKABLE void openAndroidAppSettings();
@@ -192,6 +201,9 @@ public:
                              const QString &name, const QString &error);
     void onAndroidSharedContent(const QString &text, const QString &path,
                                 const QString &name);
+    void onAndroidSharedContentBatch(const QString &text,
+                                     const QStringList &paths,
+                                     const QStringList &names);
 
 signals:
     void identityPkHexChanged();
@@ -212,6 +224,9 @@ signals:
     void mediaPickFailed(const QString &purpose, const QString &error);
     void sharedContentReceived(const QString &text, const QString &path,
                                const QString &name);
+    void sharedContentBatchReceived(const QString &text,
+                                    const QStringList &paths,
+                                    const QStringList &names);
     void postShared();
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);
