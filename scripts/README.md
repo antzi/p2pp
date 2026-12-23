@@ -371,18 +371,18 @@ docker pull antzi/peeria-node:0.1.0
 ## Release binaries
 
 Release artifacts are published to **GitHub Releases** for tags `vX.Y.Z`.
-The automated workflow builds the Linux artifacts below; distribution formats
-for the remaining platforms are planned for their respective phases.
+The release workflow builds all currently developed formats on Linux and
+Android, generates `SHA256SUMS`, and uploads them to the GitHub Release.
 
-| Target platform | Distribution format | Status |
+| Target platform | Distribution format | Release asset / status |
 |---|---|---|
-| Linux desktop (Ubuntu/Debian) | `.deb` (`peeria_<version>_<arch>.deb`), `.tar.gz` | Built by `scripts/package-peeria-desktop.sh` / CI |
-| Linux desktop (portable) | AppImage (`peeria_<version>_<arch>.AppImage`) | Recipe: `scripts/package-peeria-appimage.sh` (linuxdeploy/appimagetool; `--stage-only` works without tooling) |
-| Linux desktop (sandboxed) | Flatpak bundle (`org.peeria.Peeria`) | Recipe: `packaging/flatpak/org.peeria.Peeria.yaml`, `scripts/package-peeria-flatpak.sh` (org.kde.Sdk//6.8) |
-| Linux headless server (Peeria Node) | `.deb` (`peeria-node_<version>_<arch>.deb`), `.tar.gz` (`peeria-node_<version>_linux_<arch>.tar.gz`), Docker image `antzi/peeria-node` | Built by `scripts/package-peeria-node.sh` + Docker publish |
+| Linux desktop (Ubuntu/Debian) | `.deb`, portable `.tar.gz` | `peeria_<version>_amd64.deb`, `peeria_<version>_linux_x86_64.tar.gz` — built by `scripts/package-peeria-desktop.sh` |
+| Linux desktop (portable) | AppImage | `peeria_<version>_x86_64.AppImage` — built by `scripts/package-peeria-appimage.sh` with `appimagetool` |
+| Linux desktop (sandboxed) | Flatpak bundle | `peeria_<version>_x86_64.flatpak` — `packaging/flatpak/org.peeria.Peeria.yaml` + `scripts/package-peeria-flatpak.sh` (org.kde.Sdk//6.8) |
+| Linux headless server (Peeria Node) | `.deb`, `.tar.gz`, Docker image | `peeria-node_<version>_amd64.deb`, `peeria-node_<version>_linux_x86_64.tar.gz`, `antzi/peeria-node:<version>` / `:latest` |
+| Android | signed `.apk` (sideload) and `.aab` (Play Store upload) | `peeria-<version>-android-arm64.apk`, `peeria-<version>-android-arm64.aab` — built by `scripts/build-android.sh --release --aab` with the stable release keystore secrets |
 | Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
 | macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |
-| Android | `.apk` (sideload) and `.aab` (Play Store) | Debug APK and signed release APK/AAB via `scripts/build-android.sh` (Phase 9 release readiness; Play Store metadata in `android/play-store/`, graphics/physical-device validation pending) |
 | iOS | `.ipa` via TestFlight / App Store | Planned (Phase 10) |
 
 ### Cut a release (automated)
@@ -396,16 +396,33 @@ for the remaining platforms are planned for their respective phases.
    ```
 3. The `Release` workflow runs:
    - builds `peeria_desktop` and `p2ppd`;
-   - packages `dist/peeria_<version>_<arch>.deb`,
-     `dist/peeria-node_<version>_<arch>.deb` and
-     `dist/peeria-node_<version>_linux_<arch>.tar.gz`;
+   - packages desktop `.deb`/`.tar.gz`, Node `.deb`/`.tar.gz`, AppImage and Flatpak bundle;
+   - builds the signed Android arm64 `.apk`/`.aab` with `PEERIA_ANDROID_VERSION_CODE` derived from the project version;
+   - generates `dist/SHA256SUMS`;
    - builds and pushes `antzi/peeria-node:<version>` and
      `antzi/peeria-node:latest` to Docker Hub;
    - creates the GitHub Release `v<version>` and uploads all files.
 
-GitHub repository secrets required for Docker Hub publishing:
-- `DOCKERHUB_USERNAME` = `antzi`
-- `DOCKERHUB_TOKEN` = a Docker Hub access token with Read & Write permission
+GitHub repository secrets required for releases:
+- Docker Hub: `DOCKERHUB_USERNAME` = `antzi`, `DOCKERHUB_TOKEN` = a Docker Hub access token with Read & Write permission.
+- Android signing (stable keystore, kept outside the repository): `ANDROID_KEYSTORE_BASE64` (base64 of the PKCS12/JKS keystore), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`. The workflow decodes the keystore only for the Android release job and removes it afterward.
+
+To create/back up a stable release keystore locally (do not commit it):
+
+```sh
+keytool -genkeypair -keystore ~/peeria-android-release.jks -storetype PKCS12 \
+  -alias peeria-release -keyalg RSA -keysize 4096 -validity 10000 \
+  -dname "CN=Peeria Release, OU=Peeria, O=Peeria, C=XX"
+base64 -w0 ~/peeria-android-release.jks | gh secret set ANDROID_KEYSTORE_BASE64 -R antzi/p2pp
+printf '%s' 'your-store-password' | gh secret set ANDROID_KEYSTORE_PASSWORD -R antzi/p2pp
+printf '%s' 'peeria-release' | gh secret set ANDROID_KEY_ALIAS -R antzi/p2pp
+printf '%s' 'your-key-password' | gh secret set ANDROID_KEY_PASSWORD -R antzi/p2pp
+```
+
+Keep a secure offline backup of the `.jks` and passwords; losing/changing the
+keystore breaks Android app signing and in-place upgrades. The CI release job
+also uploads workflow artifacts for non-tag `workflow_dispatch` runs but only
+tagged `v*` runs publish the GitHub Release.
 
 ### Cut a release locally (Linux)
 

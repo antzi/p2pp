@@ -18,6 +18,18 @@ The GitHub repository keeps its original working name **p2pp** for continuity; t
 
 Read the full brand identity in [BRANDING.md](BRANDING.md), the planned multi-device identity / key rotation / endorsements design in [IDENTITY.md](IDENTITY.md), the roadmap in [PLAN.md](PLAN.md), the contact/profile sharing design in [CONTACT_SHARING.md](CONTACT_SHARING.md), the queued AI-assistance design in [AI.md](AI.md) and versioning history in [CHANGELOG.md](CHANGELOG.md).
 
+## Download prebuilt releases
+
+Download the latest application and server builds from
+[GitHub Releases](https://github.com/antzi/p2pp/releases/latest):
+
+- **Linux desktop:** `.deb`, portable `.AppImage`, Flatpak `.flatpak` bundle and `.tar.gz`.
+- **Peeria Node server:** `.deb`, `.tar.gz` and Docker image `antzi/peeria-node`.
+- **Android:** signed arm64 `.apk` for sideloading and `.aab` for Play Store upload.
+- Every release also includes `SHA256SUMS`; release workflows attach checksums and build artifacts automatically.
+
+Android builds require Android 7.0+ (arm64). Enable “install unknown apps” for the browser/file manager you download the APK with. The release keystore is kept outside the repository and supplied to GitHub Actions through repository secrets.
+
 ---
 
 ## Current features

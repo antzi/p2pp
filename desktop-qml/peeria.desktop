@@ -6,5 +6,5 @@ Comment=Your people. Your media. Your network — nobody else's.
 Exec=peeria_desktop
 Icon=peeria
 Terminal=false
-Categories=Network;FileTransfer;Chat;Social;
+Categories=Network;FileTransfer;Chat;
 Keywords=p2p;peer;chat;share;media;torrent;

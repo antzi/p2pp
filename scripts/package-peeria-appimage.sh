@@ -99,8 +99,14 @@ for helper in \
 do
     install -m 0755 "$REPO_ROOT/$helper" "$APPDIR/usr/share/peeria/scripts/"
 done
-if compgen -G "$REPO_ROOT/dist/peeria-node_*.deb" >/dev/null; then
-    NODE_DEB="$(ls -t "$REPO_ROOT"/dist/peeria-node_*.deb | head -1)"
+NODE_DEB=""
+for node_dir in "$OUT_DIR" "$REPO_ROOT/dist"; do
+    if compgen -G "$node_dir/peeria-node_*.deb" >/dev/null; then
+        NODE_DEB="$(ls -t "$node_dir"/peeria-node_*.deb | head -1)"
+        break
+    fi
+done
+if [ -n "$NODE_DEB" ]; then
     install -m 0644 "$NODE_DEB" "$APPDIR/usr/share/peeria/peeria-node.deb"
 fi
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" \

@@ -11,25 +11,42 @@ permissions:
 
 jobs:
   build-linux:
-    name: Build Linux packages
+    name: Build Linux desktop and Node packages
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install build dependencies
+      - name: Install build and packaging dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config git ca-certificates \
             libsodium-dev libssl-dev libminiupnpc-dev libcurl4-openssl-dev \
-            qt6-base-dev qt6-declarative-dev qt6-multimedia-dev qt6-qpa-plugins \
+            qt6-base-dev qt6-base-dev-tools qt6-declarative-dev qt6-multimedia-dev qt6-qpa-plugins \
             qml6-module-qtquick qml6-module-qtquick-controls \
             qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
             qml6-module-qtquick-window qml6-module-qtquick-templates \
             qml6-module-qtmultimedia qml6-module-qtqml \
             qml6-module-qtqml-models qml6-module-qtqml-workerscript libqt6svg6 \
-            gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+            gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+            flatpak flatpak-builder elfutils appstream file desktop-file-utils \
+            squashfs-tools curl
+          sudo apt-get install -y --no-install-recommends libfuse2t64 || \
+            sudo apt-get install -y --no-install-recommends libfuse2 || true
+
+      - name: Install AppImage tooling and Flatpak KDE runtime
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL --retry 3 -o "$HOME/.local/bin/appimagetool" \
+            https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$HOME/.local/bin/appimagetool"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          sudo flatpak remote-add --if-not-exists flathub \
+            https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub \
+            org.kde.Sdk//6.8 org.kde.Platform//6.8
 
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -42,14 +59,108 @@ jobs:
       - name: Package Linux artifacts
         run: |
           mkdir -p dist
-          ./scripts/package-peeria-desktop.sh build dist
+          VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
+          # Build Node packages first so desktop .deb/.tar/AppImage can embed the node package.
           ./scripts/package-peeria-node.sh build dist
+          ./scripts/package-peeria-desktop.sh build dist
+          APPIMAGE_EXTRACT_AND_RUN=1 ./scripts/package-peeria-appimage.sh build dist
+          ./scripts/package-peeria-flatpak.sh \
+            --build-dir "$RUNNER_TEMP/peeria-flatpak-build" \
+            --repo "$RUNNER_TEMP/peeria-flatpak-repo" \
+            --bundle "dist/peeria_${VERSION}_x86_64.flatpak"
+          rm -rf "$RUNNER_TEMP/peeria-flatpak-build" "$RUNNER_TEMP/peeria-flatpak-repo"
           ls -lh dist
 
-      - name: Upload workflow artifacts
+      - name: Upload Linux workflow artifacts
         uses: actions/upload-artifact@v4
         with:
           name: peeria-linux-packages
+          path: dist/*
+
+  build-android:
+    name: Build signed Android APK/AAB
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK tools
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK platform, build-tools and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager --install \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
+            "ndk;25.1.8937393"
+
+      - name: Install Qt 6.6.3 for Android arm64 and host tools
+        run: |
+          python3 -m pip install --user aqtinstall
+          export PATH="$HOME/.local/bin:$PATH"
+          aqt install-qt linux android 6.6.3 android_arm64_v8a \
+            -m qtmultimedia --autodesktop \
+            -O "$HOME/.local/qt-android" \
+            -b https://ftp.fau.de/qtproject --timeout 60
+          test -x "$HOME/.local/qt-android/6.6.3/gcc_64/bin/qmake"
+
+      - name: Build OpenSSL 3 TLS libraries for Android arm64
+        run: ./scripts/build-android-openssl.sh --abi arm64-v8a
+
+      - name: Derive version and Android versionCode
+        id: meta
+        run: |
+          VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
+          CODE="$(python3 -c 'import sys; p=[int(x) for x in sys.argv[1].split(".")[:3]]; p += [0]*(3-len(p)); print(p[0]*1000000+p[1]*1000+p[2])' "$VERSION")"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "version_code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Decode stable Android release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "ANDROID_KEYSTORE_BASE64 secret is required for signed Android releases." >&2
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/peeria-release.jks"
+          chmod 600 "$RUNNER_TEMP/peeria-release.jks"
+
+      - name: Build signed release APK and AAB
+        env:
+          PEERIA_ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/peeria-release.jks
+          PEERIA_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PEERIA_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          PEERIA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          PEERIA_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+        run: |
+          export PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_arm64_v8a"
+          export PEERIA_JAVA_HOME="$JAVA_HOME"
+          ./scripts/build-android.sh --build-dir build-android-release --release --aab
+          VERSION="${{ steps.meta.outputs.version }}"
+          mkdir -p dist
+          cp build-android-release/android/android-build/build/outputs/apk/release/android-build-release-signed.apk \
+            "dist/peeria-${VERSION}-android-arm64.apk"
+          cp build-android-release/android/android-build/build/outputs/bundle/release/android-build-release.aab \
+            "dist/peeria-${VERSION}-android-arm64.aab"
+          ls -lh dist
+
+      - name: Remove release keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/peeria-release.jks"
+
+      - name: Upload Android workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: peeria-android-release
           path: dist/*
 
   docker-hub:
@@ -85,14 +196,26 @@ jobs:
   publish-release:
     name: Publish GitHub release assets
     runs-on: ubuntu-24.04
-    needs: build-linux
+    needs: [build-linux, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - name: Download built packages
+      - name: Download Linux packages
         uses: actions/download-artifact@v4
         with:
           name: peeria-linux-packages
           path: dist
+
+      - name: Download Android APK/AAB
+        uses: actions/download-artifact@v4
+        with:
+          name: peeria-android-release
+          path: dist
+
+      - name: Generate checksums
+        run: |
+          cd dist
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
 
       - name: Create or update GitHub release
         uses: softprops/action-gh-release@v2

@@ -43,6 +43,11 @@ brand assets:
 Existing launcher mipmaps are in `android/package/res/mipmap-*/`, but the
 192×192 xxhdpi launcher icon is below Play's 512×512 high-res requirement.
 
+GitHub Actions repository secrets used by `.github/workflows/release.yml`:
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+`ANDROID_KEY_PASSWORD`. Keep the `.jks` file outside the repository and back it
+up securely; losing the key prevents in-place app upgrades.
+
 ## Release checklist
 
 1. Bump the CMake `project(... VERSION ...)` / `VERSION` if this is a new

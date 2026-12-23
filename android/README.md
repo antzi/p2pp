@@ -126,7 +126,10 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   icon, minSdk 24/targetSdk 35, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths. Play Store listing
   text, privacy policy and Play Console/FGS/data-safety declaration notes are
-  in `android/play-store/`.
+  in `android/play-store/`. The GitHub release workflow builds a signed arm64
+  APK/AAB with the stable keystore secrets (`ANDROID_KEYSTORE_BASE64`,
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`) and
+  attaches them to GitHub Releases.
 - Mobile layout polish: touch-height buttons, Messages switches to a
   single-pane conversation list/thread view with a "Chats" back button on
   narrow/mobile screens, People is responsive with a contact Share action and

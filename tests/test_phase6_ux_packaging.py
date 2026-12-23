@@ -196,6 +196,24 @@ def main() -> int:
           "Flatpak manifest defines app id, KDE runtime and bundled dependencies")
     subprocess.run(["bash", str(flatpak_sh), "--validate-only"], check=True,
                    capture_output=True)
+    release = read(".github/workflows/release.yml")
+    check("build-linux:" in release and "build-android:" in release and
+          "package-peeria-appimage.sh" in release and
+          "package-peeria-flatpak.sh" in release and
+          "appimagetool" in release and
+          "org.kde.Sdk//6.8" in release and
+          "ANDROID_KEYSTORE_BASE64" in release and
+          "PEERIA_ANDROID_VERSION_CODE" in release and
+          "build-android-release" in release and
+          "peeria-${VERSION}-android-arm64.apk" in release and
+          "SHA256SUMS" in release and
+          "needs: [build-linux, build-android]" in release,
+          "release workflow builds Linux packages/AppImage/Flatpak, signed Android APK/AAB and checksums")
+    check("peeria-node_*.deb" in read("scripts/package-peeria-desktop.sh") and
+          "OUT_DIR" in read("scripts/package-peeria-desktop.sh") and
+          "peeria-<version>-android-arm64.apk" in read("scripts/README.md") and
+          "Download prebuilt releases" in read("README.md"),
+          "release docs and package embedding paths are wired")
     print("test_phase6_ux_packaging: all checks passed")
     return 0
 

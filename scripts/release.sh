@@ -15,16 +15,19 @@
 #   --upload          Create/update the GitHub Release v<VERSION> and upload assets (requires gh)
 #   --tag             Tag/push logic is not performed here; create/push git tag yourself first
 #
-# Current platform coverage (Linux x86_64/arm64 runners):
-#   - Linux desktop (Qt 6 Quick/QML): peeria_<version>_<arch>.deb
+# Current platform coverage (local Linux release helper; CI release workflow
+# also builds Android signed APK/AAB, AppImage and Flatpak on tags):
+#   - Linux desktop (Qt 6 Quick/QML): peeria_<version>_<arch>.deb, .tar.gz
+#     (optional --appimage / --flatpak)
 #   - Peeria Node headless server:    peeria-node_<version>_<arch>.deb
 #                                     peeria-node_<version>_linux_<arch>.tar.gz
 #   - Docker image:                   antzi/peeria-node:<version> + :latest
+#   - Android signed APK/AAB:         scripts/build-android.sh --release --aab
+#                                     or .github/workflows/release.yml
 #
-# Planned target platforms (once ported/buildable, handled by CI workflow):
+# Planned target platforms (once ported/buildable):
 #   - Windows:  .msi installer (plus optional portable .zip)
 #   - macOS:    notarized .dmg
-#   - Android:  .apk (sideload) and .aab (store)
 #   - iOS:      .ipa via TestFlight/App Store
 set -euo pipefail
 
@@ -62,7 +65,7 @@ VERSION="${VERSION:-0.3.0}"
 
 if [ "$(uname -s)" != "Linux" ]; then
     echo "Error: scripts/release.sh currently packages Linux artifacts." >&2
-    echo "Windows/macOS/Android/iOS release jobs are planned; see scripts/README.md." >&2
+    echo "Build Android with scripts/build-android.sh; Windows/macOS/iOS are planned." >&2
     exit 1
 fi
 

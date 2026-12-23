@@ -50,8 +50,14 @@ do
     install -m 0755 "$REPO_ROOT/$helper" "$STAGE/usr/share/peeria/scripts/"
 done
 # Bundle the server package when it has been built alongside the desktop app.
-if compgen -G "$REPO_ROOT/dist/peeria-node_*.deb" >/dev/null; then
-    NODE_DEB="$(ls -t "$REPO_ROOT"/dist/peeria-node_*.deb | head -1)"
+NODE_DEB=""
+for node_dir in "$OUT_DIR" "$REPO_ROOT/dist"; do
+    if compgen -G "$node_dir/peeria-node_*.deb" >/dev/null; then
+        NODE_DEB="$(ls -t "$node_dir"/peeria-node_*.deb | head -1)"
+        break
+    fi
+done
+if [ -n "$NODE_DEB" ]; then
     install -m 0644 "$NODE_DEB" "$STAGE/usr/share/peeria/peeria-node.deb"
 fi
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$STAGE/usr/share/applications/peeria.desktop"

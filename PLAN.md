@@ -184,7 +184,7 @@ p2pp/                               (Peeria — repository name kept)
 │   ├── peeria-companion.py        parent CLI: pairing, status, tunnel/control forward, heartbeat, mailbox, devices/revoke, device-dir v2 control
 │   ├── peeria-device-pair.py      link a new delegated device via one-time pairing code (writes device seed/cert/root chain)
 │   └── README.md                  install/release instructions & platform formats
-├── .github/workflows/release.yml  tag-triggered CI release (Linux artifacts + Docker Hub push)
+├── .github/workflows/release.yml  tag-triggered CI release (Linux desktop/Node, AppImage, Flatpak, signed Android APK/AAB, checksums + Docker Hub push)
 ├── .github/workflows/ci.yml       push/PR CI: build + unit/API/multi-peer tests
 ├── android/                       Qt 6 Quick Android target, package template and build notes (Phase 9 in progress)
 ├── third_party/
@@ -538,7 +538,7 @@ Status legend: ✅ done, ⏳ in progress, ⬜ not started
 - ✅ **Social protocol events:** structured `peeria_event` payloads (`post_seen`, `post_reaction`, `post_reshare`, `post_stats`) sent to original authors, filtered from chat, persisted in `post_stats.json`, with author broadcasts to contacts.
 - ✅ **Personal backup node:** `--backup-all`/`PEERIA_BACKUP_ALL` mirrors all contact shares (auto-download), auto-share folder seeding, persistent state across restarts; content stays available as long as at least one peer holds a copy.
 - ✅ **Docker image:** multi-stage `Dockerfile` (Ubuntu 24.04 build, non-root runtime user, tini, healthcheck, `/data` volume, ports 8787/6881), published on Docker Hub as `antzi/peeria-node` (`:latest` / version tags); `docker-compose.yml` for VM deployment; docs + API reference in `server/README.md`.
-- ✅ **Server installer & release automation:** `scripts/install-peeria-node.sh` (sudo: dependencies, Docker/Compose, config + `.env.example`/`.env`, build, run, UFW/firewalld), `scripts/package-peeria-desktop.sh`/`package-peeria-node.sh` (`.deb`/`.tar.gz`), `scripts/release.sh`, and `.github/workflows/release.yml` (tag releases: GitHub release assets + Docker Hub push). Platform format table (Linux now; Windows `.msi`, macOS `.dmg`, Android `.apk`/`.aab`, iOS `.ipa` planned) in `scripts/README.md`.
+- ✅ **Server installer & release automation:** `scripts/install-peeria-node.sh` (sudo: dependencies, Docker/Compose, config + `.env.example`/`.env`, build, run, UFW/firewalld), `scripts/package-peeria-desktop.sh`/`package-peeria-node.sh` (`.deb`/`.tar.gz`), AppImage/Flatpak recipes, `scripts/release.sh`, and `.github/workflows/release.yml` (tag releases: Linux desktop `.deb`/`.tar.gz`/AppImage/Flatpak, Peeria Node `.deb`/`.tar.gz`, signed Android arm64 `.apk`/`.aab`, `SHA256SUMS` + Docker Hub push). Platform format table (Linux and Android now; Windows `.msi`, macOS `.dmg`, iOS `.ipa` planned) in `scripts/README.md`.
 - ✅ **Phase 7.7 realtime/ops/storage:** SSE push event stream `GET /api/events` (`hello`/`activity`/`peer`/`download`/`cache`, sequence ids, keepalive, `Last-Event-ID`/`?since=`, EventSource in Web UI with polling fallback); optional Unix-domain HTTP/1.1 API listener `--unix-socket PATH` (mode 0600, same auth/routes, cleanup on shutdown); persistent pins (`pins.json`, `/api/pins`, `POST /api/torrents/pin`, pinned removal guard) + cache quota policy (`--cache-quota-mb`/`PEERIA_CACHE_QUOTA_MB`/`/api/settings`, automatic/on-demand `POST /api/cache/prune`, only old unpinned data-dir downloads pruned) with Web UI Transfers pin badges/actions and Settings cache card; `scripts/peeria-node.service` standalone unit + packaged `.deb`/tarball systemd docs and HTTPS nginx/Caddy reverse-proxy docs for SSE. Tests: `test_node_api` extended for Unix-socket health/state, SSE hello/activity payloads, pins persistence/protection, cache quota prune and cleanup.
 - Remaining (optional future polish): WebSocket transport in addition to SSE.
 
@@ -685,6 +685,7 @@ Polish:
 
 ## Packaging
 
+- **GitHub Releases:** `.github/workflows/release.yml` builds and attaches Linux desktop `.deb`/`.tar.gz`/AppImage/Flatpak, Peeria Node `.deb`/`.tar.gz`, Docker image `antzi/peeria-node:<version>`, signed Android arm64 `.apk`/`.aab` (stable release keystore via repository secrets) and `SHA256SUMS` for `v*` tags.
 - **Linux desktop:** Debian packages built for Ubuntu 24.04 and 26.04 (`.deb`) via `scripts/package-peeria-desktop.sh` / `scripts/package-peeria-node.sh`; legacy Qt 6 Widgets app and its `build_deb*.sh`/`debian` packaging retired; AppImage and Flatpak recipes provided by `scripts/package-peeria-appimage.sh`, `scripts/package-peeria-flatpak.sh` and `packaging/flatpak/` (miniupnpc API v17 vs v21 handled by `#if MINIUPNPC_API_VERSION >= 18` compat shim)
 - **Peeria Node:** tarball + systemd unit (Phase 7)
 - **Windows:** MSI/NSIS; **macOS:** notarized `.dmg` (Phase 8)
