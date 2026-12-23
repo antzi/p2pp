@@ -160,7 +160,9 @@ jobs:
           test -x "$HOME/.local/qt-android-610/6.10.2/gcc_64/bin/qmake"
 
       - name: Build OpenSSL 3 TLS libraries for Android arm64
-        run: ./scripts/build-android-openssl.sh --abi arm64-v8a
+        run: |
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          ./scripts/build-android-openssl.sh --abi arm64-v8a
 
       - name: Derive version and Android versionCode
         id: meta
@@ -189,6 +191,7 @@ jobs:
           PEERIA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           PEERIA_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_arm64_v8a"
           export PEERIA_JAVA_HOME="$JAVA_HOME"
           ./scripts/build-android.sh --build-dir build-android-release --release --aab

@@ -71,10 +71,13 @@ jobs:
           test -x "$HOME/.local/qt-android-610/6.10.2/gcc_64/bin/qmake"
 
       - name: Build OpenSSL 3 TLS libraries for the x86_64 emulator
-        run: ./scripts/build-android-openssl.sh --abi x86_64
+        run: |
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
+          ./scripts/build-android-openssl.sh --abi x86_64
 
       - name: Build x86_64 debug APK
         run: |
+          export ANDROID_NDK_ROOT="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64"
           ./scripts/build-android.sh --build-dir build-android-x86
           ./scripts/check-android-16k.sh \
