@@ -13,6 +13,17 @@ recommends upgrading when the latest published version is newer.
 
 ## Unreleased
 
+- Linux packaging portability: build and statically link the bundled
+  miniupnpc 2.2.8 sources by default, removing the distro-specific
+  `libminiupnpc.so.17`/`.so.21` runtime dependency from desktop and Node
+  packages (system linkage remains available via
+  `-DP2PP_USE_SYSTEM_MINIUPNPC=ON` for Flatpak). Rework `.deb` dependency
+  extraction to inspect direct ELF `NEEDED` entries, resolve merged-/usr
+  paths, add t64/non-t64 package alternatives and fail on unresolved/missing
+  library mappings; packages built on Ubuntu 24.04 (Qt 6.4 baseline) now
+  install and run on Ubuntu 24.04 and 26.04 via `apt`. Added explicit
+  `qt6-qpa-plugins` and QtQml module dependencies to desktop packages.
+
 - Android UI hardening: applied Android 15+ edge-to-edge system-bar and IME
   insets to the Qt content container, forced the dark DeviceDefault window
   theme and cleared light system-bar appearance so status/navigation bars

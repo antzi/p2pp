@@ -376,10 +376,10 @@ Android, generates `SHA256SUMS`, and uploads them to the GitHub Release.
 
 | Target platform | Distribution format | Release asset / status |
 |---|---|---|
-| Linux desktop (Ubuntu/Debian) | `.deb`, portable `.tar.gz` | `peeria_<version>_amd64.deb`, `peeria_<version>_linux_x86_64.tar.gz` — built by `scripts/package-peeria-desktop.sh` |
+| Linux desktop (Ubuntu/Debian) | `.deb`, portable `.tar.gz` | `peeria_<version>_amd64.deb`, `peeria_<version>_linux_x86_64.tar.gz` — built on Ubuntu 24.04 with bundled static miniupnpc and t64/non-t64 dependency alternatives so the `.deb` also installs on Ubuntu 26.04; portable tarball needs Qt 6/QML runtime packages |
 | Linux desktop (portable) | AppImage | `peeria_<version>_x86_64.AppImage` — built by `scripts/package-peeria-appimage.sh` with `appimagetool` |
 | Linux desktop (sandboxed) | Flatpak bundle | `peeria_<version>_x86_64.flatpak` — `packaging/flatpak/org.peeria.Peeria.yaml` + `scripts/package-peeria-flatpak.sh` (org.kde.Sdk//6.8) |
-| Linux headless server (Peeria Node) | `.deb`, `.tar.gz`, Docker image | `peeria-node_<version>_amd64.deb`, `peeria-node_<version>_linux_x86_64.tar.gz`, `antzi/peeria-node:<version>` / `:latest` |
+| Linux headless server (Peeria Node) | `.deb`, `.tar.gz`, Docker image | `peeria-node_<version>_amd64.deb` (Ubuntu 24.04/26.04-compatible dependency alternatives, static miniupnpc), `peeria-node_<version>_linux_x86_64.tar.gz`, `antzi/peeria-node:<version>` / `:latest` |
 | Android | signed `.apk` (sideload) and `.aab` (Play Store upload) | `peeria-<version>-android-arm64.apk`, `peeria-<version>-android-arm64.aab` — built by `scripts/build-android.sh --release --aab` with the stable release keystore secrets |
 | Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
 | macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |

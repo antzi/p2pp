@@ -161,6 +161,22 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   propagate on the next foreground refresh. Desktop-only BYO-VM provisioning
   is hidden on mobile; the worker/child-node pages are not in the mobile
   navigation yet.
+- **Android platform/Play version requirements:** the manifest targets SDK
+  35 (Android 15) with minSdk 24 (Android 7.0), so on newer releases such as
+  Android 17 (API 37) the app runs with Android's target-35 compatibility
+  behavior; edge-to-edge/IME insets and dark system bars are handled for
+  Android 15+. Google Play now requires new apps and updates to target API 36
+  or higher (deadline August 31, 2026, extensions ended November 1, 2026), and
+  requires 64-bit native libraries to support 16 KB page sizes (Play
+  requirement since November 1, 2025). The current Qt 6.6.3/NDK 25.1 build's
+  prebuilt ELF segments are 4 KB-aligned, so before the next Play upload or
+  for Android 16+ devices configured with 16 KB pages, upgrade the Qt for
+  Android kit (Qt 6.10, or 6.8.5+/6.9.3+), rebuild with NDK r28+ (16 KB
+  alignment), rebuild the bundled OpenSSL libraries with
+  `-Wl,-z,max-page-size=16384`, and review target-36/37 behavior changes
+  (including the Android 17 local-network runtime permission for LAN
+  discovery/SSDP if targeting API 37). Sideload APKs continue to work on
+  4 KB-page Android 7–17 devices.
 - **Background/release hardening:** start-on-boot is intentionally not
   implemented. Android 15 restricts launching `dataSync` foreground services
   from `BOOT_COMPLETED`, and Peeria should not start background syncing

@@ -82,13 +82,13 @@ add_dep() {
     DEPS="${DEPS:+$DEPS, }$pkg"
 }
 
-if command -v ldd >/dev/null 2>&1; then
-    while IFS= read -r lib; do
-        [ -n "$lib" ] || continue
-        pkg="$(dpkg -S "$lib" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
-        [ -n "$pkg" ] && add_dep "$pkg"
-    done < <(ldd "$BIN" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
-fi
+# shellcheck source=scripts/package-deps.sh
+. "$REPO_ROOT/scripts/package-deps.sh"
+peeria_add_elf_depends "$BIN"
+printf '%s\n' "$DEPS" | grep -q 'libqt6' || {
+    echo "Error: failed to derive Qt runtime dependencies for $BIN." >&2
+    exit 1
+}
 for pkg in \
     qml6-module-qtquick \
     qml6-module-qtquick-controls \
@@ -97,6 +97,10 @@ for pkg in \
     qml6-module-qtquick-window \
     qml6-module-qtquick-templates \
     qml6-module-qtmultimedia \
+    qml6-module-qtqml \
+    qml6-module-qtqml-models \
+    qml6-module-qtqml-workerscript \
+    qt6-qpa-plugins \
     gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good \
     libqt6svg6 \

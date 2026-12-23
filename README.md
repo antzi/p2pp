@@ -23,8 +23,8 @@ Read the full brand identity in [BRANDING.md](BRANDING.md), the planned multi-de
 Download the latest application and server builds from
 [GitHub Releases](https://github.com/antzi/p2pp/releases/latest):
 
-- **Linux desktop:** `.deb`, portable `.AppImage`, Flatpak `.flatpak` bundle and `.tar.gz`.
-- **Peeria Node server:** `.deb`, `.tar.gz` and Docker image `antzi/peeria-node`.
+- **Linux desktop:** `.deb` (Ubuntu 24.04/26.04-compatible baseline), portable `.AppImage`, Flatpak `.flatpak` bundle and `.tar.gz`.
+- **Peeria Node server:** `.deb` (Ubuntu 24.04/26.04-compatible baseline), `.tar.gz` and Docker image `antzi/peeria-node`.
 - **Android:** signed arm64 `.apk` for sideloading and `.aab` for Play Store upload.
 - Every release also includes `SHA256SUMS`; release workflows attach checksums and build artifacts automatically.
 
@@ -72,7 +72,7 @@ tests/         unit and integration tests
 
 ## Building (Linux desktop)
 
-Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, libsodium/OpenSSL, sqlite3 (bundled), miniupnpc, and Qt 6 base/Widgets (`qt6-base-dev`) plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `libqt6svg6`) for Peeria.
+Prerequisites: CMake ≥ 3.20, a C/C++17 compiler, OpenSSL (sqlite3, libsodium and miniupnpc are bundled), and Qt 6 base/Widgets (`qt6-base-dev`) plus Quick/QML and multimedia (`qt6-declarative-dev`, `qml6-module-qtquick-controls`, `qml6-module-qtquick-dialogs`, `qml6-module-qtquick-layouts`, `qml6-module-qtquick-window`, `qml6-module-qtquick-templates`, `qml6-module-qtmultimedia`, `gstreamer1.0-plugins-base`, `gstreamer1.0-plugins-good`, `libqt6svg6`) for Peeria.
 
 ```sh
 cmake -S . -B build          # configure first
@@ -86,7 +86,7 @@ cmake --build build -j$(nproc)
 - Data directory: `~/.peeria` (existing `~/.p2pp` data is copied over on first run).
 - One-command server install (Ubuntu/Debian VM): `./scripts/install-peeria-node.sh` — conflict-aware deployment policy: native systemd for the first primary (pass `--native-binary`/`--native-deb`/`--package-url`), container-first isolated Compose instances for secondary primaries/child-worker hosts with auto-selected free names/ports, interactive update prompt/`--update`, `--preflight` inventory, optional `--harden-ssh` first step, Docker Compose/Web UI/token/firewall support. Options and details: [scripts/README.md](scripts/README.md).
 - Docker Hub image: `docker pull antzi/peeria-node:latest` (also `:0.3.0`). `docker compose up -d --build` in the repo root also works → Web UI on `http://<host>:8787/`. See [server/README.md](server/README.md) for configuration, API and testing with the desktop app.
-- Release packages: `./scripts/release.sh [VERSION]` builds Linux `.deb`/`.tar.gz` artifacts; pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` to build packages, push the Docker Hub image and attach binaries to the GitHub Release. See [scripts/README.md](scripts/README.md).
+- Release packages: `./scripts/release.sh [VERSION]` builds Linux `.deb`/`.tar.gz` artifacts; pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` to build packages, push the Docker Hub image and attach binaries to the GitHub Release. Linux `.deb` packages are built on an Ubuntu 24.04 baseline with statically linked miniupnpc and package-alternative dependencies so they also install on Ubuntu 26.04; AppImage and Flatpak bundle their own dependencies for other distributions. See [scripts/README.md](scripts/README.md).
 - Android build (Qt for Android, embedded core, mobile bottom-tab shell, native server pairing): see [android/README.md](android/README.md) and `./scripts/build-android.sh`. Requires Qt for Android, Android SDK platform 35/build-tools 35.0.0/NDK 25, and JDK 17 (Gradle 8.7/AGP 8.6.1); TLS libraries are built via `scripts/build-android-openssl.sh` and a foreground service keeps sync alive in the background with Android 15 timeout handling; SAF document picking, camera capture, share intents, Android Keystore seed wrapping, signed release APK/AAB builds, an emulator smoke script and Play Store listing/privacy/Console metadata under `android/play-store/` are implemented; Play graphics and physical-device validation are the next Phase 9 milestones.
 - More detail, packaging (`.deb`/tarball via `scripts/package-peeria-desktop.sh` and `scripts/package-peeria-node.sh`) and troubleshooting: see [INSTALL.md](INSTALL.md).
 

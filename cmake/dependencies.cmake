@@ -26,6 +26,12 @@ if(UNIX)
     endif()
 endif()
 
+# miniupnpc: use the bundled 2.2.8 sources by default so Linux packages and
+# portable tarballs never depend on a distro-specific SONAME (Ubuntu 24.04
+# ships libminiupnpc.so.17, Ubuntu 26.04 ships .so.21). Flatpak/distro builds
+# can opt into their system miniupnpc instead.
+option(P2PP_USE_SYSTEM_MINIUPNPC "Link against system libminiupnpc instead of bundled sources" OFF)
+
 # libsodium: prefer a system package when requested (distro/Flatpak builds),
 # otherwise fetch the pinned CMake wrapper.
 option(P2PP_USE_SYSTEM_SODIUM "Link against system libsodium instead of FetchContent" OFF)

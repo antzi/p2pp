@@ -210,6 +210,23 @@ def main() -> int:
           "SHA256SUMS" in release and
           "needs: [build-linux, build-android]" in release,
           "release workflow builds Linux packages/AppImage/Flatpak, signed Android APK/AAB and checksums")
+    package_deps = read("scripts/package-deps.sh")
+    p2pp_core_cmake = read("core/CMakeLists.txt")
+    deps_cmake = read("cmake/dependencies.cmake")
+    check("P2PP_USE_SYSTEM_MINIUPNPC" in deps_cmake and
+          "P2PP_BUNDLED_MINIUPNPC" in p2pp_core_cmake and
+          "third_party/miniupnpc/src/miniupnpc.c" in p2pp_core_cmake and
+          "P2PP_BUNDLED_MINIUPNPC" in read("core/src/upnp.c") and
+          "P2PP_USE_SYSTEM_MINIUPNPC=ON" in manifest_text and
+          "peeria_add_elf_depends" in read("scripts/package-peeria-desktop.sh") and
+          "peeria_add_elf_depends" in read("scripts/package-peeria-node.sh") and
+          "readelf -d" in package_deps and
+          "t64" in package_deps and
+          "libminiupnpc" not in package_deps,
+          "miniupnpc is statically bundled and .deb dependencies are distro-portable")
+    for script in ("scripts/package-deps.sh", "scripts/package-peeria-desktop.sh",
+                   "scripts/package-peeria-node.sh"):
+        subprocess.run(["bash", "-n", str(ROOT / script)], check=True)
     check("peeria-node_*.deb" in read("scripts/package-peeria-desktop.sh") and
           "OUT_DIR" in read("scripts/package-peeria-desktop.sh") and
           "peeria-<version>-android-arm64.apk" in read("scripts/README.md") and

@@ -115,15 +115,13 @@ add_dep() {
     SEEN_DEPS[$pkg]=1
     DEPS="${DEPS:+$DEPS, }$pkg"
 }
-if command -v ldd >/dev/null 2>&1; then
-    while IFS= read -r lib; do
-        [ -n "$lib" ] || continue
-        # Resolve merged-/usr symlinks (/lib -> /usr/lib) before dpkg -S.
-        real="$(readlink -f "$lib" 2>/dev/null || printf '%s' "$lib")"
-        pkg="$(dpkg -S "$real" 2>/dev/null | grep -E '^[A-Za-z0-9+.-]+(:[A-Za-z0-9]+)?: /' | head -1 | cut -d: -f1 || true)"
-        [ -n "$pkg" ] && add_dep "$pkg"
-    done < <(ldd "$BIN" 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i ~ /^\//) print $i}')
-fi
+# shellcheck source=scripts/package-deps.sh
+. "$REPO_ROOT/scripts/package-deps.sh"
+peeria_add_elf_depends "$BIN"
+printf '%s\n' "$DEPS" | grep -q 'libcurl' || {
+    echo "Error: failed to derive curl/libc runtime dependencies for $BIN." >&2
+    exit 1
+}
 add_dep ca-certificates
 add_dep curl
 

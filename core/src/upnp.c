@@ -16,9 +16,15 @@
 #include <arpa/inet.h>
 #include <net/if.h>
 
+#ifdef P2PP_BUNDLED_MINIUPNPC
+#include "miniupnpc.h"
+#include "upnpcommands.h"
+#include "upnpdev.h"
+#else
 #include <miniupnpc/miniupnpc.h>
 #include <miniupnpc/upnpcommands.h>
 #include <miniupnpc/upnpdev.h>
+#endif
 
 struct p2pp_upnp {
     struct UPNPUrls urls;

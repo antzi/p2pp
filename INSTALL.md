@@ -19,9 +19,7 @@ sudo apt install -y \
     pkg-config \
     git \
     curl \
-    libsodium-dev \
     libssl-dev \
-    libminiupnpc-dev \
     libcurl4-openssl-dev \
     qt6-base-dev \
     qt6-declarative-dev \
@@ -48,9 +46,9 @@ sudo apt install -y \
 | `build-essential` | gcc, g++, make |
 | `cmake` (>= 3.20) | build system |
 | `pkg-config` | dependency detection |
-| `libsodium-dev` | Ed25519, SHA-256, key derivation, secretbox |
 | `libssl-dev` | SHA-1 (BitTorrent wire), big-number math for MSE/PE |
-| `libminiupnpc-dev` | UPnP/NAT port mapping |
+| `libsodium-dev` (optional) | Use `-DP2PP_USE_SYSTEM_SODIUM=ON`; otherwise the pinned sodium wrapper is fetched automatically |
+| `libminiupnpc-dev` (optional) | Use `-DP2PP_USE_SYSTEM_MINIUPNPC=ON`; otherwise bundled miniupnpc 2.2.8 is statically linked (default, avoids distro SONAME differences) |
 | `libcurl4-openssl-dev` | HTTPS through SOCKS5 (Tor bootstrap) and Peeria Node link-preview fetching |
 | `qt6-base-dev` | Qt 6 base/Widgets modules used by the Quick/QML desktop build |
 | `qt6-declarative-dev` + `qml6-module-qtquick-*` | Peeria Qt 6 Quick/QML desktop app (`peeria_desktop`) |
@@ -60,8 +58,9 @@ sudo apt install -y \
 | `tor` | optional; Tor-based bootstrap discovery fallback |
 | `docker` | optional; container deployment and worker validation |
 
-> **Note:** libsodium and SQLite can also be fetched/bundled automatically.
-> Only the system packages above are strictly required.
+> **Note:** SQLite, libsodium and miniupnpc are bundled by default; only
+> OpenSSL, libcurl (for Peeria Node) and the Qt 6/QML packages are required
+> when building from source.
 
 ---
 
@@ -157,6 +156,8 @@ Install with:
 
 ```bash
 sudo apt install ./dist/peeria_0.1.0_amd64.deb
+# Release .debs are built on Ubuntu 24.04 with compatibility alternatives for
+# Ubuntu 26.04; use the AppImage or Flatpak bundle on other Linux distributions.
 ```
 
 ---
@@ -286,9 +287,12 @@ respective porting phases; see [scripts/README.md](scripts/README.md).
 
 - **`cmake` not found or too old:** install `cmake` via apt, or download a
   newer static build from cmake.org; the project requires 3.20+.
-- **`miniupnpc` API mismatch (`MINIUPNPC_API_VERSION`):** Ubuntu 24.04 ships
-  miniupnpc 2.3 (v17 API); 26.04 ships a newer one. The code detects the
-  version at compile time, so just ensure `libminiupnpc-dev` is installed.
+- **`miniupnpc` SONAME differences across Ubuntu releases:** 24.04 ships
+  `libminiupnpc.so.17` while 26.04 ships `libminiupnpc.so.21`. Peeria now
+  builds and statically links the bundled miniupnpc 2.2.8 sources by default,
+  so desktop/Node `.deb` and `.tar.gz` builds do not depend on a distro-specific
+  libminiupnpc SONAME. Set `-DP2PP_USE_SYSTEM_MINIUPNPC=ON` to link the system
+  library instead (used by the Flatpak recipe).
 - **GUI not showing:** ensure a display is available and Qt6 works
   (`export QT_QPA_PLATFORM=xcb` if on Wayland-only sessions).
 - **Daemon cannot bootstrap (offline/censored):** try the Tor fallback by
