@@ -216,6 +216,9 @@ jobs:
       - name: Generate checksums
         run: |
           cd dist
+          # Artifact upload/download does not reliably preserve the executable
+          # bit; ensure AppImages remain directly runnable after release.
+          chmod +x peeria_*.AppImage 2>/dev/null || true
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
