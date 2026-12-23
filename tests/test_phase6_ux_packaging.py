@@ -202,6 +202,7 @@ def main() -> int:
           "package-peeria-flatpak.sh" in release and
           "appimagetool" in release and
           "org.kde.Sdk//6.8" in release and
+          "librsvg2-common" in release and
           "ANDROID_KEYSTORE_BASE64" in release and
           "PEERIA_ANDROID_VERSION_CODE" in release and
           "build-android-release" in release and

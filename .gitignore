@@ -1,6 +1,7 @@
 # Build outputs
 build/
 build-flatpak/
+.flatpak-builder/
 build-android/
 build-android-*/
 android/prebuilt/
