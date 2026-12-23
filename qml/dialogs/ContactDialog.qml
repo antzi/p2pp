@@ -23,12 +23,12 @@ Dialog {
     property bool autoDownload: false
     property string errorText: ""
 
-    function openForAdd() {
+    function openForAdd(prefillPk, prefillName) {
         mode = "add";
         targetPk = "";
         autoDownload = false;
-        pkField.text = "";
-        nameField.text = "";
+        pkField.text = prefillPk || "";
+        nameField.text = prefillName || "";
         errorText = "";
         open();
     }

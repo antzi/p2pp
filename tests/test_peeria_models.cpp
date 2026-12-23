@@ -6,6 +6,7 @@
 
 #include "torrent_model.h"
 #include "contact_model.h"
+#include "contact_share_model.h"
 #include "feed_model.h"
 #include "conversation_model.h"
 
@@ -157,6 +158,49 @@ int main(int argc, char **argv)
         c.clearUnread(keyA);
         CHECK(c.data(c.index(0, 0), ContactModel::UnreadRole).toInt() == 0,
               "unread cleared");
+    }
+
+    /* ContactShareModel: shared contact cards, provenance and profile status. */
+    {
+        ContactShareModel m;
+        ContactShareEntry e;
+        e.id = QStringLiteral("share-1");
+        e.sharerPk = QString(64, QLatin1Char('a'));
+        e.sharerName = QStringLiteral("Alice");
+        e.subjectPk = QString(64, QLatin1Char('b'));
+        e.subjectName = QStringLiteral("Bob Builder");
+        e.profileName = QStringLiteral("Bob Builder");
+        e.profileEntryId = QString(64, QLatin1Char('c'));
+        e.note = QStringLiteral("met at the workshop");
+        e.via = QString(64, QLatin1Char('d'));
+        e.timestamp = 1234;
+        e.fromContact = true;
+        e.trusted = true;
+        e.profileEntryKnown = true;
+        m.setShares({e});
+        CHECK(m.count() == 1, "contact share added");
+        const QModelIndex i = m.index(0, 0);
+        CHECK(m.data(i, ContactShareModel::SubjectNameRole).toString()
+                  == QStringLiteral("Bob Builder"),
+              "contact share subject name");
+        CHECK(m.data(i, ContactShareModel::InitialRole).toString()
+                  == QStringLiteral("B"),
+              "contact share initial");
+        CHECK(m.data(i, ContactShareModel::TrustedRole).toBool() &&
+              m.data(i, ContactShareModel::FromContactRole).toBool(),
+              "contact share trusted provenance");
+        CHECK(m.data(i, ContactShareModel::ProfileEntryKnownRole).toBool() &&
+              m.data(i, ContactShareModel::ProfileEntryIdRole).toString()
+                  == e.profileEntryId,
+              "contact share signed profile entry");
+        CHECK(m.data(i, ContactShareModel::NoteRole).toString() == e.note &&
+              m.data(i, ContactShareModel::ViaRole).toString() == e.via,
+              "contact share note and provenance");
+        CHECK(m.hasSubject(e.subjectPk) &&
+              !m.hasSubject(QString(64, QLatin1Char('e'))),
+              "contact share subject lookup");
+        m.setShares({});
+        CHECK(m.count() == 0, "contact shares cleared");
     }
 
     /* FeedModel: posts with text and embedded media. */

@@ -3,6 +3,7 @@
 #include "json.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <sstream>
 
@@ -18,6 +19,101 @@ const char *feedEntryCapability(const std::string &kind)
     if (kind == "comment")
         return "post";
     return "post";
+}
+
+static std::string lowerText(std::string text)
+{
+    for (char &c : text)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return text;
+}
+
+static std::string trimText(const std::string &text)
+{
+    size_t a = 0, b = text.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(text[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(text[b - 1]))) --b;
+    return text.substr(a, b - a);
+}
+
+bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
+                            std::string &error)
+{
+    error.clear();
+    out = ContactShareInfo();
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "contact_share extra must be a JSON object";
+        return false;
+    }
+    out.subject = lowerText(root.getString("subject", ""));
+    if (!isHex(out.subject, 64)) {
+        error = "contact_share subject must be 64 hex";
+        return false;
+    }
+    out.referenced_author = lowerText(root.getString("referenced_author", ""));
+    if (out.referenced_author.empty())
+        out.referenced_author = out.subject;
+    if (!isHex(out.referenced_author, 64) ||
+        out.referenced_author != out.subject) {
+        error = "contact_share referenced_author must match subject";
+        return false;
+    }
+    out.profile_entry_id = lowerText(root.getString("profile_entry_id", ""));
+    if (!out.profile_entry_id.empty() &&
+        !isHex(out.profile_entry_id, 64)) {
+        error = "contact_share profile_entry_id must be 64 hex";
+        return false;
+    }
+    out.note = root.getString("note", "");
+    if (out.note.size() > 511) {
+        error = "contact_share note is too long";
+        return false;
+    }
+    out.via = lowerText(root.getString("via", ""));
+    if (!out.via.empty() && !isHex(out.via, 64)) {
+        error = "contact_share via must be 64 hex";
+        return false;
+    }
+    return true;
+}
+
+std::string buildContactShareExtra(const ContactShareInfo &info)
+{
+    std::string subject = lowerText(info.subject);
+    std::string referenced = lowerText(info.referenced_author);
+    if (referenced.empty())
+        referenced = subject;
+    std::string out = "{\"subject\":" + json::quote(subject) +
+                      ",\"referenced_author\":" + json::quote(referenced);
+    if (!info.profile_entry_id.empty())
+        out += ",\"profile_entry_id\":" +
+               json::quote(lowerText(info.profile_entry_id));
+    if (!info.note.empty())
+        out += ",\"note\":" + json::quote(info.note);
+    if (!info.via.empty())
+        out += ",\"via\":" + json::quote(lowerText(info.via));
+    out += "}";
+    return out;
+}
+
+bool parseProfileEntryName(const std::string &extra, std::string &name,
+                           std::string &error)
+{
+    error.clear();
+    name.clear();
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "profile extra must be a JSON object";
+        return false;
+    }
+    name = trimText(root.getString("name", ""));
+    if (name.empty() || name.size() > 256) {
+        error = "profile name is missing or too long";
+        name.clear();
+        return false;
+    }
+    return true;
 }
 
 static bool validateCommentExtra(const std::string &extra, std::string &error)
@@ -133,6 +229,11 @@ bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
             return false;
         }
         if (!validateCommentExtra(entry.extra, error))
+            return false;
+    }
+    if (entry.kind == "contact_share") {
+        ContactShareInfo info;
+        if (!parseContactShareExtra(entry.extra, info, error))
             return false;
     }
     entry.id = computeFeedEntryId(entry);
@@ -284,6 +385,11 @@ bool verifyFeedEntry(const FeedEntry &entry, uint64_t now,
             return false;
         }
         if (!validateCommentExtra(entry.extra, error))
+            return false;
+    }
+    if (entry.kind == "contact_share") {
+        ContactShareInfo info;
+        if (!parseContactShareExtra(entry.extra, info, error))
             return false;
     }
     if (entry.id != computeFeedEntryId(entry)) {

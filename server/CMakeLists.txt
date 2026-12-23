@@ -17,6 +17,7 @@ add_executable(p2ppd
     src/recovery.cpp
     src/sync.cpp
     src/catalog.cpp
+    src/contact_share.cpp
     src/retention.cpp
     src/content.cpp
     src/workers.cpp

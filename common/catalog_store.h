@@ -102,6 +102,8 @@ public:
                   std::string &error) const;
     bool getEntryById(const std::string &id, FeedEntry &out,
                       std::string &error) const;
+    bool latestEntryOfKind(const std::string &author, const std::string &kind,
+                           FeedEntry &out, std::string &error) const;
     bool entriesAfter(const std::string &author, uint64_t after_seq,
                       size_t limit, std::vector<FeedEntry> &out,
                       std::string &error) const;
@@ -119,6 +121,9 @@ public:
     bool pageFeed(const std::vector<std::string> &authors, size_t limit,
                   const FeedCursor &before, std::vector<FeedEntry> &out,
                   FeedCursor &next, std::string &error) const;
+    bool pageFeedKind(const std::string &kind, size_t limit,
+                      const FeedCursor &before, std::vector<FeedEntry> &out,
+                      FeedCursor &next, std::string &error) const;
 
     /* Signed post-swarm activity records (comments/reactions/assessments). */
     bool addPostActivity(const std::string &raw, uint64_t now,

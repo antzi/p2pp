@@ -388,3 +388,20 @@ referenced author's signed feed segments from the sharer via normal catalog sync
 and verify the original signatures/chain; collection manifests and content are
 then fetched from the sharer/original author swarm without duplicating content.
 See [RETENTION.md](RETENTION.md) for the accepted distribution/retention model.
+
+## Contact/profile shares
+
+A contact share is a signed `contact_share` feed entry in the sharer's feed. Its
+`extra` JSON carries the shared contact's stable `subject` identity,
+`referenced_author` (same as subject), optional `profile_entry_id` pointing to
+the subject's signed `profile` entry, an optional `note`, and optional `via`
+provenance for re-shares. Contact shares never carry the sharer's local contact
+label, auto-download setting or endpoint hints. Catalog sync treats
+`referenced_author` on `contact_share` entries like post-share reference hints:
+if the subject's signed profile entry/feed is missing, the recipient requests
+the subject's feed segments from the sharer and verifies the original subject
+signature before showing the contact card. Re-sharing publishes a new
+`contact_share` entry referencing the same original subject/profile entry; it
+does not re-sign or alter the subject's profile and is not an endorsement. See
+[CONTACT_SHARING.md](CONTACT_SHARING.md) for the full protocol, UI and trust
+model.

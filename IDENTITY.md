@@ -225,6 +225,12 @@ Distribution and discovery:
   descriptor. New contacts receive `identity_id` plus the current chain (or a
   chain reference/current root proof) in the contact card; there is no global
   username lookup dependency.
+- Contact/profile sharing reuses the subject's signed catalog `profile` entry
+  as the contact card: a sharer publishes a signed `contact_share` feed entry
+  referencing the subject identity/profile entry, and recipients resolve and
+  verify the subject's signed feed from the sharer. Re-sharing publishes a new
+  share entry referencing the same original subject/profile entry and is not
+  an endorsement; see [CONTACT_SHARING.md](CONTACT_SHARING.md).
 
 ### 4.2 Fork detection and witnesses
 

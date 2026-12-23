@@ -134,6 +134,14 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
             m_catalog->recordPostActivityPeer(incoming.post_id, sender, now, err);
     }
     for (const cat::FeedEntry &entry : imported_entries) {
+        if (entry.kind == "profile") {
+            std::string profile_name;
+            if (cat::parseProfileEntryName(entry.extra, profile_name, error)) {
+                std::lock_guard<std::mutex> lock(m_sync_mutex);
+                m_contact_profile_names[lower(entry.author)] = profile_name;
+            }
+            error.clear();
+        }
         if (!(entry.kind == "post" || entry.kind == "repost" ||
               entry.kind.empty()))
             continue;

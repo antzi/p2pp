@@ -251,7 +251,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/retention/node` | `{"role":"archive"|"opportunistic"|"limited"}` | Set this node's retention role (persisted mode 0600, synced in own-device inventory; limited skips auto-fetch) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/status` | — | Snapshot without messages/activity |
-| GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`) |
+| GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`), `contact_shares` and fork warnings |
+| GET | `/api/contacts/shares` | — | Visible signed `contact_share` entries with resolved subject/sharer names, profile-entry state, provenance/trust labels and notes |
 | GET | `/api/files` | — | Files available in the auto-share folder (for message attachments) |
 | GET | `/api/catalog/peer-review` | `?post_id=<64 hex>` | Graph-weighted post-quality peer-review summary (raw/weighted counts, contact/endorsed breakdown, self state, trusted positive/negative weights) |
 | GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
@@ -271,6 +272,7 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/events` | optional `Last-Event-ID` / `?since=` | Server-Sent Events push stream (`hello`, `activity`, `peer`, `download`, `cache`); works with `EventSource` and `?token=…` auth |
 | POST | `/api/cache/prune` | `{}` | Prune oldest unpinned cached contact downloads until under `cache_quota_mb`; returns removed count/freed bytes |
 | POST | `/api/contacts` | `{"pk":"<hex64>","name":"…","auto_download":true}` | Add or update a contact |
+| POST | `/api/contacts/share` | `{"subject":"<hex64>","profile_entry_id":"<optional hex64>","note":"…","via":"<optional hex64>"}` | Publish a signed catalog `contact_share` entry in this node's feed (all contacts can sync/re-share it); the subject must be a contact or have a verified signed profile/received share |
 | POST | `/api/contacts/remove` | `{"pk":"<hex64>"}` | Remove a contact |
 | GET | `/api/endorsements` | optional `?subject=<hex64>` | Verified endorsements (with claims/tokens and graph-relative `summary` for the subject) |
 | GET | `/api/endorsements/token/<id>` | — | Raw signed endorsement token (and withdrawal token if withdrawn) by content id |
@@ -811,6 +813,21 @@ Encrypted mailbox:
   `PEERIA_MIRROR_QUOTA_MB`.
 - DHT assist and mobile parent-app tunnel reuse are implemented (see above);
   the `companion` multi-peer scenario validates both.
+
+### Contact/profile sharing
+
+Contacts can be shared with a user's own contacts through signed catalog
+`contact_share` feed entries (design in
+[CONTACT_SHARING.md](../CONTACT_SHARING.md)). A share references the subject's
+stable `identity_id` and optional signed `profile` entry, plus an optional note
+and re-share provenance (`via`). Recipients sync the sharer's feed, resolve the
+subject's signed profile/feed from the sharer when needed, see the subject's
+signed profile name and explicit trust provenance (`Trusted contact`, `Other
+key`, fork warning), and add the contact manually. Re-sharing publishes a new
+`contact_share` entry referencing the same original subject/profile entry and is
+not an endorsement. `GET /api/contacts/shares`, `/api/contacts` and `/api/state`
+expose known shares; `POST /api/contacts/share` publishes one. The embedded Web
+UI People tab provides Share, Add person and re-Share actions.
 
 ### Multi-device identity, linking, routing, sync & endorsements (Phase 7.6 M1–M4)
 

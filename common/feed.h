@@ -33,6 +33,17 @@ struct FeedEntry {
     AuthFields auth;
 };
 
+/* Contact/profile sharing payload stored in a `contact_share` feed entry's
+   extra JSON. The subject's signed `profile` entry remains the authoritative
+   contact card; this only records who shared whom and optional provenance. */
+struct ContactShareInfo {
+    std::string subject;
+    std::string referenced_author;
+    std::string profile_entry_id;
+    std::string note;
+    std::string via;
+};
+
 struct FeedSegment {
     int version = 1;
     std::string id;
@@ -47,6 +58,14 @@ struct FeedSegment {
 
 const char *feedEntryCapability(const std::string &kind);
 std::string genesisFeedHash();
+
+/* Parse/validate `contact_share` extra metadata and profile-entry name extra.
+   The helpers are used by feed publication, verification and UI/API readers. */
+bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
+                            std::string &error);
+std::string buildContactShareExtra(const ContactShareInfo &info);
+bool parseProfileEntryName(const std::string &extra, std::string &name,
+                           std::string &error);
 
 std::string feedEntryPayload(const FeedEntry &entry);
 std::string computeFeedEntryId(const FeedEntry &entry);

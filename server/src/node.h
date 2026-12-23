@@ -290,6 +290,12 @@ public:
                                 const std::string &scope = "content");
     bool publishCatalogProfile(const std::string &name,
                                std::string &response_json, std::string &error);
+    bool publishContactShare(const std::string &subject_hex,
+                             const std::string &profile_entry_id,
+                             const std::string &note,
+                             const std::string &via,
+                             std::string &response_json, std::string &error);
+    std::string contactSharesJson();
     bool importCatalogCollectionRaw(const std::string &raw,
                                     std::string &response_json, std::string &error);
     bool publishCatalogCollectionLocal(

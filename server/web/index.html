@@ -429,6 +429,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="list" id="contacts-list"></div>
     </div>
     <div class="card">
+      <div class="card-title">Shared contacts</div>
+      <div class="hint">Contacts shared by your contacts. Names come from the subject's signed profile entry; adding is always manual. Share publishes a signed contact card reference to all of your contacts.</div>
+      <div class="list" id="contact-shares-list"></div>
+    </div>
+    <div class="card">
       <div class="card-title">Endorsements (web of trust)</div>
       <div class="hint">Sign claims about a contact's stable identity. Endorsements are evaluated relative to your trusted contacts; you can withdraw your own at any time.</div>
       <div class="form-row">
@@ -1409,10 +1414,59 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '</div>' +
         '<div class="item-actions">' +
           '<button class="btn small" data-action="contact-message" data-pk="' + esc(c.pk) + '">Message</button>' +
+          '<button class="btn small" data-action="contact-share" data-pk="' + esc(c.pk) + '" data-name="' + esc(c.name || "") + '">Share</button>' +
           '<button class="btn small" data-action="contact-auto" data-pk="' + esc(c.pk) + '" data-enabled="' + (c.auto_download ? "0" : "1") + '">' +
             (c.auto_download ? "Disable auto" : "Enable auto") + '</button>' +
           '<button class="btn small danger" data-action="contact-remove" data-pk="' + esc(c.pk) + '">Remove</button>' +
         '</div></div>';
+    }).join("");
+  }
+
+  function renderContactShares() {
+    if (!state) return;
+    const el = $("contact-shares-list");
+    if (!el) return;
+    const list = state.contact_shares || [];
+    if (!list.length) {
+      el.innerHTML = '<div class="empty">No shared contacts yet. Use Share on a contact to send their signed profile to your contacts.</div>';
+      return;
+    }
+    el.innerHTML = list.map(function (s) {
+      const name = s.subject_name || s.profile_name || (s.subject || "").substring(0, 8);
+      const initial = name.trim().charAt(0).toUpperCase() || "?";
+      const trustedLabel = s.self ? "Shared by you"
+        : (s.trusted ? "Trusted contact"
+          : (s.from_contact ? "Contact (fork warning)" : "Other key"));
+      const provenance = s.self ? "Shared by you"
+        : ("Shared by " + (s.sharer_name || (s.sharer || "").substring(0, 8)));
+      const actions = [];
+      if (!s.self && !s.subject_is_contact) {
+        actions.push('<button class="btn small primary" data-action="accept-contact-share" data-pk="' +
+          esc(s.subject) + '" data-name="' + esc(name) + '">Add person</button>');
+      }
+      if (s.subject_is_contact) {
+        actions.push('<button class="btn small" data-action="contact-message" data-pk="' +
+          esc(s.subject) + '">Message</button>');
+      }
+      if (!s.self) {
+        actions.push('<button class="btn small" data-action="reshare-contact" data-pk="' +
+          esc(s.subject) + '" data-name="' + esc(name) + '" data-profile-entry="' +
+          esc(s.profile_entry_id || "") + '" data-via="' + esc(s.id) + '">Share</button>');
+      }
+      return '<div class="item">' +
+        '<div class="avatar small">' + esc(initial) + '</div>' +
+        '<div class="item-col">' +
+          '<div class="row-between"><div class="item-title">' + esc(name) +
+            (s.subject_fork_warning ? ' <span class="pill fork">Fork warning</span>' : '') + '</div>' +
+            '<span class="pill ' + (s.trusted ? "seeding" : "") + '">' + esc(trustedLabel) + '</span></div>' +
+          '<div class="item-sub mono">' + esc(s.subject) + '</div>' +
+          '<div class="item-sub">' + esc(provenance) +
+            (s.via ? ' · via ' + esc(String(s.via).substring(0, 12)) + '…' : '') +
+            (s.profile_entry_known ? ' · signed profile verified' : ' · profile entry pending') + '</div>' +
+          (s.note ? '<div class="item-sub">' + esc(s.note) + '</div>' : '') +
+        '</div>' +
+        '<div class="item-actions">' + actions.join("") + '</div>' +
+        '</div>';
     }).join("");
   }
 
@@ -2017,6 +2071,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderOverview();
     renderTransfers();
     renderPeople();
+    renderContactShares();
     renderEndorsements();
     renderMessages();
     syncSettings();
@@ -2177,6 +2232,32 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       if (!/^[0-9a-f]{64}$/.test(pk)) { showToast("Public key must be 64 hexadecimal characters", true); return; }
       const res = await perform("/api/contacts", { pk: pk, name: name, auto_download: $("contact-auto").checked }, "Contact added");
       if (res) { $("contact-pk").value = ""; $("contact-name").value = ""; }
+    } else if (action === "contact-share") {
+      const pk = el.getAttribute("data-pk");
+      const name = el.getAttribute("data-name") || pk.substring(0, 8);
+      const note = prompt("Share " + name + " with all of your contacts? Optional note:", "");
+      if (note === null) return;
+      await perform("/api/contacts/share", {
+        subject: pk,
+        note: note.trim()
+      }, "Contact shared with your contacts");
+    } else if (action === "accept-contact-share") {
+      const pk = el.getAttribute("data-pk");
+      const name = el.getAttribute("data-name") || "";
+      await perform("/api/contacts", {
+        pk: pk, name: name, auto_download: false
+      }, "Contact added");
+    } else if (action === "reshare-contact") {
+      const pk = el.getAttribute("data-pk");
+      const name = el.getAttribute("data-name") || pk.substring(0, 8);
+      const profileEntry = el.getAttribute("data-profile-entry") || "";
+      const via = el.getAttribute("data-via") || "";
+      const note = prompt("Re-share " + name + " with all of your contacts? Optional note:", "");
+      if (note === null) return;
+      const body = { subject: pk, note: note.trim() };
+      if (/^[0-9a-f]{64}$/.test(profileEntry)) body.profile_entry_id = profileEntry;
+      if (/^[0-9a-f]{64}$/.test(via)) body.via = via;
+      await perform("/api/contacts/share", body, "Contact re-shared with your contacts");
     } else if (action === "contact-remove") {
       const pk = el.getAttribute("data-pk");
       if (confirm("Remove this contact?")) {

@@ -640,6 +640,30 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
                         }
                     }
                 }
+                if (entry.kind == "contact_share") {
+                    ContactShareInfo info;
+                    if (!parseContactShareExtra(entry.extra, info, error))
+                        return false;
+                    bool need_subject_feed = false;
+                    if (!info.profile_entry_id.empty()) {
+                        FeedEntry profile_entry;
+                        std::string lookup_error;
+                        if (!m_store.getEntryById(info.profile_entry_id,
+                                                  profile_entry,
+                                                  lookup_error) ||
+                            profile_entry.kind != "profile" ||
+                            profile_entry.author != info.subject)
+                            need_subject_feed = true;
+                    } else {
+                        FeedHead local;
+                        std::string head_error;
+                        if (!m_store.head(info.subject, local, head_error) ||
+                            local.head_seq == 0)
+                            need_subject_feed = true;
+                    }
+                    if (need_subject_feed)
+                        missing_reference_authors.insert(info.subject);
+                }
             }
         }
         if (!missing_collections.empty()) {

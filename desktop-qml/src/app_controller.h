@@ -13,6 +13,7 @@
 #include "p2pp_compat.h"
 #include "torrent_model.h"
 #include "contact_model.h"
+#include "contact_share_model.h"
 #include "feed_model.h"
 #include "conversation_model.h"
 #include "own_device_sync.h"
@@ -76,6 +77,7 @@ public:
 
     TorrentModel *torrents() const { return m_torrents; }
     ContactModel *contacts() const { return m_contacts; }
+    ContactShareModel *contactShares() const { return m_contactShares; }
     FeedModel *feed() const { return m_feed; }
     ConversationModel *conversation() const { return m_conversation; }
 
@@ -179,6 +181,10 @@ public:
     Q_INVOKABLE void addContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void editContact(const QString &pkHex, const QString &name, bool autoDownload);
     Q_INVOKABLE void removeContact(const QString &pkHex);
+    Q_INVOKABLE void shareContact(const QString &pkHex,
+                                  const QString &profileEntryId,
+                                  const QString &viaId,
+                                  const QString &note);
     Q_INVOKABLE void setCollectionPinned(const QString &collection, bool pinned);
     Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
     Q_INVOKABLE void createEndorsement(const QString &pkHex,
@@ -320,6 +326,7 @@ private:
 
     TorrentModel *m_torrents = nullptr;
     ContactModel *m_contacts = nullptr;
+    ContactShareModel *m_contactShares = nullptr;
     FeedModel *m_feed = nullptr;
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
@@ -390,6 +397,7 @@ private:
     };
     QHash<QString, EndorsementRecord> m_endorsements;
     QSet<QString> m_endorsedContacts;
+    QSet<QString> m_sharedContactSubjects;
     int m_ownEndorsementCount = 0;
 
     QString m_dataDir;

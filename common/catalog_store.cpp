@@ -143,6 +143,7 @@ bool CatalogStore::initSchema()
         "  PRIMARY KEY(author, seq),"
         "  UNIQUE(author, id));"
         "CREATE INDEX IF NOT EXISTS idx_entries_ts ON entries(ts DESC, id DESC);"
+        "CREATE INDEX IF NOT EXISTS idx_entries_kind_ts ON entries(kind, ts DESC, id DESC);"
         "CREATE INDEX IF NOT EXISTS idx_entries_author_ts ON entries(author, ts DESC, id DESC);"
         "CREATE TABLE IF NOT EXISTS pending_entries ("
         "  author TEXT NOT NULL,"
@@ -682,6 +683,43 @@ bool CatalogStore::getEntryById(const std::string &id, FeedEntry &out,
     return false;
 }
 
+bool CatalogStore::latestEntryOfKind(const std::string &author,
+                                     const std::string &kind, FeedEntry &out,
+                                     std::string &error) const
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(author, 64) || kind.empty()) {
+        error = "latest entry lookup requires author and kind";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const char *sql : {
+             "SELECT raw FROM entries WHERE author = ? AND kind = ? "
+             "ORDER BY ts DESC, id DESC LIMIT 1;",
+             "SELECT raw FROM pending_entries WHERE author = ? AND kind = ? "
+             "ORDER BY ts DESC, id DESC LIMIT 1;",
+         }) {
+        Stmt sel;
+        if (!prepare(m_db, sql, sel, error))
+            return false;
+        bindText(sel.stmt, 1, author);
+        bindText(sel.stmt, 2, kind);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW)
+            return parseFeedEntryJson(colText(sel.stmt, 0), out, error);
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    error = "entry not found";
+    return false;
+}
+
 bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
                                    PostActivity *parsed, bool &inserted,
                                    std::string &error)
@@ -1041,6 +1079,63 @@ bool CatalogStore::pageFeed(const std::vector<std::string> &authors,
     int idx = 1;
     for (const std::string &a : authors)
         bindText(sel.stmt, idx++, a);
+    if (before_copy.valid) {
+        sqlite3_bind_int64(sel.stmt, idx++,
+                           static_cast<sqlite3_int64>(before_copy.ts));
+        sqlite3_bind_int64(sel.stmt, idx++,
+                           static_cast<sqlite3_int64>(before_copy.ts));
+        bindText(sel.stmt, idx++, before_copy.id);
+    }
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit + 1));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            FeedEntry e;
+            if (!parseFeedEntryJson(colText(sel.stmt, 0), e, error))
+                return false;
+            out.push_back(std::move(e));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    if (out.size() > limit) {
+        out.resize(limit);
+        next.valid = true;
+        next.ts = out.back().ts;
+        next.id = out.back().id;
+    }
+    return true;
+}
+
+bool CatalogStore::pageFeedKind(const std::string &kind, size_t limit,
+                                const FeedCursor &before,
+                                std::vector<FeedEntry> &out, FeedCursor &next,
+                                std::string &error) const
+{
+    error.clear();
+    out.clear();
+    const FeedCursor before_copy = before;
+    next = FeedCursor();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (kind.empty() || limit == 0)
+        return true;
+    std::string sql = "SELECT raw FROM entries WHERE kind = ?";
+    if (before_copy.valid)
+        sql += " AND (ts < ? OR (ts = ? AND id < ?))";
+    sql += " ORDER BY ts DESC, id DESC LIMIT ?;";
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    bindText(sel.stmt, idx++, kind);
     if (before_copy.valid) {
         sqlite3_bind_int64(sel.stmt, idx++,
                            static_cast<sqlite3_int64>(before_copy.ts));

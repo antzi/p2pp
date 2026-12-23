@@ -65,6 +65,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("torrents"), controller.torrents());
     engine.rootContext()->setContextProperty(QStringLiteral("contacts"), controller.contacts());
+    engine.rootContext()->setContextProperty(QStringLiteral("contactShares"), controller.contactShares());
     engine.rootContext()->setContextProperty(QStringLiteral("feed"), controller.feed());
     engine.rootContext()->setContextProperty(QStringLiteral("conversation"), controller.conversation());
     engine.rootContext()->setContextProperty(QStringLiteral("workerController"),

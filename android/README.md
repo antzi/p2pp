@@ -118,7 +118,9 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   multicast permissions) and custom FileProvider paths.
 - Mobile layout polish: touch-height buttons, Messages switches to a
   single-pane conversation list/thread view with a "Chats" back button on
-  narrow/mobile screens, Settings retention override fields stack vertically
+  narrow/mobile screens, People is responsive with a contact Share action and
+  a Shared contacts section (verified signed-profile names, provenance, Add
+  person and re-Share), Settings retention override fields stack vertically
   on narrow screens, the keyboard-shortcut card is hidden on Android, and
   Settings has a "Background sync" card with shortcuts to the app's Android
   notification settings and app/battery settings.

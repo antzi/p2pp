@@ -9,6 +9,7 @@ add_executable(peeria_desktop
     src/app_controller.cpp
     src/torrent_model.cpp
     src/contact_model.cpp
+    src/contact_share_model.cpp
     src/feed_model.cpp
     src/conversation_model.cpp
     src/theme.h

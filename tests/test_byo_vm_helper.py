@@ -474,8 +474,27 @@ def main() -> int:
           (ROOT / "android/README.md").is_file() and
           "Android (early Phase 9 developer build)" in read("INSTALL.md") and
           "Phase 9: Android" in read("PLAN.md") and
-          "PeeriaBackgroundService" in android_readme,
-          "Android Qt Quick target, embedded mobile core, native server pairing and build docs are wired")
+          "PeeriaBackgroundService" in android_readme and
+          "contact_share" in read("CONTACT_SHARING.md") and
+          "contactShares" in read("desktop-qml/src/main.cpp") and
+          "contactShares" in read("android/src/main.cpp") and
+          "ContactShareModel" in app_h and
+          "shareContact" in app_h and
+          "shareContact" in app_cpp and
+          "Shared contacts" in read("qml/pages/PeoplePage.qml") and
+          "shareContactDialog" in read("qml/pages/PeoplePage.qml") and
+          "openForAdd(" in read("qml/pages/PeoplePage.qml") and
+          "prefillPk" in read("qml/dialogs/ContactDialog.qml") and
+          "contactShares" in read("qml/pages/PeoplePage.qml") and
+          "contact_share" in read("common/feed.cpp") and
+          "parseContactShareExtra" in read("common/catalog_sync.cpp") and
+          "publishContactShare" in read("server/src/contact_share.cpp") and
+          "contactSharesJson" in read("server/src/contact_share.cpp") and
+          "/api/contacts/share" in read("server/src/api.cpp") and
+          "contact_shares" in read("server/web/index.html") and
+          "renderContactShares" in read("server/web/index.html") and
+          (ROOT / "CONTACT_SHARING.md").is_file(),
+          "Android Qt Quick target, embedded mobile core, native server pairing, contact sharing and build docs are wired")
     server_recovery = read("server/src/recovery.cpp")
     check("identity/state/export" in server_api and
           "identity/state/verify" in server_api and

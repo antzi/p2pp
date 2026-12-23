@@ -74,6 +74,15 @@ recommends upgrading when the latest published version is newer.
   a single-pane conversation/thread layout with back navigation on narrow
   screens, and retention override editors stack vertically on mobile. The
   emulator smoke check now filters fatal logs to the Peeria PID.
+- Added contact/profile sharing ([CONTACT_SHARING.md](CONTACT_SHARING.md)):
+  signed `contact_share` catalog feed entries reference a contact's stable
+  identity and signed `profile` entry, resolve the subject's feed/profile from
+  the sharer when needed (even when the subject is offline), expose verified
+  shares with provenance/trust labels and notes in Node Web UI and shared
+  desktop/Android People pages, and support explicit re-sharing without
+  endorsement semantics; recipients add shared contacts manually through the
+  normal discovery/fork-check flow. Added `/api/contacts/share` and
+  `/api/contacts/shares` (also in `/api/state` and `/api/contacts`).
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

@@ -19,6 +19,7 @@ qt_add_executable(peeria_android
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/app_controller.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/torrent_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/contact_model.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-qml/src/contact_share_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/feed_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/conversation_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/core_thread.cpp

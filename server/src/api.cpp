@@ -652,7 +652,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
                       const std::string &mirror_json,
                       const std::string &presence_json,
                       const std::string &mailbox_json,
-                      const std::string &devices_json)
+                      const std::string &devices_json,
+                      const std::string &contact_shares_json)
 {
     std::ostringstream out;
     out << "{\"ok\":" << (snap.ok ? "true" : "false")
@@ -700,6 +701,8 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
                                                     : mailbox_json)
         << ",\"devices\":" << (devices_json.empty() ? "{}" : devices_json)
         << ",\"contacts\":" << contactsJson(snap)
+        << ",\"contact_shares\":"
+        << (contact_shares_json.empty() ? "[]" : contact_shares_json)
         << ",\"read_state\":" << readStateJson(snap)
         << ",\"fork_warnings\":" << forkWarningsJson(snap)
         << ",\"endorsements\":" << endorsementsArrayJson(snap, "", false)
@@ -857,7 +860,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                            node.mirrorStatusJson(),
                                            node.companionPresenceJson(),
                                            node.mailboxStatusJson(),
-                                           node.devicesStatusJson()));
+                                           node.devicesStatusJson(),
+                                           node.contactSharesJson()));
     }
     if (path == "/api/status" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -868,7 +872,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                            node.mirrorStatusJson(),
                                            node.companionPresenceJson(),
                                            node.mailboxStatusJson(),
-                                           node.devicesStatusJson()));
+                                           node.devicesStatusJson(),
+                                           node.contactSharesJson()));
     }
     if (path == "/api/link-preview" && method == "GET") {
         auto uit = req.query.find("url");
@@ -1079,10 +1084,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/retention/inventory" && method == "GET") {
         return jsonResponse(200, node.retentionInventoryJson());
     }
+    if (path == "/api/contacts/shares" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"contact_shares\":" +
+                                 node.contactSharesJson() + "}\n");
+    }
     if (path == "/api/contacts" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
         return jsonResponse(200, "{\"ok\":true,\"contacts\":" + contactsJson(snap) +
+                                 ",\"contact_shares\":" + node.contactSharesJson() +
                                  ",\"fork_warnings\":" + forkWarningsJson(snap) + "}\n");
     }
     if (path == "/api/catalog/feed" && method == "GET") {
@@ -1567,6 +1577,23 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!node.withdrawEndorsement(id, body.getString("reason", ""),
                                       response, err))
             return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/contacts/share" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot share contacts");
+        const std::string subject = body.getString(
+            "subject", body.getString("pk", ""));
+        const std::string profile_entry_id =
+            body.getString("profile_entry_id", "");
+        const std::string note = body.getString("note", "");
+        const std::string via = body.getString("via", "");
+        std::string response, err;
+        if (!node.publishContactShare(subject, profile_entry_id, note, via,
+                                      response, err))
+            return jsonError(400, err);
+        node.syncOwnDevices();
         return jsonResponse(200, response);
     }
 

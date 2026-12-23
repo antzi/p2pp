@@ -63,6 +63,10 @@ add_executable(test_catalog_sync test_catalog_sync.cpp)
 target_link_libraries(test_catalog_sync PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog_sync COMMAND test_catalog_sync)
 
+add_executable(test_contact_share test_contact_share.cpp)
+target_link_libraries(test_contact_share PRIVATE peeria_catalog sodium)
+add_test(NAME test_contact_share COMMAND test_contact_share)
+
 add_executable(test_content_sync test_content_sync.cpp)
 target_link_libraries(test_content_sync PRIVATE peeria_catalog sodium)
 add_test(NAME test_content_sync COMMAND test_content_sync)
@@ -134,6 +138,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_share_reference.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_share_reference PROPERTIES TIMEOUT 180)
+            add_test(NAME test_contact_sharing
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_contact_sharing.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_contact_sharing PROPERTIES TIMEOUT 180)
             add_test(NAME test_retention_api
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_api.py
                         $<TARGET_FILE:p2ppd>)
@@ -211,6 +219,7 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
             test_peeria_models.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/torrent_model.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/contact_model.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/contact_share_model.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/feed_model.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/conversation_model.cpp
         )
