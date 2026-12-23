@@ -11,6 +11,10 @@ Item {
                                            Qt.platform.os === "ios"
     readonly property bool narrow: width < 760 || root.mobilePlatform
 
+    function openContactFromQr(pkHex) {
+        contactDialog.openForAdd(pkHex, "");
+    }
+
     PageHeader {
         id: header
         anchors.left: parent.left
@@ -23,6 +27,13 @@ Item {
         subtitle: root.narrow ? "Contacts and sharing"
                             : "Your contacts and their sharing settings"
 
+        AppButton {
+            visible: root.mobilePlatform
+            text: root.narrow ? "Scan" : "Scan QR"
+            iconName: "scan"
+            accessibleName: "Scan contact QR code"
+            onClicked: app.scanQrCode("contact")
+        }
         AppButton {
             text: root.narrow ? "Add" : "Add person"
             iconName: "plus"

@@ -40,6 +40,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString profileName READ profileName NOTIFY profileNameChanged)
     Q_PROPERTY(bool profilePublished READ profilePublished NOTIFY profilePublishedChanged)
     Q_PROPERTY(QString profileEntryId READ profileEntryId NOTIFY profilePublishedChanged)
+    Q_PROPERTY(QString contactQrUri READ contactQrUri NOTIFY identityPkHexChanged)
+    Q_PROPERTY(QString contactQrDataUrl READ contactQrDataUrl NOTIFY identityPkHexChanged)
     Q_PROPERTY(bool autoShareEnabled READ autoShareEnabled NOTIFY autoShareChanged)
     Q_PROPERTY(QString autoShareFolder READ autoShareFolder NOTIFY autoShareChanged)
     Q_PROPERTY(bool autoShareRecursive READ autoShareRecursive NOTIFY autoShareChanged)
@@ -92,6 +94,8 @@ public:
     QString profileName() const { return m_profileName; }
     bool profilePublished() const { return m_profilePublished; }
     QString profileEntryId() const { return m_profileEntryId; }
+    QString contactQrUri() const;
+    QString contactQrDataUrl() const;
     bool autoShareEnabled() const { return m_autoShareEnabled; }
     QString autoShareFolder() const { return m_autoShareFolder; }
     bool autoShareRecursive() const { return m_autoShareRecursive; }
@@ -206,6 +210,15 @@ public:
     Q_INVOKABLE void setAutoShare(bool enabled, const QString &folder, bool recursive);
     Q_INVOKABLE void copyText(const QString &text);
     Q_INVOKABLE void showToast(const QString &message) { toast(message); }
+    Q_INVOKABLE QString qrDataUrl(const QString &text, int size = 512) const;
+    Q_INVOKABLE QString createContactCard();
+    Q_INVOKABLE bool saveContactCardTo(const QString &targetUrl);
+    Q_INVOKABLE void shareContactCard();
+    Q_INVOKABLE void saveContactCard();
+    Q_INVOKABLE void scanQrCode(const QString &purpose);
+    Q_INVOKABLE void pairFromQrPayload(const QString &payload,
+                                       const QString &deviceName);
+    Q_INVOKABLE bool contactExists(const QString &pkHex) const;
     void onAndroidFilePicked(int purpose, bool ok, const QString &path,
                              const QString &name, const QString &error);
     void onAndroidSharedContent(const QString &text, const QString &path,
@@ -215,6 +228,8 @@ public:
                                      const QStringList &names);
     void onAndroidFolderPicked(const QString &path, const QString &name);
     void onAndroidFolderPickFailed(const QString &error);
+    void onAndroidQrScanned(const QString &payload, const QString &error,
+                            const QString &purpose);
 
 signals:
     void identityPkHexChanged();
@@ -240,6 +255,8 @@ signals:
                                     const QStringList &names);
     void folderPicked(const QString &path, const QString &name);
     void folderPickFailed(const QString &error);
+    void contactQrScanned(const QString &pkHex);
+    void pairQrScanned(const QString &payload);
     void postShared();
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);
@@ -297,6 +314,13 @@ private:
     void finishOnboarding(const QString &anchor);
     void startServerPairing(const QString &serverUrl, const QString &apiToken,
                             const QString &deviceName);
+    void startServerPairingWithSession(const QString &serverUrl,
+                                       const QString &apiToken,
+                                       const QString &deviceName,
+                                       const QString &qrCode,
+                                       const QString &qrSecret,
+                                       const QString &expectedIdentity);
+    void connectPrimaryP2p(const QString &host, int port);
     void pairPostJson(const QString &url, const QJsonObject &body,
                       const QString &token,
                       std::function<void(bool, const QJsonObject &, const QString &)> done);
@@ -381,6 +405,12 @@ private:
     QString m_pairName;
     QString m_pairKind;
     QString m_pairRequestId;
+    QString m_pairSecret;
+    QString m_pairExpectedIdentity;
+    bool m_pairFromQr = false;
+    QString m_primaryP2pHost;
+    int m_primaryP2pPort = 0;
+    QString m_contactCardPath;
     qint64 m_pairDeadlineMs = 0;
     QTimer *m_feedTimer = nullptr;
     QTimer *m_catalogTimer = nullptr;

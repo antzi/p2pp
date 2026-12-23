@@ -23,7 +23,7 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
-VERSION="${VERSION:-0.3.1}"
+VERSION="${VERSION:-0.4.0}"
 ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in
     amd64) UNAME_ARCH="x86_64" ;;
@@ -104,6 +104,7 @@ fi
 if [ -f "$REPO_ROOT/README.md" ]; then
     install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/peeria-node/PROJECT_README.md"
 fi
+install -m 0644 "$REPO_ROOT/third_party/qrcodejs/LICENSE" "$STAGE/usr/share/doc/peeria-node/qrcodejs.LICENSE"
 
 DEPS=""
 declare -A SEEN_DEPS=()
@@ -154,6 +155,7 @@ install -m 0644 "$STAGE/usr/lib/systemd/system/peeria-node.service" "$TARDIR/pee
 install -m 0644 "$STAGE/etc/peeria-node/node.conf" "$TARDIR/node.conf.example"
 [ -f "$REPO_ROOT/server/README.md" ] && install -m 0644 "$REPO_ROOT/server/README.md" "$TARDIR/README.md"
 [ -f "$REPO_ROOT/docker-compose.yml" ] && install -m 0644 "$REPO_ROOT/docker-compose.yml" "$TARDIR/docker-compose.yml.example"
+install -m 0644 "$REPO_ROOT/third_party/qrcodejs/LICENSE" "$TARDIR/qrcodejs.LICENSE"
 OUT_TAR="$OUT_DIR/peeria-node_${VERSION}_linux_${UNAME_ARCH}.tar.gz"
 tar -C "$TARSTAGE" -czf "$OUT_TAR" "$(basename "$TARDIR")"
 

@@ -267,10 +267,11 @@ The app targets Android 16 (targetSdk 36) with Gradle 8.11.1/AGP 8.10.1 and
 Qt 6.10.2/NDK 28.2, builds 16 KB page-size-compatible native/OpenSSL libraries
 required by Google Play, and keeps minSdk 28 (Android 9+; Android 15/16/17
 supported). It includes Keystore-wrapped seed storage, SAF document picking,
-camera capture, share intents, Android 15 foreground-service timeout handling,
-signed release APK/AAB builds and Play Store listing/privacy/Console metadata
-under `android/play-store/`. Play Store graphics and physical-device validation are
-the remaining release steps.
+camera capture, share intents, contact QR display/contact-card sharing, in-app
+contact and device-pairing QR scanning, Android 15 foreground-service timeout
+handling, signed release APK/AAB builds and Play Store listing/privacy/Console
+metadata under `android/play-store/`. Play Store graphics and physical-device
+validation are the remaining release steps.
 
 ### Releasing binaries
 

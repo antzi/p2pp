@@ -17,7 +17,7 @@
 #include "theme.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.3.1"
+#define PEERIA_VERSION "0.4.0"
 #endif
 
 static void copyDirRecursive(const QString &src, const QString &dst)

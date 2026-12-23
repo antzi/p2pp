@@ -313,6 +313,24 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   width: min(440px, 100%); background: var(--surface); border: 1px solid var(--border);
   border-radius: 14px; padding: 22px;
 }
+.modal-card.qr-modal-card { width: min(620px, 100%); max-height: 94vh; overflow: auto; }
+.qr-panel {
+  display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
+  margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--border);
+}
+.qr-panel-info { flex: 1; min-width: 210px; }
+.qr-canvas {
+  width: 200px; height: 200px; flex: none; border-radius: 12px;
+  background: #fff; padding: 4px; border: 1px solid var(--border);
+}
+#pairing-qr-canvas { width: 300px; height: 300px; }
+.qr-preview-wrap { display: flex; justify-content: center; margin: 12px 0; }
+.qr-card-preview {
+  width: min(300px, 80vw); max-height: 48vh; object-fit: contain;
+  border-radius: 12px; border: 1px solid var(--border); background: #0d1117;
+}
+.qr-modal-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+.qr-warning { color: var(--amber); font-size: 12px; margin-top: 8px; }
 .error-text { color: var(--red); font-size: 12px; margin-top: 8px; }
 .warning-banner {
   margin-bottom: 16px; padding: 12px 14px; border-radius: 10px;
@@ -375,6 +393,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           <code class="code" id="identity-pk"></code>
           <button class="btn small" data-copy="identity-pk">Copy</button>
         </div>
+        <div class="qr-panel">
+          <div class="qr-panel-info">
+            <label class="label" style="margin-top:0">Contact QR</label>
+            <div class="hint">Scan with Peeria on another device to add this identity as a contact. The QR contains only the public identity ID.</div>
+            <div class="form-row">
+              <button class="btn small primary" data-action="share-contact-card">Create contact card</button>
+              <button class="btn small" data-copy="contact-uri">Copy contact link</button>
+            </div>
+            <code id="contact-uri" class="code" style="margin-top:8px;font-size:10px"></code>
+          </div>
+          <canvas id="identity-qr" class="qr-canvas" width="176" height="176" aria-label="Contact QR code"></canvas>
+        </div>
         <label class="label">Profile</label>
         <div class="row-between">
           <span class="pill" id="profile-badge">Not published</span>
@@ -416,9 +446,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   <section class="page" id="page-people">
     <div class="card">
       <div class="card-title">Add person</div>
-      <div class="hint">Contacts are identified by their 64-character public key (hex). You can copy it from the Profile page of a contact.</div>
+      <div class="hint">Contacts are identified by their 64-character public key (hex) or a Peeria contact link (<code>peeria://contact/v1/…</code>). You can copy it from the Profile page or scan the contact QR code in the mobile app.</div>
       <div class="form-grid">
-        <input id="contact-pk" class="mono" maxlength="64" placeholder="Public key (64 hex chars)">
+        <input id="contact-pk" class="mono" maxlength="1024" placeholder="Public key or peeria://contact/v1/…">
         <input id="contact-name" maxlength="255" placeholder="Name (optional)">
         <button class="btn primary" data-action="add-contact">Add person</button>
       </div>
@@ -644,7 +674,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.3.1</span></div>
+      <div>Peeria Node <span id="about-version">0.4.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -687,6 +717,47 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   </div>
 </div>
 
+<div class="modal hidden" id="contact-card-modal">
+  <div class="modal-card qr-modal-card">
+    <div class="row-between">
+      <div class="card-title" style="margin:0">Contact card</div>
+      <button class="btn small ghost" data-action="close-qr-modal">Close</button>
+    </div>
+    <div class="hint" style="margin-top:8px">This image contains your display name, public identity ID and contact QR code. Share it as a post or file on any channel.</div>
+    <div id="contact-card-warning" class="qr-warning hidden"></div>
+    <div class="qr-preview-wrap">
+      <canvas id="contact-card-canvas" width="1080" height="1350" aria-label="Contact card preview" style="display:none"></canvas>
+      <img id="contact-card-preview" class="qr-card-preview" alt="Contact card preview">
+    </div>
+    <div class="qr-modal-actions">
+      <button class="btn small" data-action="close-qr-modal">Cancel</button>
+      <button class="btn small" id="contact-card-share-btn" data-action="web-share-contact-card">Share…</button>
+      <button class="btn small primary" data-action="download-contact-card">Download PNG</button>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="pairing-qr-modal">
+  <div class="modal-card qr-modal-card">
+    <div class="row-between">
+      <div class="card-title" style="margin:0">Pair a new device</div>
+      <button class="btn small ghost" data-action="close-qr-modal">Close</button>
+    </div>
+    <div class="hint" style="margin-top:8px">On the new device choose <b>A dedicated server</b> → <b>Scan pairing QR</b>, then approve its request under Devices &amp; identity. This QR is a short-lived secret: do not post or share it.</div>
+    <div class="qr-preview-wrap">
+      <canvas id="pairing-qr-canvas" class="qr-canvas" width="300" height="300" aria-label="Device pairing QR code"></canvas>
+    </div>
+    <div class="kv"><span>Pairing code</span><b class="mono" id="pairing-qr-code"></b></div>
+    <div class="kv"><span>Expires</span><b id="pairing-qr-expiry"></b></div>
+    <div class="hint" style="margin-top:8px;overflow-wrap:anywhere"><span class="mono" id="pairing-qr-uri"></span></div>
+    <div id="pairing-qr-warning" class="qr-warning hidden"></div>
+    <div class="qr-modal-actions">
+      <button class="btn small" data-action="close-qr-modal">Close</button>
+    </div>
+  </div>
+</div>
+
+<script src="qrcode.js"></script>
 <script>
 (function () {
   "use strict";
@@ -719,6 +790,281 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   const esc = (s) => String(s == null ? "" : s)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  function contactUri(pk) {
+    const clean = String(pk || "").trim().toLowerCase();
+    return /^[0-9a-f]{64}$/.test(clean) ? "peeria://contact/v1/" + clean : "";
+  }
+
+  function parseContactInput(raw) {
+    const text = String(raw || "").trim();
+    if (/^[0-9a-fA-F]{64}$/.test(text)) return text.toLowerCase();
+    const m = /^peeria:\/\/contact\/v1\/([0-9a-fA-F]{64})$/i.exec(text);
+    if (m) return m[1].toLowerCase();
+    return "";
+  }
+
+  function drawQrToCanvas(canvas, text, size, foreground, background) {
+    if (!canvas || !text || typeof qrcode !== "function") return false;
+    const pixel = size || canvas.width || 176;
+    canvas.width = pixel;
+    canvas.height = pixel;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    let qr;
+    try {
+      qr = qrcode(0, "M");
+      qr.addData(text);
+      qr.make();
+    } catch (e) {
+      return false;
+    }
+    const count = qr.getModuleCount();
+    const fg = foreground || "#0D1117";
+    const bg = background || "#FFFFFF";
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, pixel, pixel);
+    const cell = Math.max(1, Math.floor(pixel / (count + 8)));
+    const actual = cell * count;
+    const offset = Math.floor((pixel - actual) / 2);
+    ctx.fillStyle = fg;
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c))
+          ctx.fillRect(offset + c * cell, offset + r * cell, cell, cell);
+      }
+    }
+    return true;
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+  }
+
+  function drawQrInto(ctx, text, x, y, size, fg, bg) {
+    let qr;
+    try {
+      qr = qrcode(0, "Q");
+      qr.addData(text);
+      qr.make();
+    } catch (e) {
+      return false;
+    }
+    const count = qr.getModuleCount();
+    const cell = Math.max(1, Math.floor(size / (count + 8)));
+    const actual = cell * count;
+    const offsetX = x + Math.floor((size - actual) / 2);
+    const offsetY = y + Math.floor((size - actual) / 2);
+    ctx.fillStyle = bg;
+    ctx.fillRect(x, y, size, size);
+    ctx.fillStyle = fg;
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c))
+          ctx.fillRect(offsetX + c * cell, offsetY + r * cell, cell, cell);
+      }
+    }
+    return true;
+  }
+
+  let lastContactQrUri = "";
+  function renderIdentityQr() {
+    if (!state) return;
+    const uri = contactUri(state.identity_pk || "");
+    const uriEl = $("contact-uri");
+    if (uriEl) uriEl.textContent = uri;
+    if (!uri || uri === lastContactQrUri) return;
+    const canvas = $("identity-qr");
+    if (canvas && drawQrToCanvas(canvas, uri, 200))
+      lastContactQrUri = uri;
+  }
+
+  let contactCardDataUrl = "";
+  function renderContactCardCanvas() {
+    const canvas = $("contact-card-canvas");
+    if (!canvas || !state) return null;
+    const pk = String(state.identity_pk || "").trim().toLowerCase();
+    const uri = contactUri(pk);
+    if (!uri || typeof qrcode !== "function") { showToast("Contact card is unavailable", true); return null; }
+    const ctx = canvas.getContext("2d");
+    const W = 1080, H = 1350;
+    ctx.clearRect(0, 0, W, H);
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+    bgGrad.addColorStop(0, "#0D1117");
+    bgGrad.addColorStop(0.35, "#101C22");
+    bgGrad.addColorStop(1, "#0B1116");
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, W, H);
+    const glowTop = ctx.createRadialGradient(W - 40, 60, 0, W - 40, 60, 520);
+    glowTop.addColorStop(0, "rgba(45,212,191,0.18)");
+    glowTop.addColorStop(1, "rgba(45,212,191,0)");
+    ctx.fillStyle = glowTop;
+    ctx.fillRect(0, 0, W, 700);
+    const glowBottom = ctx.createRadialGradient(40, H - 40, 0, 40, H - 40, 560);
+    glowBottom.addColorStop(0, "rgba(88,166,255,0.10)");
+    glowBottom.addColorStop(1, "rgba(88,166,255,0)");
+    ctx.fillStyle = glowBottom;
+    ctx.fillRect(0, H - 700, W, 700);
+
+    /* Brand mark. */
+    ctx.fillStyle = "#2DD4BF";
+    ctx.beginPath();
+    ctx.arc(104, 92, 27, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#06201E";
+    ctx.beginPath();
+    ctx.arc(104, 92, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#06201E";
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(104, 62); ctx.lineTo(104, 72);
+    ctx.moveTo(104, 112); ctx.lineTo(104, 122);
+    ctx.moveTo(74, 92); ctx.lineTo(84, 92);
+    ctx.moveTo(124, 92); ctx.lineTo(134, 92);
+    ctx.stroke();
+    ctx.fillStyle = "#2DD4BF";
+    ctx.font = "bold 34px -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu, sans-serif";
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText("P E E R I A", 150, 93);
+
+    /* Display name. */
+    const name = String(state.profile_name || "").trim() || "Peeria user";
+    let nameSize = 68;
+    const nameFamily = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Ubuntu, sans-serif";
+    do {
+      ctx.font = "bold " + nameSize + "px " + nameFamily;
+      if (ctx.measureText(name).width <= 900) break;
+      nameSize -= 4;
+    } while (nameSize > 38);
+    ctx.fillStyle = "#E6EDF3";
+    ctx.fillText(name, 90, 200, 900);
+    ctx.fillStyle = "#8B98A9";
+    ctx.font = "27px " + nameFamily;
+    ctx.fillText("Contact card · Scan to connect on Peeria", 92, 272);
+
+    ctx.fillStyle = "#2DD4BF";
+    roundRectPath(ctx, 92, 312, 118, 8, 4);
+    ctx.fill();
+
+    /* QR panel. */
+    ctx.fillStyle = "#FFFFFF";
+    roundRectPath(ctx, 180, 350, 720, 720, 44);
+    ctx.fill();
+    drawQrInto(ctx, uri, 222, 392, 636, "#0D1117", "#FFFFFF");
+
+    /* Identity ID. */
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#8B98A9";
+    ctx.font = "600 24px " + nameFamily;
+    ctx.fillText("I D E N T I T Y   I D", 540, 1108);
+    const groups = pk.match(/.{1,4}/g) || [];
+    ctx.fillStyle = "#E6EDF3";
+    ctx.font = "500 25px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+    ctx.fillText(groups.slice(0, 8).join(" "), 540, 1148);
+    ctx.fillText(groups.slice(8, 16).join(" "), 540, 1184);
+    ctx.fillStyle = "#8B98A9";
+    ctx.font = "27px " + nameFamily;
+    ctx.fillText("Open Peeria and scan this code to add my contact", 540, 1264);
+    ctx.fillStyle = "#526171";
+    ctx.font = "20px " + nameFamily;
+    ctx.fillText("No account · peer-to-peer", 540, 1310);
+
+    contactCardDataUrl = canvas.toDataURL("image/png");
+    const preview = $("contact-card-preview");
+    if (preview) preview.src = contactCardDataUrl;
+    const warn = $("contact-card-warning");
+    if (warn) {
+      const published = !!ownCatalogProfileEntry();
+      warn.classList.toggle("hidden", published);
+      warn.textContent = published ? "" :
+        "Your profile is not published yet. Publish it so recipients see this name as a verified profile.";
+    }
+    return contactCardDataUrl;
+  }
+
+  function openContactCardModal() {
+    if (!renderContactCardCanvas()) return;
+    const shareBtn = $("contact-card-share-btn");
+    if (shareBtn) shareBtn.classList.toggle("hidden", !(navigator.share && navigator.canShare));
+    $("contact-card-modal").classList.remove("hidden");
+  }
+
+  function closeQrModals() {
+    $("contact-card-modal").classList.add("hidden");
+    $("pairing-qr-modal").classList.add("hidden");
+  }
+
+  function downloadContactCard() {
+    if (!contactCardDataUrl) renderContactCardCanvas();
+    if (!contactCardDataUrl) return;
+    const pk = String((state && state.identity_pk) || "").toLowerCase();
+    const a = document.createElement("a");
+    a.href = contactCardDataUrl;
+    a.download = "peeria-contact-card-" + pk.slice(0, 8) + ".png";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    showToast("Contact card downloaded");
+  }
+
+  async function shareContactCard() {
+    if (!contactCardDataUrl) renderContactCardCanvas();
+    if (!contactCardDataUrl) return;
+    try {
+      const blob = await (await fetch(contactCardDataUrl)).blob();
+      const pk = String((state && state.identity_pk) || "").toLowerCase();
+      const file = new File([blob], "peeria-contact-card-" + pk.slice(0, 8) + ".png",
+                            { type: "image/png" });
+      if (navigator.share && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: "Peeria contact card" });
+        showToast("Contact card shared");
+      } else {
+        downloadContactCard();
+      }
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
+      showToast("Could not share contact card", true);
+    }
+  }
+
+  let pairingQrUri = "";
+  function openPairingQrModal(res) {
+    const baseUri = String(res.pairing_uri || "");
+    if (!baseUri) return;
+    const origin = window.location.origin;
+    const sep = baseUri.indexOf("?") >= 0 ? "&" : "?";
+    pairingQrUri = baseUri + sep + "server=" + encodeURIComponent(origin);
+    const canvas = $("pairing-qr-canvas");
+    if (!drawQrToCanvas(canvas, pairingQrUri, 300)) {
+      showToast("Could not render pairing QR", true);
+      return;
+    }
+    $("pairing-qr-code").textContent = String(res.code || "");
+    const expires = Number(res.expires_at || 0);
+    $("pairing-qr-expiry").textContent = expires
+      ? new Date(expires * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+      : "10 minutes";
+    $("pairing-qr-uri").textContent = pairingQrUri;
+    const warn = $("pairing-qr-warning");
+    const local = /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/i.test(window.location.hostname);
+    if (warn) {
+      warn.classList.toggle("hidden", !local);
+      warn.textContent = local
+        ? "This page is open via " + origin + ", which the new device may not be able to reach. Open the Web UI via the server's LAN/VPN/public address before generating the pairing QR."
+        : "";
+    }
+    $("pairing-qr-modal").classList.remove("hidden");
+  }
 
   function fmtSize(bytes) {
     let n = Number(bytes) || 0;
@@ -1347,6 +1693,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("profile-name").textContent = state.profile_name || "(unnamed node)";
     $("profile-avatar").textContent = (name.trim().charAt(0) || "P").toUpperCase();
     $("identity-pk").textContent = state.identity_pk || "";
+    renderIdentityQr();
     renderProfileCatalogState();
     const ownSummary = state.endorsement_summary || {};
     const ownEndorsed = Number(ownSummary.trusted_contacts || 0);
@@ -2263,10 +2610,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "save-profile") {
       const name = $("settings-name").value.trim();
       await perform("/api/profile", { name: name }, "Display name saved");
+    } else if (action === "share-contact-card") {
+      openContactCardModal();
+    } else if (action === "close-qr-modal") {
+      closeQrModals();
+    } else if (action === "download-contact-card") {
+      downloadContactCard();
+    } else if (action === "web-share-contact-card") {
+      await shareContactCard();
     } else if (action === "add-contact") {
-      const pk = $("contact-pk").value.trim().toLowerCase();
+      const pk = parseContactInput($("contact-pk").value);
       const name = $("contact-name").value.trim();
-      if (!/^[0-9a-f]{64}$/.test(pk)) { showToast("Public key must be 64 hexadecimal characters", true); return; }
+      if (!pk) { showToast("Enter a 64-character public key or peeria://contact/v1/… link", true); return; }
       const res = await perform("/api/contacts", { pk: pk, name: name, auto_download: $("contact-auto").checked }, "Contact added");
       if (res) { $("contact-pk").value = ""; $("contact-name").value = ""; }
     } else if (action === "contact-share") {
@@ -2614,14 +2969,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "device-pair-start") {
       try {
         const res = await postJson("/api/devices/pair/start", {});
+        const baseUri = String(res.pairing_uri || "");
+        const fullUri = baseUri
+          ? baseUri + (baseUri.indexOf("?") >= 0 ? "&" : "?") +
+            "server=" + encodeURIComponent(window.location.origin)
+          : "";
         const out = $("device-pair-output");
         out.textContent = "Pairing code: " + (res.code || "") + "\n" +
-          "Pairing URI: " + (res.pairing_uri || "") + "\n" +
+          "Pairing URI: " + fullUri + "\n" +
           "Expires at: " + (res.expires_at || "") + " (10 minutes)\n" +
-          "On the new device run:\n" +
+          "Scan the QR with the Peeria mobile app, or on the new device run:\n" +
           "  scripts/peeria-device-pair.py request --node-url " + location.origin +
           " --code " + (res.code || "") + " --data-dir <device-dir>";
         out.classList.remove("hidden");
+        openPairingQrModal(res);
         showToast("Pairing code created");
         await refresh();
       } catch (e) { showToast(e.message || "Pairing start failed", true); }

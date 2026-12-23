@@ -3,6 +3,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_phase6_ux_packaging
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_phase6_ux_packaging.py)
     set_tests_properties(test_phase6_ux_packaging PROPERTIES TIMEOUT 30)
+    add_test(NAME test_qr_features
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_qr_features.py)
+    set_tests_properties(test_qr_features PROPERTIES TIMEOUT 30)
     add_test(NAME test_vps_hardening
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_vps_hardening.py)
     set_tests_properties(test_vps_hardening PROPERTIES TIMEOUT 30)
@@ -17,6 +20,10 @@ endif()
 add_executable(test_link_preview test_link_preview.cpp)
 target_link_libraries(test_link_preview PRIVATE peeria_catalog)
 add_test(NAME test_link_preview COMMAND test_link_preview)
+
+add_executable(test_qr_payload test_qr_payload.cpp)
+target_link_libraries(test_qr_payload PRIVATE peeria_catalog)
+add_test(NAME test_qr_payload COMMAND test_qr_payload)
 
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
@@ -122,6 +129,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_onboarding_pairing.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_onboarding_pairing PROPERTIES TIMEOUT 120)
+            add_test(NAME test_qr_pairing_contacts
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_qr_pairing_contacts.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_qr_pairing_contacts PROPERTIES TIMEOUT 120)
             add_test(NAME test_identity_migration
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_identity_migration.py
                         $<TARGET_FILE:p2ppd>)

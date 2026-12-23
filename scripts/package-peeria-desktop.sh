@@ -21,7 +21,7 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
-VERSION="${VERSION:-0.3.1}"
+VERSION="${VERSION:-0.4.0}"
 ARCH="$(dpkg --print-architecture)"
 STAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-deb.XXXXXX")"
 TARSTAGE="$(mktemp -d "${TMPDIR:-/tmp}/peeria-desktop-tar.XXXXXX")"
@@ -68,6 +68,8 @@ install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$STAGE/usr/share/icons/hico
 [ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$STAGE/usr/share/doc/peeria/README.md"
 [ -f "$REPO_ROOT/BRANDING.md" ] && install -m 0644 "$REPO_ROOT/BRANDING.md" "$STAGE/usr/share/doc/peeria/BRANDING.md"
 [ -f "$REPO_ROOT/LICENSE" ] && install -m 0644 "$REPO_ROOT/LICENSE" "$STAGE/usr/share/doc/peeria/copyright"
+install -m 0644 "$REPO_ROOT/third_party/qrcodegen/LICENSE" "$STAGE/usr/share/doc/peeria/qrcodegen.LICENSE"
+install -m 0644 "$REPO_ROOT/third_party/qrcodejs/LICENSE" "$STAGE/usr/share/doc/peeria/qrcodejs.LICENSE"
 
 # Runtime library dependencies from ldd; QML modules are loaded at runtime and
 # are not visible to ldd, so list the required QML packages explicitly.
@@ -161,6 +163,8 @@ install -m 0644 "$REPO_ROOT/desktop-qml/peeria.desktop" "$TARDIR/peeria.desktop"
 install -m 0644 "$REPO_ROOT/desktop-qml/peeria.svg" "$TARDIR/peeria.svg"
 [ -f "$REPO_ROOT/README.md" ] && install -m 0644 "$REPO_ROOT/README.md" "$TARDIR/README.md"
 [ -f "$REPO_ROOT/BRANDING.md" ] && install -m 0644 "$REPO_ROOT/BRANDING.md" "$TARDIR/BRANDING.md"
+install -m 0644 "$REPO_ROOT/third_party/qrcodegen/LICENSE" "$TARDIR/qrcodegen.LICENSE"
+install -m 0644 "$REPO_ROOT/third_party/qrcodejs/LICENSE" "$TARDIR/qrcodejs.LICENSE"
 OUT_TAR="$OUT_DIR/peeria_${VERSION}_linux_${UNAME_ARCH}.tar.gz"
 tar -C "$TARSTAGE" -czf "$OUT_TAR" "$(basename "$TARDIR")"
 

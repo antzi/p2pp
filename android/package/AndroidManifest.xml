@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
     <queries>
         <intent>
             <action android:name="android.media.action.IMAGE_CAPTURE" />
@@ -57,6 +59,20 @@
                 <data android:mimeType="*/*" />
             </intent-filter>
 
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="peeria" android:host="contact" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="peeria-pair" />
+            </intent-filter>
+
             <!-- Keep Qt event loops running while the activity is suspended;
                  the embedded core is hosted by the foreground service. -->
             <meta-data
@@ -75,6 +91,13 @@
                 android:name="android.app.extract_android_style"
                 android:value="minimal" />
         </activity>
+
+        <activity
+            android:name="org.peeria.app.QrScanActivity"
+            android:exported="false"
+            android:label="Scan QR code"
+            android:screenOrientation="portrait"
+            android:theme="@android:style/Theme.DeviceDefault" />
 
         <service
             android:name="org.peeria.app.PeeriaBackgroundService"

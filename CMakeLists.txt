@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(p2pp VERSION 0.3.1 LANGUAGES C CXX)
+project(p2pp VERSION 0.4.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -14,6 +14,7 @@ option(P2PP_SERVER "Build the Peeria Node headless server (p2ppd)" ON)
 
 add_subdirectory(core)
 add_subdirectory(common)
+add_subdirectory(third_party/qrcodegen)
 
 if(ANDROID)
     if(NOT P2PP_NO_DESKTOP AND P2PP_QML_UI)

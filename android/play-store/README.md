@@ -21,7 +21,7 @@ produced before submitting (see the checklist below).
   SDK platform 36 and build-tools 36.0.0.
 - `versionName` follows the repository `VERSION` / CMake project version;
   `versionCode` defaults to 1 and must be incremented for each upload via
-  `PEERIA_ANDROID_VERSION_CODE` (0.3.1 uses 3001).
+  `PEERIA_ANDROID_VERSION_CODE` (0.4.0 uses 4000).
 
 ## Files
 
@@ -63,7 +63,7 @@ up securely; losing the key prevents in-place app upgrades.
    export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_arm64_v8a"
    export PEERIA_QT_HOST="$HOME/.local/qt-android-610/6.10.2/gcc_64"
    ./scripts/build-android-openssl.sh --abi arm64-v8a
-   PEERIA_ANDROID_VERSION_CODE=3002 \
+   PEERIA_ANDROID_VERSION_CODE=4001 \
    PEERIA_ANDROID_KEYSTORE_PATH=/path/to/release.jks \
    PEERIA_ANDROID_KEYSTORE_PASSWORD=... \
    PEERIA_ANDROID_KEY_ALIAS=... \
@@ -72,10 +72,12 @@ up securely; losing the key prevents in-place app upgrades.
    ```
 
 3. Test the signed AAB/APK on a clean physical device: first-run onboarding,
-   server pairing, identity persistence, background service notification/Stop
-   and Android 15 timeout fallback where possible, file picker, camera capture
-   (real camera), share intents, SAF folder import, feed/media playback,
-   contacts/contact sharing, and update check.
+   server pairing (URL/token and pairing QR scan/approval), identity
+   persistence, background service notification/Stop and Android 15 timeout
+   fallback where possible, file picker, camera capture (real camera), contact
+   QR display/card generation/share sheet, in-app contact QR scan against a
+   displayed/printed card, external contact/pairing deep links, SAF folder
+   import, feed/media playback, contacts/contact sharing, and update check.
 4. Verify the signed artifacts with `./scripts/check-android-16k.sh` and
    `aapt2 dump badging` (targetSdkVersion 36, versionCode/versionName).
 5. Complete the Play Console declarations described in

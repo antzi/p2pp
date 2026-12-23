@@ -49,8 +49,8 @@ Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
 # verify 16 KB page-size alignment of APK/AAB
-./scripts/check-android-16k.sh dist/peeria-0.3.1-android-arm64.apk \
-  dist/peeria-0.3.1-android-arm64.aab
+./scripts/check-android-16k.sh dist/peeria-0.4.0-android-arm64.apk \
+  dist/peeria-0.4.0-android-arm64.aab
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
@@ -163,8 +163,14 @@ scripts/peeria-companion.py mailbox --node-url http://127.0.0.1:18787 \
 Web UI using a one-time pairing code:
 
 ```sh
-# On the primary Web UI Settings → Devices & identity click "Create pairing code",
-# or: curl -X POST .../api/devices/pair/start
+# On the primary Web UI Settings → Devices & identity click "Create pairing code".
+# The Web UI shows a short-lived pairing QR containing the pairing secret and
+# server URL; scan it with the Peeria Android app (Onboarding → A dedicated
+# server → Scan pairing QR), or paste the peeria-pair: link in the desktop
+# onboarding form, then approve the pending request in the primary Web UI.
+# The QR path does not require sharing the long-lived API token with the new
+# device. The CLI helper remains available for scripted/token-authenticated
+# pairing:
 
 # On the new device (needs Python stdlib + libsodium runtime):
 scripts/peeria-device-pair.py request \

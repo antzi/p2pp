@@ -1,6 +1,6 @@
 # Peeria privacy policy (Android)
 
-Effective date: 2026-12-23
+Effective date: 2026-12-24
 
 Peeria for Android (`org.peeria.app`) is an open-source, peer-to-peer social,
 media-sharing and messaging application. The Peeria project does not operate a
@@ -54,8 +54,14 @@ according to their own settings.
 - **Wake lock:** keep an active transfer/sync running while the screen is off.
 - **Files and camera:** file access uses Android's system document picker
   (Storage Access Framework), and photos are captured via the system camera
-  intent; Peeria does not request broad storage or camera permissions.
-  Selected files are copied into app-private storage for sharing.
+  intent. Peeria requests the `CAMERA` permission only when you open the
+  optional in-app QR scanner (to add a contact from their QR code or link this
+  device with a pairing QR). Camera frames are processed locally on your device
+  to decode the QR code; they are not stored or transmitted. Peeria does not
+  request broad storage or audio permissions. Selected files are copied into
+  app-private storage for sharing. Contact-card images are generated on your
+  device and leave the app only when you choose to share or save them through
+  your device's share sheet.
 
 ## Children
 

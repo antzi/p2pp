@@ -429,14 +429,18 @@ public:
     bool devicePairRequest(const std::string &code,
                            const std::string &device_pk,
                            const std::string &name, const std::string &kind,
-                           std::string &response_json, std::string &error);
+                           std::string &response_json, std::string &error,
+                           const std::string &secret = std::string(),
+                           bool require_secret = false);
     bool devicePairApprove(const std::string &request_id,
                            std::string &response_json, std::string &error);
     bool devicePairReject(const std::string &request_id,
                           std::string &response_json, std::string &error);
     bool devicePairRequestStatus(const std::string &request_id,
                                  std::string &response_json,
-                                 std::string &error);
+                                 std::string &error,
+                                 const std::string &secret = std::string(),
+                                 bool require_secret = false);
     bool deviceRenew(const std::string &serial, int expires_days,
                      std::string &response_json, std::string &error);
     bool deviceRevoke(const std::string &serial, std::string &response_json,
@@ -589,12 +593,14 @@ private:
     struct PairingSession {
         std::string id;
         std::string code;
+        std::string secret;
         uint64_t created_at = 0;
         uint64_t expires_at = 0;
     };
     struct PairingRequest {
         std::string id;
         std::string code;
+        std::string secret;
         std::string device_pk;
         std::string name;
         std::string kind;

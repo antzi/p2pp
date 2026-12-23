@@ -9,9 +9,11 @@
 #include "media_stream_server.h"
 #include "worker_controller_client.h"
 #include "byo_vm_client.h"
+#include "qr_payload.h"
+#include "qr_share.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.3.1"
+#define PEERIA_VERSION "0.4.0"
 #endif
 
 #include <QClipboard>
@@ -28,6 +30,10 @@
 #include <QJsonObject>
 #include <QJsonParseError>
 #include <QCoreApplication>
+#ifndef Q_OS_ANDROID
+#include <QFileDialog>
+#endif
+#include <QImage>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -671,6 +677,21 @@ Java_org_peeria_app_PeeriaActivity_nativeFolderPickFailed(
 }
 
 extern "C" JNIEXPORT void JNICALL
+Java_org_peeria_app_PeeriaActivity_nativeQrScanned(
+    JNIEnv *env, jclass, jstring payload, jstring error, jstring purpose)
+{
+    AppController *app = g_androidController;
+    if (!app)
+        return;
+    const QString qpayload = androidJString(env, payload);
+    const QString qerror = androidJString(env, error);
+    const QString qpurpose = androidJString(env, purpose);
+    QMetaObject::invokeMethod(app, [app, qpayload, qerror, qpurpose]() {
+        app->onAndroidQrScanned(qpayload, qerror, qpurpose);
+    }, Qt::QueuedConnection);
+}
+
+extern "C" JNIEXPORT void JNICALL
 Java_org_peeria_app_PeeriaActivity_nativeSharedContentBatch(
     JNIEnv *env, jclass, jstring text, jobjectArray paths, jobjectArray names)
 {
@@ -902,6 +923,236 @@ AppController::~AppController()
         m_androidSeedContext = nullptr;
     }
 #endif
+}
+
+QString AppController::contactQrUri() const
+{
+    const QString clean = m_identityPkHex.trimmed().toLower();
+    if (clean.size() != 64)
+        return QString();
+    return QString::fromStdString(peeria::qr::makeContactUri(clean.toStdString()));
+}
+
+QString AppController::contactQrDataUrl() const
+{
+    return qrDataUrl(contactQrUri(), 512);
+}
+
+QString AppController::qrDataUrl(const QString &text, int size) const
+{
+    if (text.isEmpty())
+        return QString();
+    const QImage image = peeria_share::renderQr(
+        text, qBound(64, size, 1024), QColor("#0D1117"), QColor("#FFFFFF"),
+        4, false);
+    return peeria_share::imageToDataUrl(image, "PNG");
+}
+
+QString AppController::createContactCard()
+{
+    const QImage card = peeria_share::renderContactCard(m_profileName,
+                                                        m_identityPkHex);
+    if (card.isNull()) {
+        toast(QStringLiteral("Could not create contact card"));
+        return QString();
+    }
+    QDir().mkpath(m_dataDir + QStringLiteral("/share"));
+    m_contactCardPath =
+        m_dataDir + QStringLiteral("/share/peeria-contact-card.png");
+    if (!peeria_share::saveQrSharePng(card, m_contactCardPath)) {
+        toast(QStringLiteral("Could not save contact card"));
+        return QString();
+    }
+    QString url = QUrl::fromLocalFile(m_contactCardPath).toString();
+    url += QStringLiteral("?v=") +
+        QString::number(QDateTime::currentMSecsSinceEpoch());
+    return url;
+}
+
+bool AppController::saveContactCardTo(const QString &targetUrl)
+{
+    QString target = targetUrl.trimmed();
+    if (target.isEmpty())
+        return false;
+    if (target.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        target = QUrl(target).toLocalFile();
+    if (target.isEmpty())
+        return false;
+    if (QFileInfo(target).suffix().isEmpty())
+        target += QStringLiteral(".png");
+    const QImage card = peeria_share::renderContactCard(m_profileName,
+                                                        m_identityPkHex);
+    if (!peeria_share::saveQrSharePng(card, target)) {
+        toast(QStringLiteral("Could not save contact card"));
+        return false;
+    }
+    m_contactCardPath = target;
+    toast(QStringLiteral("Contact card saved"));
+    return true;
+}
+
+void AppController::saveContactCard()
+{
+#ifdef Q_OS_ANDROID
+    shareContactCard();
+    return;
+#else
+    const QString target = QFileDialog::getSaveFileName(
+        nullptr, QStringLiteral("Save contact card"),
+        QDir::homePath() + QStringLiteral("/peeria-contact-card.png"),
+        QStringLiteral("PNG image (*.png)"));
+    if (target.isEmpty())
+        return;
+    saveContactCardTo(target);
+#endif
+}
+
+void AppController::shareContactCard()
+{
+    QString path = m_contactCardPath;
+    if (path.isEmpty() || !QFileInfo::exists(path)) {
+        const QString url = createContactCard();
+        if (url.isEmpty())
+            return;
+        path = m_contactCardPath;
+    }
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Sharing requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject pathStr = QJniObject::fromString(path);
+    QJniObject titleStr =
+        QJniObject::fromString(QStringLiteral("Peeria contact card"));
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "shareImage",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V",
+        context, pathStr.object<jstring>(), titleStr.object<jstring>());
+#else
+    Q_UNUSED(path);
+    toast(QStringLiteral("Use Save image to export the contact card"));
+#endif
+}
+
+bool AppController::contactExists(const QString &pkHex) const
+{
+    return m_contacts && m_contacts->containsPk(pkHex.trimmed().toLower());
+}
+
+void AppController::scanQrCode(const QString &purpose)
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("QR scanning requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject purposeStr = QJniObject::fromString(purpose);
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "startQrScanner",
+        "(Landroid/app/Activity;Ljava/lang/String;)V",
+        context, purposeStr.object<jstring>());
+#else
+    Q_UNUSED(purpose);
+    toast(QStringLiteral("QR scanning is only available in the Android app"));
+#endif
+}
+
+void AppController::onAndroidQrScanned(const QString &payload,
+                                      const QString &error,
+                                      const QString &purpose)
+{
+    if (error == QLatin1String("cancelled"))
+        return;
+    if (!error.isEmpty()) {
+        toast(error);
+        return;
+    }
+    const peeria::qr::Payload parsed =
+        peeria::qr::parsePayload(payload.toStdString());
+    if (parsed.type == peeria::qr::Payload::Type::Invalid) {
+        toast(QString::fromStdString(parsed.error.empty()
+                                         ? "Unrecognized QR code"
+                                         : parsed.error));
+        return;
+    }
+    if (parsed.type == peeria::qr::Payload::Type::Contact) {
+        if (purpose == QLatin1String("pair")) {
+            toast(QStringLiteral(
+                "This is a contact QR code, not a device-linking QR code. "
+                "Scan it from People → Add person to add a contact."));
+            return;
+        }
+        if (m_onboardingRequired) {
+            toast(QStringLiteral("Finish setting up Peeria before adding contacts"));
+            return;
+        }
+        const QString pk = QString::fromStdString(parsed.identity_id);
+        if (pk == m_identityPkHex.trimmed().toLower()) {
+            toast(QStringLiteral("This is your own contact QR code"));
+            return;
+        }
+        if (m_contacts && m_contacts->containsPk(pk)) {
+            toast(QStringLiteral("This person is already in your contacts"));
+            return;
+        }
+        emit contactQrScanned(pk);
+        return;
+    }
+    /* Pairing payload. */
+    if (purpose == QLatin1String("contact")) {
+        toast(QStringLiteral(
+            "This is a device-linking QR code, not a contact QR code."));
+        return;
+    }
+    if (!parsed.error.empty()) {
+        toast(QStringLiteral("Pairing QR is invalid or expired: %1")
+                  .arg(QString::fromStdString(parsed.error)));
+        return;
+    }
+    if (!m_onboardingRequired) {
+        toast(QStringLiteral(
+            "Device linking from a pairing QR is only available during first-run setup"));
+        return;
+    }
+    emit pairQrScanned(payload.trimmed());
+}
+
+void AppController::pairFromQrPayload(const QString &payload,
+                                      const QString &deviceName)
+{
+    if (m_onboardingBusy) {
+        toast(QStringLiteral("Pairing is already in progress"));
+        return;
+    }
+    if (!m_onboardingRequired) {
+        toast(QStringLiteral(
+            "Device linking from a pairing QR is only available during first-run setup"));
+        return;
+    }
+    const peeria::qr::Payload parsed =
+        peeria::qr::parsePayload(payload.toStdString());
+    if (parsed.type != peeria::qr::Payload::Type::Pair) {
+        toast(QString::fromStdString(parsed.error.empty()
+                                         ? "Not a device-linking QR code"
+                                         : parsed.error));
+        return;
+    }
+    if (!parsed.error.empty()) {
+        toast(QStringLiteral("Pairing QR is invalid or expired: %1")
+                  .arg(QString::fromStdString(parsed.error)));
+        return;
+    }
+    startServerPairingWithSession(
+        QString::fromStdString(parsed.server),
+        QString(),
+        deviceName,
+        QString::fromStdString(parsed.code),
+        QString::fromStdString(parsed.secret),
+        QString::fromStdString(parsed.identity_id));
 }
 
 QString AppController::cleanDisplayName(const QString &pkHex, const QString &name)
@@ -2778,6 +3029,10 @@ void AppController::loadAppPreferences()
                 m_identityAnchor = QStringLiteral("server");
             else if (savedAnchor == QLatin1String("devices"))
                 m_identityAnchor = QStringLiteral("devices");
+            m_primaryP2pHost =
+                obj.value(QStringLiteral("primary_p2p_host")).toString().trimmed();
+            m_primaryP2pPort =
+                obj.value(QStringLiteral("primary_p2p_port")).toInt(0);
         }
     }
 }
@@ -2788,6 +3043,8 @@ void AppController::saveAppPreferences() const
     QJsonObject obj;
     obj.insert(QStringLiteral("expert_mode"), m_expertMode);
     obj.insert(QStringLiteral("identity_anchor"), m_identityAnchor);
+    obj.insert(QStringLiteral("primary_p2p_host"), m_primaryP2pHost);
+    obj.insert(QStringLiteral("primary_p2p_port"), m_primaryP2pPort);
     QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         f.write(QJsonDocument(obj).toJson(QJsonDocument::Compact));
@@ -3039,9 +3296,13 @@ void AppController::setPrimaryLinkStatus(const QString &status, bool connected)
 
 void AppController::setupRemotePrimaryLink()
 {
+    const bool hasController =
+        m_workerController && m_workerController->configured();
+    const bool hasDirect =
+        !m_primaryP2pHost.isEmpty() && m_primaryP2pPort > 0;
     if (!m_daemonReady || !m_core || !m_core->isDelegatedDevice() ||
         m_identityAnchor != QLatin1String("server") ||
-        !m_workerController || !m_workerController->configured()) {
+        (!hasController && !hasDirect)) {
         setPrimaryLinkStatus(QString(), false);
         if (m_primaryLinkTimer)
             m_primaryLinkTimer->stop();
@@ -3060,13 +3321,86 @@ void AppController::setupRemotePrimaryLink()
     pollRemotePrimaryLink();
 }
 
+void AppController::connectPrimaryP2p(const QString &host, int port)
+{
+    if (!m_daemonReady || !m_core || host.isEmpty() ||
+        port <= 0 || port > 65535)
+        return;
+    QString p2pHost = qEnvironmentVariable("PEERIA_PRIMARY_P2P_HOST").trimmed();
+    if (p2pHost.isEmpty())
+        p2pHost = host;
+    int p2pPort = qEnvironmentVariableIntValue("PEERIA_PRIMARY_P2P_PORT");
+    if (p2pPort <= 0)
+        p2pPort = port;
+    if (p2pHost.isEmpty() || p2pPort <= 0 || p2pPort > 65535) {
+        setPrimaryLinkStatus(
+            QStringLiteral("Dedicated server did not advertise a P2P endpoint"),
+            false);
+        return;
+    }
+    const QString target = p2pHost + QLatin1Char(':') + QString::number(p2pPort);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (target == m_lastPrimaryP2pTarget &&
+        nowMs - m_lastPrimaryP2pAttemptAt < 15000) {
+        return;
+    }
+    m_lastPrimaryP2pTarget = target;
+    m_lastPrimaryP2pAttemptAt = nowMs;
+    uint8_t identityPk[32];
+    if (p2pp_hex_to_bytes(m_identityPkHex.toLatin1().constData(),
+                          identityPk, sizeof(identityPk)) != 0) {
+        setPrimaryLinkStatus(QStringLiteral("Local identity key is invalid"), false);
+        return;
+    }
+    QByteArray hostBytes = p2pHost.toUtf8();
+    const QByteArray pkBytes(reinterpret_cast<const char *>(identityPk), 32);
+    const int connectPort = p2pPort;
+    m_core->postAction([this, pkBytes, hostBytes, connectPort, p2pHost](
+                           p2pp_daemon_t *d) {
+        uint8_t pk[32];
+        std::memcpy(pk, pkBytes.constData(), 32);
+        const bool connected = p2pp_daemon_has_peer_identity(d, pk) != 0;
+        bool initiated = false;
+        if (!connected)
+            initiated = p2pp_daemon_connect_contact_addr(
+                d, pk, hostBytes.constData(),
+                static_cast<uint16_t>(connectPort)) == 0;
+        QMetaObject::invokeMethod(this, [this, connected, initiated, p2pHost,
+                                         connectPort]() {
+            if (connected) {
+                setPrimaryLinkStatus(
+                    QStringLiteral("Connected to dedicated server repository"),
+                    true);
+            } else if (initiated) {
+                setPrimaryLinkStatus(
+                    QStringLiteral("Linking to dedicated server %1:%2…")
+                        .arg(p2pHost).arg(connectPort),
+                    false);
+            } else {
+                setPrimaryLinkStatus(
+                    QStringLiteral("Could not reach dedicated server %1:%2")
+                        .arg(p2pHost).arg(connectPort),
+                    false);
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void AppController::pollRemotePrimaryLink()
 {
     if (!m_daemonReady || !m_core || !m_core->isDelegatedDevice() ||
-        m_identityAnchor != QLatin1String("server") ||
-        !m_workerController || !m_workerController->configured() ||
-        m_primaryLinkInFlight)
+        m_identityAnchor != QLatin1String("server") || m_primaryLinkInFlight)
         return;
+    if (!m_workerController || !m_workerController->configured()) {
+        if (m_primaryP2pHost.isEmpty() || m_primaryP2pPort <= 0) {
+            setPrimaryLinkStatus(
+                QStringLiteral("Dedicated server connection is incomplete"),
+                false);
+            return;
+        }
+        connectPrimaryP2p(m_primaryP2pHost, m_primaryP2pPort);
+        return;
+    }
     const QUrl controllerUrl(m_workerController->url());
     const QString token = m_workerController->token();
     if (!controllerUrl.isValid() || controllerUrl.host().isEmpty() ||
@@ -3154,49 +3488,7 @@ void AppController::pollRemotePrimaryLink()
                 false);
             return;
         }
-        const QString target = p2pHost + QLatin1Char(':') + QString::number(p2pPort);
-        const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
-        if (target == m_lastPrimaryP2pTarget &&
-            nowMs - m_lastPrimaryP2pAttemptAt < 15000) {
-            return;
-        }
-        m_lastPrimaryP2pTarget = target;
-        m_lastPrimaryP2pAttemptAt = nowMs;
-        uint8_t identityPk[32];
-        if (p2pp_hex_to_bytes(m_identityPkHex.toLatin1().constData(),
-                              identityPk, sizeof(identityPk)) != 0) {
-            setPrimaryLinkStatus(QStringLiteral("Local identity key is invalid"), false);
-            return;
-        }
-        QByteArray hostBytes = p2pHost.toUtf8();
-        const QByteArray pkBytes(reinterpret_cast<const char *>(identityPk), 32);
-        const int port = p2pPort;
-        m_core->postAction([this, pkBytes, hostBytes, port, p2pHost](p2pp_daemon_t *d) {
-            uint8_t pk[32];
-            std::memcpy(pk, pkBytes.constData(), 32);
-            const bool connected = p2pp_daemon_has_peer_identity(d, pk) != 0;
-            bool initiated = false;
-            if (!connected)
-                initiated = p2pp_daemon_connect_contact_addr(
-                    d, pk, hostBytes.constData(), static_cast<uint16_t>(port)) == 0;
-            QMetaObject::invokeMethod(this, [this, connected, initiated, p2pHost, port]() {
-                if (connected) {
-                    setPrimaryLinkStatus(
-                        QStringLiteral("Connected to dedicated server repository"),
-                        true);
-                } else if (initiated) {
-                    setPrimaryLinkStatus(
-                        QStringLiteral("Linking to dedicated server %1:%2…")
-                            .arg(p2pHost).arg(port),
-                        false);
-                } else {
-                    setPrimaryLinkStatus(
-                        QStringLiteral("Could not reach dedicated server %1:%2")
-                            .arg(p2pHost).arg(port),
-                        false);
-                }
-            }, Qt::QueuedConnection);
-        });
+        connectPrimaryP2p(p2pHost, p2pPort);
     });
 }
 
@@ -3329,6 +3621,9 @@ void AppController::failServerPairing(const QString &message)
     m_pairToken.clear();
     m_pairName.clear();
     m_pairRequestId.clear();
+    m_pairSecret.clear();
+    m_pairExpectedIdentity.clear();
+    m_pairFromQr = false;
     emit onboardingChanged();
 }
 
@@ -3341,6 +3636,14 @@ void AppController::completeServerPairing(const QJsonObject &status)
     const QString cert = device.value(QStringLiteral("cert")).toString();
     if (cert.isEmpty()) {
         failServerPairing(QStringLiteral("approved request did not include a device certificate"));
+        return;
+    }
+    const QString approvedIdentity =
+        status.value(QStringLiteral("identity_pk")).toString().trimmed().toLower();
+    if (!m_pairExpectedIdentity.isEmpty() &&
+        approvedIdentity != m_pairExpectedIdentity) {
+        failServerPairing(QStringLiteral(
+            "the server identity does not match the pairing QR code"));
         return;
     }
     QDir().mkpath(m_dataDir);
@@ -3389,6 +3692,15 @@ void AppController::completeServerPairing(const QJsonObject &status)
     }
     const QString serverUrl = m_pairServerUrl;
     const QString token = m_pairToken;
+    const int listenPort = status.value(QStringLiteral("listen_port")).toInt(0);
+    if (listenPort > 0 && !serverUrl.isEmpty()) {
+        const QString host = QUrl(serverUrl).host();
+        if (!host.isEmpty()) {
+            m_primaryP2pHost = host;
+            m_primaryP2pPort = listenPort;
+            saveAppPreferences();
+        }
+    }
     m_onboardingBusy = false;
     m_onboardingError.clear();
     m_onboardingStatus.clear();
@@ -3402,6 +3714,9 @@ void AppController::completeServerPairing(const QJsonObject &status)
     m_pairToken.clear();
     m_pairName.clear();
     m_pairRequestId.clear();
+    m_pairSecret.clear();
+    m_pairExpectedIdentity.clear();
+    m_pairFromQr = false;
     if (m_workerController && !serverUrl.isEmpty() && !token.isEmpty())
         m_workerController->setConnection(serverUrl, token);
     emit onboardingChanged();
@@ -3419,8 +3734,10 @@ void AppController::pollServerPairing()
         return;
     }
     m_pairPollInFlight = true;
-    const QString statusUrl = m_pairServerUrl +
+    QString statusUrl = m_pairServerUrl +
         QStringLiteral("/api/devices/pair/requests/") + m_pairRequestId;
+    if (!m_pairSecret.isEmpty())
+        statusUrl += QStringLiteral("?secret=") + m_pairSecret;
     pairGetJson(statusUrl, m_pairToken, [this](bool ok, const QJsonObject &status,
                                                const QString &err) {
         m_pairPollInFlight = false;
@@ -3478,8 +3795,6 @@ void AppController::startServerPairing(const QString &serverUrl,
                                        const QString &apiToken,
                                        const QString &deviceName)
 {
-    if (m_onboardingBusy)
-        return;
     QString url = serverUrl.trimmed();
     while (url.endsWith(QLatin1Char('/')))
         url.chop(1);
@@ -3507,6 +3822,64 @@ void AppController::startServerPairing(const QString &serverUrl,
         emit onboardingChanged();
         return;
     }
+    startServerPairingWithSession(url, token, name, QString(), QString(),
+                                  QString());
+}
+
+void AppController::startServerPairingWithSession(
+    const QString &serverUrl, const QString &apiToken,
+    const QString &deviceName, const QString &qrCode,
+    const QString &qrSecret, const QString &expectedIdentity)
+{
+    if (m_onboardingBusy)
+        return;
+    QString url = serverUrl.trimmed();
+    while (url.endsWith(QLatin1Char('/')))
+        url.chop(1);
+    const bool fromQr = !qrSecret.trimmed().isEmpty();
+    QString token = apiToken.trimmed();
+    if (!fromQr && token.isEmpty())
+        token = qEnvironmentVariable("PEERIA_API_TOKEN").trimmed();
+    if (fromQr)
+        token.clear();
+    const QString name = deviceName.trimmed().isEmpty()
+#ifdef Q_OS_ANDROID
+        ? QStringLiteral("Android device") : deviceName.trimmed();
+#else
+        ? QStringLiteral("Desktop device") : deviceName.trimmed();
+#endif
+    const QUrl parsed(url);
+    if (url.isEmpty() || !parsed.isValid() ||
+        (parsed.scheme() != QLatin1String("http") &&
+         parsed.scheme() != QLatin1String("https")) ||
+        parsed.host().isEmpty()) {
+        m_onboardingError = QStringLiteral(
+            "Server URL must start with http:// or https://");
+        emit onboardingChanged();
+        return;
+    }
+    if (!fromQr && token.isEmpty()) {
+        m_onboardingError = QStringLiteral("Server API token is required");
+        emit onboardingChanged();
+        return;
+    }
+    if (fromQr) {
+        const QString code = qrCode.trimmed().toLower();
+        const QString secret = qrSecret.trimmed().toLower();
+        bool codeOk = code.size() == 8;
+        for (QChar c : code)
+            if (!c.isDigit() && (c < QLatin1Char('a') || c > QLatin1Char('f')))
+                codeOk = false;
+        bool secretOk = secret.size() == 32;
+        for (QChar c : secret)
+            if (!c.isDigit() && (c < QLatin1Char('a') || c > QLatin1Char('f')))
+                secretOk = false;
+        if (!codeOk || !secretOk || expectedIdentity.size() != 64) {
+            m_onboardingError = QStringLiteral("Pairing QR code is malformed");
+            emit onboardingChanged();
+            return;
+        }
+    }
     if (sodium_init() < 0) {
         m_onboardingError = QStringLiteral("libsodium initialization failed");
         emit onboardingChanged();
@@ -3520,10 +3893,15 @@ void AppController::startServerPairing(const QString &serverUrl,
     m_pairPollInFlight = false;
     m_onboardingBusy = true;
     m_onboardingError.clear();
-    m_onboardingStatus = QStringLiteral("Linking this device to the dedicated server…");
+    m_onboardingStatus = fromQr
+        ? QStringLiteral("Submitting device pairing request from QR code…")
+        : QStringLiteral("Linking this device to the dedicated server…");
     m_pairServerUrl = url;
     m_pairToken = token;
     m_pairName = name;
+    m_pairSecret = fromQr ? qrSecret.trimmed().toLower() : QString();
+    m_pairExpectedIdentity = fromQr ? expectedIdentity.trimmed().toLower() : QString();
+    m_pairFromQr = fromQr;
 #ifdef Q_OS_ANDROID
     m_pairKind = QStringLiteral("mobile");
 #else
@@ -3551,25 +3929,15 @@ void AppController::startServerPairing(const QString &serverUrl,
     m_pairDevicePk = QByteArray(reinterpret_cast<const char *>(pk), 32).toHex();
     m_pairEncPk = QByteArray(reinterpret_cast<const char *>(enc_pk), 32).toHex();
 
-    pairPostJson(url + QStringLiteral("/api/devices/pair/start"), QJsonObject(),
-                 token, [this, url, token](bool ok, const QJsonObject &start,
-                                           const QString &err) {
-        if (!m_onboardingBusy)
-            return;
-        if (!ok) {
-            failServerPairing(err);
-            return;
-        }
-        const QString code = start.value(QStringLiteral("code")).toString();
-        if (code.isEmpty()) {
-            failServerPairing(QStringLiteral("primary did not return a pairing code"));
-            return;
-        }
+    std::function<void(const QString &)> submitRequest;
+    submitRequest = [this, url, token](const QString &codeValue) {
         QJsonObject request;
-        request.insert(QStringLiteral("code"), code);
+        request.insert(QStringLiteral("code"), codeValue);
         request.insert(QStringLiteral("device_pk"), m_pairDevicePk);
         request.insert(QStringLiteral("name"), m_pairName);
         request.insert(QStringLiteral("kind"), m_pairKind);
+        if (!m_pairSecret.isEmpty())
+            request.insert(QStringLiteral("secret"), m_pairSecret);
         pairPostJson(url + QStringLiteral("/api/devices/pair/request"), request,
                      token, [this, url, token](bool reqOk, const QJsonObject &req,
                                                const QString &reqErr) {
@@ -3585,11 +3953,31 @@ void AppController::startServerPairing(const QString &serverUrl,
                 return;
             }
             m_pairRequestId = requestId;
+            auto beginPolling = [this]() {
+                if (m_pairPollTimer) {
+                    m_pairPollTimer->stop();
+                    m_pairPollTimer->deleteLater();
+                    m_pairPollTimer = nullptr;
+                }
+                m_pairPollTimer = new QTimer(this);
+                m_pairPollTimer->setInterval(700);
+                connect(m_pairPollTimer, &QTimer::timeout, this,
+                        &AppController::pollServerPairing);
+                m_pairPollTimer->start();
+                pollServerPairing();
+            };
+            if (m_pairFromQr) {
+                m_onboardingStatus = QStringLiteral(
+                    "Pairing request submitted. Approve it on the primary device (Web UI → Settings → Devices & identity).");
+                emit onboardingChanged();
+                beginPolling();
+                return;
+            }
             QJsonObject approve;
             approve.insert(QStringLiteral("request_id"), requestId);
             pairPostJson(url + QStringLiteral("/api/devices/pair/approve"), approve,
-                         token, [this](bool appOk, const QJsonObject &,
-                                       const QString &appErr) {
+                         token, [this, beginPolling](bool appOk, const QJsonObject &,
+                                                     const QString &appErr) {
                 if (!m_onboardingBusy)
                     return;
                 if (!appOk) {
@@ -3599,14 +3987,30 @@ void AppController::startServerPairing(const QString &serverUrl,
                 m_onboardingStatus = QStringLiteral(
                     "Pairing request submitted. Approve it on the primary device (Web UI → Settings → Devices & identity).");
                 emit onboardingChanged();
-                m_pairPollTimer = new QTimer(this);
-                m_pairPollTimer->setInterval(700);
-                connect(m_pairPollTimer, &QTimer::timeout, this,
-                        &AppController::pollServerPairing);
-                m_pairPollTimer->start();
-                pollServerPairing();
+                beginPolling();
             });
         });
+    };
+
+    if (fromQr) {
+        submitRequest(qrCode.trimmed().toLower());
+        return;
+    }
+    pairPostJson(url + QStringLiteral("/api/devices/pair/start"), QJsonObject(),
+                 token, [this, submitRequest](bool ok, const QJsonObject &start,
+                                              const QString &err) {
+        if (!m_onboardingBusy)
+            return;
+        if (!ok) {
+            failServerPairing(err);
+            return;
+        }
+        const QString code = start.value(QStringLiteral("code")).toString();
+        if (code.isEmpty()) {
+            failServerPairing(QStringLiteral("primary did not return a pairing code"));
+            return;
+        }
+        submitRequest(code);
     });
 }
 

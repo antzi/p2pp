@@ -215,6 +215,44 @@ Item {
                         }
                         AppButton {
                             Layout.fillWidth: root.narrow
+                            visible: root.mobilePlatform
+                            text: app.onboardingBusy ? "Pairing…" : "Scan pairing QR"
+                            iconName: "scan"
+                            variant: "primary"
+                            enabled: !app.onboardingBusy
+                            accessibleName: "Scan the device pairing QR code from the primary server"
+                            onClicked: app.scanQrCode("pair")
+                        }
+                        AppTextField {
+                            id: pairingLinkField
+                            Layout.fillWidth: true
+                            visible: !root.mobilePlatform
+                            placeholderText: "Or paste a peeria-pair: pairing link"
+                            accessibleName: "Device pairing link from the primary server"
+                        }
+                        AppButton {
+                            Layout.fillWidth: root.narrow
+                            visible: !root.mobilePlatform
+                            text: app.onboardingBusy ? "Pairing…" : "Pair from link"
+                            iconName: "link"
+                            enabled: !app.onboardingBusy &&
+                                     pairingLinkField.text.trim().length > 0
+                            accessibleName: "Pair this app from a device pairing link"
+                            onClicked: {
+                                app.pairFromQrPayload(pairingLinkField.text,
+                                                      nameField.text);
+                                pairingLinkField.text = "";
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Pairing QR: open the primary server's Web UI → Settings → Devices & identity → Create pairing code, then scan or paste it here. Approve the pending request on the primary device."
+                            color: theme.textMuted
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+                        AppButton {
+                            Layout.fillWidth: root.narrow
                             text: app.onboardingBusy ? "Linking…" : "Link this device to server"
                             iconName: "link"
                             variant: "primary"
@@ -401,6 +439,14 @@ Item {
                 font.pixelSize: 10
                 wrapMode: Text.Wrap
             }
+        }
+    }
+
+    Connections {
+        target: app
+        function onPairQrScanned(payload) {
+            if (app.onboardingRequired)
+                app.pairFromQrPayload(payload, nameField.text);
         }
     }
 }

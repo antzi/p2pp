@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
 
@@ -9,6 +10,14 @@ Item {
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
     readonly property bool narrow: width < 760 || root.mobilePlatform
+
+    function openShareCard() {
+        var source = app.createContactCard();
+        if (source.length === 0)
+            return;
+        shareCardDialog.previewSource = source;
+        shareCardDialog.open();
+    }
 
     PageHeader {
         id: header
@@ -107,26 +116,88 @@ Item {
                         onClicked: regenDialog.open()
                     }
 
-                    Text {
-                        text: "Public key"
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                    }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 10
-                        AppTextField {
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 16
+                        rowSpacing: 12
+
+                        ColumnLayout {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            readOnly: true
-                            mono: true
-                            text: app.identityPkHex
-                            accessibleName: "Public key"
+                            Layout.alignment: Qt.AlignTop
+                            spacing: 8
+
+                            Text {
+                                text: "Public key"
+                                color: theme.textMuted
+                                font.pixelSize: 12
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    readOnly: true
+                                    mono: true
+                                    text: app.identityPkHex
+                                    accessibleName: "Public key"
+                                }
+                                AppButton {
+                                    text: "Copy"
+                                    iconName: "copy"
+                                    onClicked: app.copyText(app.identityPkHex)
+                                }
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppButton {
+                                    text: "Copy link"
+                                    iconName: "link"
+                                    small: true
+                                    accessibleName: "Copy contact link"
+                                    onClicked: app.copyText(app.contactQrUri)
+                                }
+                                AppButton {
+                                    text: root.narrow ? "Share card" : "Create contact card"
+                                    iconName: "qr"
+                                    small: true
+                                    variant: "primary"
+                                    accessibleName: "Create and share contact card"
+                                    onClicked: root.openShareCard()
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Contact QR contains only your public identity ID. Anyone can scan it to add you as a contact."
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
                         }
-                        AppButton {
-                            text: "Copy"
-                            iconName: "copy"
-                            onClicked: app.copyText(app.identityPkHex)
+
+                        Rectangle {
+                            Layout.alignment: root.narrow ? Qt.AlignHCenter : Qt.AlignTop
+                            Layout.preferredWidth: 204
+                            Layout.preferredHeight: 204
+                            radius: 12
+                            color: "#FFFFFF"
+                            border.width: 1
+                            border.color: theme.border
+
+                            Image {
+                                anchors.fill: parent
+                                anchors.margins: 4
+                                source: app.contactQrDataUrl
+                                sourceSize: Qt.size(512, 512)
+                                fillMode: Image.PreserveAspectFit
+                                cache: false
+                                smooth: true
+                                Accessible.role: Accessible.Graphic
+                                Accessible.name: "Contact QR code"
+                            }
                         }
                     }
 
@@ -333,6 +404,104 @@ Item {
             if (!nameField.activeFocus)
                 nameField.text = app.profileName;
         }
+    }
+
+    Dialog {
+        id: shareCardDialog
+        objectName: "shareCardDialog"
+        property string previewSource: ""
+        width: Math.min(460, Overlay.overlay ? Overlay.overlay.width - 28 : 460)
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        padding: 22
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle {
+            color: theme.surface
+            radius: 14
+            border.width: 1
+            border.color: theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            Text {
+                text: "Contact card"
+                color: theme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "This image contains your display name, public identity ID and contact QR code. Share it as a post or file on any channel."
+                color: theme.textMuted
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Rectangle {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: Math.min(320, shareCardDialog.width - 44)
+                Layout.preferredHeight: Math.min(320, shareCardDialog.width - 44) * 1.25
+                radius: 12
+                color: theme.bg
+                border.width: 1
+                border.color: theme.border
+
+                Image {
+                    anchors.fill: parent
+                    anchors.margins: 4
+                    source: shareCardDialog.previewSource
+                    fillMode: Image.PreserveAspectFit
+                    cache: false
+                    Accessible.role: Accessible.Graphic
+                    Accessible.name: "Contact card preview"
+                }
+            }
+            Text {
+                visible: !app.profilePublished
+                Layout.fillWidth: true
+                text: "Your profile is not published yet. Publish it so recipients see this name as a verified profile."
+                color: theme.amber
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: "Close"
+                    variant: "ghost"
+                    onClicked: shareCardDialog.close()
+                }
+                AppButton {
+                    visible: !root.mobilePlatform
+                    text: "Save image"
+                    iconName: "download"
+                    variant: "primary"
+                    onClicked: cardSaveDialog.open()
+                }
+                AppButton {
+                    visible: root.mobilePlatform
+                    text: "Share image"
+                    iconName: "share"
+                    variant: "primary"
+                    onClicked: app.shareContactCard()
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: cardSaveDialog
+        title: "Save contact card"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "png"
+        nameFilters: ["PNG image (*.png)"]
+        onAccepted: app.saveContactCardTo(selectedFile)
     }
 
     Dialog {

@@ -142,6 +142,38 @@ All new canonical formats are algorithm-agile from day one:
 5. Any device can be primary; the flow is symmetric. Desktop can display the QR
    and receive the request over LAN/companion relay; phone scans it later.
 
+#### 3.2.1 QR pairing format (implemented)
+
+Pairing QR codes are deliberately separate from public contact/profile QR
+codes (`peeria://contact/v1/<identity_id>`). A primary server creates a
+short-lived pairing session and the Web UI renders:
+
+```text
+peeria-pair:<8-hex-code>?identity=<64-hex>&secret=<32-hex>&server=<urlencoded http(s) origin>
+```
+
+- `secret` is a 128-bit random one-time pairing secret generated with the
+  session; it is embedded in `pairing_uri` and is required for tokenless
+  request submission (`POST /api/devices/pair/request`) and status polling
+  (`GET /api/devices/pair/requests/<request_id>?secret=...`). Missing or wrong
+  secrets are rejected; admin-token callers and the existing
+  `scripts/peeria-device-pair.py` flow remain compatible.
+- The new device must still be explicitly approved on the primary (`POST
+  /api/devices/pair/approve`), which issues the root-signed certificate and
+  root chain. The approved status includes the primary's P2P `listen_port` so
+  the new device can connect to the primary without receiving the long-lived
+  API token.
+- The Web UI supplies the current browser origin as `server`; it warns when
+  the page is opened via `localhost`/`127.0.0.1` because a phone cannot reach
+  it. The Android app scans the QR in-app, and third-party QR readers can open
+  the link via Android's `peeria-pair:` intent filter. Android/desktop also
+  accept the pairing link pasted manually. The QR is a temporary secret and
+  must not be posted or reused; profile QR codes never authorize device
+  linking.
+- Pairing QR data is validated strictly (code/identity/secret lengths, known
+  query keys, escaped values, http/https server URL without credentials) and the
+  server may be reached only through the URL carried in the QR.
+
 ### 3.3 Device certificate
 
 `peeria-device-cert-v1` canonical fields (length-prefixed signing input;
@@ -828,8 +860,11 @@ Implemented in `core/src/identity.c`, `core/src/daemon.c`,
 `qml/pages/ProfilePage.qml` and `scripts/peeria-device-pair.py`:
 
 - **One-time-code device linking:** primary `POST /api/devices/pair/start`
-  creates a 10-minute code + `peeria-pair:` URI; a new device submits
-  `device_pk`/name/kind via `POST /api/devices/pair/request`; primary approves
+  creates a 10-minute code + `peeria-pair:` URI with a 128-bit pairing
+  secret; a new device submits `device_pk`/name/kind via
+  `POST /api/devices/pair/request` (with the secret for tokenless QR pairing);
+  the Node Web UI renders the pairing QR including the server URL, and primary
+  approves
   (`POST /api/devices/pair/approve`) or rejects; approved request status yields
   the root-signed device certificate + chain, saved by
   `scripts/peeria-device-pair.py` as `device.seed`, `device_cert.json` and
@@ -1010,5 +1045,7 @@ Implemented in `core/include/p2pp/identity.h`, `core/src/identity.c`,
 
 ### Phase 9 — Mobile integration
 
-- Android Keystore / iOS Keychain storage, QR scanning, device renewal prompts,
+- Android Keystore / iOS Keychain storage, device renewal prompts,
   rotation/recovery UI, background sync/notifications using the same core APIs.
+  Android QR scanning and QR-based pairing are implemented in 0.4.0 for the
+  primary-Web-UI pairing flow; iOS remains planned.

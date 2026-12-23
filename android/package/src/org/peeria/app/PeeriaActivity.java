@@ -2,6 +2,7 @@ package org.peeria.app;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -18,6 +19,7 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.widget.Toast;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -43,6 +45,7 @@ public class PeeriaActivity extends QtActivity {
     private static final int REQUEST_PICK_FILE = 4301;
     private static final int REQUEST_CAPTURE_PHOTO = 4302;
     private static final int REQUEST_PICK_FOLDER = 4303;
+    private static final int REQUEST_SCAN_QR = 4304;
     private static final String AUTO_SHARE_PREFS = "peeria_autoshare";
     private static final String KEY_TREE_URI = "tree_uri";
     private static final String KEY_TREE_PATH = "tree_path";
@@ -66,10 +69,12 @@ public class PeeriaActivity extends QtActivity {
     private int pendingCapturePurpose = PURPOSE_POST;
     private String pendingCapturePath = "";
     private Uri pendingCaptureUri = null;
+    private String pendingQrPurpose = "";
     private static boolean qtReady = false;
     private static String pendingShareText = "";
     private static String pendingSharePath = "";
     private static String pendingShareName = "";
+    private static String pendingQrPayload = "";
     private static final ArrayList<String> pendingSharePaths = new ArrayList<>();
     private static final ArrayList<String> pendingShareNames = new ArrayList<>();
 
@@ -83,6 +88,8 @@ public class PeeriaActivity extends QtActivity {
                                                         String[] names);
     private static native void nativeFolderPicked(String path, String name);
     private static native void nativeFolderPickFailed(String error);
+    private static native void nativeQrScanned(String payload, String error,
+                                               String purpose);
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -95,6 +102,7 @@ public class PeeriaActivity extends QtActivity {
         super.onCreate(savedInstanceState);
         applySystemBarInsets();
         handleShareIntent(getIntent());
+        handleQrIntent(getIntent());
     }
 
     /**
@@ -163,10 +171,27 @@ public class PeeriaActivity extends QtActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleShareIntent(intent);
+        handleQrIntent(intent);
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQUEST_SCAN_QR) {
+            final String purpose = pendingQrPurpose;
+            pendingQrPurpose = "";
+            if (resultCode == RESULT_OK && data != null) {
+                String payload = data.getStringExtra(QrScanActivity.EXTRA_PAYLOAD);
+                String error = data.getStringExtra(QrScanActivity.EXTRA_ERROR);
+                nativeQrScanned(payload == null ? "" : payload,
+                        error == null ? "" : error, purpose);
+            } else {
+                String error = data != null
+                        ? data.getStringExtra(QrScanActivity.EXTRA_ERROR) : "";
+                nativeQrScanned("", error == null || error.isEmpty()
+                        ? "cancelled" : error, purpose);
+            }
+            return;
+        }
         if (requestCode == REQUEST_PICK_FOLDER) {
             if (resultCode != RESULT_OK || data == null || data.getData() == null) {
                 nativeFolderPickFailed("No folder selected");
@@ -494,10 +519,98 @@ public class PeeriaActivity extends QtActivity {
         });
     }
 
+    /** Called from C++ to launch the in-app QR scanner for a contact or pairing code. */
+    public static void startQrScanner(Activity activity, String purpose) {
+        if (activity == null)
+            return;
+        final String cleanPurpose = purpose == null ? "" : purpose;
+        activity.runOnUiThread(() -> {
+            if (!(activity instanceof PeeriaActivity)) {
+                nativeQrScanned("", "QR scanner requires the Peeria activity",
+                        cleanPurpose);
+                return;
+            }
+            PeeriaActivity peeria = (PeeriaActivity) activity;
+            peeria.pendingQrPurpose = cleanPurpose;
+            Intent intent = new Intent(activity, QrScanActivity.class);
+            intent.putExtra(QrScanActivity.EXTRA_PURPOSE, cleanPurpose);
+            try {
+                peeria.startActivityForResult(intent, REQUEST_SCAN_QR);
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not launch QR scanner", exc);
+                peeria.pendingQrPurpose = "";
+                nativeQrScanned("", "Could not launch QR scanner", cleanPurpose);
+            }
+        });
+    }
+
+    /** Called from C++ to share a generated PNG (for example a contact card). */
+    public static void shareImage(Activity activity, String path, String title) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                File file = new File(path == null ? "" : path);
+                if (!file.exists() || file.length() == 0)
+                    throw new IOException("Image file not found");
+                Uri uri = FileProvider.getUriForFile(activity,
+                        activity.getPackageName() + ".qtprovider", file);
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType("image/png");
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                if (title != null && !title.isEmpty())
+                    send.putExtra(Intent.EXTRA_TITLE, title);
+                send.setClipData(ClipData.newRawUri(
+                        title == null || title.isEmpty() ? "Peeria contact card" : title,
+                        uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(send,
+                        title == null || title.isEmpty() ? "Share image" : title);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivity(chooser);
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not share image", exc);
+                Toast.makeText(activity, "Could not share image",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     /** Called from C++ once the Qt/QML shell is loaded and can accept events. */
     public static void notifyQtReady() {
         qtReady = true;
         dispatchPendingShare();
+        dispatchPendingQr();
+    }
+
+    private void handleQrIntent(Intent intent) {
+        if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()))
+            return;
+        String payload = intent.getDataString();
+        if (payload == null && intent.getData() != null)
+            payload = intent.getData().toString();
+        if (payload == null || payload.isEmpty())
+            return;
+        if (!payload.startsWith("peeria://contact/") &&
+                !payload.startsWith("peeria-pair:"))
+            return;
+        Log.i("PeeriaActivity", "Received QR deep link (" +
+                payload.length() + " chars)");
+        setIntent(new Intent(Intent.ACTION_MAIN));
+        queueQrPayload(payload);
+    }
+
+    private static synchronized void queueQrPayload(String payload) {
+        pendingQrPayload = payload;
+        dispatchPendingQr();
+    }
+
+    private static synchronized void dispatchPendingQr() {
+        if (!qtReady || pendingQrPayload.isEmpty())
+            return;
+        final String payload = pendingQrPayload;
+        pendingQrPayload = "";
+        nativeQrScanned(payload, "", "");
     }
 
     private void handleShareIntent(Intent intent) {

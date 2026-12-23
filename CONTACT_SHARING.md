@@ -6,6 +6,38 @@ shared contact profiles are re-shared. It extends the stable identity and
 endorsement model in [IDENTITY.md](IDENTITY.md) and the catalog feed model in
 [CATALOG.md](CATALOG.md).
 
+## Contact QR and share card
+
+The desktop, Android and Node Web UI show a QR code for the user's stable
+identity ID on the Profile / Identity view. The generated payload is versioned
+and public:
+
+```text
+peeria://contact/v1/<64-hex identity_id>
+```
+
+A raw 64-hex identity is also accepted by the scanners/Add Person inputs for
+convenience. The QR contains no secret, display name or endpoint data; after a
+contact is added, the normal mediated profile fetch and signature verification
+provide the current name.
+
+All UI versions also generate a contact-card image (1080×1350 PNG) containing
+the display name, readable grouped identity ID, a high-error-correction QR and
+Peeria branding. Desktop saves the PNG through a file dialog, Android shares it
+through the system share sheet, and the Web UI downloads it or invokes Web
+Share. The contact-card image is unsigned; the QR still resolves to the key and
+recipients verify the signed profile through the normal flow. If the name is
+not yet published, the UI warns before sharing so recipients do not see an
+unverified name claim.
+
+On Android, **People → Scan** and the Add Person dialog launch the in-app QR
+scanner. Third-party QR reader apps can open the same `peeria://contact/v1/...`
+link through the exported `VIEW` intent filter. Scanned IDs open the Add Person
+dialog prefilled and always require explicit confirmation; own IDs, existing
+contacts and non-Peeria QR codes are rejected. Device-linking QR codes use the
+separate `peeria-pair:` format described in [IDENTITY.md](IDENTITY.md) and can
+never add a contact or authorize a device.
+
 ## Goals
 
 - Let a user share a known contact (a person's stable `identity_id` and signed

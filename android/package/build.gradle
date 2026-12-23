@@ -19,6 +19,8 @@ apply plugin: 'com.android.application'
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
     implementation 'androidx.core:core:1.16.0'
+    /* Pure-Java QR decoder used by QrScanActivity; no native libs. */
+    implementation 'com.google.zxing:core:3.5.3'
 }
 
 android {

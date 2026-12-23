@@ -361,5 +361,9 @@ ApplicationWindow {
             feedPage.acceptSharedBatch(text, paths, names);
             toast.show("Shared content is ready to post");
         }
+        function onContactQrScanned(pkHex) {
+            window.goToPage(2);
+            peoplePage.openContactFromQr(pkHex);
+        }
     }
 }

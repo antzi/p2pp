@@ -21,9 +21,10 @@
 #include "media.h"
 #include "worker_controller.h"
 #include "web_ui_embedded.h"
+#include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.3.1"
+#define PEERIA_VERSION "0.4.0"
 #endif
 
 namespace {
@@ -726,7 +727,7 @@ HttpResponse htmlResponse()
     resp.contentType = "text/html; charset=utf-8";
     resp.body = kWebUiHtml;
     resp.headers.emplace_back("Content-Security-Policy",
-                              "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; media-src 'self' blob: https: http:; img-src 'self' data: https: http:");
+                              "default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' blob: https: http:; img-src 'self' data: https: http:");
     return resp;
 }
 
@@ -812,10 +813,23 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         resp.body.clear();
         return resp;
     }
+    if (path == "/qrcode.js" && (method == "GET" || method == "HEAD")) {
+        HttpResponse resp;
+        resp.status = 200;
+        resp.contentType = "application/javascript; charset=utf-8";
+        resp.body = kQrCodegenJs;
+        if (method == "HEAD")
+            resp.suppressBody = true;
+        return resp;
+    }
     if (path == "/api/health" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"status\":\"ok\"}\n");
     }
     const bool control_path = path.rfind("/api/companion/control/", 0) == 0;
+    const bool pairing_exchange_path =
+        (path == "/api/devices/pair/request" && method == "POST") ||
+        (path.rfind("/api/devices/pair/requests/", 0) == 0 && method == "GET");
+    const bool request_authorized = authorized(req, cfg);
     if (control_path) {
         auto header = [&](const std::string &name) -> std::string {
             auto it = req.headers.find(name);
@@ -831,7 +845,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                          header("x-peeria-root-chain"),
                                          control_error))
             return jsonError(401, control_error);
-    } else if (!authorized(req, cfg)) {
+    } else if (!request_authorized && !pairing_exchange_path) {
         return jsonError(401, "unauthorized: provide X-Peeria-Token or ?token=");
     }
 
@@ -934,8 +948,14 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path.rfind("/api/devices/pair/requests/", 0) == 0 && method == "GET") {
         const std::string request_id = path.substr(
             std::string("/api/devices/pair/requests/").size());
+        const bool need_secret = !request_authorized;
+        const auto sit = req.query.find("secret");
+        const std::string secret = sit == req.query.end() ? std::string() : sit->second;
+        if (need_secret && secret.empty())
+            return jsonError(401, "pairing secret is required");
         std::string response, err;
-        if (!node.devicePairRequestStatus(request_id, response, err))
+        if (!node.devicePairRequestStatus(request_id, response, err,
+                                          secret, need_secret))
             return jsonError(404, err);
         return jsonResponse(200, response);
     }
@@ -1796,11 +1816,15 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, response);
     }
     if (path == "/api/devices/pair/request") {
+        const bool need_secret = !request_authorized;
+        const std::string secret = body.getString("secret", "");
+        if (need_secret && secret.empty())
+            return jsonError(401, "pairing secret is required");
         std::string response, err;
         if (!node.devicePairRequest(
                 body.getString("code", ""), body.getString("device_pk", ""),
                 body.getString("name", ""), body.getString("kind", "desktop"),
-                response, err))
+                response, err, secret, need_secret))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

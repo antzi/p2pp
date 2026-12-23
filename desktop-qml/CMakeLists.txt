@@ -21,6 +21,7 @@ add_executable(peeria_desktop
     src/worker_controller_client.cpp
     src/byo_vm_client.cpp
     src/own_device_sync.cpp
+    src/qr_share.cpp
 )
 
 target_compile_definitions(peeria_desktop PRIVATE
@@ -35,6 +36,7 @@ target_include_directories(peeria_desktop PRIVATE
 target_link_libraries(peeria_desktop
     PRIVATE
         peeria_catalog
+        peeria_qrcodegen
         p2pp_core
         Qt6::Quick
         Qt6::QuickControls2

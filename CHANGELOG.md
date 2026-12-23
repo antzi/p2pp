@@ -11,6 +11,41 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.4.0 — 2026-12-24
+
+- Added contact QR sharing on every UI version: the desktop, Android and Node
+  Web UI Profile/Identity views render a QR for the versioned public contact
+  payload `peeria://contact/v1/<identity-id>` (generated offline with the
+  vendored MIT-licensed Nayuki C++ and Kazuhiko Arase JS QR encoders). Desktop
+  and Android also generate a high-resolution 1080×1350 contact-card PNG with
+  display name, readable identity ID, QR code and Peeria branding; desktop saves
+  it through a file dialog, Android shares it through the system share sheet
+  (`FileProvider`), and the Web UI downloads it or uses Web Share.
+- Added Android QR scanning for both contact and device-pairing codes using a
+  self-contained Camera2 `QrScanActivity` and pure-Java ZXing core decoder
+  (no Play Services or native ML/Camera libraries; 16 KB packaging checks stay
+  unchanged). Contact scans open the existing Add Person confirmation prefilled
+  with the ID; duplicates, own ID and wrong QR type are rejected with messages.
+- Device-linking QR codes are now separate, short-lived secrets distinct from
+  public profile QR codes. `POST /api/devices/pair/start` now issues a 128-bit
+  pairing secret embedded in the `peeria-pair:` URI; the Node Web UI displays a
+  pairing QR containing the pairing code, identity, secret and current server
+  URL (warning if the Web UI was opened via localhost). New devices can submit
+  and poll their own pairing request using only the QR code/secret — no admin
+  API token — while approval remains explicit on the primary device. Approved
+  status advertises the primary P2P listen port so QR-paired mobile/desktop
+  clients can link without the long-lived API token. Existing token-authenticated
+  script and onboarding flows remain compatible.
+- Added Android `VIEW` intent filters for `peeria://contact/...` and
+  `peeria-pair:...` links opened from third-party QR readers, with strict shared
+  payload validation, cold/warm-start queuing, and no automatic contact add.
+  Android declares the `CAMERA` permission only for the in-app QR scanner
+  (frames are processed locally, never stored or uploaded) and shares generated
+  contact-card images via the existing app FileProvider.
+- Added `test_qr_payload`, `test_qr_pairing_contacts` and static QR/UI/docs
+  wiring checks; updated Play Store permission/privacy notes and Android/Web UI
+  documentation.
+
 ## 0.3.1 — 2026-12-23
 
 - Linux packaging portability: build and statically link the bundled

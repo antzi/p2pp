@@ -57,11 +57,25 @@ Dialog {
         Text {
             Layout.fillWidth: true
             text: root.mode === "add"
-                  ? "Contacts are identified by their 64-character public key (hex). Ask the person for their key from their Profile page."
+                  ? "Contacts are identified by their 64-character public key (hex). Ask the person for their key or scan their Profile contact QR code."
                   : "Update how this person appears in your contacts and how their shared files are handled."
             color: theme.textMuted
             font.pixelSize: 12
             wrapMode: Text.Wrap
+        }
+
+        AppButton {
+            visible: root.mode === "add" &&
+                     (Qt.platform.os === "android" || Qt.platform.os === "ios")
+            Layout.fillWidth: true
+            text: "Scan contact QR code"
+            iconName: "scan"
+            small: true
+            accessibleName: "Scan contact QR code"
+            onClicked: {
+                root.close();
+                app.scanQrCode("contact");
+            }
         }
 
         Text { text: "Public key"; color: theme.textMuted; font.pixelSize: 12 }

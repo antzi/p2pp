@@ -30,6 +30,7 @@ qt_add_executable(peeria_android
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/worker_controller_client.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/byo_vm_client.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/own_device_sync.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-qml/src/qr_share.cpp
 )
 
 target_compile_definitions(peeria_android PRIVATE
@@ -44,6 +45,7 @@ target_include_directories(peeria_android PRIVATE
 
 target_link_libraries(peeria_android PRIVATE
     peeria_catalog
+    peeria_qrcodegen
     p2pp_core
     Qt6::Core
     Qt6::Gui

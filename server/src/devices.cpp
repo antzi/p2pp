@@ -506,9 +506,10 @@ bool Node::devicePairStart(std::string &response_json, std::string &error)
     PairingSession session;
     session.id = randomHex(8);
     session.code = randomHex(4);
+    session.secret = randomHex(16);
     session.created_at = now;
     session.expires_at = now + 600;
-    if (session.id.empty() || session.code.empty()) {
+    if (session.id.empty() || session.code.empty() || session.secret.empty()) {
         error = "random generation failed";
         return false;
     }
@@ -520,7 +521,8 @@ bool Node::devicePairStart(std::string &response_json, std::string &error)
            << ",\"identity_pk\":" << quote(m_identity_pk_hex)
            << ",\"root_pk\":" << quote(m_root_pk_hex)
            << ",\"pairing_uri\":" << quote("peeria-pair:" + session.code +
-                                           "?identity=" + m_identity_pk_hex);
+                                           "?identity=" + m_identity_pk_hex +
+                                           "&secret=" + session.secret);
     response_json = makeOkFields(fields.str());
     return true;
 }
@@ -528,7 +530,8 @@ bool Node::devicePairStart(std::string &response_json, std::string &error)
 bool Node::devicePairRequest(const std::string &code,
                              const std::string &device_pk,
                              const std::string &name, const std::string &kind,
-                             std::string &response_json, std::string &error)
+                             std::string &response_json, std::string &error,
+                             const std::string &secret, bool require_secret)
 {
     std::lock_guard<std::mutex> lock(m_devices_mutex);
     if (!m_has_root_key) {
@@ -538,6 +541,7 @@ bool Node::devicePairRequest(const std::string &code,
     const uint64_t now = nowUnix();
     const std::string clean_code = lower(code);
     const std::string clean_pk = lower(device_pk);
+    const std::string clean_secret = lower(secret);
     if (!looksLikeHex(clean_pk, 64)) {
         error = "device_pk must be 64 hexadecimal characters";
         return false;
@@ -560,9 +564,15 @@ bool Node::devicePairRequest(const std::string &code,
         error = "pairing code is invalid or expired";
         return false;
     }
+    if ((require_secret || !clean_secret.empty()) &&
+        (clean_secret.empty() || sit->secret != clean_secret)) {
+        error = "pairing code is invalid or expired";
+        return false;
+    }
     PairingRequest req;
     req.id = randomHex(8);
     req.code = sit->code;
+    req.secret = sit->secret;
     req.device_pk = clean_pk;
     req.name = sanitizeName(name);
     req.kind = sanitizeKind(kind);
@@ -644,6 +654,7 @@ bool Node::devicePairApprove(const std::string &request_id,
            << ",\"status\":\"approved\""
            << ",\"identity_pk\":" << quote(m_identity_pk_hex)
            << ",\"root_pk\":" << quote(m_root_pk_hex)
+           << ",\"listen_port\":" << m_cfg.listen_port
            << ",\"root_chain\":" << jsonStringArray(m_root_chain_tokens)
            << ",\"device\":" << entryJson(entry, false, false, now)
            << ",\"directory_revision\":" << m_device_directory.revision;
@@ -675,7 +686,9 @@ bool Node::devicePairReject(const std::string &request_id,
 
 bool Node::devicePairRequestStatus(const std::string &request_id,
                                    std::string &response_json,
-                                   std::string &error)
+                                   std::string &error,
+                                   const std::string &secret,
+                                   bool require_secret)
 {
     std::lock_guard<std::mutex> lock(m_devices_mutex);
     auto rit = std::find_if(m_pair_requests.begin(), m_pair_requests.end(),
@@ -686,12 +699,20 @@ bool Node::devicePairRequestStatus(const std::string &request_id,
         error = "pairing request not found";
         return false;
     }
+    if (require_secret) {
+        const std::string clean_secret = lower(secret);
+        if (clean_secret.empty() || rit->secret != clean_secret) {
+            error = "pairing request not found";
+            return false;
+        }
+    }
     std::ostringstream fields;
     fields << "\"request_id\":" << quote(rit->id)
            << ",\"status\":" << quote(rit->status)
            << ",\"expires_at\":" << rit->expires_at
            << ",\"identity_pk\":" << quote(m_identity_pk_hex)
-           << ",\"root_pk\":" << quote(m_root_pk_hex);
+           << ",\"root_pk\":" << quote(m_root_pk_hex)
+           << ",\"listen_port\":" << m_cfg.listen_port;
     if (rit->status == "approved" && !rit->cert_token.empty()) {
         DeviceDirectoryEntry entry;
         if (parseCertEntry(rit->cert_token, entry)) {
