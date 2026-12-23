@@ -989,7 +989,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
-                        text: "Peeria keeps a foreground notification while syncing, receiving messages and sharing retained media in the background. Allow notifications and exclude Peeria from aggressive battery optimization if your phone stops background sync."
+                        text: "Peeria keeps a foreground notification while syncing, receiving messages and sharing retained media in the background. Allow notifications and exclude Peeria from aggressive battery optimization if your phone stops background sync. Android may pause long-running background sync after its time limit; reopen Peeria to resume."
                         color: theme.textMuted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap

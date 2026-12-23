@@ -1,0 +1,16 @@
+Peeria is a free, independent, peer-to-peer social network, media-sharing and messaging app. There is no central service provider, no account sign-up and no gatekeeper: your identity is a key pair that stays under your control, and your people, media and conversations are exchanged directly with the contacts you choose.
+
+FEATURES
+• Feed — publish signed posts with text, photos, videos or audio, react and comment, and follow posts shared by your contacts.
+• Messages — private one-to-one conversations with catalog media and file attachments, including offline queueing.
+• People — add contacts by public key, endorse people, share a contact's signed profile with all your contacts or send a private signed contact card, and inspect signed profile and device-directory verification.
+• Catalog sharing — share files and folders as signed collections that peers can fetch, cache, pin and seed.
+• Profiles — publish a signed profile so contacts can recognize you and find the media you share.
+• Transfers — see cached and shared collections, pin or fetch media, and manage local cache state.
+• Multiple devices — link devices under one stable identity with delegated certificates, key rotation and encrypted own-device sync.
+• Background sync — a foreground service keeps Peeria syncing and seeding while the app is not on screen. Android may pause background sync after extended background time; reopen Peeria to resume.
+
+PRIVACY
+Peeria has no central servers, analytics, advertising or tracking SDKs. Identity seeds are encrypted with Android Keystore-backed AES-256-GCM. Contacts, messages, profiles and media are stored on your device and exchanged with peers you choose to connect to. Information you publish or share can be seen and retained by those peers.
+
+Peeria is free software licensed under the GNU GPLv3. Source code and issue tracking: https://github.com/antzi/p2pp

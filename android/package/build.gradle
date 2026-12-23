@@ -5,7 +5,7 @@ buildscript {
     }
 
     dependencies {
-        classpath 'com.android.tools.build:gradle:7.4.1'
+        classpath 'com.android.tools.build:gradle:8.6.1'
     }
 }
 
@@ -22,6 +22,7 @@ dependencies {
 }
 
 android {
+    namespace 'org.peeria.app'
     /*******************************************************
      * The following variables:
      * - androidBuildToolsVersion,
@@ -35,15 +36,18 @@ android {
      * Changing them manually might break the compilation!
      *******************************************************/
 
-    // Qt 6.6's Android Gradle plugin (7.4.1) is validated against API 34 /
-    // build-tools 34.0.0. Keep these pinned even if newer SDK platforms are
-    // installed alongside it.
-    compileSdkVersion 34
-    buildToolsVersion "34.0.0"
+    // Play Store releases target Android 15 (API 35) so Android 15's
+    // six-hour dataSync foreground-service timeout handling is compiled.
+    compileSdkVersion 35
+    buildToolsVersion "35.0.0"
     ndkVersion androidNdkVersion
 
     // Extract native libraries from the APK
-    packagingOptions.jniLibs.useLegacyPackaging true
+    packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
+    }
 
     sourceSets {
         main {
@@ -78,6 +82,7 @@ android {
 
     defaultConfig {
         resConfig "en"
+        applicationId "org.peeria.app"
         minSdkVersion qtMinSdkVersion
         targetSdkVersion qtTargetSdkVersion
         ndk.abiFilters = qtTargetAbiList.split(",")

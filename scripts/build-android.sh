@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Build the Peeria Qt Quick Android application (Phase 9 developer build).
+# Build the Peeria Qt Quick Android application (Phase 9).
 #
 # Requirements:
 #   - Qt 6 for Android (tested with Qt 6.6.3, e.g. installed with aqtinstall)
 #     and the matching desktop Qt host tools for QT_HOST_PATH.
-#   - Android SDK with platform 34, build-tools 34.0.0 and NDK 25.1.8937393.
-#   - JDK 17 (Qt 6.6's Android Gradle plugin 7.4.1 needs a Java 17 toolchain).
+#   - Android SDK with platform 35, build-tools 35.0.0 and NDK 25.1.8937393.
+#   - JDK 17 (Gradle 8.7 + Android Gradle Plugin 8.6.1).
+#   - Network access on first build so the Gradle wrapper can fetch Gradle 8.7
+#     and AGP 8.6.1 (subsequent builds use the Gradle cache).
 #
 # Environment overrides:
 #   PEERIA_QT_ANDROID   Qt Android kit dir (e.g. .../6.6.3/android_arm64_v8a)
@@ -16,6 +18,9 @@
 #   PEERIA_ANDROID_KEYSTORE_PATH / PEERIA_ANDROID_KEYSTORE_PASSWORD /
 #   PEERIA_ANDROID_KEY_ALIAS / PEERIA_ANDROID_KEY_PASSWORD
 #                       Optional release signing keystore for --release builds
+#   PEERIA_ANDROID_VERSION_CODE
+#                       Optional integer versionCode (default 1); increment for
+#                       every Play Store upload
 #
 # Usage:
 #   scripts/build-android.sh [--build-dir DIR] [--release] [--aab] [--clean] [--help]
@@ -109,11 +114,11 @@ if [ -z "${ANDROID_NDK_ROOT:-}" ] || [ ! -d "$ANDROID_NDK_ROOT" ]; then
 fi
 export ANDROID_NDK_ROOT
 
-if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-34" ] ||
-   [ ! -d "$ANDROID_SDK_ROOT/build-tools/34.0.0" ]; then
-    echo "Android SDK platform 34 and build-tools 34.0.0 are required (Qt 6.6 AGP 7.4.1)." >&2
+if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-35" ] ||
+   [ ! -d "$ANDROID_SDK_ROOT/build-tools/35.0.0" ]; then
+    echo "Android SDK platform 35 and build-tools 35.0.0 are required (targetSdk 35)." >&2
     echo "Install them with sdkmanager, e.g.:" >&2
-    echo "  sdkmanager \"platforms;android-34\" \"build-tools;34.0.0\" \"ndk;25.1.8937393\"" >&2
+    echo "  sdkmanager \"platforms;android-35\" \"build-tools;35.0.0\" \"ndk;25.1.8937393\"" >&2
     exit 1
 fi
 
@@ -178,6 +183,17 @@ fi
 echo "Build      : $BUILD_DIR ($BUILD_TYPE, $ABI, $TARGET)"
 echo "Signing    : $SIGNING_STATUS"
 
+CMAKE_EXTRA_ARGS=()
+if [ -n "${PEERIA_ANDROID_VERSION_CODE:-}" ]; then
+    case "$PEERIA_ANDROID_VERSION_CODE" in
+        ''|*[!0-9]*)
+            echo "PEERIA_ANDROID_VERSION_CODE must be a positive integer" >&2
+            exit 2
+            ;;
+    esac
+    CMAKE_EXTRA_ARGS+=("-DPEERIA_ANDROID_VERSION_CODE=$PEERIA_ANDROID_VERSION_CODE")
+fi
+
 "$QT_ANDROID/bin/qt-cmake" -S "$ROOT" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DQT_HOST_PATH="$QT_HOST" \
@@ -185,7 +201,17 @@ echo "Signing    : $SIGNING_STATUS"
     -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
     -DANDROID_ABI="$ABI" \
     -DANDROID_PLATFORM=android-24 \
-    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+    "${CMAKE_EXTRA_ARGS[@]}"
+
+# Qt 6.6 ships Gradle 8.3, which is too old for current Android Gradle Plugin
+# versions needed for targetSdk 35. Use the repository's pinned wrapper
+# distribution (Gradle 8.7 + AGP 8.6.1).
+if [ -f "$ROOT/android/package/gradle/wrapper/gradle-wrapper.properties" ]; then
+    mkdir -p "$BUILD_DIR/android/android-build/gradle/wrapper"
+    cp "$ROOT/android/package/gradle/wrapper/gradle-wrapper.properties" \
+       "$BUILD_DIR/android/android-build/gradle/wrapper/gradle-wrapper.properties"
+fi
 
 cmake --build "$BUILD_DIR" --target "$TARGET" -j"$(nproc)"
 

@@ -89,7 +89,13 @@ recommends upgrading when the latest published version is newer.
   dismissal/hiding (`POST /api/contacts/shares/dismiss`, desktop Hide) without
   network withdrawal. Contact cards can optionally carry the subject's
   root-signed device-directory snapshot (verified with rollback/fork checks and
-  shown as device counts in Node/desktop/mobile People views).
+  shown as device counts in Node/desktop/mobile People views). Android release
+  readiness: bumped targetSdk to 35 (Android 15) with Gradle 8.7/AGP 8.6.1,
+  added Android 15 `Service.onTimeout` foreground-service handling with a
+  "Background sync paused" notification and resume-on-open behavior,
+  configurable `PEERIA_ANDROID_VERSION_CODE`, and added Play Store listing
+  text, privacy policy and Play Console/FGS/data-safety declaration notes
+  under `android/play-store/`.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

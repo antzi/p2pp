@@ -27,6 +27,7 @@ public class PeeriaBackgroundService extends Service {
     public static final String ACTION_STOP = "org.peeria.app.action.STOP_PEERIA_SERVICE";
     public static final int NOTIFICATION_ID = 4201;
     public static final int NOTIFICATION_PERMISSION_REQUEST = 4202;
+    public static final int TIMEOUT_NOTIFICATION_ID = 4203;
 
     @Override
     public void onCreate() {
@@ -44,6 +45,9 @@ public class PeeriaBackgroundService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null)
+            manager.cancel(TIMEOUT_NOTIFICATION_ID);
         Notification notification = buildNotification();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIFICATION_ID, notification,
@@ -52,6 +56,31 @@ public class PeeriaBackgroundService extends Service {
             startForeground(NOTIFICATION_ID, notification);
         }
         return START_STICKY;
+    }
+
+    /**
+     * Android 15+ limits targetSdk 35+ dataSync foreground services to six
+     * hours per 24-hour period. Stop gracefully and tell the user to reopen
+     * Peeria (which restarts the service and resets the budget).
+     */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.w("PeeriaBackgroundService",
+                "Foreground dataSync timeout reached; pausing background sync");
+        NotificationManager manager = getSystemService(NotificationManager.class);
+        if (manager != null) {
+            try {
+                manager.notify(TIMEOUT_NOTIFICATION_ID, buildTimeoutNotification());
+            } catch (Exception exc) {
+                Log.w("PeeriaBackgroundService",
+                        "Could not post background timeout notification", exc);
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        else
+            stopForeground(true);
+        stopSelf(startId);
     }
 
     @Override
@@ -113,6 +142,36 @@ public class PeeriaBackgroundService extends Service {
                         "Stop", stopPending);
         if (contentIntent != null)
             builder.setContentIntent(contentIntent);
+        return builder.build();
+    }
+
+    private Notification buildTimeoutNotification() {
+        Notification.Builder builder;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            builder = new Notification.Builder(this, CHANNEL_ID);
+        else
+            builder = new Notification.Builder(this);
+        Intent openIntent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (openIntent != null) {
+            openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP |
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M)
+                flags |= PendingIntent.FLAG_IMMUTABLE;
+            PendingIntent contentIntent = PendingIntent.getActivity(this, 2,
+                    openIntent, flags);
+            builder.setContentIntent(contentIntent);
+        }
+        builder.setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Background sync paused")
+                .setContentText("Android's background time limit was reached. Open Peeria to resume syncing and sharing.")
+                .setStyle(new Notification.BigTextStyle().bigText(
+                        "Android's background time limit was reached. Open Peeria to resume syncing and sharing."))
+                .setAutoCancel(true)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(Notification.CATEGORY_STATUS)
+                .setPriority(Notification.PRIORITY_DEFAULT);
         return builder.build();
     }
 

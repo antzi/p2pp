@@ -52,8 +52,8 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --install \
-            "platforms;android-34" \
-            "build-tools;34.0.0" \
+            "platforms;android-35" \
+            "build-tools;35.0.0" \
             "ndk;25.1.8937393"
 
       - name: Install Qt 6.6.3 for Android (arm64, x86_64 and host tools)

@@ -1,4 +1,4 @@
-# Peeria for Android (Phase 9 developer spike)
+# Peeria for Android (Phase 9)
 
 This directory contains the Qt 6 Quick/QML Android target. It reuses the shared
 C++ core, catalog client, `AppController`/`CoreThread` bridge and the `qml/`
@@ -10,9 +10,12 @@ UI module from the desktop app, with a thin Android entry point in
 - Qt 6 for Android (`android_arm64_v8a` for phones; add `android_x86_64` only
   for the x86_64 emulator) and the matching desktop host Qt for `QT_HOST_PATH`.
   The spike is currently built/tested with Qt 6.6.3.
-- Android SDK platform `android-34`, build-tools `34.0.0`, and NDK
-  `25.1.8937393` (Qt 6.6's AGP 7.4.1 toolchain).
-- JDK 17 (`PEERIA_JAVA_HOME`). Newer JDKs fail the old AGP/R8 dexer.
+- Android SDK platform `android-35`, build-tools `35.0.0`, and NDK
+  `25.1.8937393` (targetSdk 35 / Android 15).
+- JDK 17 (`PEERIA_JAVA_HOME`). The build uses Gradle 8.7 and Android Gradle
+  Plugin 8.6.1 (pinned under `android/package/gradle/wrapper/`); the first
+  build needs network access so the Gradle wrapper/AGP can be fetched into the
+  Gradle cache.
 
 Example one-time Qt/Qt-Android setup on Linux:
 
@@ -20,7 +23,7 @@ Example one-time Qt/Qt-Android setup on Linux:
 pip install aqtinstall
 aqt install-qt linux android 6.6.3 android_arm64_v8a -m qtmultimedia \
     --autodesktop -O "$HOME/.local/qt-android"
-sdkmanager "platforms;android-34" "build-tools;34.0.0" \
+sdkmanager "platforms;android-35" "build-tools;35.0.0" \
     "ndk;25.1.8937393"
 ```
 
@@ -55,8 +58,11 @@ PEERIA_ANDROID_KEY_PASSWORD=... \
 # omit --aab for a signed APK instead of an AAB
 ```
 
-The script configures with `qt-cmake`, builds the `apk` target and prints the
-APK path under `build-android/android/android-build/build/outputs/apk/`.
+The script configures with `qt-cmake`, installs the repository's Gradle 8.7
+wrapper properties into the generated Android build, builds the `apk`/`aab`
+target and prints the artifact path under `build-android/android/android-build/`.
+Set `PEERIA_ANDROID_VERSION_CODE` to a new integer for every Play Store upload
+(default `1`).
 Debug builds are signed for `adb install -r`; release builds need a release
 keystore configured separately. When `android/prebuilt/openssl/<abi>/libssl_3.so`
 and `libcrypto_3.so` exist, CMake bundles them into the APK through
@@ -85,7 +91,10 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   resume after Stop, so the embedded core keeps syncing/seeding when the
   activity is backgrounded. `android.app.background_running=true` keeps Qt
   event loops alive while suspended; Android 13+ notification permission is
-  requested via the Qt activity.
+  requested via the Qt activity. The app targets SDK 35; on Android 15+ the
+  service handles the six-hour `dataSync` foreground-service timeout via
+  `Service.onTimeout(int, int)`, stops foreground mode gracefully, posts a
+  "Background sync paused" notification and resumes when Peeria is reopened.
 - Native Android document picker, camera capture and share intents:
   `PeeriaActivity` extends QtActivity and uses Storage Access Framework
   `ACTION_OPEN_DOCUMENT` to pick attachments for Feed posts, Messages and file
@@ -114,8 +123,10 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   non-exportable AndroidKeyStore key (`peeria.identity.seed.v1`). Existing raw
   seed files are migrated into the Keystore on first load and removed.
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
-  icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
-  multicast permissions) and custom FileProvider paths.
+  icon, minSdk 24/targetSdk 35, network/foreground-service/notification/
+  multicast permissions) and custom FileProvider paths. Play Store listing
+  text, privacy policy and Play Console/FGS/data-safety declaration notes are
+  in `android/play-store/`.
 - Mobile layout polish: touch-height buttons, Messages switches to a
   single-pane conversation list/thread view with a "Chats" back button on
   narrow/mobile screens, People is responsive with a contact Share action and
@@ -141,16 +152,18 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   propagate on the next foreground refresh. Desktop-only BYO-VM provisioning
   is hidden on mobile; the worker/child-node pages are not in the mobile
   navigation yet.
-- **Background/release hardening:** background start-on-boot is not
-  implemented (Android does not allow starting the Qt activity from a boot
-  receiver); the app targets SDK 34, so Android 15's 6-hour `dataSync`
-  foreground-service timeout is not yet triggered, but bumping to targetSdk 35
-  will require an explicit `Service.onTimeout` fallback or a Play-reviewed
-  `specialUse`/other foreground-service strategy. The in-app Background sync
-  card links to app/notification/battery settings for OEM battery managers.
-  Optional biometric user-auth gating for the Keystore key, final touch/
-  safe-area polish, media playback on real hardware, opportunistic/limited
-  default retention role and Play Store listing metadata remain. Signed
-  release APK/AAB builds and `--aab` packaging are implemented via
+- **Background/release hardening:** start-on-boot is intentionally not
+  implemented. Android 15 restricts launching `dataSync` foreground services
+  from `BOOT_COMPLETED`, and Peeria should not start background syncing
+  without user action; opening the app (or `onResume`) restarts the service.
+  Android 15's six-hour threshold is handled by `Service.onTimeout` with a
+  graceful stop and "Background sync paused" notification, and the in-app
+  Background sync card links to app/notification/battery settings for OEM
+  battery managers. Remaining before production: Play Store graphics (512×512
+  icon, feature graphic, real-device screenshots), physical-device validation
+  (camera capture, media playback, background/timeout behavior), optional
+  biometric user-auth gating for the Keystore key, final touch/safe-area
+  polish, and opportunistic/limited default retention role. Signed release
+  APK/AAB builds and `--aab` packaging are implemented via
   `scripts/build-android.sh`; `.github/workflows/android.yml` builds the
   x86_64 debug APK and runs the emulator smoke test in CI.

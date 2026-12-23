@@ -13,7 +13,7 @@ scripts/
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
-├── build-android.sh            Build the Qt 6 Quick Android developer APK
+├── build-android.sh            Build the Qt 6 Quick Android APK/AAB (debug or signed release)
 ├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
 ├── test-android-emulator.sh    Smoke-test a debug APK on a connected Android emulator
 ├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
@@ -28,12 +28,16 @@ and attaches the artifacts to the GitHub Release. **`.github/workflows/ci.yml`**
 runs the build and full test suite (including multi-peer tests) on pushes and
 pull requests.
 
-## Android developer build
+## Android build
 
 `scripts/build-android.sh` configures the Qt 6 Quick Android target (`peeria_android`)
-against a Qt for Android kit and builds the APK with Gradle. It requires Qt 6
-for Android (`android_arm64_v8a`, or `android_x86_64` for the emulator),
-Android SDK platform 34/build-tools 34.0.0, NDK 25.1.8937393 and JDK 17.
+against a Qt for Android kit and builds the APK/AAB with Gradle 8.7 and Android
+Gradle Plugin 8.6.1 (targetSdk 35 / Android 15). It requires Qt 6 for Android
+(`android_arm64_v8a`, or `android_x86_64` for the emulator), Android SDK
+platform 35/build-tools 35.0.0, NDK 25.1.8937393 and JDK 17. The first build
+needs network access to fetch the Gradle wrapper/AGP; see
+[`android/README.md`](../android/README.md) for signing, `PEERIA_ANDROID_VERSION_CODE`
+and Play Store metadata under `android/play-store/`.
 Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 `PEERIA_QT_ANDROID`/`PEERIA_QT_HOST`/`PEERIA_JAVA_HOME` at local installs:
 
@@ -378,7 +382,7 @@ for the remaining platforms are planned for their respective phases.
 | Linux headless server (Peeria Node) | `.deb` (`peeria-node_<version>_<arch>.deb`), `.tar.gz` (`peeria-node_<version>_linux_<arch>.tar.gz`), Docker image `antzi/peeria-node` | Built by `scripts/package-peeria-node.sh` + Docker publish |
 | Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
 | macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |
-| Android | `.apk` (sideload) and `.aab` (Play Store) | Early developer debug APK via `scripts/build-android.sh` (Phase 9 in progress; release AAB/signing planned) |
+| Android | `.apk` (sideload) and `.aab` (Play Store) | Debug APK and signed release APK/AAB via `scripts/build-android.sh` (Phase 9 release readiness; Play Store metadata in `android/play-store/`, graphics/physical-device validation pending) |
 | iOS | `.ipa` via TestFlight / App Store | Planned (Phase 10) |
 
 ### Cut a release (automated)

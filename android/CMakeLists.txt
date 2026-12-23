@@ -65,11 +65,13 @@ qt_add_resources(peeria_android "peeria_qml"
     FILES ${PEERIA_QML_FILES}
 )
 
+set(PEERIA_ANDROID_VERSION_CODE "1" CACHE STRING
+    "Android versionCode (increment for every Play Store upload)")
 set_target_properties(peeria_android PROPERTIES
     QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/package"
     QT_ANDROID_MIN_SDK_VERSION 24
-    QT_ANDROID_TARGET_SDK_VERSION 34
-    QT_ANDROID_VERSION_CODE 1
+    QT_ANDROID_TARGET_SDK_VERSION 35
+    QT_ANDROID_VERSION_CODE "${PEERIA_ANDROID_VERSION_CODE}"
     QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
 )
 

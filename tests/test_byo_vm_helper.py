@@ -472,7 +472,7 @@ def main() -> int:
           "libcrypto_3.so" in read("scripts/build-android-openssl.sh") and
           "QT_ANDROID_EXTRA_LIBS" in android_readme and
           (ROOT / "android/README.md").is_file() and
-          "Android (early Phase 9 developer build)" in read("INSTALL.md") and
+          "Android (Phase 9)" in read("INSTALL.md") and "android/play-store" in read("INSTALL.md") and
           "Phase 9: Android" in read("PLAN.md") and
           "PeeriaBackgroundService" in android_readme and
           "contact_share" in read("CONTACT_SHARING.md") and
@@ -508,6 +508,21 @@ def main() -> int:
           "Hide shared contact" in read("qml/pages/PeoplePage.qml") and
           "share-contact-selected" in read("server/web/index.html") and
           "dismiss-contact-share" in read("server/web/index.html") and
+          "QT_ANDROID_TARGET_SDK_VERSION 35" in android_cmake and
+          "compileSdkVersion 35" in read("android/package/build.gradle") and
+          "com.android.tools.build:gradle:8.6.1" in read("android/package/build.gradle") and
+          "gradle-8.7-bin.zip" in read("android/package/gradle/wrapper/gradle-wrapper.properties") and
+          "android-35" in android_script and "android-35" in read(".github/workflows/android.yml") and
+          "PEERIA_ANDROID_VERSION_CODE" in android_cmake and "PEERIA_ANDROID_VERSION_CODE" in android_script and
+          "onTimeout" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "Background sync paused" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
+          "time limit" in settings_qml and
+          (ROOT / "android/play-store/README.md").is_file() and
+          (ROOT / "android/play-store/privacy-policy.md").is_file() and
+          (ROOT / "android/play-store/console-declarations.md").is_file() and
+          len(read("android/play-store/listing/en-US/title.txt").strip()) <= 30 and
+          len(read("android/play-store/listing/en-US/short_description.txt").strip()) <= 80 and
+          (ROOT / "android/play-store/listing/en-US/full_description.txt").is_file() and
           "device_directory" in read("common/feed.cpp") and
           "verifyDeviceDirectoryJson" in read("server/src/contact_share.cpp") and
           "ingestContactDirectory" in read("server/src/catalog.cpp") and

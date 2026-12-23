@@ -251,20 +251,23 @@ docker compose up -d --build      # Web UI/API on port 8787, peer/DHT on 6881
 See [server/README.md](server/README.md) for configuration options, the HTTP
 API, volumes (`/data`, `/shared`) and how to test the node with the desktop app.
 
-### Android (early Phase 9 developer build)
+### Android (Phase 9)
 
-An initial Qt 6 Quick Android target lives under `android/` and builds with
+A Qt 6 Quick Android target lives under `android/` and builds with
 `scripts/build-android.sh`; `scripts/build-android-openssl.sh` builds the
 bundled OpenSSL 3 TLS libraries for HTTPS. It embeds the core daemon, uses
-app-private storage, shares the QML UI with compact bottom-tab navigation, and
+app-private storage, shares the QML UI with compact bottom-tab navigation,
 supports native in-app pairing to a dedicated Peeria Node without a Python
 helper, and runs a foreground service/notification so the embedded core keeps
 syncing in the background.
 Prerequisites, release signing/AAB options and full notes/limitations are in
 [android/README.md](android/README.md).
-The app is currently a developer/sideload spike (Keystore-wrapped seed storage,
-SAF document picking, camera capture, share intents, foreground background
-sync and signed release APK/AAB builds are implemented).
+The app targets Android 15 (targetSdk 35) with Gradle 8.7/AGP 8.6.1 and
+includes Keystore-wrapped seed storage, SAF document picking, camera capture,
+share intents, Android 15 foreground-service timeout handling, signed release
+APK/AAB builds and Play Store listing/privacy/Console metadata under
+`android/play-store/`. Play Store graphics and physical-device validation are
+the remaining release steps.
 
 ### Releasing binaries
 
