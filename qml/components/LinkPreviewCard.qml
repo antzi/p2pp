@@ -103,6 +103,7 @@ Rectangle {
             }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.siteName.length > 0 ? root.siteName : root.host
                 color: theme.textMuted
                 font.pixelSize: 11
@@ -155,7 +156,7 @@ Rectangle {
             wrapMode: Text.Wrap
         }
 
-        RowLayout {
+        Flow {
             Layout.fillWidth: true
             spacing: 8
             AppButton {
@@ -172,7 +173,6 @@ Rectangle {
                 small: true
                 onClicked: root.openPage()
             }
-            Item { Layout.fillWidth: true }
             AppButton {
                 visible: root.state === "disabled" || root.state === "error" ||
                          root.state === "idle"
@@ -184,81 +184,94 @@ Rectangle {
         }
     }
 
-    RowLayout {
+    ColumnLayout {
         id: compactCard
         visible: root.compact
         anchors.fill: parent
         anchors.margins: 10
-        spacing: 9
+        spacing: 6
 
-        Rectangle {
-            visible: root.hasImage
-            Layout.preferredWidth: 58
-            Layout.preferredHeight: 58
-            radius: 7
-            color: theme.bg
-            clip: true
-            Image {
-                anchors.fill: parent
-                source: root.imageFileUrl
-                fillMode: Image.PreserveAspectCrop
-                asynchronous: true
-                cache: false
-                sourceSize: Qt.size(116, 116)
-            }
-        }
-
-        ColumnLayout {
+        RowLayout {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            spacing: 2
-            Text {
-                Layout.fillWidth: true
-                text: root.title.length > 0 ? root.title : root.url
-                color: theme.text
-                font.pixelSize: 12
-                font.weight: Font.DemiBold
-                elide: Text.ElideRight
-                maximumLineCount: 2
-                wrapMode: Text.Wrap
+            spacing: 9
+
+            Rectangle {
+                visible: root.hasImage
+                Layout.preferredWidth: 58
+                Layout.preferredHeight: 58
+                radius: 7
+                color: theme.bg
+                clip: true
+                Image {
+                    anchors.fill: parent
+                    source: root.imageFileUrl
+                    fillMode: Image.PreserveAspectCrop
+                    asynchronous: true
+                    cache: false
+                    sourceSize: Qt.size(116, 116)
+                }
             }
-            Text {
+
+            ColumnLayout {
                 Layout.fillWidth: true
-                text: root.siteName.length > 0 ? root.siteName : root.host
-                color: theme.textMuted
-                font.pixelSize: 10
-                elide: Text.ElideRight
-            }
-            Text {
-                visible: root.state === "loading"
-                text: "Loading preview…"
-                color: theme.textMuted
-                font.pixelSize: 10
+                Layout.minimumWidth: 0
+                spacing: 2
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.title.length > 0 ? root.title : root.url
+                    color: theme.text
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
+                }
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: root.siteName.length > 0 ? root.siteName : root.host
+                    color: theme.textMuted
+                    font.pixelSize: 10
+                    elide: Text.ElideRight
+                }
+                Text {
+                    visible: root.state === "loading"
+                    text: "Loading preview…"
+                    color: theme.textMuted
+                    font.pixelSize: 10
+                }
             }
         }
 
-        AppButton {
-            visible: root.isVideo || root.isAudio
-            iconName: "play"
-            text: root.isVideo ? "Play" : "Listen"
-            small: true
-            variant: "primary"
-            onClicked: root.playMedia()
-        }
-        AppButton {
-            visible: root.state === "disabled" || root.state === "error" ||
-                     root.state === "idle"
-            text: "Load"
-            small: true
-            variant: "ghost"
-            onClicked: app.requestLinkPreview(root.url)
-        }
-        AppButton {
-            iconName: "link"
-            text: "Open"
-            small: true
-            variant: "ghost"
-            onClicked: root.openPage()
+        Flow {
+            Layout.fillWidth: true
+            spacing: 6
+
+            AppButton {
+                visible: root.isVideo || root.isAudio
+                iconName: "play"
+                text: root.isVideo ? "Play" : "Listen"
+                small: true
+                variant: "primary"
+                onClicked: root.playMedia()
+            }
+            AppButton {
+                visible: root.state === "disabled" || root.state === "error" ||
+                         root.state === "idle"
+                text: "Load"
+                small: true
+                variant: "ghost"
+                onClicked: app.requestLinkPreview(root.url)
+            }
+            AppButton {
+                iconName: "link"
+                text: "Open"
+                small: true
+                variant: "ghost"
+                onClicked: root.openPage()
+            }
         }
     }
 }

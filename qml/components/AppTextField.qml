@@ -17,6 +17,10 @@ TextField {
     placeholderTextColor: theme.textMuted
     selectionColor: theme.accent
     selectedTextColor: theme.onAccent
+    /* TextField's default implicitWidth grows with long content (e.g. 64-hex
+       keys), which can force RowLayouts wider than narrow phone screens.
+       Layouts set an explicit fill/preferred width instead. */
+    implicitWidth: 0
     selectByMouse: true
     font.pixelSize: 13
     font.family: mono ? "monospace" : Qt.application.font.family

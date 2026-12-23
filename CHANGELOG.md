@@ -11,6 +11,21 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## Unreleased
+
+- Android UI hardening: applied Android 15+ edge-to-edge system-bar and IME
+  insets to the Qt content container, forced the dark DeviceDefault window
+  theme and cleared light system-bar appearance so status/navigation bars
+  match the app and never overlap page headers or the bottom tabs. Keyboard
+  IME insets now keep the Messages input and Feed controls above the keyboard.
+- Narrow-screen/mobile layout fixes: Feed composer actions stack on phones and
+  the Feed column clips/hides centered onboarding/empty cards when the keyboard
+  shrinks the viewport; Profile identity/key rows and People/Messages headers
+  wrap/elide long names and keys; Settings, onboarding and dialogs use
+  responsive margins, stacked diagnostics/fields and screen-capped widths;
+  link-preview, attachment and dialog action buttons wrap instead of
+  overflowing to the right.
+
 ## 0.3.0 — 2026-12-21
 
 - Moved comments, replies, content reactions and post-quality assessments to a

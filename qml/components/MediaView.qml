@@ -206,9 +206,11 @@ Item {
             }
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 1
                 Text {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: root.mediaName.length > 0 ? root.mediaName : "Audio"
                     color: theme.text
                     font.pixelSize: 12
@@ -287,9 +289,11 @@ Item {
             }
             ColumnLayout {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 spacing: 1
                 Text {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: root.mediaName.length > 0 ? root.mediaName : "File"
                     color: theme.text
                     font.pixelSize: 13

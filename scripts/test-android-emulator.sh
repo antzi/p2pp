@@ -111,10 +111,14 @@ wait_for() {
 echo "Installing $APK..."
 adb_cmd install -r "$APK" >/dev/null
 adb_cmd shell pm clear "$PACKAGE" >/dev/null
+# Android 13+ shows a runtime notification-permission prompt that would cover
+# the onboarding screen; grant it up front on API 33+ (older APIs ignore this).
+adb_cmd shell pm grant "$PACKAGE" android.permission.POST_NOTIFICATIONS >/dev/null 2>&1 || true
 adb_cmd logcat -c
 
 activity_resumed() {
-    adb_cmd shell dumpsys activity activities 2>/dev/null         | grep -q 'mResumedActivity.*org.peeria.app/.PeeriaActivity'
+    adb_cmd shell dumpsys activity activities 2>/dev/null \
+        | grep -Eq '(mResumedActivity|topResumedActivity|ResumedActivity).*org.peeria.app/.PeeriaActivity'
 }
 service_foreground() {
     local out

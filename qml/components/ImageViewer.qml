@@ -59,11 +59,13 @@ Dialog {
 
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.imageName
                 color: theme.text
                 font.pixelSize: 13
                 font.weight: Font.DemiBold
                 elide: Text.ElideMiddle
+                maximumLineCount: 1
             }
             AppButton {
                 text: "−"

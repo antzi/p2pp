@@ -138,7 +138,13 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   Settings retention override fields stack vertically
   on narrow screens, the keyboard-shortcut card is hidden on Android, and
   Settings has a "Background sync" card with shortcuts to the app's Android
-  notification settings and app/battery settings.
+  notification settings and app/battery settings. On Android 15+ the activity
+  applies edge-to-edge system-bar/IME insets and the dark DeviceDefault window
+  theme to the Qt content container so the status bar, navigation bar and
+  keyboard never overlap headers or the bottom tabs; Feed composer actions
+  stack, Profile/People/Messages/Settings/dialogs constrain or wrap long keys,
+  names, fields and action buttons, and Feed's centered onboarding/empty cards
+  stay clipped below the composer when the keyboard shrinks the viewport.
 - Emulator compatibility: the Android emulator's SwiftShader OpenGL path
   mis-renders Qt Quick content, so the entry point selects the software scene
   graph on `ranchu` emulators only; physical devices keep the normal GPU path.
@@ -165,8 +171,8 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   battery managers. Remaining before production: Play Store graphics (512×512
   icon, feature graphic, real-device screenshots), physical-device validation
   (camera capture, media playback, background/timeout behavior), optional
-  biometric user-auth gating for the Keystore key, final touch/safe-area
-  polish, and opportunistic/limited default retention role. Signed release
+  biometric user-auth gating for the Keystore key, remaining touch polish, and
+  opportunistic/limited default retention role. Signed release
   APK/AAB builds and `--aab` packaging are implemented via
   `scripts/build-android.sh`; `.github/workflows/android.yml` builds the
   x86_64 debug APK and runs the emulator smoke test in CI.

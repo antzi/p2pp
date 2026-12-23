@@ -89,9 +89,9 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.topMargin: 22
+        anchors.leftMargin: root.narrow ? 16 : 28
+        anchors.rightMargin: root.narrow ? 16 : 28
+        anchors.topMargin: root.narrow ? 14 : 22
         title: "Settings"
         subtitle: "Sharing, network and app preferences"
     }
@@ -99,13 +99,13 @@ Item {
     Flickable {
         id: flick
         anchors.top: header.bottom
-        anchors.topMargin: 16
+        anchors.topMargin: root.narrow ? 12 : 16
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.bottomMargin: 24
+        anchors.leftMargin: root.narrow ? 14 : 28
+        anchors.rightMargin: root.narrow ? 14 : 28
+        anchors.bottomMargin: root.narrow ? 14 : 24
         contentWidth: width
         contentHeight: contentCol.implicitHeight
         clip: true
@@ -128,7 +128,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 10
 
                     RowLayout {
@@ -226,7 +226,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 12
 
                     RowLayout {
@@ -283,6 +283,7 @@ Item {
                         }
                         Item { Layout.fillWidth: true }
                         Text {
+                            visible: !root.narrow
                             text: app.expertMode ? "All advanced controls are visible"
                                                  : "Advanced controls are hidden"
                             color: theme.textMuted
@@ -290,10 +291,20 @@ Item {
                         }
                     }
                     Text {
+                        visible: root.narrow
+                        Layout.fillWidth: true
+                        text: app.expertMode ? "All advanced controls are visible"
+                                             : "Advanced controls are hidden"
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
                         Layout.fillWidth: true
                         text: "The mode is saved on this device. Shortcut: Ctrl+Shift+E toggles it."
                         color: theme.textMuted
                         font.pixelSize: 11
+                        wrapMode: Text.Wrap
                     }
                 }
             }
@@ -311,7 +322,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 14
 
                     Text {
@@ -353,6 +364,7 @@ Item {
                         AppTextField {
                             id: folderField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             enabled: root.draftEnabled
                             placeholderText: "/home/you/Shared"
                             accessibleName: "Auto-share folder path"
@@ -362,9 +374,10 @@ Item {
                             }
                         }
                         AppButton {
-                            text: "Choose folder"
+                            text: root.narrow ? "Choose" : "Choose folder"
                             iconName: "folder"
                             enabled: root.draftEnabled
+                            accessibleName: "Choose auto-share folder"
                             onClicked: {
                                 if (root.mobilePlatform)
                                     app.pickAutoShareFolder();
@@ -398,6 +411,7 @@ Item {
                         spacing: 10
                         Item { Layout.fillWidth: true }
                         AppButton {
+                            Layout.fillWidth: root.narrow
                             text: "Save folder settings"
                             iconName: "check"
                             variant: "primary"
@@ -424,7 +438,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 12
 
                     Text {
@@ -451,11 +465,13 @@ Item {
                             color: app.dhtGood > 0 ? theme.green : theme.amber
                         }
                         Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: app.dhtGood > 0 ? "Connected to the network" : "Connecting to the network…"
                             color: theme.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
-                        Item { Layout.fillWidth: true }
                     }
 
                     RowLayout {
@@ -498,7 +514,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 10
 
                     Text {
@@ -516,54 +532,71 @@ Item {
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Data directory"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: app.dataDirectory; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Data directory"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: app.dataDirectory; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Accessible.role: Accessible.StaticText; Accessible.name: text }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Log file"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: app.logFile; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Log file"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: app.logFile; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Accessible.role: Accessible.StaticText; Accessible.name: text }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Identity key"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: app.identityPkHex; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Identity key"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: app.identityPkHex; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Accessible.role: Accessible.StaticText; Accessible.name: text }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Device key"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: app.devicePkHex + (app.delegatedDevice ? " (delegated device)" : " (root device)"); color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap; Accessible.role: Accessible.StaticText; Accessible.name: text }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Device key"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: app.devicePkHex + (app.delegatedDevice ? " (delegated device)" : " (root device)"); color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Accessible.role: Accessible.StaticText; Accessible.name: text }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Device certificate"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: (app.deviceCertSerial || "self-signed") + " · " + app.deviceCertDaysLeft + " days left"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Device certificate"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: (app.deviceCertSerial || "self-signed") + " · " + app.deviceCertDaysLeft + " days left"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Controller endpoint"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: typeof workerController !== "undefined" && workerController.configured ? workerController.url : "Not configured"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.Wrap }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Controller endpoint"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: typeof workerController !== "undefined" && workerController.configured ? workerController.url : "Not configured"; color: theme.text; font.pixelSize: 11; font.family: "monospace"; wrapMode: Text.WrapAnywhere }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "DHT / peers"; color: theme.textMuted; font.pixelSize: 12 }
-                        Text { Layout.fillWidth: true; text: app.dhtGood + " DHT nodes · " + app.peerCount + " connected peers"; color: theme.text; font.pixelSize: 11 }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "DHT / peers"; color: theme.textMuted; font.pixelSize: 12 }
+                        Text { Layout.fillWidth: true; Layout.minimumWidth: 0; text: app.dhtGood + " DHT nodes · " + app.peerCount + " connected peers"; color: theme.text; font.pixelSize: 11; wrapMode: Text.Wrap }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 12
-                        Text { Layout.preferredWidth: 150; text: "Storage"; color: theme.textMuted; font.pixelSize: 12 }
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 2
+                        Text { Layout.preferredWidth: 150; Layout.fillWidth: root.narrow; text: "Storage"; color: theme.textMuted; font.pixelSize: 12 }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "data " + root.formatBytes(root.storage.data_bytes) +
                                   " (" + (root.storage.file_count || 0) + " files) · log " +
                                   root.formatBytes(root.storage.log_bytes) +
@@ -576,7 +609,7 @@ Item {
                             wrapMode: Text.Wrap
                         }
                     }
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 8
                         AppButton {
@@ -591,7 +624,6 @@ Item {
                             small: true
                             onClicked: root.loadRecentLog()
                         }
-                        Item { Layout.fillWidth: true }
                     }
                     Rectangle {
                         Layout.fillWidth: true
@@ -636,7 +668,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 12
 
                     Text {
@@ -687,7 +719,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
                     Text {
@@ -754,7 +786,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 10
 
                     Text {
@@ -809,7 +841,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
                     Text {
@@ -828,6 +860,7 @@ Item {
                     TextArea {
                         id: retentionPolicyArea
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         Layout.preferredHeight: 150
                         text: app.retentionSettingsJson
                         color: theme.text
@@ -839,28 +872,35 @@ Item {
                         Accessible.role: Accessible.EditableText
                         Accessible.name: "Retention policy JSON"
                     }
-                    RowLayout {
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        spacing: 8
-                        AppButton {
-                            text: "Reload"
-                            small: true
-                            accessibleName: "Reload retention policy"
-                            onClicked: app.refreshRetentionSettings()
-                        }
-                        AppButton {
-                            text: "Save policy"
-                            variant: "primary"
-                            small: true
-                            accessibleName: "Save retention policy"
-                            onClicked: app.saveRetentionPolicyJson(retentionPolicyArea.text)
+                        spacing: 6
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppButton {
+                                text: "Reload"
+                                small: true
+                                accessibleName: "Reload retention policy"
+                                onClicked: app.refreshRetentionSettings()
+                            }
+                            AppButton {
+                                text: "Save policy"
+                                variant: "primary"
+                                small: true
+                                accessibleName: "Save retention policy"
+                                onClicked: app.saveRetentionPolicyJson(retentionPolicyArea.text)
+                            }
+                            Item { Layout.fillWidth: true }
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            visible: text.length > 0
                             text: app.retentionStatus
                             color: theme.textMuted
                             font.pixelSize: 10
-                            elide: Text.ElideRight
+                            wrapMode: Text.Wrap
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Retention status: " + text
                         }
@@ -978,7 +1018,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
                     Text {
@@ -1031,7 +1071,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
                     Text {
@@ -1045,7 +1085,7 @@ Item {
                         color: theme.text
                         font.pixelSize: 13
                     }
-                    RowLayout {
+                    ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
@@ -1059,22 +1099,26 @@ Item {
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Version status: " + text
                         }
-                        AppButton {
-                            text: app.versionCheckBusy ? "Checking…" : "Check for updates"
-                            iconName: "check"
-                            small: true
-                            enabled: !app.versionCheckBusy
-                            accessibleName: "Check for Peeria updates"
-                            onClicked: app.checkForUpdates()
-                        }
-                        AppButton {
-                            visible: app.updateAvailable
-                            text: "Open download page"
-                            iconName: "share"
-                            variant: "primary"
-                            small: true
-                            accessibleName: "Open Peeria download page"
-                            onClicked: app.openExternalUrl(app.updateUrl)
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppButton {
+                                text: app.versionCheckBusy ? "Checking…" : "Check for updates"
+                                iconName: "check"
+                                small: true
+                                enabled: !app.versionCheckBusy
+                                accessibleName: "Check for Peeria updates"
+                                onClicked: app.checkForUpdates()
+                            }
+                            AppButton {
+                                visible: app.updateAvailable
+                                text: "Open download page"
+                                iconName: "share"
+                                variant: "primary"
+                                small: true
+                                accessibleName: "Open Peeria download page"
+                                onClicked: app.openExternalUrl(app.updateUrl)
+                            }
                         }
                     }
                     Text {

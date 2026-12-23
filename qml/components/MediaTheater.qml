@@ -75,11 +75,13 @@ Rectangle {
                 spacing: 10
                 Text {
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     text: root.title
                     color: "#FFFFFF"
                     font.pixelSize: 17
                     font.weight: Font.DemiBold
                     elide: Text.ElideRight
+                    maximumLineCount: 1
                 }
                 AppButton {
                     text: root.isFullscreen ? "Exit fullscreen" : "Fullscreen"

@@ -14,6 +14,7 @@ Item {
     readonly property var sharedMediaList: app.sharedMedia
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
+    readonly property bool narrow: width < 760 || root.mobilePlatform
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     signal navigate(int page)
@@ -264,9 +265,9 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.topMargin: 22
+        anchors.leftMargin: root.narrow ? 16 : 28
+        anchors.rightMargin: root.narrow ? 16 : 28
+        anchors.topMargin: root.narrow ? 14 : 22
         title: "Feed"
         subtitle: "Posts and media shared by your people"
     }
@@ -277,9 +278,9 @@ Item {
         anchors.topMargin: 14
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        implicitHeight: compCol.implicitHeight + 32
+        anchors.leftMargin: root.narrow ? 14 : 28
+        anchors.rightMargin: root.narrow ? 14 : 28
+        implicitHeight: compCol.implicitHeight + (root.narrow ? 24 : 32)
         radius: 14
         color: theme.surface
         border.width: 1
@@ -290,7 +291,7 @@ Item {
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top
-            anchors.margins: 16
+            anchors.margins: root.narrow ? 12 : 16
             spacing: 10
 
             Text {
@@ -303,6 +304,7 @@ Item {
             TextArea {
                 id: postText
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 implicitHeight: 66
                 placeholderText: "Share something with your contacts…"
                 placeholderTextColor: theme.textMuted
@@ -351,6 +353,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: {
                             if (!root.repostTarget)
                                 return "";
@@ -399,15 +402,17 @@ Item {
                         spacing: 8
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Attach an item already being shared"
                             color: theme.text
                             font.pixelSize: 12
                             font.weight: Font.DemiBold
+                            elide: Text.ElideRight
                         }
                         Text {
                             text: root.pendingAttachMedia.length + root.pendingAttachPosts.length > 0
                                   ? (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + " selected"
-                                  : "Select items to include"
+                                  : (root.narrow ? "Select" : "Select items to include")
                             color: theme.textMuted
                             font.pixelSize: 11
                         }
@@ -434,8 +439,10 @@ Item {
                                 spacing: 6
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: "Shared media"
                                     color: theme.textMuted
+                                    elide: Text.ElideRight
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
                                 }
@@ -443,7 +450,7 @@ Item {
                                     visible: root.sharedMediaList.length > 0
                                     text: root.sharedMediaList.length +
                                           (root.sharedMediaList.length === 1 ? " item" : " items") +
-                                          " · hover for details"
+                                          (root.narrow ? "" : " · hover for details")
                                     color: theme.textMuted
                                     font.pixelSize: 10
                                 }
@@ -668,6 +675,7 @@ Item {
                                                 spacing: 6
                                                 Text {
                                                     Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
                                                     text: model.authorName
                                                     color: theme.text
                                                     font.pixelSize: 12
@@ -747,6 +755,7 @@ Item {
             }
 
             RowLayout {
+                visible: !root.narrow
                 Layout.fillWidth: true
                 spacing: 8
 
@@ -786,6 +795,52 @@ Item {
                 }
             }
 
+            ColumnLayout {
+                visible: root.narrow
+                Layout.fillWidth: true
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AppButton {
+                        Layout.fillWidth: true
+                        text: "Attach media"
+                        iconName: "plus"
+                        onClicked: {
+                            if (root.mobilePlatform)
+                                mediaAttachDialog.open();
+                            else
+                                attachDialog.open();
+                        }
+                    }
+                    AppButton {
+                        Layout.fillWidth: true
+                        text: root.attachPanelOpen
+                              ? "Hide"
+                              : (root.pendingAttachMedia.length + root.pendingAttachPosts.length > 0
+                                     ? "Existing (" +
+                                       (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + ")"
+                                     : "Existing")
+                        variant: root.attachPanelOpen ? "ghost" : "secondary"
+                        accessibleName: "Attach existing shared media or posts"
+                        onClicked: root.attachPanelOpen = !root.attachPanelOpen
+                    }
+                }
+                AppButton {
+                    Layout.fillWidth: true
+                    text: "Post"
+                    iconName: "send"
+                    variant: "primary"
+                    enabled: postText.text.trim().length > 0 ||
+                             root.localAttachments.length > 0 ||
+                             root.pendingAttachMedia.length > 0 ||
+                             root.pendingAttachPosts.length > 0 ||
+                             root.repostTarget !== null
+                    onClicked: root.submitPost()
+                }
+            }
+
             /* Rich previews for the media/posts attached to this new post */
             Flow {
                 id: pendingFlow
@@ -799,7 +854,7 @@ Item {
                     model: root.localAttachments
                     delegate: Rectangle {
                         id: localTile
-                        width: 270
+                        width: Math.min(270, pendingFlow.width > 0 ? pendingFlow.width : 270)
                         height: 76
                         radius: 10
                         color: theme.surfaceAlt
@@ -833,11 +888,14 @@ Item {
                                 }
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: root.kindLabel(localTile.localPreview.kind || "file") +
                                           " · " + root.fmtSize(localTile.localPreview.size) +
                                           " · new"
                                     color: theme.textMuted
                                     font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
                                 }
                                 Text {
                                     visible: (localTile.localPreview.kind || "") === "text" &&
@@ -868,7 +926,7 @@ Item {
                 Repeater {
                     model: root.pendingAttachMedia
                     delegate: Rectangle {
-                        width: 270
+                        width: Math.min(270, pendingFlow.width > 0 ? pendingFlow.width : 270)
                         height: 76
                         radius: 10
                         color: theme.surfaceAlt
@@ -939,7 +997,7 @@ Item {
                         readonly property bool hasMedia: modelData.media &&
                                                          modelData.media.length > 0
                         readonly property var firstMedia: root.postMediaPreview(modelData)
-                        width: 288
+                        width: Math.min(288, pendingFlow.width > 0 ? pendingFlow.width : 288)
                         height: 76
                         radius: 10
                         color: theme.surfaceAlt
@@ -1033,13 +1091,14 @@ Item {
 
     Item {
         anchors.top: composerCard.bottom
-        anchors.topMargin: 14
+        anchors.topMargin: root.narrow ? 12 : 14
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.bottomMargin: 24
+        anchors.leftMargin: root.narrow ? 14 : 28
+        anchors.rightMargin: root.narrow ? 14 : 28
+        anchors.bottomMargin: root.narrow ? 14 : 24
+        clip: true
 
         ListView {
             id: feedList
@@ -1153,7 +1212,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 16
+                    anchors.margins: root.narrow ? 12 : 16
                     spacing: 10
 
                     RowLayout {
@@ -1166,14 +1225,20 @@ Item {
                             size: 38
                         }
                         ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 1
                             RowLayout {
+                                Layout.fillWidth: true
                                 spacing: 6
                                 Text {
+                                    Layout.fillWidth: true
                                     text: model.authorName
                                     color: theme.text
                                     font.pixelSize: 14
                                     font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 1
                                 }
                                 Rectangle {
                                     visible: model.selfPost
@@ -1209,13 +1274,15 @@ Item {
                                 }
                             }
                             Text {
+                                Layout.fillWidth: true
                                 text: root.formatTimestamp(model.timestamp) +
                                       ((model.title && model.text) ? " · " + model.title : "")
                                 color: theme.textMuted
                                 font.pixelSize: 11
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
                         }
-                        Item { Layout.fillWidth: true }
                     }
 
                     LinkifiedText {
@@ -1238,7 +1305,7 @@ Item {
                     GridLayout {
                         visible: postCard.postMedia.length > 0
                         Layout.fillWidth: true
-                        columns: postCard.postMedia.length > 1 ? 2 : 1
+                        columns: (postCard.postMedia.length > 1 && !root.narrow) ? 2 : 1
                         columnSpacing: 8
                         rowSpacing: 8
 
@@ -1293,20 +1360,28 @@ Item {
                                         size: 26
                                     }
                                     ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 0
                                         Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
                                             color: theme.text
                                             font.pixelSize: 12
                                             font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
                                         }
                                         Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             text: root.formatTimestamp(modelData.timestamp || 0)
                                             color: theme.textMuted
                                             font.pixelSize: 10
+                                            elide: Text.ElideRight
                                         }
                                     }
-                                    Item { Layout.fillWidth: true }
                                 }
                                 LinkifiedText {
                                     visible: (modelData.text || "").length > 0
@@ -1325,7 +1400,7 @@ Item {
                                 GridLayout {
                                     visible: (modelData.media || []).length > 0
                                     Layout.fillWidth: true
-                                    columns: (modelData.media || []).length > 1 ? 2 : 1
+                                    columns: ((modelData.media || []).length > 1 && !root.narrow) ? 2 : 1
                                     columnSpacing: 8
                                     rowSpacing: 8
 
@@ -1355,7 +1430,7 @@ Item {
                         color: theme.border
                     }
 
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 8
 
@@ -1383,45 +1458,50 @@ Item {
                             accessibleName: "Toggle comments for this post"
                             onClicked: postCard.showComments = !postCard.showComments
                         }
-                        Item { Layout.fillWidth: true }
-                        Text {
-                            visible: (postCard.postStats.reacted || 0) > 0 ||
-                                     (postCard.postStats.reshares || 0) > 0
-                            text: "❤️ " + (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
-                                  (postCard.postStats.reshares || 0) + " shared" +
-                                  (postCard.reactionBreakdown.length > 0
-                                       ? "  " + postCard.reactionBreakdown : "")
-                            color: theme.textMuted
-                            font.pixelSize: 11
-                            elide: Text.ElideRight
-                            Layout.maximumWidth: 420
-                        }
                     }
 
-                    RowLayout {
+                    Text {
+                        visible: (postCard.postStats.reacted || 0) > 0 ||
+                                 (postCard.postStats.reshares || 0) > 0
+                        Layout.fillWidth: true
+                        text: "❤️ " + (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
+                              (postCard.postStats.reshares || 0) + " shared" +
+                              (postCard.reactionBreakdown.length > 0
+                                   ? "  " + postCard.reactionBreakdown : "")
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+
+                    ColumnLayout {
                         Layout.fillWidth: true
                         spacing: 6
-                        Text {
-                            text: "Post quality:"
-                            color: theme.textMuted
-                            font.pixelSize: 11
-                            Accessible.role: Accessible.StaticText
-                            Accessible.name: "Post quality assessments"
-                        }
-                        Repeater {
-                            model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
-                            delegate: AppButton {
-                                readonly property string assessmentValue: modelData[0]
-                                readonly property bool active: postCard.assessmentActive(assessmentValue)
-                                readonly property int count: postCard.assessmentCount(assessmentValue)
-                                text: modelData[1] + (count > 0 ? " " + count : "")
-                                variant: active ? "primary" : "ghost"
-                                small: true
-                                accessibleName: (active ? "Remove " : "Add ") + modelData[1] +
-                                                " post-quality assessment"
-                                onClicked: app.assessPost(model.postId,
-                                                          assessmentValue,
-                                                          active)
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Text {
+                                text: "Post quality:"
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                                Accessible.role: Accessible.StaticText
+                                Accessible.name: "Post quality assessments"
+                            }
+                            Repeater {
+                                model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
+                                delegate: AppButton {
+                                    readonly property string assessmentValue: modelData[0]
+                                    readonly property bool active: postCard.assessmentActive(assessmentValue)
+                                    readonly property int count: postCard.assessmentCount(assessmentValue)
+                                    text: modelData[1] + (count > 0 ? " " + count : "")
+                                    variant: active ? "primary" : "ghost"
+                                    small: true
+                                    accessibleName: (active ? "Remove " : "Add ") + modelData[1] +
+                                                    " post-quality assessment"
+                                    onClicked: app.assessPost(model.postId,
+                                                              assessmentValue,
+                                                              active)
+                                }
                             }
                         }
                         Text {
@@ -1446,6 +1526,7 @@ Item {
                             spacing: 6
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: postCard.retentionSummary
                                 color: theme.textMuted
                                 font.pixelSize: 10
@@ -1533,26 +1614,42 @@ Item {
                                                 pk: modelData.authorPk || ""
                                                 size: 20
                                             }
-                                            Text {
-                                                text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
-                                                color: modelData.fromContact ? theme.accent : theme.text
-                                                font.pixelSize: 11
-                                                font.weight: Font.DemiBold
-                                            }
-                                            Text {
-                                                text: root.formatTimestamp(modelData.timestamp || 0) +
-                                                      (modelData.fromContact ? " · contact" : "") +
-                                                      (isReply ? " · reply" : "")
-                                                color: theme.textMuted
-                                                font.pixelSize: 10
-                                            }
-                                            Item { Layout.fillWidth: true }
-                                            AppButton {
-                                                text: "Reply"
-                                                variant: "ghost"
-                                                small: true
-                                                accessibleName: "Reply to comment"
-                                                onClicked: postCard.startReply(modelData)
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                spacing: 2
+                                                RowLayout {
+                                                    Layout.fillWidth: true
+                                                    spacing: 6
+                                                    Text {
+                                                        Layout.fillWidth: true
+                                                        Layout.minimumWidth: 0
+                                                        text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
+                                                        color: modelData.fromContact ? theme.accent : theme.text
+                                                        font.pixelSize: 11
+                                                        font.weight: Font.DemiBold
+                                                        elide: Text.ElideRight
+                                                        maximumLineCount: 1
+                                                    }
+                                                    AppButton {
+                                                        text: "Reply"
+                                                        variant: "ghost"
+                                                        small: true
+                                                        accessibleName: "Reply to comment"
+                                                        onClicked: postCard.startReply(modelData)
+                                                    }
+                                                }
+                                                Text {
+                                                    Layout.fillWidth: true
+                                                    Layout.minimumWidth: 0
+                                                    text: root.formatTimestamp(modelData.timestamp || 0) +
+                                                          (modelData.fromContact ? " · contact" : "") +
+                                                          (isReply ? " · reply" : "")
+                                                    color: theme.textMuted
+                                                    font.pixelSize: 10
+                                                    elide: Text.ElideRight
+                                                    maximumLineCount: 1
+                                                }
                                             }
                                         }
                                         LinkifiedText {
@@ -1579,6 +1676,7 @@ Item {
                                 AppTextField {
                                     id: commentInput
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     placeholderText: postCard.replyTargetId.length > 0
                                                      ? "Write a reply…" : "Write a comment…"
                                     text: postCard.commentDraft
@@ -1615,7 +1713,8 @@ Item {
         }
 
         Rectangle {
-            visible: feed.count === 0 && contacts.count === 0 && !root.onboardingDismissed
+            visible: feed.count === 0 && contacts.count === 0 &&
+                     !root.onboardingDismissed && parent.height >= 260
             anchors.centerIn: parent
             width: Math.min(parent.width, 560)
             radius: 16
@@ -1709,7 +1808,8 @@ Item {
         }
 
         EmptyState {
-            visible: feed.count === 0 && !(contacts.count === 0 && !root.onboardingDismissed)
+            visible: feed.count === 0 && !(contacts.count === 0 && !root.onboardingDismissed) &&
+                     parent.height >= 180
             anchors.centerIn: parent
             width: parent.width
             iconName: "feed"
@@ -1752,7 +1852,7 @@ Item {
         id: galleryTooltip
         visible: root.galleryTooltipVisible && root.galleryHoverItem !== null
         z: 500
-        width: 300
+        width: Math.min(300, root.width - 16)
         height: tooltipCol.implicitHeight + 20
         radius: 10
         color: theme.surfaceAlt

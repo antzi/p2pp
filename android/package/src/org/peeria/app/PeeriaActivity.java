@@ -7,7 +7,10 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -15,6 +18,10 @@ import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.view.View;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 
 import androidx.core.content.FileProvider;
 
@@ -46,6 +53,15 @@ public class PeeriaActivity extends QtActivity {
     public static final int PURPOSE_POST = 1;
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
+
+    public PeeriaActivity() {
+        super();
+        // Peeria has a dark-first UI. Qt defaults to Theme_DeviceDefault_DayNight,
+        // which picks a light window/status/navigation bar theme when the phone is
+        // in light mode; force the dark DeviceDefault theme so the Android window
+        // background, dialogs and system bar icon contrast match the app.
+        QT_ANDROID_DEFAULT_THEME = "Theme_DeviceDefault";
+    }
 
     private final Handler autoShareHandler = new Handler(Looper.getMainLooper());
     private final Runnable autoShareRefreshRunnable = new Runnable() {
@@ -80,7 +96,48 @@ public class PeeriaActivity extends QtActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        applySystemBarInsets();
         handleShareIntent(getIntent());
+    }
+
+    /**
+     * Android 15 (targetSdk 35) enforces edge-to-edge drawing, while Qt 6.6
+     * does not expose window safe-area insets to QML. Pad the Android content
+     * container by the system bar/IME insets (API 35+) so the bottom tabs and
+     * page headers stay clear of the navigation and status bars on all devices.
+     */
+    private void applySystemBarInsets() {
+        if (Build.VERSION.SDK_INT < 35)
+            return;
+        final int background = Color.rgb(13, 17, 23); /* theme.bg #0D1117 */
+        final Window window = getWindow();
+        if (window != null) {
+            window.getDecorView().setBackgroundColor(background);
+            final WindowInsetsController controller = window.getInsetsController();
+            if (controller != null) {
+                final int bars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
+                                  WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+                controller.setSystemBarsAppearance(0, bars);
+            }
+        }
+        final View content = findViewById(android.R.id.content);
+        if (content == null)
+            return;
+        content.setBackgroundColor(background);
+        content.setOnApplyWindowInsetsListener((view, insets) -> {
+            final Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() |
+                    WindowInsets.Type.displayCutout() |
+                    WindowInsets.Type.ime());
+            if (view.getPaddingLeft() != bars.left ||
+                    view.getPaddingTop() != bars.top ||
+                    view.getPaddingRight() != bars.right ||
+                    view.getPaddingBottom() != bars.bottom) {
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+            }
+            return insets;
+        });
+        content.requestApplyInsets();
     }
 
     @Override

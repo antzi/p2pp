@@ -168,9 +168,11 @@ Item {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 2
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: model.displayName
                                 color: theme.text
                                 font.pixelSize: 13
@@ -257,8 +259,8 @@ Item {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 18
-                        anchors.rightMargin: 18
+                        anchors.leftMargin: root.narrow ? 12 : 18
+                        anchors.rightMargin: root.narrow ? 12 : 18
                         spacing: 12
 
                         Avatar {
@@ -267,21 +269,30 @@ Item {
                             size: 36
                         }
                         ColumnLayout {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 1
                             Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: app.currentPeerName
                                 color: theme.text
                                 font.pixelSize: 14
                                 font.weight: Font.DemiBold
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
                             }
                             Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: app.currentPeerPk.substring(0, 16) + "…"
                                 color: theme.textMuted
                                 font.pixelSize: 11
                                 font.family: "monospace"
+                                elide: Text.ElideMiddle
+                                maximumLineCount: 1
                             }
                         }
-                        Item { Layout.fillWidth: true }
                         AppButton {
                             visible: root.narrow
                             text: "Chats"
@@ -454,15 +465,17 @@ Item {
                             AppTextField {
                                 id: msgInput
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 placeholderText: "Write a message…"
                                 accessibleName: "Message text"
                                 accessibleDescription: "Write a message. Press Enter or Ctrl+Return to send."
                                 onAccepted: root.sendCurrent()
                             }
                             AppButton {
-                                text: "Attach"
+                                text: root.narrow ? "" : "Attach"
                                 iconName: "plus"
                                 small: true
+                                accessibleName: "Attach media"
                                 onClicked: {
                                     if (root.mobilePlatform)
                                         mediaAttachDialog.open();
@@ -489,23 +502,32 @@ Item {
                             Repeater {
                                 model: root.localAttachments
                                 delegate: Rectangle {
-                                    height: 28
-                                    radius: 14
+                                    height: 30
+                                    radius: 15
                                     color: theme.accentSoft
                                     border.width: 1
                                     border.color: "#1E5E59"
-                                    implicitWidth: attachChipRow.implicitWidth + 20
+                                    width: Math.min(attachChipRow.implicitWidth + 20,
+                                                    Math.max(120, root.width - 56))
 
                                     RowLayout {
                                         id: attachChipRow
-                                        anchors.centerIn: parent
-                                        spacing: 6
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        anchors.leftMargin: 10
+                                        anchors.rightMargin: 6
+                                        spacing: 4
                                         Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             text: modelData.name.length > 0
                                                   ? modelData.name : "media"
                                             color: theme.accent
                                             font.pixelSize: 12
                                             font.weight: Font.DemiBold
+                                            elide: Text.ElideMiddle
+                                            maximumLineCount: 1
                                         }
                                         Item {
                                             width: 22

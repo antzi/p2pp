@@ -9,15 +9,15 @@ ApplicationWindow {
     visible: true
     width: 1180
     height: 760
-    minimumWidth: 720
-    minimumHeight: 540
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
+    minimumWidth: mobilePlatform ? 320 : 720
+    minimumHeight: mobilePlatform ? 320 : 540
     title: "Peeria"
     color: theme.bg
 
     property int currentPage: 0
     readonly property bool compact: width < 900
-    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
-                                           Qt.platform.os === "ios"
     /* Normal mode keeps everyday pages plus the simple BYO-VM setup wizard.
        Expert mode adds the full child-node controller and diagnostics. */
     readonly property var navModel: [

@@ -80,10 +80,12 @@ Rectangle {
 
         ColumnLayout {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             spacing: 4
 
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: root.name.length > 0 ? root.name : "Audio"
                 color: theme.text
                 font.pixelSize: 12

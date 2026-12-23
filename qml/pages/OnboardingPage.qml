@@ -12,6 +12,7 @@ Item {
     property string provisionAuth: "key"
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
+    readonly property bool narrow: width < 760 || root.mobilePlatform
     readonly property bool provisionBusy: typeof byoVm !== "undefined" &&
                                           byoVm.busy
     readonly property bool provisionValid: vmHostField.text.trim().length > 0 &&
@@ -38,9 +39,9 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 32
-        anchors.rightMargin: 32
-        anchors.topMargin: 26
+        anchors.leftMargin: root.narrow ? 16 : 32
+        anchors.rightMargin: root.narrow ? 16 : 32
+        anchors.topMargin: root.narrow ? 14 : 26
         title: "Welcome to Peeria"
         subtitle: "One identity, hosted the way you choose"
     }
@@ -48,13 +49,13 @@ Item {
     Flickable {
         id: flick
         anchors.top: header.bottom
-        anchors.topMargin: 16
+        anchors.topMargin: root.narrow ? 12 : 16
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 32
-        anchors.rightMargin: 32
-        anchors.bottomMargin: 24
+        anchors.leftMargin: root.narrow ? 14 : 32
+        anchors.rightMargin: root.narrow ? 14 : 32
+        anchors.bottomMargin: root.narrow ? 14 : 24
         contentWidth: width
         contentHeight: contentCol.implicitHeight
         clip: true
@@ -70,6 +71,7 @@ Item {
                 color: theme.text
                 font.pixelSize: 20
                 font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
@@ -83,7 +85,7 @@ Item {
 
             GridLayout {
                 Layout.fillWidth: true
-                columns: root.width < 860 ? 1 : 2
+                columns: root.narrow || root.width < 860 ? 1 : 2
                 columnSpacing: 16
                 rowSpacing: 16
 
@@ -101,7 +103,7 @@ Item {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 20
+                        anchors.margins: root.narrow ? 16 : 20
                         spacing: 9
 
                         Text {
@@ -134,6 +136,7 @@ Item {
                             wrapMode: Text.Wrap
                         }
                         AppButton {
+                            Layout.fillWidth: root.narrow
                             text: "Start on my devices"
                             iconName: "check"
                             variant: "primary"
@@ -158,7 +161,7 @@ Item {
                         anchors.left: parent.left
                         anchors.right: parent.right
                         anchors.top: parent.top
-                        anchors.margins: 20
+                        anchors.margins: root.narrow ? 16 : 20
                         spacing: 9
 
                         Text {
@@ -211,6 +214,7 @@ Item {
                             accessibleName: "This device name"
                         }
                         AppButton {
+                            Layout.fillWidth: root.narrow
                             text: app.onboardingBusy ? "Linking…" : "Link this device to server"
                             iconName: "link"
                             variant: "primary"

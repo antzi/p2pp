@@ -5,7 +5,7 @@ import "../components"
 
 Dialog {
     id: root
-    width: 460
+    width: Math.min(460, Overlay.overlay ? Overlay.overlay.width - 28 : 460)
     modal: true
     anchors.centerIn: Overlay.overlay
     padding: 22

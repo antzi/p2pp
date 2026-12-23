@@ -123,17 +123,23 @@ Item {
                                 }
                                 ColumnLayout {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     spacing: 2
 
                                     Flow {
                                         Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
                                         spacing: 6
 
                                         Text {
+                                            width: Math.min(implicitWidth,
+                                                            parent ? parent.width : implicitWidth)
                                             text: model.subjectName
                                             color: theme.text
                                             font.pixelSize: 13
                                             font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
                                         }
                                         Rectangle {
                                             visible: model.trusted
@@ -319,17 +325,23 @@ Item {
 
                             ColumnLayout {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 spacing: 4
 
                                 Flow {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     spacing: 8
 
                                     Text {
+                                        width: Math.min(implicitWidth,
+                                                        parent ? parent.width : implicitWidth)
                                         text: model.displayName
                                         color: theme.text
                                         font.pixelSize: 14
                                         font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        maximumLineCount: 1
                                     }
                                     Rectangle {
                                         visible: model.endorsedByMe
@@ -655,10 +667,12 @@ Item {
             spacing: 12
 
             Text {
+                Layout.fillWidth: true
                 text: "Endorse " + endorseDialog.targetName
                 color: theme.text
                 font.pixelSize: 18
                 font.weight: Font.Bold
+                wrapMode: Text.Wrap
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
@@ -708,9 +722,10 @@ Item {
                     onClicked: endorseDialog.close()
                 }
                 AppButton {
-                    text: "Sign endorsement"
+                    text: root.narrow ? "Sign" : "Sign endorsement"
                     iconName: "check"
                     variant: "primary"
+                    accessibleName: "Sign endorsement"
                     onClicked: {
                         app.createEndorsement(endorseDialog.targetPk,
                                               nameField.text,

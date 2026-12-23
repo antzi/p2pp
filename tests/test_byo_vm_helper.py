@@ -419,6 +419,8 @@ def main() -> int:
           "columns: root.narrow ? 1 : 5" in settings_qml and
           "Layout.fillWidth: root.narrow" in settings_qml and
           "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
+          "android.permission.POST_NOTIFICATIONS" in read("scripts/test-android-emulator.sh") and
+          "topResumedActivity" in read("scripts/test-android-emulator.sh") and
           "nativeSharedContentBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "queueShareBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "createPostAdvancedMulti" in app_h and "createPostAdvancedMulti" in app_cpp and
@@ -531,6 +533,25 @@ def main() -> int:
           "device_directory_known" in read("server/web/index.html") and
           (ROOT / "CONTACT_SHARING.md").is_file(),
           "Android Qt Quick target, embedded mobile core, native server pairing, contact sharing and build docs are wired")
+    peeria_activity = read("android/package/src/org/peeria/app/PeeriaActivity.java")
+    check("applySystemBarInsets" in peeria_activity and
+          "setOnApplyWindowInsetsListener" in peeria_activity and
+          "WindowInsets.Type.systemBars()" in peeria_activity and
+          "WindowInsets.Type.displayCutout()" in peeria_activity and
+          "WindowInsets.Type.ime()" in peeria_activity and
+          "Build.VERSION.SDK_INT < 35" in peeria_activity and
+          'QT_ANDROID_DEFAULT_THEME = "Theme_DeviceDefault"' in peeria_activity and
+          "anchors.right: actionsRow.left" in read("qml/components/PageHeader.qml") and
+          "implicitWidth: 0" in read("qml/components/AppTextField.qml") and
+          "readonly property bool narrow" in read("qml/pages/FeedPage.qml") and
+          "Regenerate identity" in read("qml/pages/ProfilePage.qml") and
+          "Overlay.overlay.width - 28" in read("qml/dialogs/ContactDialog.qml") and
+          "Overlay.overlay.width - 28" in read("qml/dialogs/ShareDialog.qml") and
+          "Flow {" in read("qml/components/LinkPreviewCard.qml") and
+          "Flow {" in read("qml/pages/SettingsPage.qml") and
+          "clip: true" in read("qml/pages/FeedPage.qml") and
+          "parent.height >= 260" in read("qml/pages/FeedPage.qml"),
+          "narrow-screen layouts and Android 15+ safe-area insets are wired")
     server_recovery = read("server/src/recovery.cpp")
     check("identity/state/export" in server_api and
           "identity/state/verify" in server_api and

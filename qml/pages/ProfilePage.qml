@@ -6,15 +6,18 @@ import "../components"
 Item {
     id: root
     objectName: "profilePage"
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
+    readonly property bool narrow: width < 760 || root.mobilePlatform
 
     PageHeader {
         id: header
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.topMargin: 22
+        anchors.leftMargin: root.narrow ? 16 : 28
+        anchors.rightMargin: root.narrow ? 16 : 28
+        anchors.topMargin: root.narrow ? 14 : 22
         title: "Profile"
         subtitle: "Your identity and public profile"
     }
@@ -26,9 +29,9 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.bottomMargin: 24
+        anchors.leftMargin: root.narrow ? 14 : 28
+        anchors.rightMargin: root.narrow ? 14 : 28
+        anchors.bottomMargin: root.narrow ? 14 : 24
         contentWidth: width
         contentHeight: contentCol.implicitHeight
         clip: true
@@ -51,7 +54,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 14
 
                     RowLayout {
@@ -65,12 +68,15 @@ Item {
                         }
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 3
                             Text {
+                                Layout.fillWidth: true
                                 text: app.profileName.length > 0 ? app.profileName : "Your profile"
                                 color: theme.text
                                 font.pixelSize: 20
                                 font.weight: Font.Bold
+                                wrapMode: Text.Wrap
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -83,11 +89,22 @@ Item {
                             }
                         }
                         AppButton {
+                            visible: !root.narrow
                             text: "Regenerate"
                             variant: "danger"
                             small: true
                             onClicked: regenDialog.open()
                         }
+                    }
+
+                    AppButton {
+                        visible: root.narrow
+                        Layout.fillWidth: true
+                        text: "Regenerate identity"
+                        variant: "danger"
+                        small: true
+                        accessibleName: "Regenerate identity"
+                        onClicked: regenDialog.open()
                     }
 
                     Text {
@@ -100,6 +117,7 @@ Item {
                         spacing: 10
                         AppTextField {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             readOnly: true
                             mono: true
                             text: app.identityPkHex
@@ -122,6 +140,7 @@ Item {
                         spacing: 10
                         AppTextField {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             readOnly: true
                             mono: true
                             text: app.devicePkHex
@@ -167,7 +186,7 @@ Item {
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.top: parent.top
-                    anchors.margins: 22
+                    anchors.margins: root.narrow ? 16 : 22
                     spacing: 14
 
                     Text {
@@ -195,6 +214,7 @@ Item {
                         AppTextField {
                             id: nameField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             placeholderText: "How contacts see you"
                             accessibleName: "Display name"
                             maximumLength: 255
@@ -220,6 +240,7 @@ Item {
 
                         ColumnLayout {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             spacing: 3
                             Text {
                                 text: "Published profile"
@@ -236,9 +257,12 @@ Item {
                             }
                         }
                         AppButton {
-                            text: app.profilePublished ? "Republish" : "Publish profile"
+                            text: root.narrow
+                                  ? (app.profilePublished ? "Republish" : "Publish")
+                                  : (app.profilePublished ? "Republish" : "Publish profile")
                             iconName: "share"
                             variant: "primary"
+                            accessibleName: app.profilePublished ? "Republish profile" : "Publish profile"
                             onClicked: app.publishProfile()
                         }
                     }
@@ -314,7 +338,7 @@ Item {
     Dialog {
         id: regenDialog
         objectName: "regenerateDialog"
-        width: 420
+        width: Math.min(420, Overlay.overlay ? Overlay.overlay.width - 28 : 420)
         modal: true
         anchors.centerIn: Overlay.overlay
         padding: 22
