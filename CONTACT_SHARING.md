@@ -15,17 +15,17 @@ endorsement model in [IDENTITY.md](IDENTITY.md) and the catalog feed model in
   sharer.
 - Support re-sharing a received contact share while preserving the original
   subject and profile signature and without treating re-shares as endorsements.
-- Never auto-add contacts; recipients explicitly accept or dismiss a share.
+- Support selective private sharing: send a signed contact-share envelope to
+  chosen contacts without publishing it in the feed.
+- Never auto-add contacts; recipients explicitly accept or dismiss/hide a share.
 - Do not leak the sharer's private local contact data (local label, notes,
   auto-download preference, messages, connectivity endpoints).
 
-## Non-goals (first milestone)
+## Non-goals (current implementation)
 
-- Selective recipient lists or private one-to-one contact cards. The first
-  milestone publishes a signed `contact_share` catalog entry in the sharer's
-  append-only feed, which is visible to all contacts that sync that feed.
-  Recipient-scoped signed envelopes are a follow-up milestone.
 - A global username/contact directory or automatic transitive contact import.
+- Automatic forwarding of private contact-share envelopes: re-sharing is always
+  an explicit action.
 - Sharing private endpoint or device-directory snapshots. Recipients resolve
   fresh connectivity through normal BEP-46/DHT and device-directory exchange
   after adding the contact.
@@ -88,6 +88,47 @@ A contact share is a signed catalog feed entry in the **sharer's** feed:
   copied into the entry. Profile display names come from the subject's signed
   profile entry.
 
+### Private signed contact-share envelope
+
+For selective sharing, the sharer sends a directly addressed signed envelope
+(kind `contact_share`, signed with the sharer's device certificate/root-chain
+proof) to selected contacts instead of publishing a feed entry:
+
+```json
+{
+  "peeria_contact_share": 1,
+  "subject": "<contact identity_id, 64 hex>",
+  "referenced_author": "<same as subject>",
+  "profile_entry_id": "<optional signed profile entry id, 64 hex>",
+  "note": "optional text (max 511 bytes)",
+  "via": "<optional provenance entry id, 64 hex>",
+  "issued_at": 0,
+  "profile_entry": "<optional raw signed subject profile feed entry JSON>"
+}
+```
+
+- Recipients must be the sharer's contacts. The envelope is delivered through
+  the existing signed message/pending/outbox path and is not published in the
+  sharer's catalog feed or forwarded automatically.
+- The optional `profile_entry` is the subject's exact signed `profile` entry.
+  Recipients verify the envelope signature, then independently verify the
+  profile entry signature/chain, kind (`profile`), author (`subject`) and entry
+  ID before using its display name. Invalid profile entries are ignored and the
+  share is shown as profile-pending.
+- On receipt the recipient also requests the subject's signed feed segments
+  from the sender using normal catalog sync, so the verified profile entry and
+  feed become locally cached for re-sharing.
+- Direct shares are stored locally with a content-derived share ID (persisted
+  mode-0600) and merged with feed-share listings with a `direct` marker. They
+  follow the same trust/provenance rules and are never auto-added.
+
+### Dismissal
+
+- Recipients can hide/dismiss a shared contact by its share ID (feed or direct).
+  The dismissed ID is persisted locally and filtered from API/state/UI listings;
+  it does not delete the sender's feed entry or the local catalog state. A
+  later distinct share of the same contact can still appear.
+
 ### Publication rules
 
 - The sharer must either have `subject` in their contacts or have a verified
@@ -146,25 +187,38 @@ Re-sharing reuses the same entry shape:
     "subject": "<64 hex identity>",
     "profile_entry_id": "<optional 64 hex>",
     "note": "optional note",
-    "via": "<optional 64 hex share entry id>"
+    "via": "<optional 64 hex share entry id>",
+    "recipients": ["<optional contact hex keys>"]
   }
   ```
 
-  Signs, queues and reports the `contact_share` feed entry. Requires the
-  subject to be a contact or have a verified signed profile/received share.
+  Without `recipients` (or with an empty array), signs, seals and reports a
+  `contact_share` feed entry visible to all contacts. With one or more
+  `recipients` (each must be one of this node's contacts), sends a private
+  signed `contact_share` envelope to those recipients only and returns
+  `{"ok":true,"direct":true,"recipients":[...]}`. Requires the subject to be a
+  contact or have a verified signed profile/received share.
 
-- `GET /api/contacts/shares` — lists known `contact_share` entries visible in
-  the local catalog store with resolved subject/sharer names, profile entry
-  state, trust/provenance labels and timestamps. The same list is included as
+- `POST /api/contacts/shares/dismiss` — `{"id":"<64 hex share id>"}`: hides a
+  feed or direct contact share for this node and persists the dismissal.
+
+- `GET /api/contacts/shares` — lists known feed and direct contact shares with
+  resolved subject/sharer names, `direct` marker, profile entry state,
+  trust/provenance labels and timestamps. The same list is included as
   `contact_shares` in `GET /api/state` and `GET /api/contacts`.
 
 ### UIs
 
-- **Node Web UI / People:** a Share action on each contact, a Shared contacts
-  section showing incoming shares with Add/Message and re-Share actions.
-- **Desktop shared QML / People:** the same actions, plus a share dialog for an
-  optional note and a responsive narrow/mobile layout shared with Android.
-- **Android:** inherits the shared People page and AppController actions.
+- **Node Web UI / People:** a Share action on each contact plus a Share a
+  contact form supporting feed share or private recipient delivery, a Shared
+  contacts section showing incoming shares with Add/Message/Share/Hide and a
+  Private marker for direct shares.
+- **Desktop shared QML / People:** the same actions, plus a share dialog with
+  optional note and contact recipient toggles (none selected = feed share),
+  Hide on shared cards, and a responsive narrow/mobile layout shared with
+  Android.
+- **Android:** inherits the shared People page and AppController actions,
+  including private recipient selection and dismissal.
 
 ## Milestones
 
@@ -181,17 +235,23 @@ Re-sharing reuses the same entry shape:
   AppController share/re-share plumbing, People page contact Share action,
   Shared contacts section with signed-profile verification/Add/re-Share,
   responsive narrow/mobile layout, model/static tests and Android debug build.
-- **M4 — Follow-ups (planned):** selective signed `contact_share`
-  envelopes/messages, recipient dismissal/hiding, profile-update refresh hints,
-  and optional root-signed device-directory snapshot sharing.
+- **M4 — Selective sharing and dismissal (implemented):** private signed
+  `contact_share` envelopes to selected contacts with embedded verified profile
+  snapshots, automatic subject-feed fetch from the sender for re-sharing,
+  recipient dismissal/hiding persisted on Node/desktop, Web UI recipient
+  selector and Hide actions, and shared QML recipient toggles/Hide. Optional
+  root-signed device-directory snapshot sharing remains a future follow-up.
 
 ## Security and privacy notes
 
 - The subject's signed profile entry is the only authoritative profile payload;
   `contact_share` entries add attribution and an optional note only.
-- The feed-based share is a broadcast to contacts and is append-only. Selective
-  sharing requires the follow-up envelope path.
+- The feed-based share is a broadcast to contacts and is append-only. Use the
+  signed private envelope path for selective delivery; recipients can still
+  explicitly re-share what they receive.
 - Private local labels, contact notes, auto-download preferences, conversation
   history and private/unadvertised endpoints are never included.
 - A forked or revoked subject identity is still subject to normal contact
   add/fork-warning checks; a share entry cannot suppress those warnings.
+- Dismissal is a local visibility filter, not a network withdrawal; the original
+  feed entry or a recipient's cached copy is unaffected.

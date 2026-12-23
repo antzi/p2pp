@@ -493,6 +493,21 @@ def main() -> int:
           "/api/contacts/share" in read("server/src/api.cpp") and
           "contact_shares" in read("server/web/index.html") and
           "renderContactShares" in read("server/web/index.html") and
+          "sendDirectContactShare" in read("server/src/contact_share.cpp") and
+          "handleContactShareEnvelope" in read("server/src/contact_share.cpp") and
+          "dismissContactShare" in read("server/src/contact_share.cpp") and
+          "recipients" in read("server/src/api.cpp") and
+          "/api/contacts/shares/dismiss" in read("server/src/api.cpp") and
+          "buildContactSharePayload" in read("common/feed.cpp") and
+          "parseContactSharePayload" in read("common/feed.cpp") and
+          "requestCatalogAuthor" in read("desktop-qml/src/core_thread.cpp") and
+          "handleContactShareEnvelope" in app_cpp and
+          "dismissContactShare" in app_cpp and
+          "shareContact(" in read("qml/pages/PeoplePage.qml") and
+          "selectedRecipients" in read("qml/pages/PeoplePage.qml") and
+          "Hide shared contact" in read("qml/pages/PeoplePage.qml") and
+          "share-contact-selected" in read("server/web/index.html") and
+          "dismiss-contact-share" in read("server/web/index.html") and
           (ROOT / "CONTACT_SHARING.md").is_file(),
           "Android Qt Quick target, embedded mobile core, native server pairing, contact sharing and build docs are wired")
     server_recovery = read("server/src/recovery.cpp")

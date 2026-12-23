@@ -1589,11 +1589,37 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             body.getString("profile_entry_id", "");
         const std::string note = body.getString("note", "");
         const std::string via = body.getString("via", "");
+        std::vector<std::string> recipients;
+        if (const Value *rv = body.get("recipients")) {
+            if (!rv->isArray())
+                return jsonError(400, "recipients must be an array");
+            for (const Value &item : rv->array) {
+                if (!item.isString())
+                    return jsonError(400, "recipient entries must be strings");
+                recipients.push_back(item.string);
+            }
+        }
         std::string response, err;
-        if (!node.publishContactShare(subject, profile_entry_id, note, via,
-                                      response, err))
+        bool ok = false;
+        if (!recipients.empty())
+            ok = node.sendDirectContactShare(recipients, subject,
+                                             profile_entry_id, note, via,
+                                             response, err);
+        else
+            ok = node.publishContactShare(subject, profile_entry_id, note, via,
+                                          response, err);
+        if (!ok)
             return jsonError(400, err);
         node.syncOwnDevices();
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/contacts/shares/dismiss" && method == "POST") {
+        const std::string share_id = body.getString(
+            "id", body.getString("share_id", ""));
+        std::string response, err;
+        if (!node.dismissContactShare(share_id, response, err))
+            return jsonError(400, err);
         return jsonResponse(200, response);
     }
 

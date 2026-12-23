@@ -83,6 +83,31 @@ void CoreThread::postAction(std::function<void(p2pp_daemon_t *)> action)
     p2pp_daemon_post(m_daemon, actionTrampoline, wrapper);
 }
 
+void CoreThread::requestCatalogAuthor(const QString &recipientPkHex,
+                                      const QString &authorPkHex,
+                                      quint64 afterSeq)
+{
+    const QString recipient = recipientPkHex.trimmed().toLower();
+    const QString author = authorPkHex.trimmed().toLower();
+    if (recipient.size() != 64 || author.size() != 64)
+        return;
+    postAction([recipient, author, afterSeq](p2pp_daemon_t *d) {
+        namespace cat = peeria::catalog;
+        cat::CatalogSyncMessage msg;
+        msg.type = cat::CatalogSyncType::WantSegments;
+        msg.author = author.toStdString();
+        msg.after_seq = static_cast<uint64_t>(afterSeq);
+        msg.limit = 32;
+        std::string wire, error;
+        if (!cat::encodeCatalogSyncMessage(msg, wire, error))
+            return;
+        uint8_t pk[32];
+        if (!cat::fromHex(recipient.toStdString(), pk, 32))
+            return;
+        p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+    });
+}
+
 void CoreThread::postCatalogAction(
     std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action)
 {

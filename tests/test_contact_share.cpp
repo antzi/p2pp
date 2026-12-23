@@ -161,6 +161,32 @@ int main()
         CHECK(!prepareFeedEntry(bad_entry, signing_bytes, err),
               "feed entry validation rejects malformed contact_share");
 
+        const std::string payload =
+            buildContactSharePayload(info, 1234567890ULL, "{\"profile\":true}");
+        ContactShareInfo payload_info;
+        uint64_t issued_at = 0;
+        std::string profile_raw;
+        CHECK(parseContactSharePayload(payload, payload_info, issued_at,
+                                       profile_raw, err) &&
+                  payload_info.subject == bob_pk &&
+                  payload_info.profile_entry_id == info.profile_entry_id &&
+                  payload_info.note == info.note &&
+                  payload_info.via == info.via &&
+                  issued_at == 1234567890ULL &&
+                  profile_raw == "{\"profile\":true}",
+              "direct contact-share payload round-trips");
+        CHECK(!parseContactSharePayload("{\"peeria_contact_share\":2}",
+                                        payload_info, issued_at, profile_raw,
+                                        err),
+              "direct contact-share payload rejects unknown version");
+        ContactShareInfo bad_payload_info;
+        bad_payload_info.subject = bob_pk;
+        bad_payload_info.referenced_author = carol_pk;
+        CHECK(!parseContactSharePayload(
+                  buildContactSharePayload(bad_payload_info, 1, ""),
+                  payload_info, issued_at, profile_raw, err),
+              "direct contact-share payload rejects mismatched author");
+
         std::string name;
         CHECK(parseProfileEntryName("{\"name\":\"Bob\"}", name, err) &&
                   name == "Bob",

@@ -40,6 +40,11 @@ public:
     QString profileName() const { return m_profileName; }
 
     void postAction(std::function<void(p2pp_daemon_t *)> action);
+    /* Ask a peer for a specific author's catalog feed segments (used after
+       receiving a private contact share so the subject profile is verified). */
+    void requestCatalogAuthor(const QString &recipientPkHex,
+                              const QString &authorPkHex,
+                              quint64 afterSeq = 0);
     /* Run a catalog operation on the daemon thread. */
     void postCatalogAction(
         std::function<void(p2pp_daemon_t *, peeria::catalog::CatalogClient &)> action);

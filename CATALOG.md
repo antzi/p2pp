@@ -404,4 +404,7 @@ signature before showing the contact card. Re-sharing publishes a new
 `contact_share` entry referencing the same original subject/profile entry; it
 does not re-sign or alter the subject's profile and is not an endorsement. See
 [CONTACT_SHARING.md](CONTACT_SHARING.md) for the full protocol, UI and trust
-model.
+model. Selective private sharing uses directly addressed signed `contact_share`
+envelopes rather than catalog feed entries; recipients verify the embedded
+signed profile snapshot and request the subject's feed from the sender for
+re-sharing.

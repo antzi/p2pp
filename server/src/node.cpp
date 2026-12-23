@@ -164,6 +164,7 @@ bool Node::start(std::string &error)
     loadMessages();
     loadContactAutoDownloadPrefs();
     loadRetentionSettings();
+    loadDirectContactShares();
     {
         bool lp_enabled = m_cfg.link_previews;
         std::ifstream lp_file(m_cfg.data_dir + "/link_previews");
@@ -1206,6 +1207,8 @@ void Node::onEvent(const p2pp_event_t *event)
             else if (parsed_env.kind == "endorsement" ||
                      parsed_env.kind == "withdrawal")
                 cap = "endorse";
+            else if (parsed_env.kind == "contact_share")
+                cap = "post";
             SignedEnvelope env;
             std::string verify_error;
             if (!verifySignedEnvelopeJson(raw, parsed_env.kind, cap, env,
@@ -1251,6 +1254,10 @@ void Node::onEvent(const p2pp_event_t *event)
             }
             if (env.kind == "endorsement" || env.kind == "withdrawal") {
                 handleEndorsementEnvelope(env.kind, body, true);
+                break;
+            }
+            if (env.kind == "contact_share") {
+                handleContactShareEnvelope(sender, body, true);
                 break;
             }
             if (env.kind != "message")

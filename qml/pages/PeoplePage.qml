@@ -258,6 +258,14 @@ Item {
                                         model.profileEntryId, model.shareId,
                                         true)
                                 }
+                                AppButton {
+                                    visible: !model.isSelf
+                                    text: "Hide"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Hide shared contact"
+                                    onClicked: app.dismissContactShare(model.shareId)
+                                }
                             }
                         }
                     }
@@ -477,6 +485,7 @@ Item {
         property string profileEntryId: ""
         property string viaId: ""
         property bool reshare: false
+        property var selectedRecipients: ({})
 
         function openFor(pk, name, profileEntry, via, isReshare) {
             targetPk = pk;
@@ -485,7 +494,19 @@ Item {
             viaId = via || "";
             reshare = isReshare === true;
             shareNoteField.text = "";
+            selectedRecipients = ({});
             open();
+        }
+
+        function setRecipient(pk, enabled) {
+            var next = {};
+            for (var k in selectedRecipients) {
+                if (selectedRecipients[k] && k !== pk)
+                    next[k] = true;
+            }
+            if (enabled)
+                next[pk] = true;
+            selectedRecipients = next;
         }
 
         contentItem: ColumnLayout {
@@ -504,8 +525,8 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
-                text: "Your contacts will see " + shareDialog.targetName +
-                      "'s signed profile entry and who shared it. Sharing publishes a signed contact_share entry in your feed; all your contacts can see and re-share it."
+                text: "Share " + shareDialog.targetName +
+                      "'s signed profile entry with all of your contacts via your signed feed, or select specific contacts below to send a private signed contact card. The subject's profile signature is always verified; re-sharing preserves their identity."
                 color: theme.textMuted
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
@@ -513,9 +534,57 @@ Item {
             AppTextField {
                 id: shareNoteField
                 Layout.fillWidth: true
-                placeholderText: "Note for your contacts (optional)"
+                placeholderText: "Note for recipients (optional)"
                 accessibleName: "Contact share note"
                 maximumLength: 511
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "Private recipients (none selected = feed share to all contacts)"
+                color: theme.textMuted
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+            Rectangle {
+                visible: contacts.count > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(recipientsList.contentHeight + 12,
+                                                 root.narrow ? 150 : 176)
+                radius: 10
+                color: theme.bg
+                border.width: 1
+                border.color: theme.border
+
+                ListView {
+                    id: recipientsList
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    spacing: 2
+                    model: contacts
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Private contact share recipients"
+
+                    delegate: RowLayout {
+                        width: recipientsList.width
+                        spacing: 8
+
+                        Toggle {
+                            checked: !!shareDialog.selectedRecipients[model.pkHex]
+                            accessibleName: "Send private contact share to " + model.displayName
+                            onToggled: function(value) {
+                                shareDialog.setRecipient(model.pkHex, value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: model.displayName
+                            color: theme.text
+                            font.pixelSize: 12
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
             }
             RowLayout {
                 Layout.topMargin: 4
@@ -531,10 +600,16 @@ Item {
                     variant: "primary"
                     accessibleName: "Share contact with your contacts"
                     onClicked: {
+                        var recips = [];
+                        for (var k in shareDialog.selectedRecipients) {
+                            if (shareDialog.selectedRecipients[k])
+                                recips.push(k);
+                        }
                         app.shareContact(shareDialog.targetPk,
                                          shareDialog.profileEntryId,
                                          shareDialog.viaId,
-                                         shareNoteField.text);
+                                         shareNoteField.text,
+                                         recips);
                         shareDialog.close();
                     }
                 }

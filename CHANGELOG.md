@@ -82,7 +82,12 @@ recommends upgrading when the latest published version is newer.
   desktop/Android People pages, and support explicit re-sharing without
   endorsement semantics; recipients add shared contacts manually through the
   normal discovery/fork-check flow. Added `/api/contacts/share` and
-  `/api/contacts/shares` (also in `/api/state` and `/api/contacts`).
+  `/api/contacts/shares` (also in `/api/state` and `/api/contacts`). Added
+  selective private sharing via directly addressed signed `contact_share`
+  envelopes with verified embedded profile snapshots and automatic subject-feed
+  fetch, recipient pickers in Web UI and shared QML, and persisted
+  dismissal/hiding (`POST /api/contacts/shares/dismiss`, desktop Hide) without
+  network withdrawal.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

@@ -425,6 +425,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <label class="check"><input type="checkbox" id="contact-auto"> Auto-fetch catalog collections from this contact</label>
     </div>
     <div class="card">
+      <div class="card-title">Share a contact</div>
+      <div class="hint">Share a contact's signed profile with all of your contacts via your signed feed, or choose a recipient to send a private signed contact card.</div>
+      <div class="form-grid">
+        <select id="share-contact-subject"><option value="">Select a contact…</option></select>
+        <select id="share-contact-recipient"><option value="">All contacts (feed share)</option></select>
+        <input id="share-contact-note" maxlength="511" placeholder="Optional note">
+        <button class="btn primary" data-action="share-contact-selected">Share</button>
+      </div>
+    </div>
+    <div class="card">
       <div class="card-title">People</div>
       <div class="list" id="contacts-list"></div>
     </div>
@@ -1422,6 +1432,26 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }).join("");
   }
 
+  function renderContactShareForm() {
+    if (!state) return;
+    const subjectSel = $("share-contact-subject");
+    const recipientSel = $("share-contact-recipient");
+    if (!subjectSel || !recipientSel) return;
+    const contacts = state.contacts || [];
+    const prevSubject = subjectSel.value;
+    const prevRecipient = recipientSel.value;
+    const options = contacts.map(function (c) {
+      const label = c.name || c.pk.substring(0, 12);
+      return '<option value="' + esc(c.pk) + '">' + esc(label) + '</option>';
+    }).join("");
+    subjectSel.innerHTML = '<option value="">Select a contact…</option>' + options;
+    recipientSel.innerHTML = '<option value="">All contacts (feed share)</option>' + options;
+    if (prevSubject && contacts.some(function (c) { return c.pk === prevSubject; }))
+      subjectSel.value = prevSubject;
+    if (prevRecipient && contacts.some(function (c) { return c.pk === prevRecipient; }))
+      recipientSel.value = prevRecipient;
+  }
+
   function renderContactShares() {
     if (!state) return;
     const el = $("contact-shares-list");
@@ -1452,12 +1482,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         actions.push('<button class="btn small" data-action="reshare-contact" data-pk="' +
           esc(s.subject) + '" data-name="' + esc(name) + '" data-profile-entry="' +
           esc(s.profile_entry_id || "") + '" data-via="' + esc(s.id) + '">Share</button>');
+        actions.push('<button class="btn small" data-action="dismiss-contact-share" data-id="' +
+          esc(s.id) + '">Hide</button>');
       }
       return '<div class="item">' +
         '<div class="avatar small">' + esc(initial) + '</div>' +
         '<div class="item-col">' +
           '<div class="row-between"><div class="item-title">' + esc(name) +
-            (s.subject_fork_warning ? ' <span class="pill fork">Fork warning</span>' : '') + '</div>' +
+            (s.subject_fork_warning ? ' <span class="pill fork">Fork warning</span>' : '') +
+            (s.direct ? ' <span class="pill">Private</span>' : '') + '</div>' +
             '<span class="pill ' + (s.trusted ? "seeding" : "") + '">' + esc(trustedLabel) + '</span></div>' +
           '<div class="item-sub mono">' + esc(s.subject) + '</div>' +
           '<div class="item-sub">' + esc(provenance) +
@@ -2071,6 +2104,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderOverview();
     renderTransfers();
     renderPeople();
+    renderContactShareForm();
     renderContactShares();
     renderEndorsements();
     renderMessages();
@@ -2241,6 +2275,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         subject: pk,
         note: note.trim()
       }, "Contact shared with your contacts");
+    } else if (action === "share-contact-selected") {
+      const subject = ($("share-contact-subject") && $("share-contact-subject").value || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(subject)) { showToast("Select a contact to share", true); return; }
+      const recipient = ($("share-contact-recipient") && $("share-contact-recipient").value || "").trim().toLowerCase();
+      const note = ($("share-contact-note") && $("share-contact-note").value || "").trim();
+      const body = { subject: subject, note: note };
+      if (/^[0-9a-f]{64}$/.test(recipient)) body.recipients = [recipient];
+      // Keep profile_entry_id unspecified so the node picks the latest cached signed profile.
+      await perform("/api/contacts/share", body,
+                    recipient ? "Contact sent privately" : "Contact shared with your contacts");
+      if ($("share-contact-note")) $("share-contact-note").value = "";
+    } else if (action === "dismiss-contact-share") {
+      const id = el.getAttribute("data-id") || "";
+      await perform("/api/contacts/shares/dismiss", { id: id }, "Shared contact hidden");
     } else if (action === "accept-contact-share") {
       const pk = el.getAttribute("data-pk");
       const name = el.getAttribute("data-name") || "";

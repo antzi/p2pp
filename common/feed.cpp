@@ -36,13 +36,13 @@ static std::string trimText(const std::string &text)
     return text.substr(a, b - a);
 }
 
-bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
-                            std::string &error)
+static bool parseContactShareFields(const json::Value &root,
+                                    ContactShareInfo &out,
+                                    std::string &error)
 {
     error.clear();
     out = ContactShareInfo();
-    json::Value root;
-    if (!json::parse(extra, root) || !root.isObject()) {
+    if (!root.isObject()) {
         error = "contact_share extra must be a JSON object";
         return false;
     }
@@ -78,6 +78,18 @@ bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
     return true;
 }
 
+bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
+                            std::string &error)
+{
+    error.clear();
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "contact_share extra must be a JSON object";
+        return false;
+    }
+    return parseContactShareFields(root, out, error);
+}
+
 std::string buildContactShareExtra(const ContactShareInfo &info)
 {
     std::string subject = lowerText(info.subject);
@@ -95,6 +107,65 @@ std::string buildContactShareExtra(const ContactShareInfo &info)
         out += ",\"via\":" + json::quote(lowerText(info.via));
     out += "}";
     return out;
+}
+
+std::string buildContactSharePayload(const ContactShareInfo &info,
+                                     uint64_t issued_at,
+                                     const std::string &profile_entry_raw)
+{
+    std::string subject = lowerText(info.subject);
+    std::string referenced = lowerText(info.referenced_author);
+    if (referenced.empty())
+        referenced = subject;
+    std::string out = "{\"peeria_contact_share\":1,\"subject\":" +
+                      json::quote(subject) +
+                      ",\"referenced_author\":" + json::quote(referenced) +
+                      ",\"issued_at\":" + std::to_string(issued_at);
+    if (!info.profile_entry_id.empty())
+        out += ",\"profile_entry_id\":" +
+               json::quote(lowerText(info.profile_entry_id));
+    if (!info.note.empty())
+        out += ",\"note\":" + json::quote(info.note);
+    if (!info.via.empty())
+        out += ",\"via\":" + json::quote(lowerText(info.via));
+    if (!profile_entry_raw.empty())
+        out += ",\"profile_entry\":" + json::quote(profile_entry_raw);
+    out += "}";
+    return out;
+}
+
+bool parseContactSharePayload(const std::string &payload,
+                              ContactShareInfo &info, uint64_t &issued_at,
+                              std::string &profile_entry_raw,
+                              std::string &error)
+{
+    error.clear();
+    issued_at = 0;
+    profile_entry_raw.clear();
+    info = ContactShareInfo();
+    json::Value root;
+    if (!json::parse(payload, root) || !root.isObject()) {
+        error = "contact share payload must be a JSON object";
+        return false;
+    }
+    if (root.getInt("peeria_contact_share", 0) != 1) {
+        error = "unsupported contact share payload";
+        return false;
+    }
+    if (!parseContactShareFields(root, info, error))
+        return false;
+    const long long issued = root.getInt("issued_at", 0);
+    if (issued < 0) {
+        error = "contact share issued_at is invalid";
+        return false;
+    }
+    issued_at = static_cast<uint64_t>(issued);
+    profile_entry_raw = root.getString("profile_entry", "");
+    if (profile_entry_raw.size() > 256 * 1024) {
+        error = "contact share profile_entry is too large";
+        return false;
+    }
+    return true;
 }
 
 bool parseProfileEntryName(const std::string &extra, std::string &name,

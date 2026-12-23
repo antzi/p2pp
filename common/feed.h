@@ -64,6 +64,15 @@ std::string genesisFeedHash();
 bool parseContactShareExtra(const std::string &extra, ContactShareInfo &out,
                             std::string &error);
 std::string buildContactShareExtra(const ContactShareInfo &info);
+/* Private/direct contact-share payload carried inside a signed envelope.
+   Optional profile_entry_raw is the subject's signed profile feed entry JSON. */
+std::string buildContactSharePayload(const ContactShareInfo &info,
+                                     uint64_t issued_at,
+                                     const std::string &profile_entry_raw);
+bool parseContactSharePayload(const std::string &payload,
+                              ContactShareInfo &info, uint64_t &issued_at,
+                              std::string &profile_entry_raw,
+                              std::string &error);
 bool parseProfileEntryName(const std::string &extra, std::string &name,
                            std::string &error);
 

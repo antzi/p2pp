@@ -840,6 +840,7 @@ AppController::AppController(QObject *parent)
 
     loadAutoShare();
     loadEndorsements();
+    loadContactShares();
     loadPersistedState();
     loadLinkPreviewSettings();
     loadAppPreferences();
@@ -1082,6 +1083,10 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         if (kind == QLatin1String("withdrawal")) {
             applyEndorsementToken(QString(), payload);
             scheduleOwnStateSync();
+            return;
+        }
+        if (kind == QLatin1String("contact_share")) {
+            handleContactShareEnvelope(author, payloadBytes);
             return;
         }
         if (kind == QLatin1String("profile")) {
@@ -1701,6 +1706,8 @@ void AppController::refreshFeed()
     const QString selfPk = m_identityPkHex;
     const QHash<QString, QString> contactNames = m_contactNames;
     const QSet<QString> endorsedContacts = m_endorsedContacts;
+    const QHash<QString, DirectContactShareRecord> directShares = m_directContactShares;
+    const QSet<QString> dismissedShares = m_dismissedContactShares;
     const QString ownProfile = m_profileName;
     QVector<QVariantMap> chatRefs;
     QSet<QString> chatKeys;
@@ -1722,7 +1729,8 @@ void AppController::refreshFeed()
         }
     }
 
-    m_core->postCatalogAction([this, selfPk, contactNames, endorsedContacts, ownProfile, chatRefs](
+    m_core->postCatalogAction([this, selfPk, contactNames, endorsedContacts,
+                               directShares, dismissedShares, ownProfile, chatRefs](
                                   p2pp_daemon_t *, cat::CatalogClient &catalog) {
         std::vector<cat::FeedEntry> entries;
         cat::FeedCursor next;
@@ -2447,88 +2455,156 @@ void AppController::refreshFeed()
 
         QVector<ContactShareEntry> contactShares;
         {
+            auto lookupProfile = [&](const QString &subject,
+                                     const QString &hintId,
+                                     QString &profileEntryId,
+                                     QString &profileName,
+                                     bool &profileKnown) {
+                cat::FeedEntry profileEntry;
+                profileKnown = false;
+                std::string lookupError;
+                if (catalog.store().latestEntryOfKind(subject.toStdString(),
+                                                      "profile",
+                                                      profileEntry,
+                                                      lookupError) &&
+                    profileEntry.kind == "profile" &&
+                    lowerStr(QString::fromStdString(profileEntry.author)) ==
+                        subject) {
+                    profileKnown = true;
+                }
+                if (!profileKnown && !hintId.isEmpty()) {
+                    cat::FeedEntry hintEntry;
+                    std::string hintError;
+                    if (catalog.store().getEntryById(hintId.toStdString(),
+                                                     hintEntry, hintError) &&
+                        hintEntry.kind == "profile" &&
+                        lowerStr(QString::fromStdString(hintEntry.author)) ==
+                            subject) {
+                        profileEntry = hintEntry;
+                        profileKnown = true;
+                    }
+                }
+                profileEntryId = profileKnown
+                    ? QString::fromStdString(profileEntry.id) : hintId;
+                profileName.clear();
+                if (profileKnown) {
+                    std::string pn;
+                    std::string pnError;
+                    if (cat::parseProfileEntryName(profileEntry.extra, pn,
+                                                   pnError))
+                        profileName = QString::fromStdString(pn);
+                }
+                if (profileName.isEmpty())
+                    profileName = profileNames.value(subject).trimmed();
+            };
+
+            auto makeShareEntry = [&](const QString &id,
+                                      const QString &sharer,
+                                      const QString &subject,
+                                      const QString &profileEntryId,
+                                      const QString &profileName,
+                                      bool profileKnown,
+                                      const QString &note,
+                                      const QString &via,
+                                      qint64 timestamp,
+                                      bool direct) {
+                ContactShareEntry entry;
+                entry.id = id;
+                entry.sharerPk = sharer;
+                entry.sharerName = nameFor(sharer);
+                entry.subjectPk = subject;
+                entry.profileName = profileName;
+                entry.profileEntryId = profileEntryId;
+                entry.profileEntryKnown = profileKnown;
+                entry.note = note;
+                entry.via = via;
+                entry.timestamp = timestamp;
+                entry.self = sharer == selfPk;
+                entry.fromContact = !entry.self && contactNames.contains(sharer);
+                entry.trusted = entry.fromContact;
+                entry.subjectIsContact =
+                    subject == selfPk || contactNames.contains(subject);
+                entry.subjectName = profileName;
+                if (entry.subjectName.isEmpty() &&
+                    contactNames.contains(subject))
+                    entry.subjectName = contactNames.value(subject);
+                if (entry.subjectName.isEmpty())
+                    entry.subjectName = subject.left(8);
+                Q_UNUSED(direct);
+                return entry;
+            };
+
+            QVector<ContactShareEntry> candidates;
             std::vector<cat::FeedEntry> share_entries;
             cat::FeedCursor share_next;
             std::string share_error;
             if (catalog.store().pageFeedKind("contact_share", 200,
                                              cat::FeedCursor(), share_entries,
                                              share_next, share_error)) {
-                QSet<QString> seen_shares;
                 for (const cat::FeedEntry &e : share_entries) {
+                    const QString shareId = QString::fromStdString(e.id);
+                    if (dismissedShares.contains(shareId))
+                        continue;
                     cat::ContactShareInfo info;
                     std::string parse_error;
                     if (!cat::parseContactShareExtra(e.extra, info, parse_error))
                         continue;
                     const QString sharer = lowerStr(QString::fromStdString(e.author));
                     const QString subject = lowerStr(QString::fromStdString(info.subject));
-                    const QString dedupe = sharer + QStringLiteral(":") + subject;
-                    if (seen_shares.contains(dedupe))
-                        continue;
-                    seen_shares.insert(dedupe);
-
-                    cat::FeedEntry profile_entry;
-                    bool profile_known = false;
-                    {
-                        std::string lookup_error;
-                        if (catalog.store().latestEntryOfKind(subject.toStdString(), "profile",
-                                                              profile_entry,
-                                                              lookup_error) &&
-                            profile_entry.kind == "profile" &&
-                            lowerStr(QString::fromStdString(profile_entry.author)) ==
-                                subject)
-                            profile_known = true;
-                    }
-                    if (!profile_known && !info.profile_entry_id.empty()) {
-                        cat::FeedEntry hint_entry;
-                        std::string lookup_error;
-                        if (catalog.store().getEntryById(info.profile_entry_id,
-                                                         hint_entry,
-                                                         lookup_error) &&
-                            hint_entry.kind == "profile" &&
-                            lowerStr(QString::fromStdString(hint_entry.author)) ==
-                                subject) {
-                            profile_entry = hint_entry;
-                            profile_known = true;
-                        }
-                    }
-                    QString profile_entry_id = profile_known
-                        ? QString::fromStdString(profile_entry.id)
-                        : QString::fromStdString(info.profile_entry_id);
-                    QString profile_name;
-                    if (profile_known) {
-                        std::string pn;
-                        std::string pn_error;
-                        if (cat::parseProfileEntryName(profile_entry.extra, pn,
-                                                       pn_error))
-                            profile_name = QString::fromStdString(pn);
-                    }
-                    if (profile_name.isEmpty())
-                        profile_name = profileNames.value(subject).trimmed();
-
-                    ContactShareEntry entry;
-                    entry.id = QString::fromStdString(e.id);
-                    entry.sharerPk = sharer;
-                    entry.sharerName = nameFor(sharer);
-                    entry.subjectPk = subject;
-                    entry.profileName = profile_name;
-                    entry.profileEntryId = profile_entry_id;
-                    entry.profileEntryKnown = profile_known;
-                    entry.note = QString::fromStdString(info.note);
-                    entry.via = QString::fromStdString(info.via);
-                    entry.timestamp = static_cast<qint64>(e.ts);
-                    entry.self = sharer == selfPk;
-                    entry.fromContact = !entry.self && contactNames.contains(sharer);
-                    entry.trusted = entry.fromContact;
-                    entry.subjectIsContact =
-                        subject == selfPk || contactNames.contains(subject);
-                    entry.subjectName = profile_name;
-                    if (entry.subjectName.isEmpty() &&
-                        contactNames.contains(subject))
-                        entry.subjectName = contactNames.value(subject);
-                    if (entry.subjectName.isEmpty())
-                        entry.subjectName = subject.left(8);
-                    contactShares.append(entry);
+                    QString profileEntryId;
+                    QString profileName;
+                    bool profileKnown = false;
+                    lookupProfile(subject,
+                                  QString::fromStdString(info.profile_entry_id),
+                                  profileEntryId, profileName, profileKnown);
+                    if (!profileKnown && !info.profile_entry_id.empty())
+                        profileEntryId = QString::fromStdString(info.profile_entry_id);
+                    candidates.append(makeShareEntry(
+                        shareId, sharer, subject, profileEntryId, profileName,
+                        profileKnown, QString::fromStdString(info.note),
+                        QString::fromStdString(info.via),
+                        static_cast<qint64>(e.ts), false));
                 }
+            }
+            for (auto it = directShares.constBegin();
+                 it != directShares.constEnd(); ++it) {
+                const DirectContactShareRecord &rec = it.value();
+                if (dismissedShares.contains(rec.id))
+                    continue;
+                QString profileEntryId;
+                QString profileName;
+                bool profileKnown = false;
+                lookupProfile(rec.subject, rec.profileEntryId, profileEntryId,
+                              profileName, profileKnown);
+                if (!profileKnown && !rec.profileEntryId.isEmpty()) {
+                    profileKnown = !rec.profileEntryRaw.isEmpty() ||
+                                   !rec.profileName.isEmpty();
+                    profileEntryId = rec.profileEntryId;
+                    if (profileName.isEmpty())
+                        profileName = rec.profileName;
+                }
+                candidates.append(makeShareEntry(
+                    rec.id, rec.sharer, rec.subject, profileEntryId,
+                    profileName, profileKnown, rec.note, rec.via,
+                    rec.timestamp, true));
+            }
+            std::sort(candidates.begin(), candidates.end(),
+                      [](const ContactShareEntry &a,
+                         const ContactShareEntry &b) {
+                          if (a.timestamp != b.timestamp)
+                              return a.timestamp > b.timestamp;
+                          return a.id > b.id;
+                      });
+            QSet<QString> seenShares;
+            for (const ContactShareEntry &entry : candidates) {
+                if (contactShares.size() >= 100)
+                    break;
+                const QString key = entry.sharerPk + QStringLiteral(":") +
+                                    entry.subjectPk;
+                if (seenShares.contains(key))
+                    continue;
+                seenShares.insert(key);
+                contactShares.append(entry);
             }
         }
 
@@ -4898,10 +4974,179 @@ void AppController::sendMessageWithMediaList(const QString &text,
         });
 }
 
+void AppController::loadContactShares()
+{
+    m_directContactShares.clear();
+    m_dismissedContactShares.clear();
+    QFile f(m_dataDir + QStringLiteral("/contact_shares.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+    const QJsonObject root = doc.object();
+    for (const QJsonValue &v : root.value(QStringLiteral("shares")).toArray()) {
+        if (!v.isObject())
+            continue;
+        const QJsonObject o = v.toObject();
+        DirectContactShareRecord rec;
+        rec.id = lowerStr(o.value(QStringLiteral("id")).toString());
+        rec.sharer = lowerStr(o.value(QStringLiteral("sharer")).toString());
+        rec.subject = lowerStr(o.value(QStringLiteral("subject")).toString());
+        if (!checkHexBytes(rec.id, 32, nullptr) ||
+            !checkHexBytes(rec.sharer, 32, nullptr) ||
+            !checkHexBytes(rec.subject, 32, nullptr))
+            continue;
+        rec.profileEntryId =
+            lowerStr(o.value(QStringLiteral("profile_entry_id")).toString());
+        rec.profileEntryRaw =
+            o.value(QStringLiteral("profile_entry")).toString();
+        rec.profileName =
+            o.value(QStringLiteral("profile_name")).toString();
+        rec.note = o.value(QStringLiteral("note")).toString();
+        rec.via = lowerStr(o.value(QStringLiteral("via")).toString());
+        rec.timestamp = static_cast<qint64>(
+            o.value(QStringLiteral("timestamp")).toDouble(0));
+        m_directContactShares.insert(rec.id, rec);
+    }
+    for (const QJsonValue &v : root.value(QStringLiteral("dismissed")).toArray()) {
+        const QString id = lowerStr(v.toString());
+        if (checkHexBytes(id, 32, nullptr))
+            m_dismissedContactShares.insert(id);
+    }
+}
+
+void AppController::saveContactShares() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonArray sharesArr;
+    for (auto it = m_directContactShares.constBegin();
+         it != m_directContactShares.constEnd(); ++it) {
+        const DirectContactShareRecord &rec = it.value();
+        QJsonObject o;
+        o.insert(QStringLiteral("id"), rec.id);
+        o.insert(QStringLiteral("sharer"), rec.sharer);
+        o.insert(QStringLiteral("subject"), rec.subject);
+        o.insert(QStringLiteral("profile_entry_id"), rec.profileEntryId);
+        o.insert(QStringLiteral("profile_entry"), rec.profileEntryRaw);
+        o.insert(QStringLiteral("profile_name"), rec.profileName);
+        o.insert(QStringLiteral("note"), rec.note);
+        o.insert(QStringLiteral("via"), rec.via);
+        o.insert(QStringLiteral("timestamp"), rec.timestamp);
+        sharesArr.append(o);
+    }
+    QStringList dismissed = m_dismissedContactShares.values();
+    dismissed.sort();
+    QJsonArray dismissedArr;
+    for (const QString &id : dismissed)
+        dismissedArr.append(id);
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("shares"), sharesArr);
+    root.insert(QStringLiteral("dismissed"), dismissedArr);
+    QFile f(m_dataDir + QStringLiteral("/contact_shares.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+void AppController::handleContactShareEnvelope(const QString &author,
+                                               const QByteArray &payload)
+{
+    const QString sender = lowerStr(author);
+    if (!checkHexBytes(sender, 32, nullptr))
+        return;
+    cat::ContactShareInfo info;
+    uint64_t issuedAt = 0;
+    std::string profileRaw;
+    std::string err;
+    if (!cat::parseContactSharePayload(payload.toStdString(), info, issuedAt,
+                                       profileRaw, err))
+        return;
+    const QString subject = lowerStr(QString::fromStdString(info.subject));
+    if (subject == sender || subject == lowerStr(m_identityPkHex))
+        return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const uint64_t nowU = static_cast<uint64_t>(now);
+    QString profileEntryId =
+        lowerStr(QString::fromStdString(info.profile_entry_id));
+    QString profileEntryRaw = QString::fromStdString(profileRaw);
+    QString profileName;
+    bool profileVerified = false;
+    if (!profileRaw.empty()) {
+        cat::FeedEntry entry;
+        std::string perr;
+        const bool valid =
+            cat::parseFeedEntryJson(profileRaw, entry, perr) &&
+            cat::verifyFeedEntry(entry, nowU, 300, perr) &&
+            entry.kind == "profile" &&
+            lowerStr(QString::fromStdString(entry.author)) == subject &&
+            (profileEntryId.isEmpty() ||
+             profileEntryId == QString::fromStdString(entry.id));
+        if (valid) {
+            if (profileEntryId.isEmpty())
+                profileEntryId = QString::fromStdString(entry.id);
+            std::string pn;
+            if (cat::parseProfileEntryName(entry.extra, pn, perr))
+                profileName = QString::fromStdString(pn);
+            profileVerified = true;
+        } else {
+            profileEntryRaw.clear();
+        }
+    }
+    const std::string payloadStr = payload.toStdString();
+    const QString id = QString::fromStdString(
+        cat::sha256Hex(sender.toStdString() + "\n" + payloadStr));
+    DirectContactShareRecord rec;
+    rec.id = id;
+    rec.sharer = sender;
+    rec.subject = subject;
+    rec.profileEntryId = profileEntryId;
+    rec.profileEntryRaw = profileVerified ? profileEntryRaw : QString();
+    rec.profileName = profileName;
+    rec.note = QString::fromStdString(info.note);
+    rec.via = lowerStr(QString::fromStdString(info.via));
+    rec.timestamp = (issuedAt > 0 && issuedAt <= nowU + 3600)
+        ? static_cast<qint64>(issuedAt) : now;
+
+    bool inserted = false;
+    if (!m_directContactShares.contains(id)) {
+        m_directContactShares.insert(id, rec);
+        saveContactShares();
+        inserted = true;
+    }
+    if (inserted) {
+        toast(QStringLiteral("Contact shared privately by %1")
+                  .arg(cleanDisplayName(sender, m_contactNames.value(sender))));
+        if (m_core)
+            m_core->requestCatalogAuthor(sender, subject);
+        refreshFeed();
+    }
+}
+
+void AppController::dismissContactShare(const QString &shareId)
+{
+    const QString id = lowerStr(shareId.trimmed());
+    if (!checkHexBytes(id, 32, nullptr)) {
+        toast(QStringLiteral("Invalid share id"));
+        return;
+    }
+    if (!m_dismissedContactShares.contains(id)) {
+        m_dismissedContactShares.insert(id);
+        saveContactShares();
+    }
+    refreshFeed();
+    toast(QStringLiteral("Shared contact hidden"));
+}
+
 void AppController::shareContact(const QString &pkHex,
                                  const QString &profileEntryId,
                                  const QString &viaId,
-                                 const QString &rawNote)
+                                 const QString &rawNote,
+                                 const QStringList &rawRecipients)
 {
     if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
         toast(QStringLiteral("The core is still starting up"));
@@ -4924,26 +5169,44 @@ void AppController::shareContact(const QString &pkHex,
         return;
     }
     const QString note = rawNote.trimmed().left(511);
+    QStringList recipients;
+    QSet<QString> seenRecipients;
+    for (const QString &raw : rawRecipients) {
+        const QString pk = lowerStr(raw.trimmed());
+        if (!checkHexBytes(pk, 32, nullptr)) {
+            toast(QStringLiteral("Invalid recipient key"));
+            return;
+        }
+        if (!m_contactNames.contains(pk)) {
+            toast(QStringLiteral("Private share recipients must be your contacts"));
+            return;
+        }
+        if (!seenRecipients.contains(pk)) {
+            seenRecipients.insert(pk);
+            recipients.append(pk);
+        }
+    }
     const bool isContact = m_contactNames.contains(subject);
     const bool knownShare = m_sharedContactSubjects.contains(subject);
     m_core->postCatalogAction(
-        [this, subject, requestedProfile, via, note, isContact,
-         knownShare](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        [this, subject, requestedProfile, via, note, isContact, knownShare,
+         recipients](p2pp_daemon_t *d, cat::CatalogClient &catalog) {
             std::string err;
             cat::FeedEntry profile_entry;
             bool profile_known = false;
             if (!requestedProfile.isEmpty()) {
-                if (!catalog.store().getEntryById(requestedProfile.toStdString(),
-                                                  profile_entry, err) ||
-                    profile_entry.kind != "profile" ||
-                    lowerStr(QString::fromStdString(profile_entry.author)) !=
+                if (catalog.store().getEntryById(requestedProfile.toStdString(),
+                                                 profile_entry, err) &&
+                    profile_entry.kind == "profile" &&
+                    lowerStr(QString::fromStdString(profile_entry.author)) ==
                         subject) {
+                    profile_known = true;
+                } else if (!isContact && !knownShare) {
                     QMetaObject::invokeMethod(this, [this]() {
                         toast(QStringLiteral("Shared profile entry is not available"));
                     }, Qt::QueuedConnection);
                     return;
                 }
-                profile_known = true;
             } else {
                 std::string latest_error;
                 if (catalog.store().latestEntryOfKind(subject.toStdString(),
@@ -4964,24 +5227,55 @@ void AppController::shareContact(const QString &pkHex,
             cat::ContactShareInfo info;
             info.subject = subject.toStdString();
             info.referenced_author = subject.toStdString();
-            info.profile_entry_id = profile_known ? profile_entry.id
-                                                  : requestedProfile.toStdString();
+            info.profile_entry_id = profile_known
+                ? profile_entry.id : requestedProfile.toStdString();
             info.note = note.toStdString();
             info.via = via.toStdString();
-            cat::FeedEntry entry;
-            bool ok = catalog.publishEntry(
-                "contact_share", "", {}, "",
-                cat::buildContactShareExtra(info), entry, err);
-            if (ok) {
-                const uint64_t now =
-                    static_cast<uint64_t>(std::time(nullptr));
-                ok = catalog.flushPending(now, err);
+            const uint64_t now =
+                static_cast<uint64_t>(std::time(nullptr));
+            bool ok = false;
+            if (!recipients.isEmpty()) {
+                const std::string payload =
+                    profile_known
+                        ? cat::buildContactSharePayload(
+                              info, now, cat::buildFeedEntryJson(profile_entry))
+                        : cat::buildContactSharePayload(info, now, "");
+                const QByteArray wire = makeSignedEnvelopeJson(
+                    d, QStringLiteral("contact_share"),
+                    QByteArray::fromStdString(payload));
+                ok = !wire.isEmpty();
+                for (const QString &recipient : recipients) {
+                    const QByteArray pk = QByteArray::fromHex(recipient.toLatin1());
+                    if (pk.size() != 32 ||
+                        p2pp_send_message(
+                            d,
+                            reinterpret_cast<const uint8_t *>(pk.constData()),
+                            wire.constData(),
+                            static_cast<size_t>(wire.size())) != 0) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok && err.empty())
+                    err = "failed to send contact share";
+            } else {
+                cat::FeedEntry entry;
+                ok = catalog.publishEntry(
+                    "contact_share", "", {}, "",
+                    cat::buildContactShareExtra(info), entry, err);
+                if (ok)
+                    ok = catalog.flushPending(now, err);
             }
             const QString message = QString::fromStdString(err);
-            QMetaObject::invokeMethod(this, [this, ok, message]() {
+            const int recipientCount = recipients.size();
+            QMetaObject::invokeMethod(this, [this, ok, message, recipientCount]() {
                 if (ok) {
-                    toast(QStringLiteral("Contact shared with your contacts"));
-                    refreshFeed();
+                    toast(recipientCount > 0
+                              ? QStringLiteral("Contact sent privately to %1 contact(s)")
+                                    .arg(recipientCount)
+                              : QStringLiteral("Contact shared with your contacts"));
+                    if (recipientCount == 0)
+                        refreshFeed();
                 } else {
                     toast(QStringLiteral("Contact share failed: %1").arg(message));
                 }

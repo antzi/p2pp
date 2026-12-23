@@ -152,6 +152,51 @@ def main() -> int:
                 f"/api/catalog/feed?limit=100&authors={bob_pk}")[1].get("entries", [])),
             timeout=15, description="Carol caches Bob's signed profile entry")
 
+        # Selective direct share: only the selected contact receives it.
+        status, err = alice.post("/api/contacts/share", {
+            "subject": bob_pk,
+            "recipients": [dave_pk],
+            "note": "not a contact of Alice",
+        })
+        check(status == 400 and "contacts" in err.get("error", "").lower(),
+              "direct contact share requires recipient contacts")
+        status, err = alice.post("/api/contacts/share", {
+            "subject": bob_pk,
+            "recipients": ["not-hex"],
+        })
+        check(status == 400, "direct contact share rejects invalid recipients")
+        status, direct = alice.post("/api/contacts/share", {
+            "subject": bob_pk,
+            "recipients": [carol_pk],
+            "via": alice_share_id,
+            "note": "For Carol only",
+        })
+        check(status == 200 and direct.get("direct") is True and
+              direct.get("recipients") == [carol_pk],
+              "Alice sends a private signed contact share to Carol only")
+
+        def carol_received_direct_share():
+            rows = shares_for(carol, bob_pk)
+            return rows[0] if rows and rows[0].get("direct") and \
+                rows[0].get("note") == "For Carol only" else None
+
+        carol_direct = wait_until(
+            carol_received_direct_share, timeout=25,
+            description="Carol receives Alice's private contact share")
+        check(carol_direct.get("sharer") == alice_pk and
+              carol_direct.get("profile_name") == "Bob Builder" and
+              carol_direct.get("profile_entry_known") is True and
+              carol_direct.get("via") == alice_share_id and
+              carol_direct.get("trusted") is True and
+              carol_direct.get("id") != alice_share_id,
+              "private contact share verifies profile, provenance and trust")
+        dave_rows = dave.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(all(s.get("sharer") != alice_pk for s in dave_rows),
+              "private contact share is not broadcast to other contacts")
+        bob_rows = bob.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(all(s.get("id") != carol_direct.get("id") for s in bob_rows),
+              "private contact share is delivered only to its recipients")
+
         # Bob goes offline before Carol explicitly re-shares to Dave.
         bob.stop()
 
@@ -207,6 +252,25 @@ def main() -> int:
         contacts_shares = dave.get("/api/contacts")[1].get("contact_shares", [])
         check(any(s.get("id") == carol_share_id for s in contacts_shares),
               "/api/contacts exposes contact shares")
+
+        # Recipient dismissal hides a share and persists across restart.
+        status, _ = dave.post("/api/contacts/shares/dismiss", {"id": "not-hex"})
+        check(status == 400, "dismiss rejects an invalid share id")
+        status, dismissed = dave.post("/api/contacts/shares/dismiss", {
+            "id": carol_share_id})
+        check(status == 200 and dismissed.get("dismissed") == carol_share_id,
+              "recipient hides a shared contact")
+        remaining = dave.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(all(s.get("id") != carol_share_id for s in remaining),
+              "dismissed contact share is omitted from the API")
+        check(all(s.get("id") != carol_share_id
+                  for s in dave.state().get("contact_shares", [])),
+              "dismissed contact share is omitted from /api/state")
+        dave.stop()
+        dave.start()
+        remaining = dave.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(all(s.get("id") != carol_share_id for s in remaining),
+              "dismissed contact share stays hidden after restart")
 
         print("test_contact_sharing: all checks passed")
         return 0

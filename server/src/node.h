@@ -295,6 +295,15 @@ public:
                              const std::string &note,
                              const std::string &via,
                              std::string &response_json, std::string &error);
+    bool sendDirectContactShare(const std::vector<std::string> &recipients,
+                                const std::string &subject_hex,
+                                const std::string &profile_entry_id,
+                                const std::string &note,
+                                const std::string &via,
+                                std::string &response_json,
+                                std::string &error);
+    bool dismissContactShare(const std::string &share_id,
+                             std::string &response_json, std::string &error);
     std::string contactSharesJson();
     bool importCatalogCollectionRaw(const std::string &raw,
                                     std::string &response_json, std::string &error);
@@ -709,6 +718,35 @@ private:
     bool handleEndorsementEnvelope(const std::string &kind,
                                    const std::string &payload,
                                    bool from_daemon_thread);
+    struct DirectContactShareRecord {
+        std::string id;
+        std::string sharer;
+        std::string subject;
+        std::string profile_entry_id;
+        std::string profile_entry_raw;
+        std::string profile_name;
+        std::string note;
+        std::string via;
+        uint64_t timestamp = 0;
+        uint64_t received_at = 0;
+    };
+    bool resolveContactShareSubject(const std::string &subject,
+                                    const std::string &requested_profile,
+                                    std::string &profile_entry_id,
+                                    std::string &profile_entry_raw,
+                                    std::string &error);
+    bool handleContactShareEnvelope(const std::string &sender,
+                                    const std::string &payload,
+                                    bool from_daemon_thread);
+    void requestCatalogSegmentsFrom(const std::string &peer_pk_hex,
+                                    const std::string &author_hex,
+                                    uint64_t after_seq,
+                                    bool daemon_thread);
+    void loadDirectContactShares();
+    void saveDirectContactSharesLocked() const;
+    mutable std::mutex m_contact_shares_mutex;
+    std::map<std::string, DirectContactShareRecord> m_direct_contact_shares;
+    std::set<std::string> m_dismissed_contact_shares;
     void loadEndorsements();
     int pruneCacheOnDaemon(uint64_t *freed_out);
     void saveEndorsementsLocked();

@@ -184,7 +184,9 @@ public:
     Q_INVOKABLE void shareContact(const QString &pkHex,
                                   const QString &profileEntryId,
                                   const QString &viaId,
-                                  const QString &note);
+                                  const QString &note,
+                                  const QStringList &recipients);
+    Q_INVOKABLE void dismissContactShare(const QString &shareId);
     Q_INVOKABLE void setCollectionPinned(const QString &collection, bool pinned);
     Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
     Q_INVOKABLE void createEndorsement(const QString &pkHex,
@@ -321,6 +323,20 @@ private:
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
     void refreshEndorsementSummary();
+    struct DirectContactShareRecord {
+        QString id;
+        QString sharer;
+        QString subject;
+        QString profileEntryId;
+        QString profileEntryRaw;
+        QString profileName;
+        QString note;
+        QString via;
+        qint64 timestamp = 0;
+    };
+    void loadContactShares();
+    void saveContactShares() const;
+    void handleContactShareEnvelope(const QString &author, const QByteArray &payload);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
 
@@ -398,6 +414,8 @@ private:
     QHash<QString, EndorsementRecord> m_endorsements;
     QSet<QString> m_endorsedContacts;
     QSet<QString> m_sharedContactSubjects;
+    QHash<QString, DirectContactShareRecord> m_directContactShares;
+    QSet<QString> m_dismissedContactShares;
     int m_ownEndorsementCount = 0;
 
     QString m_dataDir;
