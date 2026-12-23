@@ -31,13 +31,14 @@ pull requests.
 ## Android build
 
 `scripts/build-android.sh` configures the Qt 6 Quick Android target (`peeria_android`)
-against a Qt for Android kit and builds the APK/AAB with Gradle 8.7 and Android
-Gradle Plugin 8.6.1 (targetSdk 35 / Android 15). It requires Qt 6 for Android
-(`android_arm64_v8a`, or `android_x86_64` for the emulator), Android SDK
-platform 35/build-tools 35.0.0, NDK 25.1.8937393 and JDK 17. The first build
-needs network access to fetch the Gradle wrapper/AGP; see
-[`android/README.md`](../android/README.md) for signing, `PEERIA_ANDROID_VERSION_CODE`
-and Play Store metadata under `android/play-store/`.
+against a Qt for Android kit and builds the APK/AAB with Gradle 8.11.1 and
+Android Gradle Plugin 8.10.1 (targetSdk 36 / Android 16, minSdk 28 / Android 9+,
+16 KB page-size-compatible native libraries for Google Play). It requires
+Qt 6.10.2 for Android (`android_arm64_v8a`, or `android_x86_64` for the
+emulator) plus matching host tools, Android SDK platform 36/build-tools 36.0.0,
+NDK 28.2.13676358 and JDK 17. The first build needs network access to fetch the
+Gradle wrapper/AGP; see [`android/README.md`](../android/README.md) for signing,
+`PEERIA_ANDROID_VERSION_CODE` and Play Store metadata under `android/play-store/`.
 Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 `PEERIA_QT_ANDROID`/`PEERIA_QT_HOST`/`PEERIA_JAVA_HOME` at local installs:
 
@@ -45,8 +46,11 @@ Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 ./scripts/build-android-openssl.sh --abi all
 ./scripts/build-android.sh --build-dir build-android
 # emulator target:
-PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
+PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
+# verify 16 KB page-size alignment of APK/AAB
+./scripts/check-android-16k.sh dist/peeria-0.3.1-android-arm64.apk \
+  dist/peeria-0.3.1-android-arm64.aab
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
@@ -376,11 +380,11 @@ Android, generates `SHA256SUMS`, and uploads them to the GitHub Release.
 
 | Target platform | Distribution format | Release asset / status |
 |---|---|---|
-| Linux desktop (Ubuntu/Debian) | `.deb`, portable `.tar.gz` | `peeria_<version>_amd64.deb`, `peeria_<version>_linux_x86_64.tar.gz` — built on Ubuntu 24.04 with bundled static miniupnpc and t64/non-t64 dependency alternatives so the `.deb` also installs on Ubuntu 26.04; portable tarball needs Qt 6/QML runtime packages |
+| Linux desktop (Debian/Ubuntu) | `.deb`, portable `.tar.gz` | `peeria_<version>_amd64.deb`, `peeria_<version>_linux_x86_64.tar.gz` — built on Debian 12 (glibc 2.36/Qt 6.4 baseline) with bundled static miniupnpc and t64/non-t64 dependency alternatives so the `.deb` installs on Debian 12/13 and Ubuntu 24.04/26.04; portable tarball needs Qt 6/QML runtime packages |
 | Linux desktop (portable) | AppImage | `peeria_<version>_x86_64.AppImage` — built by `scripts/package-peeria-appimage.sh` with `appimagetool` |
 | Linux desktop (sandboxed) | Flatpak bundle | `peeria_<version>_x86_64.flatpak` — `packaging/flatpak/org.peeria.Peeria.yaml` + `scripts/package-peeria-flatpak.sh` (org.kde.Sdk//6.8) |
-| Linux headless server (Peeria Node) | `.deb`, `.tar.gz`, Docker image | `peeria-node_<version>_amd64.deb` (Ubuntu 24.04/26.04-compatible dependency alternatives, static miniupnpc), `peeria-node_<version>_linux_x86_64.tar.gz`, `antzi/peeria-node:<version>` / `:latest` |
-| Android | signed `.apk` (sideload) and `.aab` (Play Store upload) | `peeria-<version>-android-arm64.apk`, `peeria-<version>-android-arm64.aab` — built by `scripts/build-android.sh --release --aab` with the stable release keystore secrets |
+| Linux headless server (Peeria Node) | `.deb`, `.tar.gz`, Docker image | `peeria-node_<version>_amd64.deb` (Debian 12/13 and Ubuntu 24.04/26.04-compatible dependency alternatives, static miniupnpc), `peeria-node_<version>_linux_x86_64.tar.gz`, `antzi/peeria-node:<version>` / `:latest` |
+| Android | signed `.apk` (sideload) and `.aab` (Play Store upload) | `peeria-<version>-android-arm64.apk`, `peeria-<version>-android-arm64.aab` — targetSdk 36, 16 KB page-size-compatible, built with Qt 6.10.2/NDK 28.2 by `scripts/build-android.sh --release --aab` with the stable release keystore secrets |
 | Windows | `.msi` installer (and optional portable `.zip`) | Planned after Windows core port (Phase 8) |
 | macOS | notarized `.dmg` | Planned after macOS core port (Phase 8) |
 | iOS | `.ipa` via TestFlight / App Store | Planned (Phase 10) |
@@ -396,8 +400,8 @@ Android, generates `SHA256SUMS`, and uploads them to the GitHub Release.
    ```
 3. The `Release` workflow runs:
    - builds `peeria_desktop` and `p2ppd`;
-   - packages desktop `.deb`/`.tar.gz`, Node `.deb`/`.tar.gz`, AppImage and Flatpak bundle;
-   - builds the signed Android arm64 `.apk`/`.aab` with `PEERIA_ANDROID_VERSION_CODE` derived from the project version;
+   - packages desktop/Node `.deb`/`.tar.gz` inside a Debian 12 container for Debian 12/13 + Ubuntu compatibility, plus AppImage and Flatpak bundle on Ubuntu 24.04;
+   - builds the signed Android arm64 `.apk`/`.aab` (targetSdk 36, Qt 6.10.2, NDK 28.2, 16 KB verified) with `PEERIA_ANDROID_VERSION_CODE` derived from the project version;
    - generates `dist/SHA256SUMS`;
    - builds and pushes `antzi/peeria-node:<version>` and
      `antzi/peeria-node:latest` to Docker Hub;

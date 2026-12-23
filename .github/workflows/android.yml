@@ -54,35 +54,36 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;25.1.8937393"
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
 
-      - name: Install Qt 6.6.3 for Android (arm64, x86_64 and host tools)
+      - name: Install Qt 6.10.2 for Android (arm64, x86_64 and host tools)
         run: |
           python3 -m pip install --user aqtinstall
           export PATH="$HOME/.local/bin:$PATH"
-          aqt install-qt linux android 6.6.3 android_arm64_v8a \
-            -m qtmultimedia --autodesktop \
-            -O "$HOME/.local/qt-android" \
-            -b https://ftp.fau.de/qtproject --timeout 60
-          aqt install-qt linux android 6.6.3 android_x86_64 \
-            -m qtmultimedia --autodesktop \
-            -O "$HOME/.local/qt-android" \
-            -b https://ftp.fau.de/qtproject --timeout 60
+          aqt install-qt linux desktop 6.10.2 linux_gcc_64 \
+            -O "$HOME/.local/qt-android-610"
+          aqt install-qt all_os android 6.10.2 android_arm64_v8a \
+            -m qtmultimedia -O "$HOME/.local/qt-android-610"
+          aqt install-qt all_os android 6.10.2 android_x86_64 \
+            -m qtmultimedia -O "$HOME/.local/qt-android-610"
+          test -x "$HOME/.local/qt-android-610/6.10.2/gcc_64/bin/qmake"
 
       - name: Build OpenSSL 3 TLS libraries for the x86_64 emulator
         run: ./scripts/build-android-openssl.sh --abi x86_64
 
       - name: Build x86_64 debug APK
         run: |
-          export PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64"
+          export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64"
           ./scripts/build-android.sh --build-dir build-android-x86
+          ./scripts/check-android-16k.sh \
+            build-android-x86/android/android-build/build/outputs/apk/debug/android-build-debug.apk
 
       - name: Run emulator smoke test
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 31
+          api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_5

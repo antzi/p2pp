@@ -15,21 +15,12 @@
 #include "worker_controller_client.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.3.0"
+#define PEERIA_VERSION "0.3.1"
 #endif
 
 int main(int argc, char *argv[])
 {
-#ifdef Q_OS_ANDROID
-    /* The Android emulator's SwiftShader OpenGL path mis-renders Qt Quick
-       rounded rectangles/layers. Use the software scene graph there while
-       keeping the normal GPU renderer on physical devices. */
-    const QJniObject hardware = QJniObject::getStaticObjectField(
-        "android/os/Build", "HARDWARE", "Ljava/lang/String;");
-    if (hardware.isValid() &&
-        hardware.toString().contains(QStringLiteral("ranchu"), Qt::CaseInsensitive))
-        qputenv("QT_QUICK_BACKEND", "software");
-#endif
+
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("Peeria"));
     app.setApplicationDisplayName(QStringLiteral("Peeria"));

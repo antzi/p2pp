@@ -2,15 +2,16 @@
 # Build the Peeria Qt Quick Android application (Phase 9).
 #
 # Requirements:
-#   - Qt 6 for Android (tested with Qt 6.6.3, e.g. installed with aqtinstall)
-#     and the matching desktop Qt host tools for QT_HOST_PATH.
-#   - Android SDK with platform 35, build-tools 35.0.0 and NDK 25.1.8937393.
-#   - JDK 17 (Gradle 8.7 + Android Gradle Plugin 8.6.1).
-#   - Network access on first build so the Gradle wrapper can fetch Gradle 8.7
-#     and AGP 8.6.1 (subsequent builds use the Gradle cache).
+#   - Qt 6.10+ for Android (tested with Qt 6.10.2, e.g. installed with aqtinstall)
+#     and the matching desktop Qt host tools for QT_HOST_PATH. Qt 6.10's
+#     prebuilt Android libraries are 16 KB page-size compatible (Play requirement).
+#   - Android SDK with platform 36, build-tools 36.0.0 and NDK 28.2+ (r28c+).
+#   - JDK 17 (Gradle 8.11.1 + Android Gradle Plugin 8.10.1; supports API 36).
+#   - Network access on first build so the Gradle wrapper can fetch Gradle
+#     8.11.1 and AGP 8.10.1 (subsequent builds use the Gradle cache).
 #
 # Environment overrides:
-#   PEERIA_QT_ANDROID   Qt Android kit dir (e.g. .../6.6.3/android_arm64_v8a)
+#   PEERIA_QT_ANDROID   Qt Android kit dir (e.g. .../6.10.2/android_arm64_v8a)
 #   PEERIA_QT_HOST      matching desktop host Qt (default: sibling gcc_64)
 #   PEERIA_JAVA_HOME    JDK 17 home
 #   ANDROID_SDK_ROOT    Android SDK (default: ~/Android/Sdk)
@@ -65,9 +66,8 @@ find_qt_android() {
     fi
     local candidate
     for candidate in \
-        "$HOME/.local/qt-android/6.6.3/android_arm64_v8a" \
-        "$HOME/Qt/6.6.3/android_arm64_v8a" \
-        "$HOME/Qt/6.8.0/android_arm64_v8a" \
+        "$HOME/.local/qt-android-610/6.10.2/android_arm64_v8a" \
+        "$HOME/.local/qt-android/6.10.2/android_arm64_v8a" \
         "$HOME/Qt/6.10.2/android_arm64_v8a"
     do
         if [ -x "$candidate/bin/qt-cmake" ]; then
@@ -82,11 +82,12 @@ QT_ANDROID="$(find_qt_android || true)"
 if [ -z "$QT_ANDROID" ] || [ ! -x "$QT_ANDROID/bin/qt-cmake" ]; then
     cat >&2 <<'EOF'
 Qt for Android not found.
-Install a Qt 6 Android kit (for example with aqtinstall):
+Install a Qt 6.10+ Android kit + matching host tools (for example with aqtinstall):
   pip install aqtinstall
-  aqt install-qt linux android 6.6.3 android_arm64_v8a -m qtmultimedia \
-      --autodesktop -O "$HOME/.local/qt-android"
-Then set PEERIA_QT_ANDROID=/path/to/6.6.3/android_arm64_v8a.
+  aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O "$HOME/.local/qt-android-610"
+  aqt install-qt all_os android 6.10.2 android_arm64_v8a -m qtmultimedia \
+      -O "$HOME/.local/qt-android-610"
+Then set PEERIA_QT_ANDROID=/path/to/6.10.2/android_arm64_v8a.
 EOF
     exit 1
 fi
@@ -109,16 +110,23 @@ if [ -z "${ANDROID_NDK_ROOT:-}" ]; then
     ANDROID_NDK_ROOT="$(find "$ANDROID_SDK_ROOT/ndk" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sort -V | tail -1 || true)"
 fi
 if [ -z "${ANDROID_NDK_ROOT:-}" ] || [ ! -d "$ANDROID_NDK_ROOT" ]; then
-    echo "Android NDK not found; install ndk;25.1.8937393 into $ANDROID_SDK_ROOT/ndk or set ANDROID_NDK_ROOT." >&2
+    echo "Android NDK not found; install ndk;28.2.13676358 into $ANDROID_SDK_ROOT/ndk or set ANDROID_NDK_ROOT." >&2
+    exit 1
+fi
+NDK_REV="$(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_NDK_ROOT/source.properties" 2>/dev/null | head -1)"
+NDK_MAJOR="${NDK_REV%%.*}"
+if [ -n "$NDK_MAJOR" ] && [ "$NDK_MAJOR" -lt 28 ]; then
+    echo "Android NDK r28+ is required for 16 KB page-size support (found r$NDK_MAJOR at $ANDROID_NDK_ROOT)." >&2
+    echo "Install ndk;28.2.13676358 or set ANDROID_NDK_ROOT." >&2
     exit 1
 fi
 export ANDROID_NDK_ROOT
 
-if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-35" ] ||
-   [ ! -d "$ANDROID_SDK_ROOT/build-tools/35.0.0" ]; then
-    echo "Android SDK platform 35 and build-tools 35.0.0 are required (targetSdk 35)." >&2
+if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-36" ] ||
+   [ ! -d "$ANDROID_SDK_ROOT/build-tools/36.0.0" ]; then
+    echo "Android SDK platform 36 and build-tools 36.0.0 are required (targetSdk 36, Play requirement)." >&2
     echo "Install them with sdkmanager, e.g.:" >&2
-    echo "  sdkmanager \"platforms;android-35\" \"build-tools;35.0.0\" \"ndk;25.1.8937393\"" >&2
+    echo "  sdkmanager \"platforms;android-36\" \"build-tools;36.0.0\" \"ndk;28.2.13676358\"" >&2
     exit 1
 fi
 
@@ -200,13 +208,12 @@ fi
     -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
     -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
     -DANDROID_ABI="$ABI" \
-    -DANDROID_PLATFORM=android-24 \
+    -DANDROID_PLATFORM=android-28 \
     -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
     "${CMAKE_EXTRA_ARGS[@]}"
 
-# Qt 6.6 ships Gradle 8.3, which is too old for current Android Gradle Plugin
-# versions needed for targetSdk 35. Use the repository's pinned wrapper
-# distribution (Gradle 8.7 + AGP 8.6.1).
+# Use the repository's pinned wrapper distribution (Gradle 8.11.1 + AGP 8.10.1)
+# required for compileSdk/targetSdk 36 and 16 KB page-size packaging.
 if [ -f "$ROOT/android/package/gradle/wrapper/gradle-wrapper.properties" ]; then
     mkdir -p "$BUILD_DIR/android/android-build/gradle/wrapper"
     cp "$ROOT/android/package/gradle/wrapper/gradle-wrapper.properties" \

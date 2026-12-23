@@ -69,10 +69,18 @@ set(PEERIA_ANDROID_VERSION_CODE "1" CACHE STRING
     "Android versionCode (increment for every Play Store upload)")
 set_target_properties(peeria_android PROPERTIES
     QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/package"
-    QT_ANDROID_MIN_SDK_VERSION 24
-    QT_ANDROID_TARGET_SDK_VERSION 35
+    QT_ANDROID_MIN_SDK_VERSION 28
+    QT_ANDROID_TARGET_SDK_VERSION 36
     QT_ANDROID_VERSION_CODE "${PEERIA_ANDROID_VERSION_CODE}"
     QT_ANDROID_VERSION_NAME "${PROJECT_VERSION}"
+)
+
+# Google Play requires 16 KB page-size-compatible 64-bit native libraries
+# (Android 15+ devices and Play uploads); keep ELF LOAD segments 16 KB-aligned.
+# Qt 6.10 supports Android 9+ (API 28); Android 15+ remains fully supported.
+target_link_options(peeria_android PRIVATE
+    "-Wl,-z,max-page-size=16384"
+    "-Wl,-z,common-page-size=16384"
 )
 
 # Bundle Android OpenSSL so QtNetwork's OpenSSL TLS backend can load

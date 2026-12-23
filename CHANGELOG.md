@@ -11,7 +11,7 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
-## Unreleased
+## 0.3.1 — 2026-12-23
 
 - Linux packaging portability: build and statically link the bundled
   miniupnpc 2.2.8 sources by default, removing the distro-specific
@@ -36,6 +36,19 @@ recommends upgrading when the latest published version is newer.
   responsive margins, stacked diagnostics/fields and screen-capped widths;
   link-preview, attachment and dialog action buttons wrap instead of
   overflowing to the right.
+- Linux packaging verified for Debian 12/13 and Ubuntu 24.04/26.04: release
+  `.deb`/`.tar.gz` artifacts are built in a Debian 12 (glibc 2.36 / Qt 6.4)
+  container with static bundled miniupnpc and t64/non-t64 dependency
+  alternatives; added direct-ELF dependency extraction and explicit Qt
+  QPA/QtQml runtime dependencies. Release workflow now builds Debian-compatible
+  packages separately from the Ubuntu-built AppImage/Flatpak.
+- Android Play compliance: upgraded to Qt 6.10.2 for Android, NDK 28.2 (r28c),
+  Gradle 8.11.1/AGP 8.10.1, compileSdk/targetSdk 36 and minSdk 28 (Android 9+,
+  Android 15/16/17 supported). All native libraries (including bundled OpenSSL)
+  now have 16 KB page-size-aligned ELF LOAD segments and are stored uncompressed;
+  added `scripts/check-android-16k.sh` (ELF + `zipalign -c -P 16` verification),
+  updated Play Store metadata/checklists, and adapted the Activity dark-theme
+  override to Qt 6.10's `QtActivityBase` theme API.
 
 ## 0.3.0 — 2026-12-21
 

@@ -332,7 +332,7 @@ def main() -> int:
           "snprintf(bcfg.tor_data_dir" in read("core/src/daemon.c") and
           "QStandardPaths::AppDataLocation" in app_cpp and
           "QJniObject" in android_main and
-          "QT_QUICK_BACKEND" in android_main and
+          "QQuickStyle::setStyle" in android_main and
           "org.peeria.app" in android_manifest and
           "android:label=\"Peeria\"" in android_manifest and
           "@mipmap/ic_launcher" in android_manifest and
@@ -452,7 +452,7 @@ def main() -> int:
           (ROOT / ".github/workflows/android.yml").is_file() and
           "test-android-emulator.sh" in read(".github/workflows/android.yml") and
           "android-emulator-runner" in read(".github/workflows/android.yml") and
-          "aqt install-qt linux android 6.6.3" in read(".github/workflows/android.yml") and
+          "aqt install-qt all_os android 6.10.2" in read(".github/workflows/android.yml") and
           "build-android-openssl.sh" in read(".github/workflows/android.yml") and
           "mobilePlatform" in main_qml and "mobile: true" in main_qml and
           "root.mobilePlatform" in onboarding_qml and
@@ -510,11 +510,17 @@ def main() -> int:
           "Hide shared contact" in read("qml/pages/PeoplePage.qml") and
           "share-contact-selected" in read("server/web/index.html") and
           "dismiss-contact-share" in read("server/web/index.html") and
-          "QT_ANDROID_TARGET_SDK_VERSION 35" in android_cmake and
-          "compileSdkVersion 35" in read("android/package/build.gradle") and
-          "com.android.tools.build:gradle:8.6.1" in read("android/package/build.gradle") and
-          "gradle-8.7-bin.zip" in read("android/package/gradle/wrapper/gradle-wrapper.properties") and
-          "android-35" in android_script and "android-35" in read(".github/workflows/android.yml") and
+          "QT_ANDROID_TARGET_SDK_VERSION 36" in android_cmake and
+          "compileSdkVersion 36" in read("android/package/build.gradle") and
+          "com.android.tools.build:gradle:8.10.1" in read("android/package/build.gradle") and
+          "gradle-8.11.1-bin.zip" in read("android/package/gradle/wrapper/gradle-wrapper.properties") and
+          "android-36" in android_script and "android-36" in read(".github/workflows/android.yml") and
+          "16 KB" in android_readme and "targetSdk 36" in android_readme and
+          "max-page-size=16384" in android_cmake and
+          "max-page-size=16384" in read("scripts/build-android-openssl.sh") and
+          "useLegacyPackaging false" in read("android/package/build.gradle") and
+          "check-android-16k.sh" in read(".github/workflows/release.yml") and
+          "check-android-16k.sh" in read(".github/workflows/android.yml") and
           "PEERIA_ANDROID_VERSION_CODE" in android_cmake and "PEERIA_ANDROID_VERSION_CODE" in android_script and
           "onTimeout" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
           "Background sync paused" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
@@ -540,7 +546,7 @@ def main() -> int:
           "WindowInsets.Type.displayCutout()" in peeria_activity and
           "WindowInsets.Type.ime()" in peeria_activity and
           "Build.VERSION.SDK_INT < 35" in peeria_activity and
-          'QT_ANDROID_DEFAULT_THEME = "Theme_DeviceDefault"' in peeria_activity and
+          "setTheme(android.R.style.Theme_DeviceDefault)" in peeria_activity and
           "anchors.right: actionsRow.left" in read("qml/components/PageHeader.qml") and
           "implicitWidth: 0" in read("qml/components/AppTextField.qml") and
           "readonly property bool narrow" in read("qml/pages/FeedPage.qml") and
@@ -683,8 +689,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.3.0" and
-          "VERSION 0.3.0" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.3.1" and
+          "VERSION 0.3.1" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

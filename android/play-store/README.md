@@ -6,17 +6,22 @@ produced before submitting (see the checklist below).
 
 ## Current target and packaging
 
-- `minSdkVersion`: 24
-- `compileSdkVersion` / `targetSdkVersion`: 35 (Android 15)
+- `minSdkVersion`: 28 (Android 9.0; Qt 6.10 support baseline, includes Android 15/16/17)
+- `compileSdkVersion` / `targetSdkVersion`: 36 (Android 16 — meets Google Play's
+  API 36 requirement for new apps and updates; Android 15+ remains supported)
+- Native code: Qt 6.10.2 + NDK 28.2 (r28c); all 64-bit native libraries
+  (including bundled OpenSSL) have 16 KB page-size-aligned ELF LOAD segments and
+  are stored uncompressed; `scripts/check-android-16k.sh` verifies release
+  APK/AAB artifacts (`zipalign -c -P 16` and ELF LOAD alignment).
 - Release format: signed Android App Bundle (`.aab`) built with
   `scripts/build-android.sh --release --aab` and a release keystore supplied
   through `PEERIA_ANDROID_KEYSTORE_*`.
-- Gradle/AGP: Gradle 8.7 + Android Gradle Plugin 8.6.1 (pinned in
+- Gradle/AGP: Gradle 8.11.1 + Android Gradle Plugin 8.10.1 (pinned in
   `android/package/build.gradle` and `android/package/gradle/wrapper/`), with
-  SDK platform 35 and build-tools 35.0.0.
+  SDK platform 36 and build-tools 36.0.0.
 - `versionName` follows the repository `VERSION` / CMake project version;
   `versionCode` defaults to 1 and must be incremented for each upload via
-  `PEERIA_ANDROID_VERSION_CODE`.
+  `PEERIA_ANDROID_VERSION_CODE` (0.3.1 uses 3001).
 
 ## Files
 
@@ -55,7 +60,10 @@ up securely; losing the key prevents in-place app upgrades.
 2. Build a signed release AAB:
 
    ```sh
-   PEERIA_ANDROID_VERSION_CODE=2 \
+   export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_arm64_v8a"
+   export PEERIA_QT_HOST="$HOME/.local/qt-android-610/6.10.2/gcc_64"
+   ./scripts/build-android-openssl.sh --abi arm64-v8a
+   PEERIA_ANDROID_VERSION_CODE=3002 \
    PEERIA_ANDROID_KEYSTORE_PATH=/path/to/release.jks \
    PEERIA_ANDROID_KEYSTORE_PASSWORD=... \
    PEERIA_ANDROID_KEY_ALIAS=... \
@@ -68,10 +76,12 @@ up securely; losing the key prevents in-place app upgrades.
    and Android 15 timeout fallback where possible, file picker, camera capture
    (real camera), share intents, SAF folder import, feed/media playback,
    contacts/contact sharing, and update check.
-4. Complete the Play Console declarations described in
+4. Verify the signed artifacts with `./scripts/check-android-16k.sh` and
+   `aapt2 dump badging` (targetSdkVersion 36, versionCode/versionName).
+5. Complete the Play Console declarations described in
    `console-declarations.md`, host the privacy policy URL, and upload the
    screenshots/icon/feature graphic.
-5. Upload to Internal testing first, then promote after reviewing pre-launch
+6. Upload to Internal testing first, then promote after reviewing pre-launch
    report crashes/anomalies.
 
 ## Android 15/16 background policy notes
@@ -87,5 +97,8 @@ up securely; losing the key prevents in-place app upgrades.
   restricts starting `dataSync` foreground services from `BOOT_COMPLETED`, and
   the app should not start background syncing without user action. Users who
   want background sync resume after a reboot simply open Peeria.
-- The app targets SDK 35 today (Android 16/API 36 will require updating the
-  Gradle/AGP toolchain again; see `android/README.md`).
+- The app targets SDK 36 (Android 16) with 16 KB page-size-compatible native
+  libraries (Google Play requirements for new apps/updates). Android 15+ devices
+  remain supported; if a future release targets Android 17 (API 37), add the
+  local-network runtime permission for LAN discovery/SSDP and review target-37
+  behavior changes (see `android/README.md`).

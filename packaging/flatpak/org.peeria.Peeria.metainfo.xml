@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.1" date="2026-12-23">
+      <description>
+        <p>Android 15+ safe-area/touch layout fixes, Debian 12/13/Ubuntu-portable Linux packages with bundled static miniupnpc, and Android Play compliance updates (targetSdk 36, 16 KB page-size support via Qt 6.10/NDK 28).</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-21">
       <description>
         <p>Strict post-swarm signed comments/reactions/assessments, share reference resolution with original-post distribution, automatic media retention on comment/share/reaction, and the accepted retention policy design (RETENTION.md).</p>

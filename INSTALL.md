@@ -263,11 +263,13 @@ helper, and runs a foreground service/notification so the embedded core keeps
 syncing in the background.
 Prerequisites, release signing/AAB options and full notes/limitations are in
 [android/README.md](android/README.md).
-The app targets Android 15 (targetSdk 35) with Gradle 8.7/AGP 8.6.1 and
-includes Keystore-wrapped seed storage, SAF document picking, camera capture,
-share intents, Android 15 foreground-service timeout handling, signed release
-APK/AAB builds and Play Store listing/privacy/Console metadata under
-`android/play-store/`. Play Store graphics and physical-device validation are
+The app targets Android 16 (targetSdk 36) with Gradle 8.11.1/AGP 8.10.1 and
+Qt 6.10.2/NDK 28.2, builds 16 KB page-size-compatible native/OpenSSL libraries
+required by Google Play, and keeps minSdk 28 (Android 9+; Android 15/16/17
+supported). It includes Keystore-wrapped seed storage, SAF document picking,
+camera capture, share intents, Android 15 foreground-service timeout handling,
+signed release APK/AAB builds and Play Store listing/privacy/Console metadata
+under `android/play-store/`. Play Store graphics and physical-device validation are
 the remaining release steps.
 
 ### Releasing binaries
@@ -287,12 +289,14 @@ respective porting phases; see [scripts/README.md](scripts/README.md).
 
 - **`cmake` not found or too old:** install `cmake` via apt, or download a
   newer static build from cmake.org; the project requires 3.20+.
-- **`miniupnpc` SONAME differences across Ubuntu releases:** 24.04 ships
-  `libminiupnpc.so.17` while 26.04 ships `libminiupnpc.so.21`. Peeria now
+- **Linux `.deb` compatibility (Debian 12/13, Ubuntu 24.04/26.04):** Peeria
   builds and statically links the bundled miniupnpc 2.2.8 sources by default,
-  so desktop/Node `.deb` and `.tar.gz` builds do not depend on a distro-specific
-  libminiupnpc SONAME. Set `-DP2PP_USE_SYSTEM_MINIUPNPC=ON` to link the system
-  library instead (used by the Flatpak recipe).
+  so `.deb`/`.tar.gz` builds do not depend on distro-specific
+  `libminiupnpc.so.17`/`.so.21`. Release `.deb` packages are built on Debian 12
+  (glibc 2.36/Qt 6.4) and use t64/non-t64 package alternatives so they also
+  install and run on Debian 13 and Ubuntu 24.04/26.04. Set
+  `-DP2PP_USE_SYSTEM_MINIUPNPC=ON` to link the system library instead (used by
+  the Flatpak recipe).
 - **GUI not showing:** ensure a display is available and Qt6 works
   (`export QT_QPA_PLATFORM=xcb` if on Wayland-only sessions).
 - **Daemon cannot bootstrap (offline/censored):** try the Tor fallback by

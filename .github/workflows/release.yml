@@ -56,13 +56,10 @@ jobs:
           cmake --build build --target peeria_desktop -j"$(nproc)"
           cmake --build build --target p2ppd -j"$(nproc)"
 
-      - name: Package Linux artifacts
+      - name: Package AppImage and Flatpak
         run: |
           mkdir -p dist
           VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' CMakeLists.txt | head -1)"
-          # Build Node packages first so desktop .deb/.tar/AppImage can embed the node package.
-          ./scripts/package-peeria-node.sh build dist
-          ./scripts/package-peeria-desktop.sh build dist
           APPIMAGE_EXTRACT_AND_RUN=1 ./scripts/package-peeria-appimage.sh build dist
           ./scripts/package-peeria-flatpak.sh \
             --build-dir "$RUNNER_TEMP/peeria-flatpak-build" \
@@ -71,10 +68,58 @@ jobs:
           rm -rf "$RUNNER_TEMP/peeria-flatpak-build" "$RUNNER_TEMP/peeria-flatpak-repo"
           ls -lh dist
 
-      - name: Upload Linux workflow artifacts
+      - name: Upload portable Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: peeria-linux-packages
+          name: peeria-linux-portable
+          path: dist/*
+
+  build-linux-deb:
+    name: Build Debian 12-compatible Linux .deb and tarballs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build and package on Debian 12 (bookworm)
+        run: |
+          mkdir -p dist
+          # Debian 12 uses glibc 2.36 and Qt 6.4.2; building the .deb here keeps
+          # the binaries runnable on Debian 12/13 and Ubuntu 24.04/26.04. The
+          # .deb Depends list carries t64/non-t64 alternatives.
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/dist:/out" \
+            -e DEBIAN_FRONTEND=noninteractive \
+            debian:12 bash -euxo pipefail -c '
+              apt-get update
+              apt-get install -y --no-install-recommends \
+                build-essential cmake pkg-config git ca-certificates \
+                libssl-dev libcurl4-openssl-dev \
+                qt6-base-dev qt6-base-dev-tools qt6-declarative-dev \
+                qt6-multimedia-dev qt6-qpa-plugins \
+                qml6-module-qtquick qml6-module-qtquick-controls \
+                qml6-module-qtquick-dialogs qml6-module-qtquick-layouts \
+                qml6-module-qtquick-window qml6-module-qtquick-templates \
+                qml6-module-qtmultimedia qml6-module-qtqml \
+                qml6-module-qtqml-models qml6-module-qtqml-workerscript \
+                libqt6svg6 gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+              cmake -S /src -B /build -DCMAKE_BUILD_TYPE=Release
+              cmake --build /build --target p2ppd -j"$(nproc)"
+              cmake --build /build --target peeria_desktop -j"$(nproc)"
+              /src/scripts/package-peeria-node.sh /build /out
+              /src/scripts/package-peeria-desktop.sh /build /out
+              readelf -d /build/desktop-qml/peeria_desktop | grep -i miniupnpc && exit 1 || true
+              readelf -d /build/server/p2ppd | grep -i miniupnpc && exit 1 || true
+            '
+          sudo chown -R "$(id -u):$(id -g)" dist
+          ls -lh dist
+
+      - name: Upload Debian-compatible Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: peeria-linux-deb
           path: dist/*
 
   build-android:
@@ -100,19 +145,19 @@ jobs:
         run: |
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
           sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0" \
-            "ndk;25.1.8937393"
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
 
-      - name: Install Qt 6.6.3 for Android arm64 and host tools
+      - name: Install Qt 6.10.2 for Android arm64 and host tools
         run: |
           python3 -m pip install --user aqtinstall
           export PATH="$HOME/.local/bin:$PATH"
-          aqt install-qt linux android 6.6.3 android_arm64_v8a \
-            -m qtmultimedia --autodesktop \
-            -O "$HOME/.local/qt-android" \
-            -b https://ftp.fau.de/qtproject --timeout 60
-          test -x "$HOME/.local/qt-android/6.6.3/gcc_64/bin/qmake"
+          aqt install-qt linux desktop 6.10.2 linux_gcc_64 \
+            -O "$HOME/.local/qt-android-610"
+          aqt install-qt all_os android 6.10.2 android_arm64_v8a \
+            -m qtmultimedia -O "$HOME/.local/qt-android-610"
+          test -x "$HOME/.local/qt-android-610/6.10.2/gcc_64/bin/qmake"
 
       - name: Build OpenSSL 3 TLS libraries for Android arm64
         run: ./scripts/build-android-openssl.sh --abi arm64-v8a
@@ -144,7 +189,7 @@ jobs:
           PEERIA_ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           PEERIA_ANDROID_VERSION_CODE: ${{ steps.meta.outputs.version_code }}
         run: |
-          export PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_arm64_v8a"
+          export PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_arm64_v8a"
           export PEERIA_JAVA_HOME="$JAVA_HOME"
           ./scripts/build-android.sh --build-dir build-android-release --release --aab
           VERSION="${{ steps.meta.outputs.version }}"
@@ -152,6 +197,9 @@ jobs:
           cp build-android-release/android/android-build/build/outputs/apk/release/android-build-release-signed.apk \
             "dist/peeria-${VERSION}-android-arm64.apk"
           cp build-android-release/android/android-build/build/outputs/bundle/release/android-build-release.aab \
+            "dist/peeria-${VERSION}-android-arm64.aab"
+          ./scripts/check-android-16k.sh \
+            "dist/peeria-${VERSION}-android-arm64.apk" \
             "dist/peeria-${VERSION}-android-arm64.aab"
           ls -lh dist
 
@@ -198,13 +246,19 @@ jobs:
   publish-release:
     name: Publish GitHub release assets
     runs-on: ubuntu-24.04
-    needs: [build-linux, build-android]
+    needs: [build-linux, build-linux-deb, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
-      - name: Download Linux packages
+      - name: Download portable Linux packages
         uses: actions/download-artifact@v4
         with:
-          name: peeria-linux-packages
+          name: peeria-linux-portable
+          path: dist
+
+      - name: Download Debian-compatible Linux packages
+        uses: actions/download-artifact@v4
+        with:
+          name: peeria-linux-deb
           path: dist
 
       - name: Download Android APK/AAB

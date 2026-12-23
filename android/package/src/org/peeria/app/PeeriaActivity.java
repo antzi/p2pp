@@ -54,15 +54,6 @@ public class PeeriaActivity extends QtActivity {
     public static final int PURPOSE_MESSAGE = 2;
     public static final int PURPOSE_SHARE = 3;
 
-    public PeeriaActivity() {
-        super();
-        // Peeria has a dark-first UI. Qt defaults to Theme_DeviceDefault_DayNight,
-        // which picks a light window/status/navigation bar theme when the phone is
-        // in light mode; force the dark DeviceDefault theme so the Android window
-        // background, dialogs and system bar icon contrast match the app.
-        QT_ANDROID_DEFAULT_THEME = "Theme_DeviceDefault";
-    }
-
     private final Handler autoShareHandler = new Handler(Looper.getMainLooper());
     private final Runnable autoShareRefreshRunnable = new Runnable() {
         @Override
@@ -95,14 +86,20 @@ public class PeeriaActivity extends QtActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        // Peeria has a dark-first UI. Qt 6.10 defaults to
+        // Theme_DeviceDefault_DayNight, which picks a light window/status/
+        // navigation-bar theme when the phone is in light mode. Setting a
+        // custom theme before super.onCreate makes QtActivityBase keep the
+        // dark DeviceDefault theme (dialogs/system bar icon contrast match).
+        setTheme(android.R.style.Theme_DeviceDefault);
         super.onCreate(savedInstanceState);
         applySystemBarInsets();
         handleShareIntent(getIntent());
     }
 
     /**
-     * Android 15 (targetSdk 35) enforces edge-to-edge drawing, while Qt 6.6
-     * does not expose window safe-area insets to QML. Pad the Android content
+     * Android 15+ (targetSdk 35+) enforces edge-to-edge drawing, while Qt does
+     * not expose window safe-area insets to QML. Pad the Android content
      * container by the system bar/IME insets (API 35+) so the bottom tabs and
      * page headers stay clear of the navigation and status bars on all devices.
      */

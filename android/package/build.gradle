@@ -5,7 +5,7 @@ buildscript {
     }
 
     dependencies {
-        classpath 'com.android.tools.build:gradle:8.6.1'
+        classpath 'com.android.tools.build:gradle:8.10.1'
     }
 }
 
@@ -18,7 +18,7 @@ apply plugin: 'com.android.application'
 
 dependencies {
     implementation fileTree(dir: 'libs', include: ['*.jar', '*.aar'])
-    implementation 'androidx.core:core:1.10.1'
+    implementation 'androidx.core:core:1.16.0'
 }
 
 android {
@@ -36,16 +36,17 @@ android {
      * Changing them manually might break the compilation!
      *******************************************************/
 
-    // Play Store releases target Android 15 (API 35) so Android 15's
-    // six-hour dataSync foreground-service timeout handling is compiled.
-    compileSdkVersion 35
-    buildToolsVersion "35.0.0"
+    // Play Store releases target Android 16 (API 36); Android 15+ behavior
+    // changes (edge-to-edge, six-hour dataSync timeout) remain handled.
+    compileSdkVersion 36
+    buildToolsVersion "36.0.0"
     ndkVersion androidNdkVersion
 
-    // Extract native libraries from the APK
+    // Keep native libraries uncompressed so AGP can page-align them to 16 KB
+    // (Google Play 16 KB page-size requirement for 64-bit native code).
     packaging {
         jniLibs {
-            useLegacyPackaging true
+            useLegacyPackaging false
         }
     }
 

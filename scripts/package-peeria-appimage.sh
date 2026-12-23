@@ -55,7 +55,7 @@ if [ ! -x "$BIN" ]; then
 fi
 
 VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
-VERSION="${VERSION:-0.3.0}"
+VERSION="${VERSION:-0.3.1}"
 case "$(uname -m)" in
     x86_64|amd64) APPIMAGE_ARCH="x86_64" ;;
     aarch64|arm64) APPIMAGE_ARCH="aarch64" ;;

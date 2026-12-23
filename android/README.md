@@ -7,24 +7,28 @@ UI module from the desktop app, with a thin Android entry point in
 
 ## Build prerequisites
 
-- Qt 6 for Android (`android_arm64_v8a` for phones; add `android_x86_64` only
-  for the x86_64 emulator) and the matching desktop host Qt for `QT_HOST_PATH`.
-  The spike is currently built/tested with Qt 6.6.3.
-- Android SDK platform `android-35`, build-tools `35.0.0`, and NDK
-  `25.1.8937393` (targetSdk 35 / Android 15).
-- JDK 17 (`PEERIA_JAVA_HOME`). The build uses Gradle 8.7 and Android Gradle
-  Plugin 8.6.1 (pinned under `android/package/gradle/wrapper/`); the first
-  build needs network access so the Gradle wrapper/AGP can be fetched into the
-  Gradle cache.
+- Qt 6.10.2 for Android (`android_arm64_v8a` for phones; add
+  `android_x86_64` only for the x86_64 emulator) and the matching desktop
+  host Qt 6.10.2 for `QT_HOST_PATH`. Qt 6.10 ships 16 KB page-size-compatible
+  Android libraries (Google Play requirement) and supports Android 9–16
+  devices; targetSdk 36 builds also run on Android 15+ including Android 17 in
+  API-36 compatibility behavior.
+- Android SDK platform `android-36`, build-tools `36.0.0`, and NDK
+  `28.2.13676358` (r28c; targetSdk 36 / Android 16, minSdk 28 / Android 9+).
+- JDK 17 (`PEERIA_JAVA_HOME`). The build uses Gradle 8.11.1 and Android Gradle
+  Plugin 8.10.1 (pinned in `android/package/build.gradle` and
+  `android/package/gradle/wrapper/`); the first build needs network access so
+  the Gradle wrapper/AGP can be fetched into the Gradle cache.
 
 Example one-time Qt/Qt-Android setup on Linux:
 
 ```sh
 pip install aqtinstall
-aqt install-qt linux android 6.6.3 android_arm64_v8a -m qtmultimedia \
-    --autodesktop -O "$HOME/.local/qt-android"
-sdkmanager "platforms;android-35" "build-tools;35.0.0" \
-    "ndk;25.1.8937393"
+aqt install-qt linux desktop 6.10.2 linux_gcc_64 -O "$HOME/.local/qt-android-610"
+aqt install-qt all_os android 6.10.2 android_arm64_v8a \
+    -m qtmultimedia -O "$HOME/.local/qt-android-610"
+sdkmanager "platforms;android-36" "build-tools;36.0.0" \
+    "ndk;28.2.13676358"
 ```
 
 ## Build
@@ -41,7 +45,7 @@ Then build the APK:
 ```sh
 ./scripts/build-android.sh --build-dir build-android
 # For an emulator APK with the x86_64 Qt kit:
-PEERIA_QT_ANDROID="$HOME/.local/qt-android/6.6.3/android_x86_64" \
+PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
 ```
 
@@ -58,9 +62,12 @@ PEERIA_ANDROID_KEY_PASSWORD=... \
 # omit --aab for a signed APK instead of an AAB
 ```
 
-The script configures with `qt-cmake`, installs the repository's Gradle 8.7
+The script configures with `qt-cmake`, installs the repository's Gradle 8.11.1
 wrapper properties into the generated Android build, builds the `apk`/`aab`
 target and prints the artifact path under `build-android/android/android-build/`.
+All native libraries are linked with 16 KB page alignment and stored
+uncompressed in the APK/AAB; verify release artifacts with
+`./scripts/check-android-16k.sh dist/peeria-<version>-android-arm64.apk dist/peeria-<version>-android-arm64.aab`.
 Set `PEERIA_ANDROID_VERSION_CODE` to a new integer for every Play Store upload
 (default `1`).
 Debug builds are signed for `adb install -r`; release builds need a release
@@ -91,7 +98,7 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   resume after Stop, so the embedded core keeps syncing/seeding when the
   activity is backgrounded. `android.app.background_running=true` keeps Qt
   event loops alive while suspended; Android 13+ notification permission is
-  requested via the Qt activity. The app targets SDK 35; on Android 15+ the
+  requested via the Qt activity. The app targets SDK 36; on Android 15+ the
   service handles the six-hour `dataSync` foreground-service timeout via
   `Service.onTimeout(int, int)`, stops foreground mode gracefully, posts a
   "Background sync paused" notification and resumes when Peeria is reopened.
@@ -123,7 +130,7 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   non-exportable AndroidKeyStore key (`peeria.identity.seed.v1`). Existing raw
   seed files are migrated into the Keystore on first load and removed.
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
-  icon, minSdk 24/targetSdk 35, network/foreground-service/notification/
+  icon, minSdk 28/targetSdk 36, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths. Play Store listing
   text, privacy policy and Play Console/FGS/data-safety declaration notes are
   in `android/play-store/`. The GitHub release workflow builds a signed arm64
@@ -145,9 +152,10 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   stack, Profile/People/Messages/Settings/dialogs constrain or wrap long keys,
   names, fields and action buttons, and Feed's centered onboarding/empty cards
   stay clipped below the composer when the keyboard shrinks the viewport.
-- Emulator compatibility: the Android emulator's SwiftShader OpenGL path
-  mis-renders Qt Quick content, so the entry point selects the software scene
-  graph on `ranchu` emulators only; physical devices keep the normal GPU path.
+- Rendering: Qt 6.10 uses its normal RHI path on Android (OpenGL ES on devices
+  and the API 35 emulator); the old Qt 6.6 `QT_QUICK_BACKEND=software`
+  emulator workaround is retired because Qt 6.10's Android raster backing-store
+  flush requires a working EGL context and otherwise renders a blank window.
 - Smoke script: `scripts/test-android-emulator.sh --apk PATH` installs a debug
   APK on a connected emulator, checks activity + foreground service launch,
   runs first-run onboarding, and verifies encrypted seed files, daemon startup
@@ -161,22 +169,19 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   propagate on the next foreground refresh. Desktop-only BYO-VM provisioning
   is hidden on mobile; the worker/child-node pages are not in the mobile
   navigation yet.
-- **Android platform/Play version requirements:** the manifest targets SDK
-  35 (Android 15) with minSdk 24 (Android 7.0), so on newer releases such as
-  Android 17 (API 37) the app runs with Android's target-35 compatibility
-  behavior; edge-to-edge/IME insets and dark system bars are handled for
-  Android 15+. Google Play now requires new apps and updates to target API 36
-  or higher (deadline August 31, 2026, extensions ended November 1, 2026), and
-  requires 64-bit native libraries to support 16 KB page sizes (Play
-  requirement since November 1, 2025). The current Qt 6.6.3/NDK 25.1 build's
-  prebuilt ELF segments are 4 KB-aligned, so before the next Play upload or
-  for Android 16+ devices configured with 16 KB pages, upgrade the Qt for
-  Android kit (Qt 6.10, or 6.8.5+/6.9.3+), rebuild with NDK r28+ (16 KB
-  alignment), rebuild the bundled OpenSSL libraries with
-  `-Wl,-z,max-page-size=16384`, and review target-36/37 behavior changes
-  (including the Android 17 local-network runtime permission for LAN
-  discovery/SSDP if targeting API 37). Sideload APKs continue to work on
-  4 KB-page Android 7–17 devices.
+- **Android platform/Play compliance:** the manifest targets SDK 36
+  (Android 16) with minSdk 28 (Android 9.0), using Qt 6.10.2, NDK 28.2,
+  Gradle 8.11.1/AGP 8.10.1; Android 15/16/17 remain supported (Android 17 runs
+  with target-36 compatibility behavior). All 95 native libraries (Qt, the
+  Peeria core, and bundled OpenSSL built with `-Wl,-z,max-page-size=16384`)
+  have 16 KB-aligned ELF LOAD segments and release APKs/AABs are stored
+  uncompressed and verified with `scripts/check-android-16k.sh`. Edge-to-edge
+  and IME insets plus dark system bars are handled on Android 15+ and the
+  Activity uses `Theme_DeviceDefault` for consistent dark window/system-bar
+  contrast. If targeting API 37 in a future release, request the Android 17
+  local-network runtime permission for LAN discovery/SSDP and review the
+  target-37 behavior changes (lock-free MessageQueue, unmodifiable static final
+  fields, mandatory local-network permission).
 - **Background/release hardening:** start-on-boot is intentionally not
   implemented. Android 15 restricts launching `dataSync` foreground services
   from `BOOT_COMPLETED`, and Peeria should not start background syncing

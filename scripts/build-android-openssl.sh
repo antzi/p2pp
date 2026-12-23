@@ -1,21 +1,22 @@
 #!/usr/bin/env bash
 # Build OpenSSL shared libraries for the Peeria Android app.
 #
-# Qt 6.6's OpenSSL TLS backend loads libssl_3.so / libcrypto_3.so from the APK.
+# Qt's OpenSSL TLS backend loads libssl_3.so / libcrypto_3.so from the APK.
 # This script builds OpenSSL 3.0.x with the Android NDK and places the renamed,
 # soname-patched libraries under android/prebuilt/openssl/<abi>/ where
-# android/CMakeLists.txt picks them up via QT_ANDROID_EXTRA_LIBS.
+# android/CMakeLists.txt picks them up via QT_ANDROID_EXTRA_LIBS. Libraries
+# are linked with 16 KB page alignment for Android 15+ / Google Play.
 #
 # Usage:
-#   scripts/build-android-openssl.sh [--abi arm64-v8a|x86_64|all] [--api 24]
+#   scripts/build-android-openssl.sh [--abi arm64-v8a|x86_64|all] [--api 28]
 #                                    [--version 3.0.22] [--output DIR] [--help]
 #
-# Requires: curl, tar, perl, make, Android NDK r25+ and the NDK LLVM toolchain.
+# Requires: curl, tar, perl, make, Android NDK r28+ and the NDK LLVM toolchain.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ABI_ARG="arm64-v8a"
-API=24
+API=28
 VERSION="3.0.22"
 VERSION_SHA256="67ebca7e50d17383028045486653492195b83db95f8558709701bb47b5c1ef81"
 OUTPUT_DIR="$ROOT/android/prebuilt/openssl"
@@ -79,6 +80,13 @@ if [ -z "${ANDROID_NDK_ROOT:-}" ] || [ ! -d "$ANDROID_NDK_ROOT" ]; then
 fi
 export ANDROID_NDK_ROOT
 
+NDK_REV="$(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_NDK_ROOT/source.properties" 2>/dev/null | head -1)"
+NDK_MAJOR="${NDK_REV%%.*}"
+if [ -n "$NDK_MAJOR" ] && [ "$NDK_MAJOR" -lt 28 ]; then
+    echo "Android NDK r28+ is required for 16 KB page-size compatible libraries (found r$NDK_MAJOR at $ANDROID_NDK_ROOT)." >&2
+    exit 1
+fi
+
 TOOLCHAIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
 if [ ! -d "$TOOLCHAIN/bin" ]; then
     TOOLCHAIN="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64"
@@ -130,8 +138,10 @@ build_one() {
                 exit 1
             }
         # Qt loads libssl_3.so / libcrypto_3.so on Android. Patch the SONAME
-        # and cross-library NEEDED entry before building.
+        # and cross-library NEEDED entry before building, and align ELF LOAD
+        # segments for 16 KB page-size Android devices / Google Play.
         sed -i 's/-Wl,-soname=libcrypto\.so/-Wl,-soname=libcrypto_3.so/g; s/-Wl,-soname=libssl\.so/-Wl,-soname=libssl_3.so/g' Makefile
+        sed -i 's/^LDFLAGS=.*/LDFLAGS=-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384/' Makefile
         make -j"$(nproc)" build_libs > "$work/build.log" 2>&1 || {
             tail -80 "$work/build.log" >&2
             exit 1
@@ -146,6 +156,18 @@ build_one() {
         "$TOOLCHAIN/bin/llvm-strip" --strip-unneeded \
             "$dest/libssl_3.so" "$dest/libcrypto_3.so"
     fi
+    for lib in libssl_3.so libcrypto_3.so; do
+        while IFS= read -r align; do
+            case "$align" in
+                0x*) ;;
+                *) echo "Unexpected LOAD alignment for $lib: $align" >&2; exit 1 ;;
+            esac
+            if (( align < 16384 || align % 16384 != 0 )); then
+                echo "$lib is not 16 KB page-size aligned (LOAD align $align)" >&2
+                exit 1
+            fi
+        done < <("$TOOLCHAIN/bin/llvm-readelf" -l "$dest/$lib" | awk '/LOAD/ {print $NF}' | sort -u)
+    done
     "$TOOLCHAIN/bin/llvm-readelf" -d "$dest/libssl_3.so" \
         | grep -q 'SONAME.*libssl_3\.so' || {
             echo "libssl_3.so SONAME was not patched correctly" >&2

@@ -67,6 +67,14 @@ files use SAF/system pickers.
 - **No boot receiver:** the service is not launched from `BOOT_COMPLETED` or
   other background broadcasts; it starts when the user opens Peeria.
 
+## Platform/technical compliance
+
+- Target SDK 36 (Android 16) and 16 KB page-size-compatible 64-bit native
+  libraries (Qt 6.10.2, NDK 28.2, OpenSSL rebuilt with 16 KB alignment); minSdk
+  28 (Android 9.0, covering Android 15/16/17). No new permissions are required
+  for target 36; if targeting API 37 later, add the Android 17 local-network
+  runtime permission for LAN discovery/SSDP.
+
 ## Testing tracks
 
 - Start with **Internal testing** using a signed AAB from
