@@ -414,6 +414,10 @@ def main() -> int:
           (ROOT / "scripts/test-android-emulator.sh").is_file() and
           "test-android-emulator.sh" in read("scripts/README.md") and
           "Android emulator smoke test passed" in read("scripts/test-android-emulator.sh") and
+          'logcat -d --pid="$APP_PID"' in read("scripts/test-android-emulator.sh") and
+          "readonly property bool narrow" in settings_qml and
+          "columns: root.narrow ? 1 : 5" in settings_qml and
+          "Layout.fillWidth: root.narrow" in settings_qml and
           "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
           "nativeSharedContentBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "queueShareBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and

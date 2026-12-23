@@ -133,6 +133,11 @@ echo "Launching $ACTIVITY..."
 adb_cmd shell am start -n "$ACTIVITY" >/dev/null
 wait_for "activity resumed" 20 activity_resumed
 wait_for "foreground service" 20 service_foreground
+APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+if [ -z "$APP_PID" ]; then
+    echo "Could not determine app PID after launch." >&2
+    exit 1
+fi
 
 # Tap the first-run "Start on my devices" button. The ratio is stable across
 # the common emulator profiles; retry a few times if the initial QML layout
@@ -184,9 +189,15 @@ for forbidden in identity.seed root.seed device.seed; do
     fi
 done
 
-if adb_cmd logcat -d 2>/dev/null | grep -qE 'FATAL EXCEPTION|AndroidRuntime: FATAL'; then
-    echo "Fatal exception found in logcat:" >&2
-    adb_cmd logcat -d 2>/dev/null | grep -E -A20 'FATAL EXCEPTION|AndroidRuntime: FATAL' >&2
+if ! adb_cmd shell pidof "$PACKAGE" >/dev/null 2>&1; then
+    echo "Peeria process exited during smoke test." >&2
+    exit 1
+fi
+if adb_cmd logcat -d --pid="$APP_PID" 2>/dev/null \
+        | grep -qE 'FATAL EXCEPTION|AndroidRuntime: FATAL'; then
+    echo "Fatal exception found in Peeria logcat:" >&2
+    adb_cmd logcat -d --pid="$APP_PID" 2>/dev/null \
+        | grep -E -A20 'FATAL EXCEPTION|AndroidRuntime: FATAL' >&2
     exit 1
 fi
 

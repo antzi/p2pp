@@ -16,6 +16,7 @@ Item {
     property string logText: ""
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
+    readonly property bool narrow: width < 760 || root.mobilePlatform
     readonly property var retentionOverrides: {
         var out = [];
         try {
@@ -864,12 +865,15 @@ Item {
                             Accessible.name: "Retention status: " + text
                         }
                     }
-                    RowLayout {
+                    GridLayout {
                         Layout.fillWidth: true
-                        spacing: 8
+                        columns: root.narrow ? 1 : 5
+                        columnSpacing: 8
+                        rowSpacing: 8
                         AppTextField {
                             id: retentionScopeField
-                            Layout.preferredWidth: 90
+                            Layout.preferredWidth: root.narrow ? -1 : 90
+                            Layout.fillWidth: root.narrow
                             text: "post"
                             placeholderText: "post/author"
                             accessibleName: "Retention override scope"
@@ -882,11 +886,13 @@ Item {
                         }
                         AppTextField {
                             id: retentionOverrideField
-                            Layout.preferredWidth: 170
+                            Layout.preferredWidth: root.narrow ? -1 : 170
+                            Layout.fillWidth: root.narrow
                             placeholderText: "{\"pin\":true}"
                             accessibleName: "Retention override JSON"
                         }
                         AppButton {
+                            Layout.fillWidth: root.narrow
                             text: "Apply override"
                             small: true
                             accessibleName: "Apply retention override"
@@ -895,6 +901,7 @@ Item {
                                 retentionOverrideField.text)
                         }
                         AppButton {
+                            Layout.fillWidth: root.narrow
                             text: "Clear override"
                             variant: "ghost"
                             small: true

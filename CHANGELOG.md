@@ -72,7 +72,8 @@ recommends upgrading when the latest published version is newer.
   the activity is foregrounded. Added an Android CI workflow that builds the
   x86_64 debug APK and runs the emulator smoke test. Android Messages now uses
   a single-pane conversation/thread layout with back navigation on narrow
-  screens.
+  screens, and retention override editors stack vertically on mobile. The
+  emulator smoke check now filters fatal logs to the Peeria PID.
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for
