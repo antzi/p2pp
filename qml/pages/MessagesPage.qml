@@ -10,6 +10,7 @@ Item {
     property var localAttachments: []
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
+    readonly property bool narrow: root.width < 760 || root.mobilePlatform
 
     function focusMessageInput() {
         msgInput.forceActiveFocus();
@@ -81,9 +82,9 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.topMargin: 22
+        anchors.leftMargin: root.narrow ? 16 : 28
+        anchors.rightMargin: root.narrow ? 16 : 28
+        anchors.topMargin: root.narrow ? 14 : 22
         title: "Messages"
         subtitle: "Private conversations with your people"
     }
@@ -94,13 +95,15 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
-        anchors.leftMargin: 28
-        anchors.rightMargin: 28
-        anchors.bottomMargin: 24
-        spacing: 16
+        anchors.leftMargin: root.narrow ? 14 : 28
+        anchors.rightMargin: root.narrow ? 14 : 28
+        anchors.bottomMargin: root.narrow ? 14 : 24
+        spacing: root.narrow ? 0 : 16
 
         Rectangle {
-            Layout.preferredWidth: 290
+            visible: !root.narrow || app.currentPeerPk.length === 0
+            Layout.preferredWidth: root.narrow ? 100 : 290
+            Layout.fillWidth: root.narrow
             Layout.fillHeight: true
             radius: 14
             color: theme.surface
@@ -222,6 +225,7 @@ Item {
         }
 
         Rectangle {
+            visible: !root.narrow || app.currentPeerPk.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
             radius: 14
@@ -236,7 +240,9 @@ Item {
                 width: parent.width - 48
                 iconName: "messages"
                 title: "Select a conversation"
-                subtitle: "Choose a contact on the left to read and send messages."
+                subtitle: root.narrow
+                          ? "Choose a contact to read and send messages."
+                          : "Choose a contact on the left to read and send messages."
             }
 
             ColumnLayout {
@@ -276,6 +282,15 @@ Item {
                             }
                         }
                         Item { Layout.fillWidth: true }
+                        AppButton {
+                            visible: root.narrow
+                            text: "Chats"
+                            iconName: "back"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Back to conversations"
+                            onClicked: app.selectConversation("")
+                        }
                     }
                     Rectangle {
                         anchors.bottom: parent.bottom

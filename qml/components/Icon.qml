@@ -32,6 +32,7 @@ Item {
         "check": '<path d="M5 12.5l4.5 4.5L19 7"/>',
         "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>',
         "camera": '<path d="M4 8a2 2 0 0 1 2-2h2l1.5-2h5L16 6h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8z"/><circle cx="12" cy="13" r="3.5"/>',
+        "back": '<path d="M15 5l-7 7 7 7"/>',
         "close": '<path d="M6 6l12 12M18 6L6 18"/>',
         "search": '<circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/>',
         "share": '<circle cx="6" cy="12" r="2.5"/><circle cx="17" cy="6" r="2.5"/><circle cx="17" cy="18" r="2.5"/><path d="M8.2 10.8l6.6-3.6M8.2 13.2l6.6 3.6"/>',

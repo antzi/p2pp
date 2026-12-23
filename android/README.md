@@ -116,10 +116,11 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
 - Android manifest/package metadata (`org.peeria.app`, label `Peeria`, launcher
   icon, minSdk 24/targetSdk 34, network/foreground-service/notification/
   multicast permissions) and custom FileProvider paths.
-- Mobile Settings polish: touch-height buttons on mobile, keyboard-shortcut
-  card hidden on Android, and a "Background sync" card with shortcuts to the
-  app's Android notification settings and app/battery settings (so users can
-  keep background sync/notification permissions enabled).
+- Mobile layout polish: touch-height buttons, Messages switches to a
+  single-pane conversation list/thread view with a "Chats" back button on
+  narrow/mobile screens, the keyboard-shortcut card is hidden on Android, and
+  Settings has a "Background sync" card with shortcuts to the app's Android
+  notification settings and app/battery settings.
 - Emulator compatibility: the Android emulator's SwiftShader OpenGL path
   mis-renders Qt Quick content, so the entry point selects the software scene
   graph on `ranchu` emulators only; physical devices keep the normal GPU path.

@@ -360,6 +360,9 @@ def main() -> int:
           "app.pickMediaFile(\"message\")" in read("qml/pages/MessagesPage.qml") and
           "app.pickMediaFile(\"share\")" in read("qml/dialogs/ShareDialog.qml") and
           "acceptSharedContent" in read("qml/pages/FeedPage.qml") and
+          "readonly property bool narrow" in read("qml/pages/MessagesPage.qml") and
+          "Back to conversations" in read("qml/pages/MessagesPage.qml") and
+          "\"back\": \'<path d=\"M15 5l-7 7 7 7\"/>\'" in read("qml/components/Icon.qml") and
           "onSharedContentReceived" in main_qml and
           "Native Android document picker" in android_readme and
           "seed_load" in read("core/include/p2pp/daemon.h") and
