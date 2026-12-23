@@ -734,6 +734,7 @@ private:
                                     const std::string &requested_profile,
                                     std::string &profile_entry_id,
                                     std::string &profile_entry_raw,
+                                    std::string &device_directory_raw,
                                     std::string &error);
     bool handleContactShareEnvelope(const std::string &sender,
                                     const std::string &payload,

@@ -334,9 +334,18 @@ private:
         QString via;
         qint64 timestamp = 0;
     };
+    struct ContactDirectoryInfo {
+        QByteArray rawJson;
+        qint64 revision = 0;
+        int activeDevices = 0;
+    };
     void loadContactShares();
     void saveContactShares() const;
     void handleContactShareEnvelope(const QString &author, const QByteArray &payload);
+    void loadContactDirectories();
+    void saveContactDirectories() const;
+    bool applyContactDirectorySnapshot(const QString &subject,
+                                       const QByteArray &rawJson);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
 
@@ -416,6 +425,7 @@ private:
     QSet<QString> m_sharedContactSubjects;
     QHash<QString, DirectContactShareRecord> m_directContactShares;
     QSet<QString> m_dismissedContactShares;
+    QHash<QString, ContactDirectoryInfo> m_contactDirectories;
     int m_ownEndorsementCount = 0;
 
     QString m_dataDir;

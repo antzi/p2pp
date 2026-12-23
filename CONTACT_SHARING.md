@@ -17,6 +17,9 @@ endorsement model in [IDENTITY.md](IDENTITY.md) and the catalog feed model in
   subject and profile signature and without treating re-shares as endorsements.
 - Support selective private sharing: send a signed contact-share envelope to
   chosen contacts without publishing it in the feed.
+- Optionally attach the subject's root-signed device-directory snapshot
+  (device certificates/revocations/root chain) so recipients see devices and
+  verify continuity without waiting for a direct directory exchange.
 - Never auto-add contacts; recipients explicitly accept or dismiss/hide a share.
 - Do not leak the sharer's private local contact data (local label, notes,
   auto-download preference, messages, connectivity endpoints).
@@ -26,9 +29,11 @@ endorsement model in [IDENTITY.md](IDENTITY.md) and the catalog feed model in
 - A global username/contact directory or automatic transitive contact import.
 - Automatic forwarding of private contact-share envelopes: re-sharing is always
   an explicit action.
-- Sharing private endpoint or device-directory snapshots. Recipients resolve
-  fresh connectivity through normal BEP-46/DHT and device-directory exchange
-  after adding the contact.
+- Sharing private or unadvertised connectivity/endpoint snapshots. Only the
+  subject's root-signed device directory (certificates, revocations and root
+  chain) is shared as an advisory snapshot; recipients still resolve fresh
+  connectivity through normal BEP-46/DHT and device-directory exchange after
+  adding the contact.
 
 ## Reused primitives
 
@@ -65,7 +70,8 @@ A contact share is a signed catalog feed entry in the **sharer's** feed:
     "referenced_author": "<same as subject>",
     "profile_entry_id": "<optional signed profile entry id, 64 hex>",
     "note": "optional text (max 511 bytes)",
-    "via": "<optional original contact_share entry id, 64 hex>"
+    "via": "<optional original contact_share entry id, 64 hex>",
+    "device_directory": "<optional root-signed device directory JSON string>"
   }
 }
 ```
@@ -84,6 +90,12 @@ A contact share is a signed catalog feed entry in the **sharer's** feed:
 - `via` records the original contact-share entry ID when the sharer received
   the contact through someone else's share (provenance only; it does not grant
   additional trust).
+- `device_directory` is an optional raw `peeria-device-directory-v1` JSON
+  snapshot signed by the subject's root key. It must verify against the subject
+  identity (root chain, signature and certificates); recipients ingest it with
+  the same revision/rollback/fork checks as directory exchange and ignore
+  invalid/stale snapshots. It contains device certificates, revocations and root
+  chain metadata only, never connectivity endpoints.
 - No local display name, auto-download flag, note history or endpoint data is
   copied into the entry. Profile display names come from the subject's signed
   profile entry.
@@ -103,7 +115,8 @@ proof) to selected contacts instead of publishing a feed entry:
   "note": "optional text (max 511 bytes)",
   "via": "<optional provenance entry id, 64 hex>",
   "issued_at": 0,
-  "profile_entry": "<optional raw signed subject profile feed entry JSON>"
+  "profile_entry": "<optional raw signed subject profile feed entry JSON>",
+  "device_directory": "<optional root-signed device directory JSON string>"
 }
 ```
 
@@ -118,6 +131,9 @@ proof) to selected contacts instead of publishing a feed entry:
 - On receipt the recipient also requests the subject's signed feed segments
   from the sender using normal catalog sync, so the verified profile entry and
   feed become locally cached for re-sharing.
+- If `device_directory` is present, the recipient verifies it against the
+  subject identity and ingests it with the same rollback/fork protection as
+  normal directory exchange before using it for display/device counts.
 - Direct shares are stored locally with a content-derived share ID (persisted
   mode-0600) and merged with feed-share listings with a `direct` marker. They
   follow the same trust/provenance rules and are never auto-added.
@@ -204,8 +220,9 @@ Re-sharing reuses the same entry shape:
 
 - `GET /api/contacts/shares` — lists known feed and direct contact shares with
   resolved subject/sharer names, `direct` marker, profile entry state,
-  trust/provenance labels and timestamps. The same list is included as
-  `contact_shares` in `GET /api/state` and `GET /api/contacts`.
+  `device_directory_known` / `device_count`, trust/provenance labels and
+  timestamps. The same list is included as `contact_shares` in `GET /api/state`
+  and `GET /api/contacts`.
 
 ### UIs
 
@@ -235,12 +252,13 @@ Re-sharing reuses the same entry shape:
   AppController share/re-share plumbing, People page contact Share action,
   Shared contacts section with signed-profile verification/Add/re-Share,
   responsive narrow/mobile layout, model/static tests and Android debug build.
-- **M4 — Selective sharing and dismissal (implemented):** private signed
-  `contact_share` envelopes to selected contacts with embedded verified profile
-  snapshots, automatic subject-feed fetch from the sender for re-sharing,
-  recipient dismissal/hiding persisted on Node/desktop, Web UI recipient
-  selector and Hide actions, and shared QML recipient toggles/Hide. Optional
-  root-signed device-directory snapshot sharing remains a future follow-up.
+- **M4 — Selective sharing, dismissal and directory snapshots
+  (implemented):** private signed `contact_share` envelopes to selected
+  contacts with embedded verified profile snapshots and optional root-signed
+  device-directory snapshots, automatic subject-feed fetch from the sender for
+  re-sharing, recipient dismissal/hiding persisted on Node/desktop, Web UI
+  recipient selector and Hide actions, and shared QML recipient toggles/Hide
+  with signed-directory device counts.
 
 ## Security and privacy notes
 

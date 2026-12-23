@@ -42,6 +42,9 @@ struct ContactShareInfo {
     std::string profile_entry_id;
     std::string note;
     std::string via;
+    /* Optional root-signed device-directory snapshot for the subject; it is
+       advisory and must be verified against the subject identity before use. */
+    std::string device_directory;
 };
 
 struct FeedSegment {

@@ -87,7 +87,9 @@ recommends upgrading when the latest published version is newer.
   envelopes with verified embedded profile snapshots and automatic subject-feed
   fetch, recipient pickers in Web UI and shared QML, and persisted
   dismissal/hiding (`POST /api/contacts/shares/dismiss`, desktop Hide) without
-  network withdrawal.
+  network withdrawal. Contact cards can optionally carry the subject's
+  root-signed device-directory snapshot (verified with rollback/fork checks and
+  shown as device counts in Node/desktop/mobile People views).
 - Added `test_post_activity_swarm`, `test_share_reference`,
   `test_retention_policy`, `test_retention_api` and updated comment sync tests.
 - Made GitHub repository `VERSION` the explicit canonical source of truth for

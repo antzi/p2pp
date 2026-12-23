@@ -177,6 +177,8 @@ int main(int argc, char **argv)
         e.fromContact = true;
         e.trusted = true;
         e.profileEntryKnown = true;
+        e.deviceDirectoryKnown = true;
+        e.deviceCount = 2;
         m.setShares({e});
         CHECK(m.count() == 1, "contact share added");
         const QModelIndex i = m.index(0, 0);
@@ -193,6 +195,9 @@ int main(int argc, char **argv)
               m.data(i, ContactShareModel::ProfileEntryIdRole).toString()
                   == e.profileEntryId,
               "contact share signed profile entry");
+        CHECK(m.data(i, ContactShareModel::DeviceDirectoryKnownRole).toBool() &&
+              m.data(i, ContactShareModel::DeviceCountRole).toInt() == 2,
+              "contact share signed device directory metadata");
         CHECK(m.data(i, ContactShareModel::NoteRole).toString() == e.note &&
               m.data(i, ContactShareModel::ViaRole).toString() == e.via,
               "contact share note and provenance");

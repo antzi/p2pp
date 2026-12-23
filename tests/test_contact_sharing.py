@@ -80,6 +80,10 @@ def main() -> int:
             for e in alice.get(
                 f"/api/catalog/feed?limit=100&authors={bob_pk}")[1].get("entries", [])),
             timeout=35, description="Alice resolves Bob's signed profile entry")
+        wait_until(lambda: next((
+            c for c in alice.get("/api/contacts")[1].get("contacts", [])
+            if c.get("pk") == bob_pk and c.get("devices")), None),
+            timeout=35, description="Alice caches Bob's root-signed device directory")
 
         # Invalid share requests are rejected.
         status, err = alice.post("/api/contacts/share", {
@@ -118,14 +122,17 @@ def main() -> int:
               share_extra.get("subject") == bob_pk and
               share_extra.get("referenced_author") == bob_pk and
               share_extra.get("profile_entry_id") == profile_entry_id and
+              json.loads(share_extra.get("device_directory", "{}")).get(
+                  "identity_pk") == bob_pk and
               share_extra.get("note") == "Bob from the workshop" and
               "Bobby Local" not in share_entry.get("extra", ""),
-              "contact share references Bob's signed profile and omits local labels")
+              "contact share carries Bob's signed profile/directory and omits local labels")
 
         # Carol receives the share and resolves Bob's signed profile via Alice.
         def carol_received_share():
             rows = shares_for(carol, bob_pk)
-            return rows[0] if rows and rows[0].get("profile_entry_known") else None
+            return rows[0] if rows and rows[0].get("profile_entry_known") and \
+                rows[0].get("device_directory_known") else None
 
         carol_share = wait_until(
             carol_received_share, timeout=35,
@@ -139,8 +146,10 @@ def main() -> int:
               carol_share.get("from_contact") is True and
               carol_share.get("trusted") is True and
               carol_share.get("subject_is_contact") is False and
+              carol_share.get("device_directory_known") is True and
+              carol_share.get("device_count", 0) >= 1 and
               carol_share.get("note") == "Bob from the workshop",
-              "Carol sees verified share provenance and Bob's signed name")
+              "Carol sees verified share provenance, Bob's signed name and device directory")
         carol_contacts = carol.get("/api/contacts")[1].get("contacts", [])
         check(all(c.get("pk") != bob_pk for c in carol_contacts),
               "receiving a contact share does not auto-add the contact")
@@ -165,6 +174,7 @@ def main() -> int:
             "recipients": ["not-hex"],
         })
         check(status == 400, "direct contact share rejects invalid recipients")
+        time.sleep(1.1)
         status, direct = alice.post("/api/contacts/share", {
             "subject": bob_pk,
             "recipients": [carol_pk],
@@ -178,6 +188,7 @@ def main() -> int:
         def carol_received_direct_share():
             rows = shares_for(carol, bob_pk)
             return rows[0] if rows and rows[0].get("direct") and \
+                rows[0].get("device_directory_known") and \
                 rows[0].get("note") == "For Carol only" else None
 
         carol_direct = wait_until(
@@ -187,9 +198,11 @@ def main() -> int:
               carol_direct.get("profile_name") == "Bob Builder" and
               carol_direct.get("profile_entry_known") is True and
               carol_direct.get("via") == alice_share_id and
+              carol_direct.get("device_directory_known") is True and
+              carol_direct.get("device_count", 0) >= 1 and
               carol_direct.get("trusted") is True and
               carol_direct.get("id") != alice_share_id,
-              "private contact share verifies profile, provenance and trust")
+              "private contact share verifies profile, directory, provenance and trust")
         dave_rows = dave.get("/api/contacts/shares")[1].get("contact_shares", [])
         check(all(s.get("sharer") != alice_pk for s in dave_rows),
               "private contact share is not broadcast to other contacts")

@@ -402,7 +402,11 @@ if the subject's signed profile entry/feed is missing, the recipient requests
 the subject's feed segments from the sharer and verifies the original subject
 signature before showing the contact card. Re-sharing publishes a new
 `contact_share` entry referencing the same original subject/profile entry; it
-does not re-sign or alter the subject's profile and is not an endorsement. See
+does not re-sign or alter the subject's profile and is not an endorsement.
+Contact-share extras may also carry an optional root-signed `device_directory`
+snapshot (verified against the subject identity with rollback/fork protection)
+for advisory device/continuity display; connectivity endpoints are still
+resolved normally. See
 [CONTACT_SHARING.md](CONTACT_SHARING.md) for the full protocol, UI and trust
 model. Selective private sharing uses directly addressed signed `contact_share`
 envelopes rather than catalog feed entries; recipients verify the embedded

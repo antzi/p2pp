@@ -23,6 +23,8 @@ struct ContactShareEntry {
     bool subjectIsContact = false;
     bool subjectForkWarning = false;
     bool profileEntryKnown = false;
+    bool deviceDirectoryKnown = false;
+    int deviceCount = 0;
 };
 
 /* Contact profiles shared by contacts (catalog contact_share entries). */
@@ -47,6 +49,8 @@ public:
         SubjectIsContactRole,
         SubjectForkWarningRole,
         ProfileEntryKnownRole,
+        DeviceDirectoryKnownRole,
+        DeviceCountRole,
         InitialRole,
     };
 

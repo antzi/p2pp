@@ -75,6 +75,11 @@ static bool parseContactShareFields(const json::Value &root,
         error = "contact_share via must be 64 hex";
         return false;
     }
+    out.device_directory = root.getString("device_directory", "");
+    if (out.device_directory.size() > 64 * 1024) {
+        error = "contact_share device_directory is too large";
+        return false;
+    }
     return true;
 }
 
@@ -105,6 +110,8 @@ std::string buildContactShareExtra(const ContactShareInfo &info)
         out += ",\"note\":" + json::quote(info.note);
     if (!info.via.empty())
         out += ",\"via\":" + json::quote(lowerText(info.via));
+    if (!info.device_directory.empty())
+        out += ",\"device_directory\":" + json::quote(info.device_directory);
     out += "}";
     return out;
 }
@@ -130,6 +137,8 @@ std::string buildContactSharePayload(const ContactShareInfo &info,
         out += ",\"via\":" + json::quote(lowerText(info.via));
     if (!profile_entry_raw.empty())
         out += ",\"profile_entry\":" + json::quote(profile_entry_raw);
+    if (!info.device_directory.empty())
+        out += ",\"device_directory\":" + json::quote(info.device_directory);
     out += "}";
     return out;
 }

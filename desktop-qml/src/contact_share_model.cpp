@@ -31,6 +31,8 @@ QVariant ContactShareModel::data(const QModelIndex &index, int role) const
     case SubjectIsContactRole: return e.subjectIsContact;
     case SubjectForkWarningRole: return e.subjectForkWarning;
     case ProfileEntryKnownRole: return e.profileEntryKnown;
+    case DeviceDirectoryKnownRole: return e.deviceDirectoryKnown;
+    case DeviceCountRole: return e.deviceCount;
     case InitialRole: {
         const QString name = e.subjectName.trimmed().isEmpty()
             ? e.subjectPk.left(8) : e.subjectName.trimmed();
@@ -59,6 +61,8 @@ QHash<int, QByteArray> ContactShareModel::roleNames() const
         {SubjectIsContactRole, "subjectIsContact"},
         {SubjectForkWarningRole, "subjectForkWarning"},
         {ProfileEntryKnownRole, "profileEntryKnown"},
+        {DeviceDirectoryKnownRole, "deviceDirectoryKnown"},
+        {DeviceCountRole, "deviceCount"},
         {InitialRole, "initial"},
     };
 }

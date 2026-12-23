@@ -142,6 +142,27 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
             }
             error.clear();
         }
+        if (entry.kind == "contact_share") {
+            cat::ContactShareInfo info;
+            if (cat::parseContactShareExtra(entry.extra, info, error) &&
+                !info.device_directory.empty()) {
+                DeviceDirectory dir;
+                std::string dir_error;
+                if (verifyDeviceDirectoryJson(info.device_directory,
+                                              info.subject, dir, dir_error)) {
+                    std::string ingest_error;
+                    if (!ingestContactDirectory(info.subject,
+                                                info.device_directory,
+                                                ingest_error))
+                        P2PP_WARN("contact share directory ignored: %s",
+                                  ingest_error.c_str());
+                } else {
+                    P2PP_WARN("contact share directory rejected: %s",
+                              dir_error.c_str());
+                }
+            }
+            error.clear();
+        }
         if (!(entry.kind == "post" || entry.kind == "repost" ||
               entry.kind.empty()))
             continue;

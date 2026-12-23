@@ -90,11 +90,13 @@ bool Node::resolveContactShareSubject(const std::string &subject,
                                       const std::string &requested_profile,
                                       std::string &profile_entry_id,
                                       std::string &profile_entry_raw,
+                                      std::string &device_directory_raw,
                                       std::string &error)
 {
     error.clear();
     profile_entry_id.clear();
     profile_entry_raw.clear();
+    device_directory_raw.clear();
     if (!peeria::catalog::isHex(subject, 64)) {
         error = "subject must be 64 hexadecimal characters";
         return false;
@@ -102,6 +104,13 @@ bool Node::resolveContactShareSubject(const std::string &subject,
     if (subject == lowerText(m_identity_pk_hex)) {
         error = "cannot share your own identity as a contact";
         return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_sync_mutex);
+        auto dit = m_contact_directory_raw.find(subject);
+        if (dit != m_contact_directory_raw.end() &&
+            dit->second.size() <= 64 * 1024)
+            device_directory_raw = dit->second;
     }
     const std::string requested = lowerText(trimText(requested_profile));
     if (!requested.empty()) {
@@ -216,9 +225,10 @@ bool Node::publishContactShare(const std::string &raw_subject_hex,
     }
     std::string profile_entry_id;
     std::string profile_entry_raw;
+    std::string device_directory_raw;
     if (!resolveContactShareSubject(subject, raw_profile_entry_id,
                                     profile_entry_id, profile_entry_raw,
-                                    error))
+                                    device_directory_raw, error))
         return false;
     (void)profile_entry_raw;
 
@@ -228,6 +238,7 @@ bool Node::publishContactShare(const std::string &raw_subject_hex,
     info.profile_entry_id = profile_entry_id;
     info.note = note;
     info.via = via;
+    info.device_directory = device_directory_raw;
     const std::string extra = peeria::catalog::buildContactShareExtra(info);
     const bool ok = publishCatalogEntry("contact_share", "", {}, "", extra,
                                         response_json, error);
@@ -306,9 +317,10 @@ bool Node::sendDirectContactShare(const std::vector<std::string> &raw_recipients
 
     std::string profile_entry_id;
     std::string profile_entry_raw;
+    std::string device_directory_raw;
     if (!resolveContactShareSubject(subject, raw_profile_entry_id,
                                     profile_entry_id, profile_entry_raw,
-                                    error))
+                                    device_directory_raw, error))
         return false;
 
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -318,6 +330,7 @@ bool Node::sendDirectContactShare(const std::vector<std::string> &raw_recipients
     info.profile_entry_id = profile_entry_id;
     info.note = note;
     info.via = via;
+    info.device_directory = device_directory_raw;
     const std::string payload =
         peeria::catalog::buildContactSharePayload(info, now, profile_entry_raw);
 
@@ -470,6 +483,25 @@ bool Node::handleContactShareEnvelope(const std::string &raw_sender,
             profile_entry_raw.clear();
         }
     }
+    bool directory_verified = false;
+    if (!info.device_directory.empty()) {
+        DeviceDirectory dir;
+        std::string dir_error;
+        if (verifyDeviceDirectoryJson(info.device_directory, subject, dir,
+                                      dir_error)) {
+            directory_verified = true;
+            std::string ingest_error;
+            if (!ingestContactDirectory(subject, info.device_directory,
+                                        ingest_error)) {
+                P2PP_WARN("contact share directory ignored: %s",
+                          ingest_error.c_str());
+            }
+        } else {
+            P2PP_WARN("contact share directory rejected: %s",
+                      dir_error.c_str());
+        }
+    }
+    (void)directory_verified;
     const uint64_t timestamp =
         issued_at > 0 && issued_at <= now + 3600 ? issued_at : now;
     DirectContactShareRecord record;
@@ -607,11 +639,21 @@ std::string Node::contactSharesJson()
 
     std::map<std::string, std::string> profile_names;
     std::set<std::string> forked;
+    std::set<std::string> directory_known;
+    std::map<std::string, int> device_counts;
     {
         std::lock_guard<std::mutex> lock(m_sync_mutex);
         profile_names = m_contact_profile_names;
         for (const auto &kv : m_fork_warnings)
             forked.insert(lowerText(kv.first));
+        for (const auto &kv : m_contact_directories) {
+            directory_known.insert(kv.first);
+            int active = 0;
+            for (const DeviceDirectoryEntry &d : kv.second.devices)
+                if (!d.revoked)
+                    ++active;
+            device_counts[kv.first] = active;
+        }
     }
 
     std::set<std::string> dismissed;
@@ -768,6 +810,9 @@ std::string Node::contactSharesJson()
             << (view.profile_known ? "true" : "false")
             << ",\"note\":" << peeria::json::quote(view.note)
             << ",\"via\":" << peeria::json::quote(view.via)
+            << ",\"device_directory_known\":"
+            << (directory_known.count(view.subject) ? "true" : "false")
+            << ",\"device_count\":" << device_counts[view.subject]
             << ",\"timestamp\":" << view.timestamp
             << ",\"direct\":" << (view.direct ? "true" : "false")
             << ",\"self\":" << (view.self ? "true" : "false")

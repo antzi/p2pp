@@ -216,6 +216,10 @@ Item {
                                         text: (model.profileEntryKnown
                                                ? "Signed profile verified"
                                                : "Profile entry pending")
+                                              + (model.deviceDirectoryKnown
+                                                 ? " · " + model.deviceCount +
+                                                   " device(s) directory"
+                                                 : "")
                                               + (model.via.length > 0
                                                  ? " · re-shared" : "")
                                         color: model.profileEntryKnown

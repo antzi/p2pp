@@ -508,6 +508,12 @@ def main() -> int:
           "Hide shared contact" in read("qml/pages/PeoplePage.qml") and
           "share-contact-selected" in read("server/web/index.html") and
           "dismiss-contact-share" in read("server/web/index.html") and
+          "device_directory" in read("common/feed.cpp") and
+          "verifyDeviceDirectoryJson" in read("server/src/contact_share.cpp") and
+          "ingestContactDirectory" in read("server/src/catalog.cpp") and
+          "applyContactDirectorySnapshot" in app_cpp and
+          "deviceDirectoryKnown" in read("qml/pages/PeoplePage.qml") and
+          "device_directory_known" in read("server/web/index.html") and
           (ROOT / "CONTACT_SHARING.md").is_file(),
           "Android Qt Quick target, embedded mobile core, native server pairing, contact sharing and build docs are wired")
     server_recovery = read("server/src/recovery.cpp")

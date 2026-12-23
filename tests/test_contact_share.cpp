@@ -111,13 +111,15 @@ int main()
         info.profile_entry_id = std::string(64, 'a');
         info.note = "met at the workshop";
         info.via = std::string(64, 'b');
+        info.device_directory = "{\"v\":1,\"identity_pk\":\"" + bob_pk + "\"}";
         const std::string extra = buildContactShareExtra(info);
         ContactShareInfo parsed;
         CHECK(parseContactShareExtra(extra, parsed, err) &&
                   parsed.subject == bob_pk &&
                   parsed.referenced_author == bob_pk &&
                   parsed.profile_entry_id == info.profile_entry_id &&
-                  parsed.note == info.note && parsed.via == info.via,
+                  parsed.note == info.note && parsed.via == info.via &&
+                  parsed.device_directory == info.device_directory,
               "contact_share extra round-trips");
 
         ContactShareInfo defaults;
@@ -172,6 +174,7 @@ int main()
                   payload_info.profile_entry_id == info.profile_entry_id &&
                   payload_info.note == info.note &&
                   payload_info.via == info.via &&
+                  payload_info.device_directory == info.device_directory &&
                   issued_at == 1234567890ULL &&
                   profile_raw == "{\"profile\":true}",
               "direct contact-share payload round-trips");

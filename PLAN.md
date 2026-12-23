@@ -595,7 +595,7 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 
 ### Contact/profile sharing (Phase 7.6/7.8 extension) 🟨
 - Design and milestones in [CONTACT_SHARING.md](CONTACT_SHARING.md): signed `contact_share` catalog feed entries reuse the subject's signed `profile` entry as the contact card, resolve the subject's signed profile/feed from the sharer via catalog reference sync, surface verified shared contacts with provenance in Node/desktop/mobile People UIs, and support explicit re-sharing of received contact shares without endorsement semantics. The feed-based share is a broadcast to contacts; selective signed envelopes and dismissal/withdrawal are follow-up milestones.
-- M1 protocol/catalog sync, M2 Node API/Web UI/integration tests, M3 desktop/QML/Android UI and M4 selective signed contact-share envelopes + recipient dismissal are implemented; optional root-signed device-directory snapshots remain a future follow-up.
+- M1 protocol/catalog sync, M2 Node API/Web UI/integration tests, M3 desktop/QML/Android UI and M4 selective signed contact-share envelopes + recipient dismissal + optional root-signed device-directory snapshots are implemented.
 
 ### Cross‑cutting tracks
 

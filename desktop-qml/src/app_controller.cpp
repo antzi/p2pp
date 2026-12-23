@@ -841,6 +841,7 @@ AppController::AppController(QObject *parent)
     loadAutoShare();
     loadEndorsements();
     loadContactShares();
+    loadContactDirectories();
     loadPersistedState();
     loadLinkPreviewSettings();
     loadAppPreferences();
@@ -1708,6 +1709,7 @@ void AppController::refreshFeed()
     const QSet<QString> endorsedContacts = m_endorsedContacts;
     const QHash<QString, DirectContactShareRecord> directShares = m_directContactShares;
     const QSet<QString> dismissedShares = m_dismissedContactShares;
+    const QHash<QString, ContactDirectoryInfo> contactDirectories = m_contactDirectories;
     const QString ownProfile = m_profileName;
     QVector<QVariantMap> chatRefs;
     QSet<QString> chatKeys;
@@ -1730,7 +1732,8 @@ void AppController::refreshFeed()
     }
 
     m_core->postCatalogAction([this, selfPk, contactNames, endorsedContacts,
-                               directShares, dismissedShares, ownProfile, chatRefs](
+                               directShares, dismissedShares, contactDirectories,
+                               ownProfile, chatRefs](
                                   p2pp_daemon_t *, cat::CatalogClient &catalog) {
         std::vector<cat::FeedEntry> entries;
         cat::FeedCursor next;
@@ -2454,6 +2457,7 @@ void AppController::refreshFeed()
                   });
 
         QVector<ContactShareEntry> contactShares;
+        QVector<QPair<QString, QByteArray>> directoriesToApply;
         {
             auto lookupProfile = [&](const QString &subject,
                                      const QString &hintId,
@@ -2559,11 +2563,26 @@ void AppController::refreshFeed()
                                   profileEntryId, profileName, profileKnown);
                     if (!profileKnown && !info.profile_entry_id.empty())
                         profileEntryId = QString::fromStdString(info.profile_entry_id);
-                    candidates.append(makeShareEntry(
+                    if (!info.device_directory.empty()) {
+                        OwnDeviceDirectoryState dir;
+                        QString dirError;
+                        const QByteArray raw =
+                            QByteArray::fromStdString(info.device_directory);
+                        if (OwnDeviceSyncCodec::verifyDeviceDirectory(
+                                raw, subject, dir, dirError)) {
+                            directoriesToApply.append({subject, raw});
+                        }
+                    }
+                    ContactShareEntry entry = makeShareEntry(
                         shareId, sharer, subject, profileEntryId, profileName,
                         profileKnown, QString::fromStdString(info.note),
                         QString::fromStdString(info.via),
-                        static_cast<qint64>(e.ts), false));
+                        static_cast<qint64>(e.ts), false);
+                    entry.deviceDirectoryKnown =
+                        contactDirectories.contains(subject);
+                    entry.deviceCount = contactDirectories.contains(subject)
+                        ? contactDirectories.value(subject).activeDevices : 0;
+                    candidates.append(entry);
                 }
             }
             for (auto it = directShares.constBegin();
@@ -2583,10 +2602,15 @@ void AppController::refreshFeed()
                     if (profileName.isEmpty())
                         profileName = rec.profileName;
                 }
-                candidates.append(makeShareEntry(
+                ContactShareEntry entry = makeShareEntry(
                     rec.id, rec.sharer, rec.subject, profileEntryId,
                     profileName, profileKnown, rec.note, rec.via,
-                    rec.timestamp, true));
+                    rec.timestamp, true);
+                entry.deviceDirectoryKnown =
+                    contactDirectories.contains(rec.subject);
+                entry.deviceCount = contactDirectories.contains(rec.subject)
+                    ? contactDirectories.value(rec.subject).activeDevices : 0;
+                candidates.append(entry);
             }
             std::sort(candidates.begin(), candidates.end(),
                       [](const ContactShareEntry &a,
@@ -2610,8 +2634,18 @@ void AppController::refreshFeed()
 
         QMetaObject::invokeMethod(this,
             [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
-             catalogCollections, contactShares]() mutable {
+             catalogCollections, contactShares, directoriesToApply]() mutable {
                 m_feedPending = false;
+                for (const auto &pair : directoriesToApply)
+                    applyContactDirectorySnapshot(pair.first, pair.second);
+                for (ContactShareEntry &entry : contactShares) {
+                    auto dit = m_contactDirectories.constFind(entry.subjectPk);
+                    entry.deviceDirectoryKnown =
+                        dit != m_contactDirectories.constEnd();
+                    entry.deviceCount =
+                        dit != m_contactDirectories.constEnd()
+                            ? dit->activeDevices : 0;
+                }
                 m_catalogMediaRefs = refs;
                 m_sharedMedia = sharedMedia;
                 emit sharedMediaChanged();
@@ -4974,6 +5008,92 @@ void AppController::sendMessageWithMediaList(const QString &text,
         });
 }
 
+void AppController::loadContactDirectories()
+{
+    m_contactDirectories.clear();
+    QFile f(m_dataDir + QStringLiteral("/contact_directories.json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return;
+    QJsonParseError err;
+    const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+    if (err.error != QJsonParseError::NoError || !doc.isObject())
+        return;
+    const QJsonObject dirs =
+        doc.object().value(QStringLiteral("directories")).toObject();
+    for (auto it = dirs.constBegin(); it != dirs.constEnd(); ++it) {
+        const QString subject = lowerStr(it.key());
+        if (!checkHexBytes(subject, 32, nullptr))
+            continue;
+        const QByteArray raw = it.value().toString().toUtf8();
+        OwnDeviceDirectoryState dir;
+        QString error;
+        if (!OwnDeviceSyncCodec::verifyDeviceDirectory(raw, subject, dir,
+                                                       error))
+            continue;
+        ContactDirectoryInfo info;
+        info.rawJson = raw;
+        info.revision = dir.revision;
+        int active = 0;
+        for (const OwnDeviceDirectoryEntry &d : dir.devices)
+            if (!d.revoked)
+                ++active;
+        info.activeDevices = active;
+        m_contactDirectories.insert(subject, info);
+    }
+}
+
+void AppController::saveContactDirectories() const
+{
+    QDir().mkpath(m_dataDir);
+    QJsonObject dirs;
+    for (auto it = m_contactDirectories.constBegin();
+         it != m_contactDirectories.constEnd(); ++it) {
+        dirs.insert(it.key(), QString::fromUtf8(it.value().rawJson));
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("version"), 1);
+    root.insert(QStringLiteral("directories"), dirs);
+    QFile f(m_dataDir + QStringLiteral("/contact_directories.json"));
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        return;
+    f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+bool AppController::applyContactDirectorySnapshot(const QString &subject,
+                                                  const QByteArray &rawJson)
+{
+    const QString pk = lowerStr(subject.trimmed());
+    if (!checkHexBytes(pk, 32, nullptr) || rawJson.isEmpty())
+        return false;
+    OwnDeviceDirectoryState dir;
+    QString error;
+    if (!OwnDeviceSyncCodec::verifyDeviceDirectory(rawJson, pk, dir, error))
+        return false;
+    auto existing = m_contactDirectories.constFind(pk);
+    if (existing != m_contactDirectories.constEnd()) {
+        if (dir.revision < existing->revision)
+            return false;
+        if (dir.revision == existing->revision) {
+            if (existing->rawJson == rawJson)
+                return true;
+            return false;
+        }
+    }
+    ContactDirectoryInfo info;
+    info.rawJson = rawJson;
+    info.revision = dir.revision;
+    int active = 0;
+    for (const OwnDeviceDirectoryEntry &d : dir.devices)
+        if (!d.revoked)
+            ++active;
+    info.activeDevices = active;
+    m_contactDirectories.insert(pk, info);
+    saveContactDirectories();
+    return true;
+}
+
 void AppController::loadContactShares()
 {
     m_directContactShares.clear();
@@ -5097,6 +5217,10 @@ void AppController::handleContactShareEnvelope(const QString &author,
             profileEntryRaw.clear();
         }
     }
+    if (!info.device_directory.empty()) {
+        applyContactDirectorySnapshot(
+            subject, QByteArray::fromStdString(info.device_directory));
+    }
     const std::string payloadStr = payload.toStdString();
     const QString id = QString::fromStdString(
         cat::sha256Hex(sender.toStdString() + "\n" + payloadStr));
@@ -5188,9 +5312,12 @@ void AppController::shareContact(const QString &pkHex,
     }
     const bool isContact = m_contactNames.contains(subject);
     const bool knownShare = m_sharedContactSubjects.contains(subject);
+    const QByteArray subjectDirectory =
+        m_contactDirectories.value(subject).rawJson;
     m_core->postCatalogAction(
         [this, subject, requestedProfile, via, note, isContact, knownShare,
-         recipients](p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+         recipients, subjectDirectory](
+            p2pp_daemon_t *d, cat::CatalogClient &catalog) {
             std::string err;
             cat::FeedEntry profile_entry;
             bool profile_known = false;
@@ -5231,6 +5358,7 @@ void AppController::shareContact(const QString &pkHex,
                 ? profile_entry.id : requestedProfile.toStdString();
             info.note = note.toStdString();
             info.via = via.toStdString();
+            info.device_directory = subjectDirectory.toStdString();
             const uint64_t now =
                 static_cast<uint64_t>(std::time(nullptr));
             bool ok = false;
