@@ -759,6 +759,19 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   `test_identity_migration` (including old server backup, delegated
   re-enrollment, state transfer, reverse migration and root retirement).
 
+- **In-app identity-anchor migration UI (0.4.1):** desktop/Android Settings →
+  Identity anchor → Manage identity anchor exposes the device-held→server
+  workflow: verify the target server reports the same `identity_pk`, auto-pair
+  a fresh delegated device key, back up local primary/root files as
+  `.pre-migration.bak`, switch `identity_anchor=server`, and prompt for restart.
+  Desktop can export an encrypted migration bundle via the bundled
+  `peeria-recovery.py export-local-bundle` process; Android directs the user to
+  export from desktop and hides the desktop-only passphrase export field.
+  Server-held mode shows reverse-migration guidance and dedicated-server sync
+  status. Contact auto-naming fills an empty local contact name from the
+  contact's verified signed profile entry on feed refresh and persists it,
+  preserving explicit local names.
+
 - **Encrypted operational-state snapshot replication slice:** primary nodes can
   export a root-signed, passphrase-encrypted `peeria-state-snapshot-v1`
   (`POST /api/identity/state/export`, `peeria-recovery.py export-state`)
@@ -1033,6 +1046,12 @@ Implemented in `core/include/p2pp/identity.h`, `core/src/identity.c`,
   withdrawals/device endorsements carry the rotated chain; existing automatic
   contact rotation witnessing (`peeria-rotation-witness-v1`) provides
   co-signing from contacts/endorsers.
+- **Notification policy:** adding a contact or publishing an endorsement does
+  not send an automatic push/activity notification to the subject or added
+  person. Contacts, profile discovery and endorsements propagate through
+  catalog sync and pull-based synthesis; outreach remains a manual message so
+  popular identities and contact requests cannot be turned into notification
+  spam.
 - **Tests:** new C unit `test_endorsement` (root/device signatures, claims,
   content-id determinism, tamper/expiry/future/self checks, missing `endorse`
   capability rejection, withdrawals) and multi-peer `endorse` scenario /
@@ -1048,4 +1067,5 @@ Implemented in `core/include/p2pp/identity.h`, `core/src/identity.c`,
 - Android Keystore / iOS Keychain storage, device renewal prompts,
   rotation/recovery UI, background sync/notifications using the same core APIs.
   Android QR scanning and QR-based pairing are implemented in 0.4.0 for the
-  primary-Web-UI pairing flow; iOS remains planned.
+  primary-Web-UI pairing flow; 0.4.1 fixes first-run permission/preview races,
+  preview rotation and all-angle QR decoding. iOS remains planned.

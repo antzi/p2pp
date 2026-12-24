@@ -544,6 +544,21 @@ public class PeeriaActivity extends QtActivity {
         });
     }
 
+    /** Restart the app after identity migration so the core loads delegated files. */
+    public static void restartApp(Activity activity) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            Intent intent = new Intent(activity, PeeriaActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK |
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK);
+            activity.startActivity(intent);
+            activity.finishAffinity();
+            activity.finish();
+            android.os.Process.killProcess(android.os.Process.myPid());
+        });
+    }
+
     /** Called from C++ to share a generated PNG (for example a contact card). */
     public static void shareImage(Activity activity, String path, String title) {
         if (activity == null)

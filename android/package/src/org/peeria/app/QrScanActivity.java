@@ -50,8 +50,10 @@ import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Self-contained QR scanner built on the platform Camera2 API and the pure-Java
@@ -65,7 +67,7 @@ public class QrScanActivity extends Activity {
 
     private static final String TAG = "PeeriaQrScan";
     private static final int REQUEST_CAMERA = 4401;
-    private static final long DECODE_INTERVAL_MS = 180L;
+    private static final long DECODE_INTERVAL_MS = 160L;
 
     private TextureView textureView;
     private TextView statusView;
@@ -74,6 +76,7 @@ public class QrScanActivity extends Activity {
     private int sensorOrientation = 90;
     private int previewWidth = 1280;
     private int previewHeight = 720;
+    private int afMode = CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE;
 
     private HandlerThread backgroundThread;
     private Handler backgroundHandler;
@@ -83,11 +86,15 @@ public class QrScanActivity extends Activity {
     private final QRCodeReader reader = new QRCodeReader();
     private volatile boolean finished = false;
     private volatile boolean decoding = false;
+    private volatile boolean cameraOpening = false;
+    private volatile boolean resumeWanted = false;
+    private int cameraRetries = 0;
     private long lastDecodeAt = 0L;
+    private String lastStatus = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        setTheme(android.R.style.Theme_DeviceDefault);
+        setTheme(android.R.style.Theme_DeviceDefault_NoActionBar);
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         purpose = getIntent() == null ? "" :
@@ -142,6 +149,8 @@ public class QrScanActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         cancelParams.bottomMargin = 48;
         root.addView(cancel, cancelParams);
+        setContentView(root);
+
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((view, insets) -> {
                 Insets bars = insets.getInsets(WindowInsets.Type.systemBars() |
@@ -151,12 +160,12 @@ public class QrScanActivity extends Activity {
             });
             root.requestApplyInsets();
         }
-        setContentView(root);
 
         textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
             @Override
             public void onSurfaceTextureAvailable(SurfaceTexture surface, int width, int height) {
-                startCameraIfPermitted();
+                if (resumeWanted)
+                    startCameraIfPermitted();
             }
 
             @Override
@@ -175,22 +184,18 @@ public class QrScanActivity extends Activity {
             }
         });
 
-        ViewGroup.LayoutParams lp = textureView.getLayoutParams();
-        if (lp != null) {
-            textureView.setLayoutParams(lp);
-            textureView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
-                    configureTransform());
-        }
+        textureView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) ->
+                configureTransform());
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        resumeWanted = true;
         startBackgroundThread();
         if (checkSelfPermission(Manifest.permission.CAMERA) ==
                 PackageManager.PERMISSION_GRANTED) {
-            if (textureView.isAvailable())
-                startCameraIfPermitted();
+            startCameraIfPermitted();
         } else {
             requestPermissions(new String[]{Manifest.permission.CAMERA},
                     REQUEST_CAMERA);
@@ -199,6 +204,7 @@ public class QrScanActivity extends Activity {
 
     @Override
     protected void onPause() {
+        resumeWanted = false;
         closeCamera();
         stopBackgroundThread();
         super.onPause();
@@ -211,7 +217,14 @@ public class QrScanActivity extends Activity {
             return;
         if (grantResults.length > 0 &&
                 grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-            startCameraIfPermitted();
+            // The permission dialog can pause/restart the activity; make sure
+            // the background looper exists and the surface is ready before
+            // opening the camera (this was the first-run configure failure).
+            resumeWanted = true;
+            startBackgroundThread();
+            if (textureView != null && textureView.isAvailable()) {
+                textureView.post(this::startCameraIfPermitted);
+            }
         } else {
             finishWithError("Camera permission is required to scan QR codes");
         }
@@ -239,10 +252,15 @@ public class QrScanActivity extends Activity {
     }
 
     private void startCameraIfPermitted() {
-        if (finished || cameraDevice != null || !textureView.isAvailable())
+        if (finished || !resumeWanted || cameraDevice != null || cameraOpening)
+            return;
+        if (!textureView.isAvailable())
             return;
         if (checkSelfPermission(Manifest.permission.CAMERA) !=
                 PackageManager.PERMISSION_GRANTED)
+            return;
+        startBackgroundThread();
+        if (backgroundHandler == null)
             return;
         try {
             CameraManager manager = (CameraManager) getSystemService(Context.CAMERA_SERVICE);
@@ -261,44 +279,73 @@ public class QrScanActivity extends Activity {
                 if (facing != null &&
                         facing == CameraCharacteristics.LENS_FACING_BACK) {
                     cameraId = id;
-                    Integer orientation =
-                            chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
-                    if (orientation != null)
-                        sensorOrientation = orientation;
                     break;
                 }
             }
-            if (cameraId.isEmpty()) {
+            if (cameraId.isEmpty())
                 cameraId = ids[0];
-                CameraCharacteristics chars = manager.getCameraCharacteristics(cameraId);
-                Integer orientation =
-                        chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
-                if (orientation != null)
-                    sensorOrientation = orientation;
-            }
             CameraCharacteristics chars = manager.getCameraCharacteristics(cameraId);
+            Integer orientation =
+                    chars.get(CameraCharacteristics.SENSOR_ORIENTATION);
+            sensorOrientation = orientation == null ? 90 : orientation;
+            Integer facing = chars.get(CameraCharacteristics.LENS_FACING);
+            boolean front = facing != null &&
+                    facing == CameraCharacteristics.LENS_FACING_FRONT;
+            if (front)
+                sensorOrientation = (360 - sensorOrientation) % 360;
+            int[] afModes = chars.get(CameraCharacteristics.CONTROL_AF_AVAILABLE_MODES);
+            afMode = CaptureRequest.CONTROL_AF_MODE_OFF;
+            if (afModes != null) {
+                for (int mode : afModes) {
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE) {
+                        afMode = mode;
+                        break;
+                    }
+                    if (mode == CaptureRequest.CONTROL_AF_MODE_AUTO)
+                        afMode = mode;
+                }
+            }
             StreamConfigurationMap map =
                     chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             Size previewSize = choosePreviewSize(
-                    map == null ? null : map.getOutputSizes(SurfaceTexture.class));
+                    map == null ? null : map.getOutputSizes(SurfaceTexture.class),
+                    map == null ? null : map.getOutputSizes(ImageFormat.YUV_420_888));
             previewWidth = previewSize.getWidth();
             previewHeight = previewSize.getHeight();
             imageReader = ImageReader.newInstance(previewWidth, previewHeight,
                     ImageFormat.YUV_420_888, 2);
             imageReader.setOnImageAvailableListener(this::onFrame, backgroundHandler);
+            cameraOpening = true;
             manager.openCamera(cameraId, stateCallback, backgroundHandler);
         } catch (Exception exc) {
+            cameraOpening = false;
             Log.w(TAG, "Could not open camera", exc);
             finishWithError("Could not open camera");
         }
     }
 
-    private static Size choosePreviewSize(Size[] sizes) {
-        if (sizes == null || sizes.length == 0)
+    private static Size choosePreviewSize(Size[] previewSizes, Size[] readerSizes) {
+        if (previewSizes == null || previewSizes.length == 0)
             return new Size(1280, 720);
-        Size best = sizes[0];
+        Set<Long> readerSet = new HashSet<>();
+        if (readerSizes != null) {
+            for (Size size : readerSizes)
+                readerSet.add(((long) size.getWidth() << 32) |
+                        (size.getHeight() & 0xffffffffL));
+        }
+        List<Size> candidates = new ArrayList<>();
+        for (Size size : previewSizes) {
+            long key = ((long) size.getWidth() << 32) |
+                    (size.getHeight() & 0xffffffffL);
+            if (readerSet.isEmpty() || readerSet.contains(key))
+                candidates.add(size);
+        }
+        if (candidates.isEmpty())
+            for (Size size : previewSizes)
+                candidates.add(size);
+        Size best = candidates.get(0);
         long bestScore = Long.MAX_VALUE;
-        for (Size size : sizes) {
+        for (Size size : candidates) {
             long pixels = (long) size.getWidth() * size.getHeight();
             if (pixels < 640L * 480L || pixels > 1920L * 1080L)
                 continue;
@@ -318,68 +365,115 @@ public class QrScanActivity extends Activity {
             new CameraDevice.StateCallback() {
         @Override
         public void onOpened(CameraDevice camera) {
+            cameraOpening = false;
+            if (finished || !resumeWanted) {
+                camera.close();
+                return;
+            }
             cameraDevice = camera;
-            createPreviewSession();
+            // SurfaceTexture/TextureView must be touched on the UI thread.
+            runOnUiThread(() -> {
+                if (!finished && resumeWanted && cameraDevice == camera) {
+                    createPreviewSession(camera);
+                }
+            });
         }
 
         @Override
         public void onDisconnected(CameraDevice camera) {
+            cameraOpening = false;
             camera.close();
-            cameraDevice = null;
+            if (cameraDevice == camera)
+                cameraDevice = null;
+            if (!finished && resumeWanted)
+                scheduleCameraRetry();
         }
 
         @Override
         public void onError(CameraDevice camera, int error) {
+            cameraOpening = false;
             camera.close();
-            cameraDevice = null;
-            finishWithError("Camera error " + error);
+            if (cameraDevice == camera)
+                cameraDevice = null;
+            if (!finished && resumeWanted)
+                scheduleCameraRetry();
+            else if (!finished)
+                finishWithError("Camera error " + error);
         }
     };
 
-    private void createPreviewSession() {
-        if (cameraDevice == null || imageReader == null || !textureView.isAvailable())
+    private void scheduleCameraRetry() {
+        runOnUiThread(() -> {
+            if (finished || !resumeWanted)
+                return;
+            if (cameraRetries >= 2) {
+                finishWithError("Cannot configure camera preview");
+                return;
+            }
+            cameraRetries++;
+            closeCamera();
+            textureView.postDelayed(this::startCameraIfPermitted, 350);
+        });
+    }
+
+    private void createPreviewSession(CameraDevice camera) {
+        if (finished || !resumeWanted || camera == null || imageReader == null ||
+                !textureView.isAvailable())
             return;
         try {
+            closeSessionOnly();
             SurfaceTexture texture = textureView.getSurfaceTexture();
-            if (texture == null)
+            if (texture == null) {
+                scheduleCameraRetry();
                 return;
+            }
             texture.setDefaultBufferSize(previewWidth, previewHeight);
             Surface previewSurface = new Surface(texture);
             List<Surface> surfaces = new ArrayList<>();
             surfaces.add(previewSurface);
             surfaces.add(imageReader.getSurface());
-            cameraDevice.createCaptureSession(surfaces,
+            camera.createCaptureSession(surfaces,
                     new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession session) {
-                    if (cameraDevice == null)
+                    if (finished || !resumeWanted || cameraDevice != camera) {
+                        try { session.close(); } catch (Exception ignored) {}
                         return;
+                    }
                     captureSession = session;
+                    cameraRetries = 0;
                     try {
                         CaptureRequest.Builder builder =
-                                cameraDevice.createCaptureRequest(
+                                camera.createCaptureRequest(
                                         CameraDevice.TEMPLATE_PREVIEW);
                         builder.addTarget(previewSurface);
                         builder.addTarget(imageReader.getSurface());
-                        builder.set(CaptureRequest.CONTROL_AF_MODE,
-                                CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE);
+                        builder.set(CaptureRequest.CONTROL_AF_MODE, afMode);
+                        builder.set(CaptureRequest.CONTROL_AE_MODE,
+                                CaptureRequest.CONTROL_AE_MODE_ON);
                         session.setRepeatingRequest(builder.build(), null,
                                 backgroundHandler);
-                        runOnUiThread(() -> configureTransform());
+                        runOnUiThread(() -> {
+                            configureTransform();
+                            setStatusText(purpose.equals("pair")
+                                    ? "Point the camera at the pairing QR on the primary device"
+                                    : "Point the camera at a contact QR code");
+                        });
                     } catch (Exception exc) {
                         Log.w(TAG, "Could not start preview", exc);
-                        finishWithError("Could not start camera preview");
+                        scheduleCameraRetry();
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession session) {
-                    finishWithError("Could not configure camera preview");
+                    Log.w(TAG, "Camera preview configure failed");
+                    scheduleCameraRetry();
                 }
             }, backgroundHandler);
         } catch (Exception exc) {
             Log.w(TAG, "Could not create preview session", exc);
-            finishWithError("Could not start camera preview");
+            scheduleCameraRetry();
         }
     }
 
@@ -390,25 +484,22 @@ public class QrScanActivity extends Activity {
         int viewHeight = textureView.getHeight();
         if (viewWidth == 0 || viewHeight == 0)
             return;
-        int rotation = getWindowManager().getDefaultDisplay().getRotation();
-        int displayDegrees = rotation == Surface.ROTATION_90 ? 90 :
-                rotation == Surface.ROTATION_180 ? 180 :
-                rotation == Surface.ROTATION_270 ? 270 : 0;
-        int relative = (sensorOrientation - displayDegrees + 360) % 360;
+        int displayDegrees = currentDisplayDegrees();
+        int rotation = (displayDegrees - sensorOrientation + 360) % 360;
         Matrix matrix = new Matrix();
         RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
         RectF bufferRect = new RectF(0, 0, previewHeight, previewWidth);
         float centerX = viewRect.centerX();
         float centerY = viewRect.centerY();
-        if (relative == 90 || relative == 270) {
+        if (rotation == 90 || rotation == 270) {
             bufferRect.offset(centerX - bufferRect.centerX(),
                     centerY - bufferRect.centerY());
             matrix.setRectToRect(viewRect, bufferRect, Matrix.ScaleToFit.FILL);
             float scale = Math.max(viewHeight / (float) previewHeight,
                     viewWidth / (float) previewWidth);
             matrix.postScale(scale, scale, centerX, centerY);
-            matrix.postRotate(relative, centerX, centerY);
-        } else if (relative == 180) {
+            matrix.postRotate(rotation, centerX, centerY);
+        } else if (rotation == 180) {
             matrix.postRotate(180, centerX, centerY);
         }
         textureView.setTransform(matrix);
@@ -418,9 +509,7 @@ public class QrScanActivity extends Activity {
         Image image = null;
         try {
             image = reader.acquireLatestImage();
-            if (image == null)
-                return;
-            if (finished || decoding)
+            if (image == null || finished || decoding)
                 return;
             long now = System.currentTimeMillis();
             if (now - lastDecodeAt < DECODE_INTERVAL_MS)
@@ -433,15 +522,30 @@ public class QrScanActivity extends Activity {
             if (luma == null)
                 return;
             int displayDegrees = currentDisplayDegrees();
-            int rotation = (sensorOrientation - displayDegrees + 360) % 360;
-            int outWidth = width;
-            int outHeight = height;
-            if (rotation == 90 || rotation == 270) {
-                outWidth = height;
-                outHeight = width;
+            int preferred = (displayDegrees - sensorOrientation + 360) % 360;
+            // QR finder patterns are rotationally symmetric, but trying all
+            // four right-angle rotations removes any sensor/HAL orientation
+            // ambiguity (and makes scanning work even when the phone is held
+            // sideways relative to the locked scanner UI).
+            int[] rotations = {
+                preferred,
+                (preferred + 180) % 360,
+                (preferred + 90) % 360,
+                (preferred + 270) % 360
+            };
+            for (int rotation : rotations) {
+                if (finished)
+                    break;
+                int outWidth = width;
+                int outHeight = height;
+                if (rotation == 90 || rotation == 270) {
+                    outWidth = height;
+                    outHeight = width;
+                }
+                byte[] rotated = rotateLuma(luma, width, height, rotation);
+                if (decodeFrame(rotated, outWidth, outHeight))
+                    break;
             }
-            byte[] rotated = rotateLuma(luma, width, height, rotation);
-            decodeFrame(rotated, outWidth, outHeight);
         } catch (Exception exc) {
             Log.w(TAG, "QR frame error", exc);
         } finally {
@@ -470,14 +574,21 @@ public class QrScanActivity extends Activity {
         byte[] out = new byte[width * height];
         if (pixelStride == 1) {
             for (int y = 0; y < height; y++) {
-                buffer.position(y * rowStride);
+                int start = y * rowStride;
+                if (start + width > buffer.limit())
+                    return null;
+                buffer.position(start);
                 buffer.get(out, y * width, width);
             }
         } else {
             for (int y = 0; y < height; y++) {
                 int rowStart = y * rowStride;
-                for (int x = 0; x < width; x++)
-                    out[y * width + x] = buffer.get(rowStart + x * pixelStride);
+                for (int x = 0; x < width; x++) {
+                    int index = rowStart + x * pixelStride;
+                    if (index >= buffer.limit())
+                        return null;
+                    out[y * width + x] = buffer.get(index);
+                }
             }
         }
         return out;
@@ -493,11 +604,10 @@ public class QrScanActivity extends Activity {
                 for (int x = 0; x < w; x++)
                     out[(h - 1 - y) * w + (w - 1 - x)] = src[y * w + x];
         } else if (normalized == 90) {
-            // Clockwise: dest width = h, dest height = w.
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                     out[x * h + (h - 1 - y)] = src[y * w + x];
-        } else { // 270 clockwise = 90 counter-clockwise
+        } else {
             for (int y = 0; y < h; y++)
                 for (int x = 0; x < w; x++)
                     out[(w - 1 - x) * h + y] = src[y * w + x];
@@ -505,9 +615,9 @@ public class QrScanActivity extends Activity {
         return out;
     }
 
-    private void decodeFrame(byte[] luma, int width, int height) {
+    private boolean decodeFrame(byte[] luma, int width, int height) {
         if (finished)
-            return;
+            return false;
         PlanarYUVLuminanceSource source = new PlanarYUVLuminanceSource(
                 luma, width, height, 0, 0, width, height, false);
         BinaryBitmap bitmap = new BinaryBitmap(new HybridBinarizer(source));
@@ -519,25 +629,23 @@ public class QrScanActivity extends Activity {
         try {
             text = reader.decode(bitmap, hints).getText();
         } catch (NotFoundException ignored) {
-            return;
+            return false;
         } catch (ReaderException | RuntimeException exc) {
-            return;
+            return false;
         } finally {
             reader.reset();
         }
         if (text == null || text.trim().isEmpty())
-            return;
+            return false;
         final String payload = text.trim();
         if (!matchesPurpose(payload)) {
-            runOnUiThread(() -> {
-                if (!finished)
-                    statusView.setText(purpose.equals("pair")
-                            ? "Not a Peeria device pairing QR code — keep scanning"
-                            : "Not a Peeria contact QR code — keep scanning");
-            });
-            return;
+            setStatusText(purpose.equals("pair")
+                    ? "Not a Peeria device pairing QR code — keep scanning"
+                    : "Not a Peeria contact QR code — keep scanning");
+            return false;
         }
         finishWithPayload(payload);
+        return true;
     }
 
     private boolean matchesPurpose(String text) {
@@ -551,6 +659,16 @@ public class QrScanActivity extends Activity {
         if (purpose.equals("pair"))
             return pair;
         return contact || pair;
+    }
+
+    private void setStatusText(String message) {
+        if (message == null || message.equals(lastStatus))
+            return;
+        lastStatus = message;
+        runOnUiThread(() -> {
+            if (!finished && statusView != null)
+                statusView.setText(message);
+        });
     }
 
     private void finishWithPayload(String payload) {
@@ -577,7 +695,7 @@ public class QrScanActivity extends Activity {
         });
     }
 
-    private void closeCamera() {
+    private void closeSessionOnly() {
         if (captureSession != null) {
             try {
                 captureSession.close();
@@ -586,6 +704,10 @@ public class QrScanActivity extends Activity {
             }
             captureSession = null;
         }
+    }
+
+    private void closeCamera() {
+        closeSessionOnly();
         if (cameraDevice != null) {
             try {
                 cameraDevice.close();
@@ -602,6 +724,7 @@ public class QrScanActivity extends Activity {
             }
             imageReader = null;
         }
+        cameraOpening = false;
     }
 
     /** Draws a subtle square scanning guide over the camera preview. */
@@ -625,7 +748,6 @@ public class QrScanActivity extends Activity {
             float corner = size * 0.12f;
             float right = left + size;
             float bottom = top + size;
-            // Draw four corner brackets with rounded stroke caps.
             canvas.drawLine(left, top + corner, left, top, paint);
             canvas.drawLine(left, top, left + corner, top, paint);
             canvas.drawLine(right - corner, top, right, top, paint);

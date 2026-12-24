@@ -133,6 +133,7 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
                         Text {
                             Layout.fillWidth: true
                             text: "Identity anchor"
@@ -141,6 +142,9 @@ Item {
                             font.weight: Font.DemiBold
                             Accessible.role: Accessible.Heading
                             Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "“Primary” describes server node functionality and is not the identity-anchor option. Provisioning a server node from Servers does not change this anchor or replace your identity on this device. Dedicated-server onboarding and remote repository sync are available. Use Manage to link or move a device-held identity to a dedicated server."
                         }
                         Rectangle {
                             implicitWidth: anchorPill.implicitWidth + 16
@@ -161,20 +165,26 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         text: (typeof app !== "undefined" && app.identityAnchor === "server")
-                              ? "Server-held identity — your root identity and data live on a dedicated always-on Peeria Node server; desktop and mobile apps link to it as delegated devices."
-                              : "Device-held identity — your root identity and data live on this device; additional devices can be linked as delegated devices of the same identity without a dedicated server."
+                              ? "Server-held identity — root identity and data live on a dedicated Peeria Node; this app is a delegated device."
+                              : "Device-held identity — root identity and data live on this device."
                         color: theme.text
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
                         Accessible.role: Accessible.StaticText
                         Accessible.name: text
                     }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "“Primary” describes server node functionality and is not the identity-anchor option. Provisioning a server node from Servers does not change this anchor or replace your identity on this device. Dedicated-server onboarding and remote repository sync are available; explicit anchor migration and recovery fallback are planned."
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
+                        spacing: 8
+                        AppButton {
+                            text: "Manage identity anchor"
+                            iconName: "network"
+                            keepText: true
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Manage identity anchor and server connection"
+                            onClicked: anchorDialog.open()
+                        }
                     }
                     Rectangle {
                         Layout.fillWidth: true
@@ -231,6 +241,7 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 6
                         Text {
                             Layout.fillWidth: true
                             text: "Interface mode"
@@ -239,6 +250,9 @@ Item {
                             font.weight: Font.DemiBold
                             Accessible.role: Accessible.Heading
                             Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Normal mode keeps Peeria focused on everyday tasks: feed, messages, contacts, media, transfers and the simple Set up a server wizard. Expert mode adds the full child-node controller, worker jobs and audit, controller URL/token, deployment overrides, raw endpoints/ports/paths and diagnostics. The mode is saved on this device; Ctrl+Shift+E toggles it."
                         }
                         Rectangle {
                             implicitWidth: modePill.implicitWidth + 16
@@ -254,13 +268,6 @@ Item {
                                 font.weight: Font.DemiBold
                             }
                         }
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Normal mode keeps Peeria focused on everyday tasks: feed, messages, contacts, media, transfers and the simple Set up a server wizard. Expert mode adds the full child-node controller, worker jobs and audit, controller URL/token, deployment overrides, raw endpoints/ports/paths and diagnostics."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -290,21 +297,25 @@ Item {
                             font.pixelSize: 11
                         }
                     }
-                    Text {
-                        visible: root.narrow
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: app.expertMode ? "All advanced controls are visible"
-                                             : "Advanced controls are hidden"
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
-                    }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "The mode is saved on this device. Shortcut: Ctrl+Shift+E toggles it."
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
+                        spacing: 10
+                        Toggle {
+                            checked: app.iconOnlyButtons
+                            accessibleName: "Use icon-only action buttons"
+                            onToggled: function(value) {
+                                app.setIconOnlyButtons(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Icon-only action buttons"
+                            color: theme.text
+                            font.pixelSize: 13
+                        }
+                        InfoTip {
+                            text: "Show compact icon buttons where supported instead of text labels; accessible names and tooltips remain available. Turn off to show text labels again."
+                        }
                     }
                 }
             }
@@ -325,18 +336,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 14
 
-                    Text {
-                        text: "Auto-share folder"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Files in this folder are published as signed catalog collections and feed posts, then served to contacts and cached peers. New files are picked up without restarting."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Auto-share folder"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Files in this folder are published as signed catalog collections and feed posts, then served to contacts and cached peers. New files are picked up without restarting."
+                        }
                     }
 
                     RowLayout {
@@ -427,6 +438,7 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                visible: app.expertMode
                 implicitHeight: netCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface
@@ -441,18 +453,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 12
 
-                    Text {
-                        text: "Network"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Peeria has no central server. You find peers through the BitTorrent DHT and local network discovery, and exchange media and messages directly."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Network"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Peeria has no central server. Peers are found through the BitTorrent DHT and local network discovery; media and messages are exchanged directly."
+                        }
                     }
 
                     RowLayout {
@@ -517,20 +529,20 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 10
 
-                    Text {
-                        text: "Advanced diagnostics (Expert)"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Raw identity, paths, controller endpoint and transport details for troubleshooting and administration."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Advanced diagnostics (Expert)"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Raw identity, paths, controller endpoint and transport details for troubleshooting and administration."
+                        }
                     }
                     GridLayout {
                         Layout.fillWidth: true
@@ -671,20 +683,20 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 12
 
-                    Text {
-                        text: "Link previews"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Automatically fetch page titles, descriptions and video thumbnails for links in your feed and messages. Private/local addresses are blocked; turn this off to fetch previews only when you click Load preview."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Link previews"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Automatically fetch page titles, descriptions and video thumbnails for links in feed and messages. Private/local addresses are blocked; turn this off to fetch previews only when Load preview is clicked."
+                        }
                     }
                     RowLayout {
                         spacing: 10
@@ -722,20 +734,20 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
-                    Text {
-                        text: "Keyboard shortcuts"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                        Accessible.role: Accessible.Heading
-                        Accessible.name: text
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Use Tab and Shift+Tab to move through controls, Enter or Space to activate buttons and toggles, and Escape to close dialogs."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Keyboard shortcuts"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Use Tab and Shift+Tab to move through controls, Enter or Space to activate buttons and toggles, and Escape to close dialogs."
+                        }
                     }
                     Repeater {
                         model: [
@@ -789,11 +801,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 10
 
-                    Text {
-                        text: "Appearance"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: "Appearance"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Peeria is dark-first. A light theme is planned for a future release."
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -818,18 +837,12 @@ Item {
                             }
                         }
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Peeria is dark-first. A light theme is planned for a future release."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
                 }
             }
 
             Rectangle {
                 Layout.fillWidth: true
+                visible: app.expertMode
                 implicitHeight: retentionCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface
@@ -844,18 +857,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
-                    Text {
-                        text: "Retention policy"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or set a per-post or per-author override such as {\"pin\":true}, {\"stop_seeding\":true} or {\"clear\":true}."
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Retention policy"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or set a per-post or per-author override such as {\"pin\":true}, {\"stop_seeding\":true} or {\"clear\":true}."
+                        }
                     }
                     TextArea {
                         id: retentionPolicyArea
@@ -1021,18 +1034,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
-                    Text {
-                        text: "Background sync"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Peeria keeps a foreground notification while syncing, receiving messages and sharing retained media in the background. Allow notifications and exclude Peeria from aggressive battery optimization if your phone stops background sync. Android may pause long-running background sync after its time limit; reopen Peeria to resume."
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Background sync"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Peeria keeps a foreground notification while syncing, receiving messages and sharing retained media in the background. Allow notifications and exclude Peeria from aggressive battery optimization if background sync stops. Android may pause long-running background sync after its time limit; reopen Peeria to resume."
+                        }
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -1074,11 +1087,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 8
 
-                    Text {
-                        text: "About"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            text: "About"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Independent, censorship-free peer-to-peer social, media and messaging app. Repository: github.com/antzi/p2pp"
+                        }
                     }
                     Text {
                         text: "Peeria " + app.appVersion
@@ -1129,13 +1149,6 @@ Item {
                         font.weight: Font.DemiBold
                         wrapMode: Text.Wrap
                     }
-                    Text {
-                        Layout.fillWidth: true
-                        text: "Independent, censorship-free peer-to-peer social, media and messaging app. Repository: github.com/antzi/p2pp"
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
-                    }
                 }
             }
         }
@@ -1165,6 +1178,199 @@ Item {
         function onFolderPickFailed(error) {
             app.showToast(error);
         }
+    }
+
+    Dialog {
+        id: anchorDialog
+        objectName: "identityAnchorDialog"
+        width: Math.min(540, Overlay.overlay ? Overlay.overlay.width - 28 : 540)
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        padding: 22
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle {
+            color: theme.surface
+            radius: 14
+            border.width: 1
+            border.color: theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: "Identity anchor"
+                    color: theme.text
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                InfoTip {
+                    text: "Device-held identity keeps root seeds on this device. Server-held identity links this app as a delegated device of a Peeria Node server. Moving a device-held identity requires restoring the exported migration bundle on the server first so both hold the same identity."
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: app.identityAnchor === "server"
+                      ? "This app is linked to a dedicated server as a delegated device."
+                      : "This device holds your root identity."
+                color: theme.text
+                font.pixelSize: 13
+                wrapMode: Text.Wrap
+            }
+
+            ColumnLayout {
+                visible: app.identityAnchor !== "server"
+                Layout.fillWidth: true
+                spacing: 8
+
+                Text {
+                    text: "Move identity / connect to a Peeria Node server"
+                    color: theme.text
+                    font.pixelSize: 14
+                    font.weight: Font.DemiBold
+                }
+                AppTextField {
+                    id: migrationUrlField
+                    Layout.fillWidth: true
+                    placeholderText: "https://peeria.example.com or http://VM-IP:8787"
+                    accessibleName: "Migration server URL"
+                }
+                AppTextField {
+                    id: migrationTokenField
+                    Layout.fillWidth: true
+                    placeholderText: "Server API token"
+                    echoMode: TextInput.Password
+                    accessibleName: "Migration server API token"
+                }
+                AppTextField {
+                    id: migrationNameField
+                    Layout.fillWidth: true
+                    text: root.mobilePlatform ? "Android device" : "Desktop device"
+                    placeholderText: "This device name on the server"
+                    accessibleName: "Migrated device name"
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        visible: !root.mobilePlatform
+                        text: "Migration bundle passphrase"
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                    }
+                    InfoTip {
+                        text: root.mobilePlatform
+                              ? "To move a device-held identity to a server, export the migration bundle from the desktop app, restore it on the Peeria Node server with peeria-recovery.py restore-bundle, start the server, then return here and tap Move identity to server."
+                              : "Export an encrypted migration bundle, stop the Peeria Node server and restore it with peeria-recovery.py restore-bundle --bundle <file> --data-dir <server-data-dir> --force, start the server, then tap Move identity to server. Your local root seeds are backed up as .pre-migration.bak and the app restarts as a delegated device."
+                    }
+                }
+                AppTextField {
+                    id: migrationPassField
+                    visible: !root.mobilePlatform
+                    Layout.fillWidth: true
+                    placeholderText: "Passphrase used to encrypt/restore the bundle"
+                    echoMode: TextInput.Password
+                    accessibleName: "Migration bundle passphrase"
+                }
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: 8
+                    AppButton {
+                        visible: !root.mobilePlatform
+                        text: "Save migration bundle…"
+                        iconName: "download"
+                        keepText: true
+                        small: true
+                        enabled: migrationPassField.text.length > 0
+                        accessibleName: "Export encrypted identity migration bundle"
+                        onClicked: migrationBundleDialog.open()
+                    }
+                    AppButton {
+                        text: app.anchorMigrationBusy ? "Working…" : "Move identity to server"
+                        iconName: "link"
+                        keepText: true
+                        variant: "primary"
+                        small: true
+                        enabled: !app.anchorMigrationBusy &&
+                                 migrationUrlField.text.trim().length > 0 &&
+                                 migrationTokenField.text.length > 0
+                        accessibleName: "Move this identity to the configured Peeria Node server"
+                        onClicked: app.moveIdentityToServer(
+                            migrationUrlField.text, migrationTokenField.text,
+                            migrationNameField.text)
+                    }
+                }
+            }
+
+            ColumnLayout {
+                visible: app.identityAnchor === "server"
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: app.primaryLinkStatus.length > 0
+                          ? app.primaryLinkStatus
+                          : "Dedicated server sync is not configured yet"
+                    color: theme.text
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                InfoTip {
+                    text: "To return to a device-held identity, export a recovery bundle from the server Web UI and restore it on this device with the desktop recovery helper (peeria-recovery.py migrate-to-device)."
+                }
+            }
+
+            Text {
+                visible: app.anchorMigrationStatus.length > 0
+                Layout.fillWidth: true
+                text: app.anchorMigrationStatus
+                color: theme.text
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            Text {
+                visible: app.anchorMigrationError.length > 0
+                Layout.fillWidth: true
+                text: app.anchorMigrationError
+                color: theme.red
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                AppButton {
+                    visible: app.migrationRestartRequired
+                    text: "Restart Peeria"
+                    iconName: "refresh"
+                    keepText: true
+                    variant: "primary"
+                    onClicked: app.restartApp()
+                }
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    text: "Close"
+                    variant: "ghost"
+                    onClicked: anchorDialog.close()
+                }
+            }
+        }
+    }
+
+    FileDialog {
+        id: migrationBundleDialog
+        title: "Save identity migration bundle"
+        fileMode: FileDialog.SaveFile
+        defaultSuffix: "json"
+        nameFilters: ["JSON files (*.json)"]
+        onAccepted: app.exportMigrationBundle(migrationPassField.text, selectedFile)
     }
 
     FolderDialog {

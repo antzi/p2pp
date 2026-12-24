@@ -100,20 +100,21 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: 14
 
-        Text {
-            text: "Share a file"
-            color: theme.text
-            font.pixelSize: 18
-            font.weight: Font.Bold
-            Accessible.role: Accessible.Heading
-            Accessible.name: text
-        }
-        Text {
+        RowLayout {
             Layout.fillWidth: true
-            text: "The file stays on your device and is served directly to your contacts and peers."
-            color: theme.textMuted
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                text: "Share a file"
+                color: theme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            InfoTip {
+                text: "The file stays on your device and is served directly to your contacts and peers."
+            }
         }
 
         ColumnLayout {
@@ -146,6 +147,7 @@ Dialog {
                 AppButton {
                     text: "Choose file"
                     iconName: "folder"
+                    keepText: true
                     onClicked: {
                         if (root.mobilePlatform)
                             mediaAttachDialog.open();
@@ -184,6 +186,7 @@ Dialog {
                 AppButton {
                     text: "Share"
                     iconName: "share"
+                    keepText: true
                     variant: "primary"
                     onClicked: {
                         if (root.selectedPath.length === 0) {

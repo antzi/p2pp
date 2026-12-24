@@ -58,6 +58,18 @@ ApplicationWindow {
         feedPage.focusComposer();
     }
 
+    /* Mobile tabs come first so swipe navigation stays within Feed, Messages,
+       People, Profile and Settings. Desktop-only pages follow and are reachable
+       from the sidebar/keyboard but are skipped by mobile swipes. */
+    readonly property var pageOrder: [0, 1, 2, 4, 5, 3, 6, 7, 8]
+    function pageToSwipeIndex(page) {
+        var idx = pageOrder.indexOf(page);
+        return idx < 0 ? 0 : idx;
+    }
+    function swipeIndexToPage(index) {
+        return (index >= 0 && index < pageOrder.length) ? pageOrder[index] : 0;
+    }
+
     Shortcut { sequence: "Ctrl+1"; onActivated: window.goToPage(0) }
     Shortcut { sequence: "Ctrl+2"; onActivated: window.goToPage(1) }
     Shortcut { sequence: "Ctrl+3"; onActivated: window.goToPage(2) }
@@ -208,14 +220,23 @@ ApplicationWindow {
                 }
             }
 
-            Item {
+            SwipeView {
+                id: mainSwipe
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                clip: true
+                interactive: window.mobilePlatform
+                currentIndex: window.pageToSwipeIndex(window.currentPage)
+                onCurrentIndexChanged: {
+                    if (window.mobilePlatform && currentIndex >= 5) {
+                        window.goToPage(4);
+                        return;
+                    }
+                    window.currentPage = window.swipeIndexToPage(currentIndex);
+                }
 
                 FeedPage {
                     id: feedPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 0
                     onNavigate: function(page) { window.goToPage(page); }
                     onOpenMediaTheater: function(url, name, kind, poster) {
                         mediaTheater.openMedia(url, name, kind, poster);
@@ -223,40 +244,28 @@ ApplicationWindow {
                 }
                 MessagesPage {
                     id: messagesPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 1
                     onOpenMediaTheater: function(url, name, kind, poster) {
                         mediaTheater.openMedia(url, name, kind, poster);
                     }
                 }
                 PeoplePage {
                     id: peoplePage
-                    anchors.fill: parent
-                    visible: window.currentPage === 2
                     onMessageRequested: function(pkHex) {
                         app.selectConversation(pkHex);
                         window.goToPage(1);
                     }
                 }
-                TransfersPage {
-                    id: transfersPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 3
-                }
                 ProfilePage {
                     id: profilePage
-                    anchors.fill: parent
-                    visible: window.currentPage === 4
                 }
                 SettingsPage {
                     id: settingsPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 5
+                }
+                TransfersPage {
+                    id: transfersPage
                 }
                 SearchPage {
                     id: searchPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 6
                     onActivate: function(page, pk) {
                         if (pk.length > 0 && (page === 1 || page === 2))
                             app.selectConversation(pk);
@@ -265,13 +274,9 @@ ApplicationWindow {
                 }
                 DeployPage {
                     id: deployPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 7
                 }
                 NodesPage {
                     id: nodesPage
-                    anchors.fill: parent
-                    visible: window.currentPage === 8 && app.expertMode
                 }
             }
         }

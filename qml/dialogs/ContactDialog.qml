@@ -46,22 +46,23 @@ Dialog {
     contentItem: ColumnLayout {
         spacing: 14
 
-        Text {
-            text: root.mode === "add" ? "Add person" : "Edit person"
-            color: theme.text
-            font.pixelSize: 18
-            font.weight: Font.Bold
-            Accessible.role: Accessible.Heading
-            Accessible.name: text
-        }
-        Text {
+        RowLayout {
             Layout.fillWidth: true
-            text: root.mode === "add"
-                  ? "Contacts are identified by their 64-character public key (hex). Ask the person for their key or scan their Profile contact QR code."
-                  : "Update how this person appears in your contacts and how their shared files are handled."
-            color: theme.textMuted
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
+            spacing: 6
+            Text {
+                Layout.fillWidth: true
+                text: root.mode === "add" ? "Add person" : "Edit person"
+                color: theme.text
+                font.pixelSize: 18
+                font.weight: Font.Bold
+                Accessible.role: Accessible.Heading
+                Accessible.name: text
+            }
+            InfoTip {
+                text: root.mode === "add"
+                      ? "Contacts are identified by their 64-character public key (hex). Ask the person for their key or scan their Profile contact QR code. If you leave Name empty, Peeria fills it from their signed profile once fetched."
+                      : "Update how this person appears in your contacts and how their shared files are handled."
+            }
         }
 
         AppButton {
@@ -70,6 +71,7 @@ Dialog {
             Layout.fillWidth: true
             text: "Scan contact QR code"
             iconName: "scan"
+            keepText: true
             small: true
             accessibleName: "Scan contact QR code"
             onClicked: {
@@ -136,6 +138,7 @@ Dialog {
             AppButton {
                 text: root.mode === "add" ? "Add person" : "Save changes"
                 iconName: root.mode === "add" ? "plus" : "check"
+                keepText: true
                 variant: "primary"
                 onClicked: {
                     var pk = pkField.text.trim();

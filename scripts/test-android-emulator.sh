@@ -52,7 +52,7 @@ done
 
 if [ -z "$APK" ]; then
     for candidate in \
-        "$ROOT/dist/peeria-0.4.0-debug-arm64.apk" \
+        "$ROOT/dist/peeria-0.4.1-debug-arm64.apk" \
         "$ROOT/build-android/android/android-build/build/outputs/apk/debug/android-build-debug.apk"
     do
         if [ -f "$candidate" ]; then
@@ -137,15 +137,34 @@ echo "Launching $ACTIVITY..."
 adb_cmd shell am start -n "$ACTIVITY" >/dev/null
 wait_for "activity resumed" 20 activity_resumed
 wait_for "foreground service" 20 service_foreground
-APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+APP_PID=""
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+    [ -n "$APP_PID" ] && break
+    sleep 1
+done
 if [ -z "$APP_PID" ]; then
     echo "Could not determine app PID after launch." >&2
     exit 1
 fi
 
-# Tap the first-run "Start on my devices" button. The ratio is stable across
-# the common emulator profiles; retry a few times if the initial QML layout
-# has not settled yet.
+# Tap the first-run "Start on my devices" button. Prefer its accessibility
+# bounds from uiautomator so layout/compact changes do not break the smoke
+# test; fall back to proportional coordinates if the dump is unavailable.
+tap_onboarding_start() {
+    local xml bounds x1 y1 x2 y2
+    xml="$(adb_cmd shell uiautomator dump /sdcard/peeria_ui.xml >/dev/null 2>&1 &&            adb_cmd exec-out cat /sdcard/peeria_ui.xml 2>/dev/null || true)"
+    bounds="$(printf '%s' "$xml" | sed 's/></>\n</g' | \
+        grep -m1 'Start with device-held identity' | \
+        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
+    if [[ "$bounds" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+        read -r x1 y1 x2 y2 <<<"$bounds"
+        adb_cmd shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
+    elif [[ "$WIDTH" =~ ^[0-9]+$ ]] && [[ "$HEIGHT" =~ ^[0-9]+$ ]]; then
+        adb_cmd shell input tap $((WIDTH * 50 / 100)) $((HEIGHT * 28 / 100))
+    fi
+}
+
 SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk -F': ' '/Physical size/ {print $2}' | tail -1)"
 if [ -z "$SIZE" ]; then
     SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk '/Override size/ {print $NF}' | tail -1)"
@@ -159,9 +178,7 @@ for attempt in 1 2 3 4; do
         onboarding_started=1
         break
     fi
-    if [[ "$WIDTH" =~ ^[0-9]+$ ]] && [[ "$HEIGHT" =~ ^[0-9]+$ ]]; then
-        adb_cmd shell input tap $((WIDTH * 34 / 100)) $((HEIGHT * 62 / 100))
-    fi
+    tap_onboarding_start
     for tick in $(seq 1 8); do
         if onboarding_file_exists onboarding.json; then
             onboarding_started=1

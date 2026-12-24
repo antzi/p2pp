@@ -33,23 +33,20 @@ Item {
                 color: theme.textMuted
             }
         }
-        Text {
+        RowLayout {
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: 4
-            text: root.title
-            color: theme.text
-            font.pixelSize: 16
-            font.weight: Font.DemiBold
-        }
-        Text {
-            Layout.alignment: Qt.AlignHCenter
-            Layout.fillWidth: true
-            text: root.subtitle
-            color: theme.textMuted
-            font.pixelSize: 13
-            horizontalAlignment: Text.AlignHCenter
-            wrapMode: Text.Wrap
-            lineHeight: 1.25
+            spacing: 6
+            Text {
+                text: root.title
+                color: theme.text
+                font.pixelSize: 16
+                font.weight: Font.DemiBold
+            }
+            InfoTip {
+                visible: root.subtitle.length > 0
+                text: root.subtitle
+            }
         }
     }
 }

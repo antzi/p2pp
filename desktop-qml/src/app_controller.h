@@ -55,7 +55,12 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
     Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
+    Q_PROPERTY(bool iconOnlyButtons READ iconOnlyButtons NOTIFY iconOnlyButtonsChanged)
     Q_PROPERTY(QString identityAnchor READ identityAnchor NOTIFY identityAnchorChanged)
+    Q_PROPERTY(bool anchorMigrationBusy READ anchorMigrationBusy NOTIFY anchorMigrationChanged)
+    Q_PROPERTY(QString anchorMigrationStatus READ anchorMigrationStatus NOTIFY anchorMigrationChanged)
+    Q_PROPERTY(QString anchorMigrationError READ anchorMigrationError NOTIFY anchorMigrationChanged)
+    Q_PROPERTY(bool migrationRestartRequired READ migrationRestartRequired NOTIFY anchorMigrationChanged)
     Q_PROPERTY(bool onboardingRequired READ onboardingRequired NOTIFY onboardingChanged)
     Q_PROPERTY(bool onboardingBusy READ onboardingBusy NOTIFY onboardingChanged)
     Q_PROPERTY(QString onboardingStatus READ onboardingStatus NOTIFY onboardingChanged)
@@ -109,7 +114,12 @@ public:
     QVariantList sharedMedia() const { return m_sharedMedia; }
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
     bool expertMode() const { return m_expertMode; }
+    bool iconOnlyButtons() const { return m_iconOnlyButtons; }
     QString identityAnchor() const { return m_identityAnchor; }
+    bool anchorMigrationBusy() const { return m_anchorMigrationBusy; }
+    QString anchorMigrationStatus() const { return m_anchorMigrationStatus; }
+    QString anchorMigrationError() const { return m_anchorMigrationError; }
+    bool migrationRestartRequired() const { return m_migrationRestartRequired; }
     bool onboardingRequired() const { return m_onboardingRequired; }
     bool onboardingBusy() const { return m_onboardingBusy; }
     QString onboardingStatus() const { return m_onboardingStatus; }
@@ -166,6 +176,7 @@ public:
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
+    Q_INVOKABLE void setIconOnlyButtons(bool enabled);
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void refreshRetentionSettings();
     Q_INVOKABLE void saveRetentionPolicyJson(const QString &jsonText);
@@ -173,6 +184,12 @@ public:
                                                const QString &id,
                                                const QString &overrideJson);
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
+    Q_INVOKABLE void moveIdentityToServer(const QString &serverUrl,
+                                          const QString &apiToken,
+                                          const QString &deviceName);
+    Q_INVOKABLE void exportMigrationBundle(const QString &passphrase,
+                                           const QString &targetUrl);
+    Q_INVOKABLE void restartApp();
     Q_INVOKABLE void completeDeviceHeldOnboarding();
     Q_INVOKABLE void completeServerHeldOnboarding(const QString &serverUrl,
                                                   const QString &apiToken,
@@ -262,7 +279,9 @@ signals:
     void videoPosterReady(const QString &source, const QString &url);
     void linkPreviewsChanged();
     void expertModeChanged();
+    void iconOnlyButtonsChanged();
     void identityAnchorChanged();
+    void anchorMigrationChanged();
     void onboardingChanged();
     void primaryLinkStatusChanged();
     void versionCheckChanged();
@@ -335,6 +354,7 @@ private:
     static int androidSeedSaveCallback(void *userdata, const char *name,
                                        const uint8_t seed[32]);
     void failServerPairing(const QString &message);
+    bool backupLocalPrimaryIdentityForMigration();
     void setupRemotePrimaryLink();
     void pollRemotePrimaryLink();
     void setPrimaryLinkStatus(const QString &status, bool connected);
@@ -387,6 +407,13 @@ private:
     ByoVmClient *m_byoVm = nullptr;
     bool m_linkPreviewsEnabled = true;
     bool m_expertMode = false;
+    bool m_iconOnlyButtons = false;
+    bool m_anchorMigrationBusy = false;
+    QString m_anchorMigrationStatus;
+    QString m_anchorMigrationError;
+    bool m_migrationRestartRequired = false;
+    bool m_pairMigrate = false;
+    bool m_feedRefreshQueued = false;
     QString m_identityAnchor = QStringLiteral("devices");
     bool m_onboardingRequired = false;
     bool m_onboardingBusy = false;

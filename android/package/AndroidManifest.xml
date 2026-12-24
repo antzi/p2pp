@@ -97,7 +97,7 @@
             android:exported="false"
             android:label="Scan QR code"
             android:screenOrientation="portrait"
-            android:theme="@android:style/Theme.DeviceDefault" />
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <service
             android:name="org.peeria.app.PeeriaBackgroundService"

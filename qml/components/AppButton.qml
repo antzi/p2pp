@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
 Item {
@@ -9,12 +10,17 @@ Item {
     property bool small: false
     property string accessibleName: ""
     property string accessibleDescription: ""
+    property bool keepText: false
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
+    readonly property bool iconOnly: iconName.length > 0 && !keepText &&
+                                     typeof app !== "undefined" &&
+                                     app.iconOnlyButtons
     signal clicked()
 
     implicitHeight: mobilePlatform ? (small ? 40 : 46) : (small ? 32 : 38)
-    implicitWidth: contentRow.implicitWidth + (small ? 20 : 28)
+    implicitWidth: iconOnly ? implicitHeight
+                            : contentRow.implicitWidth + (small ? 20 : 28)
     opacity: enabled ? 1.0 : 0.45
     activeFocusOnTab: true
 
@@ -54,7 +60,7 @@ Item {
     RowLayout {
         id: contentRow
         anchors.centerIn: parent
-        spacing: 7
+        spacing: root.iconOnly ? 0 : 7
         Icon {
             visible: root.iconName !== ""
             name: root.iconName
@@ -63,7 +69,7 @@ Item {
                    : (root.variant === "danger" ? theme.red : theme.text)
         }
         Text {
-            visible: root.text !== ""
+            visible: root.text !== "" && !root.iconOnly
             text: root.text
             color: root.variant === "primary" ? theme.onAccent
                    : (root.variant === "danger" ? theme.red : theme.text)
@@ -93,5 +99,13 @@ Item {
             root.forceActiveFocus();
             root.clicked();
         }
+    }
+
+    ToolTip {
+        visible: root.iconOnly && mouse.containsMouse
+        delay: 500
+        text: root.accessibleName.length > 0
+              ? root.accessibleName
+              : (root.text.length > 0 ? root.text : root.iconName)
     }
 }

@@ -13,7 +13,7 @@
 #include "qr_share.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.0"
+#define PEERIA_VERSION "0.4.1"
 #endif
 
 #include <QClipboard>
@@ -32,6 +32,8 @@
 #include <QCoreApplication>
 #ifndef Q_OS_ANDROID
 #include <QFileDialog>
+#include <QProcess>
+#include <QProcessEnvironment>
 #endif
 #include <QImage>
 #include <QMetaObject>
@@ -734,6 +736,9 @@ AppController::AppController(QObject *parent)
 {
 #ifdef Q_OS_ANDROID
     g_androidController = this;
+    m_iconOnlyButtons = true;
+#else
+    m_iconOnlyButtons = false;
 #endif
     p2pp_config_t *def = p2pp_config_default();
     p2pp_config_t cfg = *def;
@@ -1950,10 +1955,14 @@ void AppController::rebuildConversation()
 
 void AppController::refreshFeed()
 {
-    if (!m_daemonReady || !m_core || m_feedPending)
+    if (!m_daemonReady || !m_core)
         return;
     if (!m_core->isCatalogReady())
         return;
+    if (m_feedPending) {
+        m_feedRefreshQueued = true;
+        return;
+    }
     m_feedPending = true;
     const QString selfPk = m_identityPkHex;
     const QHash<QString, QString> contactNames = m_contactNames;
@@ -1994,6 +2003,10 @@ void AppController::refreshFeed()
                               error)) {
             QMetaObject::invokeMethod(this, [this]() {
                 m_feedPending = false;
+                if (m_feedRefreshQueued) {
+                    m_feedRefreshQueued = false;
+                    QTimer::singleShot(0, this, &AppController::refreshFeed);
+                }
             }, Qt::QueuedConnection);
             return;
         }
@@ -2883,9 +2896,32 @@ void AppController::refreshFeed()
             }
         }
 
+        QHash<QString, QString> discoveredContactNames;
+        for (auto cit = contactNames.constBegin(); cit != contactNames.constEnd(); ++cit) {
+            if (!cit.value().trimmed().isEmpty())
+                continue;
+            const QString pk = cit.key();
+            QString pname = profileNames.value(pk).trimmed();
+            if (pname.isEmpty()) {
+                cat::FeedEntry profileEntry;
+                std::string perr;
+                if (catalog.store().latestEntryOfKind(pk.toStdString(), "profile",
+                                                      profileEntry, perr) &&
+                    profileEntry.kind == "profile" &&
+                    lowerStr(QString::fromStdString(profileEntry.author)) == pk) {
+                    std::string rawName;
+                    if (cat::parseProfileEntryName(profileEntry.extra, rawName, perr))
+                        pname = QString::fromStdString(rawName).trimmed();
+                }
+            }
+            if (!pname.isEmpty())
+                discoveredContactNames.insert(pk, pname);
+        }
+
         QMetaObject::invokeMethod(this,
             [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
-             catalogCollections, contactShares, directoriesToApply]() mutable {
+             catalogCollections, contactShares, directoriesToApply,
+             discoveredContactNames]() mutable {
                 m_feedPending = false;
                 for (const auto &pair : directoriesToApply)
                     applyContactDirectorySnapshot(pair.first, pair.second);
@@ -2922,8 +2958,38 @@ void AppController::refreshFeed()
                         post.embedded[ei] = emb;
                     }
                 }
+                bool contactNamesChanged = false;
+                for (auto nit = discoveredContactNames.constBegin();
+                     nit != discoveredContactNames.constEnd(); ++nit) {
+                    const QString pk = nit.key();
+                    if (!m_contactNames.value(pk).trimmed().isEmpty())
+                        continue;
+                    const QString nm = nit.value().trimmed();
+                    if (nm.isEmpty())
+                        continue;
+                    m_contactNames[pk] = nm;
+                    const QByteArray pkBytes = QByteArray::fromHex(pk.toLatin1());
+                    const bool autoDl = m_contactAutoDownload.value(pk, false);
+                    m_core->postAction([pkBytes, nm, autoDl](p2pp_daemon_t *d) {
+                        p2pp_daemon_add_contact(
+                            d, reinterpret_cast<const uint8_t *>(pkBytes.constData()),
+                            nm.toUtf8().constData());
+                        p2pp_daemon_set_contact_auto_download(
+                            d, reinterpret_cast<const uint8_t *>(pkBytes.constData()),
+                            autoDl ? 1 : 0);
+                    });
+                    contactNamesChanged = true;
+                }
+                if (contactNamesChanged) {
+                    m_core->refreshContacts();
+                    scheduleOwnStateSync();
+                }
                 m_feed->setPosts(posts);
                 rebuildConversation();
+                if (m_feedRefreshQueued) {
+                    m_feedRefreshQueued = false;
+                    QTimer::singleShot(0, this, &AppController::refreshFeed);
+                }
             }, Qt::QueuedConnection);
     });
 }
@@ -3023,6 +3089,9 @@ void AppController::loadAppPreferences()
             const QJsonObject obj = doc.object();
             if (obj.contains(QStringLiteral("expert_mode")))
                 m_expertMode = obj.value(QStringLiteral("expert_mode")).toBool(false);
+            if (obj.contains(QStringLiteral("icon_only_buttons")))
+                m_iconOnlyButtons =
+                    obj.value(QStringLiteral("icon_only_buttons")).toBool(m_iconOnlyButtons);
             const QString savedAnchor =
                 obj.value(QStringLiteral("identity_anchor")).toString().trimmed().toLower();
             if (savedAnchor == QLatin1String("server"))
@@ -3042,6 +3111,7 @@ void AppController::saveAppPreferences() const
     QDir().mkpath(m_dataDir);
     QJsonObject obj;
     obj.insert(QStringLiteral("expert_mode"), m_expertMode);
+    obj.insert(QStringLiteral("icon_only_buttons"), m_iconOnlyButtons);
     obj.insert(QStringLiteral("identity_anchor"), m_identityAnchor);
     obj.insert(QStringLiteral("primary_p2p_host"), m_primaryP2pHost);
     obj.insert(QStringLiteral("primary_p2p_port"), m_primaryP2pPort);
@@ -3060,6 +3130,15 @@ void AppController::setExpertMode(bool enabled)
     m_expertMode = enabled;
     saveAppPreferences();
     emit expertModeChanged();
+}
+
+void AppController::setIconOnlyButtons(bool enabled)
+{
+    if (m_iconOnlyButtons == enabled)
+        return;
+    m_iconOnlyButtons = enabled;
+    saveAppPreferences();
+    emit iconOnlyButtonsChanged();
 }
 
 void AppController::saveVersionCheckResult() const
@@ -3283,6 +3362,259 @@ bool AppController::setIdentityAnchor(const QString &anchor)
     saveAppPreferences();
     emit identityAnchorChanged();
     return true;
+}
+
+bool AppController::backupLocalPrimaryIdentityForMigration()
+{
+    QDir().mkpath(m_dataDir);
+    const QStringList files = {
+        QStringLiteral("identity.seed"),
+        QStringLiteral("root.seed"),
+        QStringLiteral("identity.seed.enc"),
+        QStringLiteral("root.seed.enc"),
+        QStringLiteral("device_cert.json"),
+        QStringLiteral("devices.json"),
+        QStringLiteral("root_chain.json"),
+        QStringLiteral("own_recovery_share.json"),
+    };
+    for (const QString &name : files) {
+        const QString path = m_dataDir + QLatin1Char('/') + name;
+        if (!QFileInfo::exists(path))
+            continue;
+        const QString backup = path + QStringLiteral(".pre-migration.bak");
+        if (QFileInfo::exists(backup) && !QFile::remove(backup))
+            return false;
+        if (!QFile::rename(path, backup))
+            return false;
+    }
+    return true;
+}
+
+void AppController::moveIdentityToServer(const QString &serverUrl,
+                                         const QString &apiToken,
+                                         const QString &deviceName)
+{
+    if (m_anchorMigrationBusy) {
+        toast(QStringLiteral("Identity migration is already in progress"));
+        return;
+    }
+    if (m_onboardingBusy) {
+        m_anchorMigrationError = QStringLiteral(
+            "Another pairing or onboarding request is already running");
+        emit anchorMigrationChanged();
+        return;
+    }
+    if (m_delegatedDevice || m_identityAnchor == QLatin1String("server")) {
+        m_anchorMigrationError =
+            QStringLiteral("This app already uses a dedicated server identity");
+        emit anchorMigrationChanged();
+        return;
+    }
+    if (m_identityPkHex.size() != 64) {
+        m_anchorMigrationError = QStringLiteral("No device-held identity to migrate");
+        emit anchorMigrationChanged();
+        return;
+    }
+    QString url = serverUrl.trimmed();
+    while (url.endsWith(QLatin1Char('/')))
+        url.chop(1);
+    QString token = apiToken.trimmed();
+    if (token.isEmpty())
+        token = qEnvironmentVariable("PEERIA_API_TOKEN").trimmed();
+    const QUrl parsed(url);
+    if (url.isEmpty() || !parsed.isValid() ||
+        (parsed.scheme() != QLatin1String("http") &&
+         parsed.scheme() != QLatin1String("https")) ||
+        parsed.host().isEmpty()) {
+        m_anchorMigrationError =
+            QStringLiteral("Server URL must start with http:// or https://");
+        emit anchorMigrationChanged();
+        return;
+    }
+    if (token.isEmpty()) {
+        m_anchorMigrationError = QStringLiteral("Server API token is required");
+        emit anchorMigrationChanged();
+        return;
+    }
+    QString name = deviceName.trimmed();
+    if (name.isEmpty()) {
+#ifdef Q_OS_ANDROID
+        name = QStringLiteral("Android device");
+#else
+        name = QStringLiteral("Desktop device");
+#endif
+    }
+    m_anchorMigrationBusy = true;
+    m_anchorMigrationError.clear();
+    m_anchorMigrationStatus = QStringLiteral("Checking server identity…");
+    emit anchorMigrationChanged();
+
+    pairGetJson(url + QStringLiteral("/api/state"), token,
+                [this, url, token, name](bool ok, const QJsonObject &state,
+                                         const QString &err) {
+        if (!ok) {
+            m_anchorMigrationBusy = false;
+            m_anchorMigrationStatus.clear();
+            m_anchorMigrationError =
+                QStringLiteral("Could not reach the server: %1").arg(err);
+            emit anchorMigrationChanged();
+            return;
+        }
+        if (state.value(QStringLiteral("delegated_device")).toBool(false)) {
+            m_anchorMigrationBusy = false;
+            m_anchorMigrationStatus.clear();
+            m_anchorMigrationError = QStringLiteral(
+                "The target is a delegated device, not a root-holding Peeria Node server");
+            emit anchorMigrationChanged();
+            return;
+        }
+        const QString serverIdentity =
+            state.value(QStringLiteral("identity_pk")).toString().trimmed().toLower();
+        if (serverIdentity != m_identityPkHex.trimmed().toLower()) {
+            m_anchorMigrationBusy = false;
+            m_anchorMigrationStatus.clear();
+#ifdef Q_OS_ANDROID
+            m_anchorMigrationError = QStringLiteral(
+                "That server has a different identity. Export the migration bundle from "
+                "Peeria desktop, restore it on the server with peeria-recovery.py "
+                "restore-bundle, start the server, then try again here.");
+#else
+            m_anchorMigrationError = QStringLiteral(
+                "That server has a different identity. Export the migration bundle, "
+                "restore it on the server (stopped server: peeria-recovery.py restore-bundle "
+                "--bundle <file> --data-dir <server-data-dir> --force), start the server, "
+                "then try again.");
+#endif
+            emit anchorMigrationChanged();
+            return;
+        }
+        if (m_onboardingBusy) {
+            m_anchorMigrationBusy = false;
+            m_anchorMigrationStatus.clear();
+            m_anchorMigrationError = QStringLiteral(
+                "Another pairing or onboarding request is already running");
+            emit anchorMigrationChanged();
+            return;
+        }
+        m_anchorMigrationStatus = QStringLiteral(
+            "Server holds this identity. Pairing this device as a delegated device…");
+        emit anchorMigrationChanged();
+        m_pairMigrate = true;
+        startServerPairingWithSession(url, token, name, QString(), QString(),
+                                      QString());
+    });
+}
+
+void AppController::exportMigrationBundle(const QString &passphrase,
+                                          const QString &targetUrl)
+{
+    if (m_delegatedDevice || m_identityAnchor == QLatin1String("server")) {
+        toast(QStringLiteral("This app is already a delegated server device"));
+        return;
+    }
+    if (passphrase.trimmed().isEmpty()) {
+        toast(QStringLiteral("Enter a migration passphrase first"));
+        return;
+    }
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(targetUrl);
+    toast(QStringLiteral(
+        "Export the migration bundle from the desktop app, restore it on the "
+        "Peeria Node server, then use Move identity to server here."));
+#else
+    QString target = targetUrl.trimmed();
+    if (target.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        target = QUrl(target).toLocalFile();
+    if (target.isEmpty()) {
+        toast(QStringLiteral("Choose where to save the migration bundle"));
+        return;
+    }
+    QStringList candidates;
+#ifdef PEERIA_SOURCE_SCRIPTS_DIR
+    candidates << QStringLiteral(PEERIA_SOURCE_SCRIPTS_DIR "/peeria-recovery.py");
+#endif
+    const QString appDir = QCoreApplication::applicationDirPath();
+    candidates << appDir + QStringLiteral("/../share/peeria/scripts/peeria-recovery.py")
+               << appDir + QStringLiteral("/scripts/peeria-recovery.py")
+               << QStringLiteral("/usr/share/peeria/scripts/peeria-recovery.py")
+               << QDir::currentPath() + QStringLiteral("/scripts/peeria-recovery.py");
+    QString script;
+    for (const QString &candidate : candidates) {
+        if (QFileInfo::exists(candidate)) {
+            script = candidate;
+            break;
+        }
+    }
+    if (script.isEmpty()) {
+        m_anchorMigrationError =
+            QStringLiteral("peeria-recovery.py helper was not found");
+        emit anchorMigrationChanged();
+        return;
+    }
+    QDir().mkpath(QFileInfo(target).absolutePath());
+    QProcess proc;
+    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    env.insert(QStringLiteral("PEERIA_BACKUP_PASSPHRASE"), passphrase);
+    proc.setProcessEnvironment(env);
+    proc.start(QStringLiteral("python3"),
+               {script, QStringLiteral("export-local-bundle"),
+                QStringLiteral("--data-dir"), m_dataDir,
+                QStringLiteral("--output"), target});
+    if (!proc.waitForStarted(5000)) {
+        m_anchorMigrationError =
+            QStringLiteral("Could not start the migration helper");
+        emit anchorMigrationChanged();
+        return;
+    }
+    if (!proc.waitForFinished(60000)) {
+        proc.kill();
+        proc.waitForFinished(2000);
+        m_anchorMigrationError =
+            QStringLiteral("Migration bundle export timed out");
+        emit anchorMigrationChanged();
+        return;
+    }
+    if (proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0 ||
+        !QFileInfo::exists(target)) {
+        QString detail = QString::fromUtf8(proc.readAllStandardError()).trimmed();
+        if (detail.isEmpty())
+            detail = QString::fromUtf8(proc.readAllStandardOutput()).trimmed();
+        m_anchorMigrationError =
+            QStringLiteral("Migration bundle export failed: %1")
+                .arg(detail.left(300));
+        emit anchorMigrationChanged();
+        return;
+    }
+    m_anchorMigrationError.clear();
+    m_anchorMigrationStatus =
+        QStringLiteral("Migration bundle saved to %1").arg(target);
+    emit anchorMigrationChanged();
+    toast(QStringLiteral("Migration bundle saved"));
+#endif
+}
+
+void AppController::restartApp()
+{
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Restart requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "restartApp",
+        "(Landroid/app/Activity;)V",
+        context);
+#else
+    const QString program = QCoreApplication::applicationFilePath();
+    const QStringList args = QCoreApplication::arguments().mid(1);
+    if (!QProcess::startDetached(program, args)) {
+        toast(QStringLiteral("Could not restart Peeria; close and reopen it manually"));
+        return;
+    }
+    QCoreApplication::quit();
+#endif
 }
 
 void AppController::setPrimaryLinkStatus(const QString &status, bool connected)
@@ -3603,6 +3935,7 @@ void AppController::pairGetJson(
 
 void AppController::failServerPairing(const QString &message)
 {
+    const bool migrating = m_pairMigrate;
     if (m_pairPollTimer)
         m_pairPollTimer->stop();
     m_pairPollInFlight = false;
@@ -3611,6 +3944,11 @@ void AppController::failServerPairing(const QString &message)
     m_onboardingError = QStringLiteral("Could not link this device: %1")
                             .arg(message.isEmpty() ? QStringLiteral("pairing failed")
                                                    : message);
+    if (migrating) {
+        m_anchorMigrationBusy = false;
+        m_anchorMigrationStatus.clear();
+        m_anchorMigrationError = m_onboardingError;
+    }
     if (!m_pairSeed.isEmpty()) {
         sodium_memzero(m_pairSeed.data(), static_cast<size_t>(m_pairSeed.size()));
         m_pairSeed.clear();
@@ -3624,7 +3962,10 @@ void AppController::failServerPairing(const QString &message)
     m_pairSecret.clear();
     m_pairExpectedIdentity.clear();
     m_pairFromQr = false;
+    m_pairMigrate = false;
     emit onboardingChanged();
+    if (migrating)
+        emit anchorMigrationChanged();
 }
 
 void AppController::completeServerPairing(const QJsonObject &status)
@@ -3681,6 +4022,11 @@ void AppController::completeServerPairing(const QJsonObject &status)
     const QJsonArray chain = status.value(QStringLiteral("root_chain")).isArray()
         ? status.value(QStringLiteral("root_chain")).toArray()
         : QJsonArray();
+    const bool migrating = m_pairMigrate;
+    if (migrating && !backupLocalPrimaryIdentityForMigration()) {
+        failServerPairing(QStringLiteral("could not back up the local root identity files"));
+        return;
+    }
     if (saveSeedBytes("device.seed",
                       reinterpret_cast<const uint8_t *>(m_pairSeed.constData())) != 0 ||
         !writePrivate(QStringLiteral("device_cert.json"),
@@ -3717,10 +4063,19 @@ void AppController::completeServerPairing(const QJsonObject &status)
     m_pairSecret.clear();
     m_pairExpectedIdentity.clear();
     m_pairFromQr = false;
+    m_pairMigrate = false;
     if (m_workerController && !serverUrl.isEmpty() && !token.isEmpty())
         m_workerController->setConnection(serverUrl, token);
     emit onboardingChanged();
     finishOnboarding(QStringLiteral("server"));
+    if (migrating) {
+        m_migrationRestartRequired = true;
+        m_anchorMigrationBusy = false;
+        m_anchorMigrationError.clear();
+        m_anchorMigrationStatus = QStringLiteral(
+            "Identity moved to the server. Restart Peeria to continue as a delegated device.");
+        emit anchorMigrationChanged();
+    }
 }
 
 void AppController::pollServerPairing()
@@ -3896,11 +4251,19 @@ void AppController::startServerPairingWithSession(
     m_onboardingStatus = fromQr
         ? QStringLiteral("Submitting device pairing request from QR code…")
         : QStringLiteral("Linking this device to the dedicated server…");
+    if (m_pairMigrate) {
+        m_anchorMigrationBusy = true;
+        m_anchorMigrationStatus = QStringLiteral(
+            "Pairing this device with the server…");
+        emit anchorMigrationChanged();
+    }
     m_pairServerUrl = url;
     m_pairToken = token;
     m_pairName = name;
     m_pairSecret = fromQr ? qrSecret.trimmed().toLower() : QString();
-    m_pairExpectedIdentity = fromQr ? expectedIdentity.trimmed().toLower() : QString();
+    m_pairExpectedIdentity = fromQr
+        ? expectedIdentity.trimmed().toLower()
+        : (m_pairMigrate ? m_identityPkHex.trimmed().toLower() : QString());
     m_pairFromQr = fromQr;
 #ifdef Q_OS_ANDROID
     m_pairKind = QStringLiteral("mobile");
@@ -3984,9 +4347,15 @@ void AppController::startServerPairingWithSession(
                     failServerPairing(appErr);
                     return;
                 }
-                m_onboardingStatus = QStringLiteral(
-                    "Pairing request submitted. Approve it on the primary device (Web UI → Settings → Devices & identity).");
+                m_onboardingStatus = m_pairFromQr
+                    ? QStringLiteral("Pairing request submitted. Approve it on the primary device (Web UI → Settings → Devices & identity).")
+                    : QStringLiteral("Device approved. Waiting for the server to issue credentials…");
                 emit onboardingChanged();
+                if (m_pairMigrate) {
+                    m_anchorMigrationStatus = QStringLiteral(
+                        "Device approved. Waiting for server credentials…");
+                    emit anchorMigrationChanged();
+                }
                 beginPolling();
             });
         });
@@ -4631,6 +5000,31 @@ void AppController::assessPost(const QString &postId,
     if (postId.isEmpty() || assessment.isEmpty() || !m_daemonReady ||
         !m_core || !m_core->isCatalogReady())
         return;
+    if (m_feed) {
+        const QVector<FeedPost> &posts = m_feed->posts();
+        for (const FeedPost &p : posts) {
+            if (p.id != postId)
+                continue;
+            QVariantMap st = p.stats;
+            QVariantMap counts = st.value(QStringLiteral("assessments")).toMap();
+            QVariantMap mine = st.value(QStringLiteral("myAssessments")).toMap();
+            const int count = counts.value(assessment, 0).toInt();
+            if (remove) {
+                if (count <= 1)
+                    counts.remove(assessment);
+                else
+                    counts.insert(assessment, count - 1);
+                mine.remove(assessment);
+            } else {
+                counts.insert(assessment, count + 1);
+                mine.insert(assessment, true);
+            }
+            st.insert(QStringLiteral("assessments"), counts);
+            st.insert(QStringLiteral("myAssessments"), mine);
+            m_feed->updatePostStats(postId, st);
+            break;
+        }
+    }
     m_core->postCatalogAction(
         [this, postId, assessment, remove](p2pp_daemon_t *,
                                            cat::CatalogClient &catalog) {
@@ -4644,10 +5038,10 @@ void AppController::assessPost(const QString &postId,
                 if (ok) {
                     toast(remove ? QStringLiteral("Assessment removed")
                                  : QStringLiteral("Assessment recorded"));
-                    refreshFeed();
                 } else {
                     toast(QStringLiteral("Assessment failed: %1").arg(message));
                 }
+                refreshFeed();
             }, Qt::QueuedConnection);
         });
 }
@@ -4721,6 +5115,7 @@ void AppController::addContact(const QString &pkHex, const QString &name, bool a
         saveRemovedContacts();
     scheduleOwnStateSync();
     toast(QStringLiteral("Contact added"));
+    refreshFeed();
 }
 
 void AppController::editContact(const QString &pkHex, const QString &name, bool autoDownload)

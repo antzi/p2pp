@@ -17,6 +17,7 @@ Item {
     readonly property bool narrow: width < 760 || root.mobilePlatform
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
+    property bool composerOpen: false
     signal navigate(int page)
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
     property var galleryHoverItem: null
@@ -35,7 +36,8 @@ Item {
     }
 
     function focusComposer() {
-        postText.forceActiveFocus();
+        root.composerOpen = true;
+        Qt.callLater(function() { postText.forceActiveFocus(); });
     }
 
     Shortcut {
@@ -221,10 +223,15 @@ Item {
             title: title || ""
         };
         attachPanelOpen = false;
-        feedList.positionViewAtBeginning();
+        composerOpen = true;
+        Qt.callLater(function() {
+            feedList.positionViewAtBeginning();
+            postText.forceActiveFocus();
+        });
     }
 
     function acceptSharedContent(text, path, name) {
+        composerOpen = true;
         if (text && text.length > 0) {
             postText.text = postText.text.length > 0
                     ? postText.text + "\n" + text : text;
@@ -234,6 +241,7 @@ Item {
     }
 
     function acceptSharedBatch(text, paths, names) {
+        composerOpen = true;
         if (text && text.length > 0) {
             postText.text = postText.text.length > 0
                     ? postText.text + "\n" + text : text;
@@ -274,6 +282,7 @@ Item {
 
     Rectangle {
         id: composerCard
+        visible: root.composerOpen
         anchors.top: header.bottom
         anchors.topMargin: 14
         anchors.left: parent.left
@@ -294,11 +303,26 @@ Item {
             anchors.margins: root.narrow ? 12 : 16
             spacing: 10
 
-            Text {
-                text: "Share a post"
-                color: theme.text
-                font.pixelSize: 15
-                font.weight: Font.DemiBold
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    text: root.repostTarget !== null ? "Share a post" : "New post"
+                    color: theme.text
+                    font.pixelSize: 15
+                    font.weight: Font.DemiBold
+                }
+                InfoTip {
+                    text: "Text, images, videos and audio become one post. Media files are shared as signed catalog collections so contacts can fetch, preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
+                }
+                Item { Layout.fillWidth: true }
+                AppButton {
+                    iconName: "close"
+                    variant: "ghost"
+                    small: true
+                    accessibleName: "Close post composer"
+                    onClicked: root.composerOpen = false
+                }
             }
 
             TextArea {
@@ -762,6 +786,7 @@ Item {
                 AppButton {
                     text: "Attach media"
                     iconName: "plus"
+                    keepText: true
                     onClicked: {
                         if (root.mobilePlatform)
                             mediaAttachDialog.open();
@@ -776,6 +801,7 @@ Item {
                                  ? "Attach existing (" +
                                    (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + ")"
                                  : "Attach existing")
+                    keepText: true
                     variant: root.attachPanelOpen ? "ghost" : "secondary"
                     onClicked: root.attachPanelOpen = !root.attachPanelOpen
                 }
@@ -785,6 +811,7 @@ Item {
                 AppButton {
                     text: "Post"
                     iconName: "send"
+                    keepText: true
                     variant: "primary"
                     enabled: postText.text.trim().length > 0 ||
                              root.localAttachments.length > 0 ||
@@ -807,6 +834,7 @@ Item {
                         Layout.fillWidth: true
                         text: "Attach media"
                         iconName: "plus"
+                        keepText: true
                         onClicked: {
                             if (root.mobilePlatform)
                                 mediaAttachDialog.open();
@@ -822,6 +850,7 @@ Item {
                                      ? "Existing (" +
                                        (root.pendingAttachMedia.length + root.pendingAttachPosts.length) + ")"
                                      : "Existing")
+                        keepText: true
                         variant: root.attachPanelOpen ? "ghost" : "secondary"
                         accessibleName: "Attach existing shared media or posts"
                         onClicked: root.attachPanelOpen = !root.attachPanelOpen
@@ -831,6 +860,7 @@ Item {
                     Layout.fillWidth: true
                     text: "Post"
                     iconName: "send"
+                    keepText: true
                     variant: "primary"
                     enabled: postText.text.trim().length > 0 ||
                              root.localAttachments.length > 0 ||
@@ -1079,25 +1109,19 @@ Item {
                 }
             }
 
-            Text {
-                Layout.fillWidth: true
-                text: "Text, images, videos and audio become one post. Media files are shared as signed catalog collections so contacts can fetch, preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
-                color: theme.textMuted
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
-            }
         }
     }
 
     Item {
-        anchors.top: composerCard.bottom
-        anchors.topMargin: root.narrow ? 12 : 14
+        anchors.top: root.composerOpen ? composerCard.bottom : header.bottom
+        anchors.topMargin: root.composerOpen ? (root.narrow ? 12 : 14)
+                                            : (root.narrow ? 10 : 12)
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         anchors.leftMargin: root.narrow ? 14 : 28
         anchors.rightMargin: root.narrow ? 14 : 28
-        anchors.bottomMargin: root.narrow ? 14 : 24
+        anchors.bottomMargin: root.narrow ? 78 : 24
         clip: true
 
         ListView {
@@ -1112,6 +1136,7 @@ Item {
 
             delegate: Rectangle {
                 id: postCard
+                readonly property string postId: model.postId
                 readonly property string authorPk: model.authorPk
                 readonly property var postMedia: model.media || []
                 readonly property var postLinks: model.links || []
@@ -1163,6 +1188,14 @@ Item {
                 readonly property var retentionCollections: {
                     var r = postStats.retention || ({});
                     return r.collections || [];
+                }
+                readonly property string fullRetentionText: {
+                    var lines = [];
+                    if (retentionSummary.length > 0)
+                        lines.push(retentionSummary);
+                    for (var i = 0; i < retentionCollections.length; i++)
+                        lines.push(collectionRetentionLine(retentionCollections[i]));
+                    return lines.join("\n");
                 }
                 property bool showRetentionDetails: false
                 function collectionRetentionLine(c) {
@@ -1432,12 +1465,15 @@ Item {
 
                     Flow {
                         Layout.fillWidth: true
-                        spacing: 8
+                        spacing: 6
 
                         AppButton {
-                            text: postCard.reacted ? "❤️ Reacted" : "❤️ React"
+                            text: postCard.reacted ? "Reacted" : "React"
+                            iconName: "heart"
                             variant: postCard.reacted ? "primary" : "secondary"
                             small: true
+                            accessibleName: postCard.reacted
+                                            ? "Remove reaction" : "React to post"
                             onClicked: app.reactToPost(model.postId, model.infohash,
                                                        model.authorPk, "❤️", postCard.reacted)
                         }
@@ -1445,120 +1481,80 @@ Item {
                             text: "Share"
                             iconName: "share"
                             small: true
+                            accessibleName: "Share post"
                             onClicked: root.startRepost(model.postId, model.infohash,
                                                         model.authorPk, model.authorName,
                                                         model.text, model.title)
                         }
                         AppButton {
-                            text: postCard.showComments
-                                  ? "Comments (" + postCard.postComments.length + ") ▴"
-                                  : "Comments (" + postCard.postComments.length + ") ▾"
+                            text: "Comments (" + postCard.postComments.length + ")"
                             iconName: "messages"
                             small: true
-                            accessibleName: "Toggle comments for this post"
+                            accessibleName: (postCard.showComments ? "Hide" : "Show") +
+                                            " comments (" + postCard.postComments.length + ")"
                             onClicked: postCard.showComments = !postCard.showComments
                         }
-                    }
-
-                    Text {
-                        visible: (postCard.postStats.reacted || 0) > 0 ||
-                                 (postCard.postStats.reshares || 0) > 0
-                        Layout.fillWidth: true
-                        text: "❤️ " + (postCard.postStats.reacted || 0) + " reacted · 🔁 " +
-                              (postCard.postStats.reshares || 0) + " shared" +
-                              (postCard.reactionBreakdown.length > 0
-                                   ? "  " + postCard.reactionBreakdown : "")
-                        color: theme.textMuted
-                        font.pixelSize: 11
-                        elide: Text.ElideRight
-                        maximumLineCount: 1
-                    }
-
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-                        Flow {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Text {
-                                text: "Post quality:"
-                                color: theme.textMuted
-                                font.pixelSize: 11
-                                Accessible.role: Accessible.StaticText
-                                Accessible.name: "Post quality assessments"
-                            }
-                            Repeater {
-                                model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
-                                delegate: AppButton {
-                                    readonly property string assessmentValue: modelData[0]
-                                    readonly property bool active: postCard.assessmentActive(assessmentValue)
-                                    readonly property int count: postCard.assessmentCount(assessmentValue)
-                                    text: modelData[1] + (count > 0 ? " " + count : "")
-                                    variant: active ? "primary" : "ghost"
-                                    small: true
-                                    accessibleName: (active ? "Remove " : "Add ") + modelData[1] +
-                                                    " post-quality assessment"
-                                    onClicked: app.assessPost(model.postId,
-                                                              assessmentValue,
-                                                              active)
-                                }
-                            }
-                        }
-                        Text {
-                            visible: postCard.peerReviewBreakdown.length > 0
-                            Layout.fillWidth: true
-                            text: "Peer review: " + postCard.peerReviewBreakdown
-                            color: theme.textMuted
-                            font.pixelSize: 10
-                            elide: Text.ElideRight
-                            Accessible.role: Accessible.StaticText
-                            Accessible.name: "Weighted peer review: " + postCard.peerReviewBreakdown
-                        }
-                    }
-
-                    ColumnLayout {
-                        visible: postCard.retentionSummary.length > 0
-                        Layout.fillWidth: true
-                        spacing: 2
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 6
-                            Text {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                text: postCard.retentionSummary
-                                color: theme.textMuted
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                                Accessible.role: Accessible.StaticText
-                                Accessible.name: postCard.retentionSummary
-                            }
-                            AppButton {
-                                visible: postCard.retentionCollections.length > 0
-                                text: postCard.showRetentionDetails
-                                      ? "Hide collection retention"
-                                      : "Collection retention"
-                                variant: "ghost"
-                                small: true
-                                accessibleName: "Toggle per-collection retention details"
-                                onClicked: postCard.showRetentionDetails =
-                                           !postCard.showRetentionDetails
-                            }
-                        }
                         Repeater {
-                            model: postCard.showRetentionDetails
-                                   ? postCard.retentionCollections : []
-                            delegate: Text {
-                                Layout.fillWidth: true
-                                text: "  " + postCard.collectionRetentionLine(modelData)
-                                color: theme.textMuted
-                                font.pixelSize: 10
-                                elide: Text.ElideRight
-                                Accessible.role: Accessible.StaticText
-                                Accessible.name: "Collection retention: " +
-                                                  postCard.collectionRetentionLine(modelData)
+                            model: [["trust", "Trust", "trust"],
+                                    ["doubt", "Doubt", "doubt"],
+                                    ["spam", "Spam", "spam"]]
+                            delegate: AppButton {
+                                readonly property string assessmentValue: modelData[0]
+                                readonly property string assessmentLabel: modelData[1]
+                                readonly property bool active: postCard.assessmentActive(assessmentValue)
+                                readonly property int count: postCard.assessmentCount(assessmentValue)
+                                text: assessmentLabel + (count > 0 ? " " + count : "")
+                                iconName: modelData[2]
+                                variant: active ? "primary" : "ghost"
+                                small: true
+                                accessibleName: (active ? "Remove " : "Add ") + assessmentLabel +
+                                                " post-quality assessment" +
+                                                (count > 0 ? " (" + count + ")" : "")
+                                onClicked: app.assessPost(postCard.postId,
+                                                          assessmentValue,
+                                                          active)
                             }
+                        }
+                        InfoTip {
+                            text: "Post quality: signed Trust/Doubt/Spam assessments from you and your contacts. " +
+                                  (postCard.peerReviewBreakdown.length > 0
+                                   ? "Weighted peer review: " + postCard.peerReviewBreakdown
+                                   : "No weighted peer review yet.")
+                        }
+                        AppButton {
+                            visible: postCard.retentionSummary.length > 0
+                            iconName: "retention"
+                            text: "Retention"
+                            variant: postCard.showRetentionDetails ? "primary" : "ghost"
+                            small: true
+                            accessibleName: "Show full retention information"
+                            onClicked: postCard.showRetentionDetails =
+                                       !postCard.showRetentionDetails
+                        }
+                    }
+
+                    Rectangle {
+                        visible: postCard.showRetentionDetails &&
+                                 postCard.fullRetentionText.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: retText.implicitHeight + 20
+                        radius: 10
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
+                        Text {
+                            id: retText
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            text: postCard.fullRetentionText
+                            color: theme.text
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            Accessible.role: Accessible.StaticText
+                            Accessible.name: "Full retention details: " + postCard.fullRetentionText
                         }
                     }
 
@@ -1733,6 +1729,7 @@ Item {
 
                 RowLayout {
                     Layout.fillWidth: true
+                    spacing: 6
                     Text {
                         Layout.fillWidth: true
                         text: "Welcome to Peeria"
@@ -1740,19 +1737,15 @@ Item {
                         font.pixelSize: 19
                         font.weight: Font.Bold
                     }
+                    InfoTip {
+                        text: "Your people. Your media. Your network — nobody else's. Three quick steps to get started:"
+                    }
                     AppButton {
                         text: "Dismiss"
                         variant: "ghost"
                         small: true
                         onClicked: root.onboardingDismissed = true
                     }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "Your people. Your media. Your network — nobody else's. Three quick steps to get started:"
-                    color: theme.textMuted
-                    font.pixelSize: 12
-                    wrapMode: Text.Wrap
                 }
                 Repeater {
                     model: [
@@ -1799,7 +1792,14 @@ Item {
                                 visible: !modelData.done
                                 text: modelData.action
                                 small: true
-                                onClicked: root.navigate(modelData.page)
+                                onClicked: {
+                                    if (modelData.action === "Compose") {
+                                        root.composerOpen = true;
+                                        Qt.callLater(function() { postText.forceActiveFocus(); });
+                                    } else {
+                                        root.navigate(modelData.page);
+                                    }
+                                }
                             }
                         }
                     }
@@ -1814,7 +1814,44 @@ Item {
             width: parent.width
             iconName: "feed"
             title: "Your feed is quiet"
-            subtitle: "Share a post above with text, images, video or audio. Media your contacts share will appear here as posts with previews."
+            subtitle: "Tap + to create a post with text, images, video or audio. Media your contacts share will appear here as posts with previews."
+        }
+    }
+
+    Rectangle {
+        id: composeFab
+        visible: !root.composerOpen
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.rightMargin: root.narrow ? 18 : 28
+        anchors.bottomMargin: root.narrow ? 16 : 22
+        width: 54
+        height: 54
+        radius: 27
+        color: fabMouse.containsMouse ? theme.accentHover : theme.accent
+        border.width: 1
+        border.color: "#0A5A52"
+        z: 60
+
+        Accessible.role: Accessible.Button
+        Accessible.name: "Create post"
+        Accessible.description: "Open the post composer"
+
+        Icon {
+            anchors.centerIn: parent
+            name: "plus"
+            size: 26
+            color: theme.onAccent
+        }
+        MouseArea {
+            id: fabMouse
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: {
+                root.composerOpen = true;
+                Qt.callLater(function() { postText.forceActiveFocus(); });
+            }
         }
     }
 
@@ -1918,6 +1955,7 @@ Item {
             root.pendingAttachPosts = [];
             root.repostTarget = null;
             root.attachPanelOpen = false;
+            root.composerOpen = false;
         }
         function onMediaFilePicked(purpose, path, name) {
             if (purpose === "post")

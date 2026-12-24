@@ -11,6 +11,55 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.4.1 — 2026-12-24
+
+- Android QR scanner fixes and UX: fixed the first-run permission flow that
+  could leave Camera2 preview configuration failing after granting `CAMERA`
+  (background looper/surface race and retry handling), corrected preview
+  orientation, normalized camera focus/stream selection, and made decoding try
+  all four right-angle rotations so QR codes are recognized regardless of
+  scanner/device orientation. The scanner now uses a no-action-bar dark theme.
+- Profile and information-density redesign: the Public key is shown in full in
+  a wrapped selectable field (no longer scrolled to only the last digits);
+  device key/certificate details and the profile entry ID moved to Expert mode;
+  onboarding and settings hints collapse behind circled `?` InfoTip buttons
+  instead of occupying space; detailed diagnostics/network/retention policy
+  controls are Expert-only. Added a persisted **Icon-only action buttons**
+  setting (default on for mobile, off for desktop), with critical dialog and
+  composer actions retaining labels.
+- Feed fixes: post-quality actions now use compact icon buttons consistent with
+  reaction/share/comments; fixed nested Repeater `model.postId` handling and
+  added optimistic assessment updates plus queued refresh so Trust/Doubt/Spam
+  state persists across tab switches; retention information is now opened as a
+  full wrapped panel from a retention icon instead of being truncated on one
+  line. The always-open "Share a post" block is hidden by default: a floating
+  `+` button opens the composer, Share on a post opens it as a repost composer,
+  and it closes again after publishing.
+- Navigation and mobile layout: mobile tabs can now be switched by swiping
+  left/right using a SwipeView (vertical scrolling remains unaffected); empty
+  state descriptions are behind `?` InfoTips; remaining cramped pages/dialogs
+  use narrower spacing and compact controls.
+- Contact names: adding a contact with an empty Name now discovers and applies
+  the contact's verified signed profile display name once fetched, instead of
+  showing only the public-key prefix; explicit local names are preserved.
+- Identity anchor management: added **Settings → Identity anchor → Manage
+  identity anchor** with explicit device-held→server migration guidance and
+  actions. On desktop, export an encrypted migration bundle via the bundled
+  recovery helper, restore it on a stopped Peeria Node server, then use Move
+  identity to server; the app verifies the server holds the same identity,
+  pairs as a delegated device, backs up local root files as `.pre-migration.bak`,
+  writes delegated credentials/controller config, switches the anchor and
+  prompts to restart. Mobile can complete the move after the server has the
+  identity and can scan/paste pairing links.
+- Notifications policy: adding a contact or publishing an endorsement does not
+  send an automatic push notification to the subject; contacts/endorsements
+  remain pull/sync-based and users can message manually. This avoids turning
+  popularity into notification spam and avoids unsolicited contact-add spam.
+- Added/updated static and runtime coverage for QR payload/API, scanner smoke,
+  feed assessment persistence, compact UI wiring, and release version 0.4.1.
+- QR contact/pairing formats, Android permissions and 0.4.0 changelog remain
+  documented from the 0.4.0 release.
+
 ## 0.4.0 — 2026-12-24
 
 - Added contact QR sharing on every UI version: the desktop, Android and Node

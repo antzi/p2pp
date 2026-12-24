@@ -251,7 +251,8 @@ def main() -> int:
           "Normal/Expert and identity-anchor preferences are persisted separately")
     check("visibleNavModel" in main_qml and
           "item.advanced || app.expertMode" in main_qml and
-          "window.currentPage === 8 && app.expertMode" in main_qml and
+          "if (index === 8 && !app.expertMode)" in main_qml and
+          "app.expertMode" in main_qml and
           "DeployPage" in main_qml and "id: deployPage" in main_qml,
           "Main.qml shows Servers in both modes and gates Child nodes to Expert mode")
     check("Interface mode" in settings_qml and "Use Normal mode" in settings_qml and
@@ -689,8 +690,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.4.0" and
-          "VERSION 0.4.0" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.4.1" and
+          "VERSION 0.4.1" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

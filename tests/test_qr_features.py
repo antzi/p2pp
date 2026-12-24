@@ -20,17 +20,17 @@ def read(rel: str) -> str:
 
 
 def main() -> int:
-    check(read("VERSION").strip() == "0.4.0" and
-          "VERSION 0.4.0" in read("CMakeLists.txt") and
-          '#define PEERIA_VERSION "0.4.0"' in read("desktop-qml/src/main.cpp") and
-          '#define PEERIA_VERSION "0.4.0"' in read("android/src/main.cpp") and
-          '#define PEERIA_VERSION "0.4.0"' in read("server/src/api.cpp") and
-          '#define PEERIA_VERSION "0.4.0"' in read("server/src/node.cpp") and
-          '#define PEERIA_VERSION "0.4.0"' in read("server/src/main.cpp") and
-          "0.4.0" in read("server/web/index.html") and
-          'release version="0.4.0"' in read(
+    check(read("VERSION").strip() == "0.4.1" and
+          "VERSION 0.4.1" in read("CMakeLists.txt") and
+          '#define PEERIA_VERSION "0.4.1"' in read("desktop-qml/src/main.cpp") and
+          '#define PEERIA_VERSION "0.4.1"' in read("android/src/main.cpp") and
+          '#define PEERIA_VERSION "0.4.1"' in read("server/src/api.cpp") and
+          '#define PEERIA_VERSION "0.4.1"' in read("server/src/node.cpp") and
+          '#define PEERIA_VERSION "0.4.1"' in read("server/src/main.cpp") and
+          "0.4.1" in read("server/web/index.html") and
+          'release version="0.4.1"' in read(
               "packaging/flatpak/org.peeria.Peeria.metainfo.xml"),
-          "release version 0.4.0 is wired across desktop, server, Android and Web UI")
+          "release version 0.4.1 is wired across desktop, server, Android and Web UI")
 
     check((ROOT / "third_party/qrcodegen/qrcodegen.hpp").is_file() and
           (ROOT / "third_party/qrcodegen/qrcodegen.cpp").is_file() and
@@ -155,8 +155,8 @@ def main() -> int:
           "QrScanActivity" in read("android/README.md") and
           "CAMERA" in read("android/play-store/console-declarations.md") and
           "QR scanner" in read("android/play-store/privacy-policy.md") and
-          "## 0.4.0" in read("CHANGELOG.md"),
-          "QR contact/pairing formats, Android permissions and 0.4.0 changelog are documented")
+          "## 0.4.1" in read("CHANGELOG.md"),
+          "QR contact/pairing formats, Android permissions and 0.4.1 changelog are documented")
 
     check((ROOT / "tests/test_qr_pairing_contacts.py").is_file() and
           "test_qr_pairing_contacts" in read("tests/CMakeLists.txt") and
@@ -165,6 +165,35 @@ def main() -> int:
           "third_party/qrcodegen/**" in read(".github/workflows/android.yml") and
           "third_party/qrcodejs/**" in read(".github/workflows/android.yml"),
           "QR payload, parser, pairing API tests and Android workflow paths are registered")
+
+    feed = read("qml/pages/FeedPage.qml")
+    profile = read("qml/pages/ProfilePage.qml")
+    main_qml = read("qml/Main.qml")
+    settings = read("qml/pages/SettingsPage.qml")
+    scanner = read("android/package/src/org/peeria/app/QrScanActivity.java")
+    check("property bool composerOpen: false" in feed and
+          "Create post" in feed and "Open the post composer" in feed and
+          "root.composerOpen = false" in feed and
+          "postCard.postId" in feed and
+          "fullRetentionText" in feed and
+          "Show full retention information" in feed and
+          "onPostShared" in feed and
+          "SwipeView" in main_qml and "pageOrder" in main_qml and
+          "interactive: window.mobilePlatform" in main_qml and
+          "InfoTip" in feed and "InfoTip" in read("qml/components/EmptyState.qml") and
+          "pkText" in profile and "visible: app.expertMode" in profile,
+          "feed composer/retention/assessment fixes, swipe navigation, InfoTips and compact Profile are wired")
+    check("anchorDialog" in settings and "moveIdentityToServer" in settings and
+          "exportMigrationBundle" in settings and "iconOnlyButtons" in settings and
+          "setIconOnlyButtons" in read("desktop-qml/src/app_controller.cpp") and
+          "backupLocalPrimaryIdentityForMigration" in read("desktop-qml/src/app_controller.cpp") and
+          "discoveredContactNames" in read("desktop-qml/src/app_controller.cpp") and
+          "updatePostStats" in read("desktop-qml/src/app_controller.cpp") and
+          "Theme_DeviceDefault_NoActionBar" in scanner and
+          "rotations" in scanner and "scheduleCameraRetry" in scanner,
+          "identity-anchor migration UI, optimistic assessments, profile-derived contact names and scanner fixes are wired")
+    check(read("VERSION").strip() == "0.4.1",
+          "release 0.4.1 version marker is ready")
 
     print("test_qr_features: all checks passed")
     return 0

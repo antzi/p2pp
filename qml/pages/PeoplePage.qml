@@ -87,13 +87,9 @@ Item {
                         font.pixelSize: 12
                     }
                     Item { Layout.fillWidth: true }
-                }
-                Text {
-                    Layout.fillWidth: true
-                    text: "Profiles your contacts shared with you. Names come from the subject's signed profile entry; adding is always manual."
-                    color: theme.textMuted
-                    font.pixelSize: 11
-                    wrapMode: Text.Wrap
+                    InfoTip {
+                        text: "Profiles your contacts shared with you. Names come from the subject's signed profile entry; adding is always manual."
+                    }
                 }
 
                 ListView {
@@ -550,13 +546,9 @@ Item {
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
-            Text {
-                Layout.fillWidth: true
+            InfoTip {
                 text: "Share " + shareDialog.targetName +
                       "'s signed profile entry with all of your contacts via your signed feed, or select specific contacts below to send a private signed contact card. The subject's profile signature is always verified; re-sharing preserves their identity."
-                color: theme.textMuted
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             AppTextField {
                 id: shareNoteField
@@ -565,12 +557,16 @@ Item {
                 accessibleName: "Contact share note"
                 maximumLength: 511
             }
-            Text {
-                Layout.fillWidth: true
-                text: "Private recipients (none selected = feed share to all contacts)"
-                color: theme.textMuted
-                font.pixelSize: 11
-                wrapMode: Text.Wrap
+            RowLayout {
+                spacing: 6
+                Text {
+                    text: "Private recipients"
+                    color: theme.textMuted
+                    font.pixelSize: 11
+                }
+                InfoTip {
+                    text: "None selected shares the contact in your signed feed to all contacts. Selecting recipients sends a private signed contact card only to them."
+                }
             }
             Rectangle {
                 visible: contacts.count > 0
@@ -687,12 +683,8 @@ Item {
                 Accessible.role: Accessible.Heading
                 Accessible.name: text
             }
-            Text {
-                Layout.fillWidth: true
+            InfoTip {
                 text: "Signs an identity_verified claim for this stable identity. Claims are shown relative to your contacts' trust graph; only you can withdraw it."
-                color: theme.textMuted
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
             }
             AppTextField {
                 id: nameField

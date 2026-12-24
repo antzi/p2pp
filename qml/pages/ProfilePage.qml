@@ -79,29 +79,32 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: 3
-                            Text {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: app.profileName.length > 0 ? app.profileName : "Your profile"
-                                color: theme.text
-                                font.pixelSize: 20
-                                font.weight: Font.Bold
-                                wrapMode: Text.Wrap
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: app.delegatedDevice
-                                      ? "Your identity is delegated by your primary device — posts, messages and reactions are signed by this device's key under your root identity."
-                                      : "Your identity is an Ed25519 key pair — no phone number, no e-mail, no account provider."
-                                color: theme.textMuted
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
+                                spacing: 6
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: app.profileName.length > 0 ? app.profileName : "Your profile"
+                                    color: theme.text
+                                    font.pixelSize: 20
+                                    font.weight: Font.Bold
+                                    wrapMode: Text.Wrap
+                                }
+                                InfoTip {
+                                    text: app.delegatedDevice
+                                          ? "Your identity is delegated by your primary device — posts, messages and reactions are signed by this device's key under your root identity."
+                                          : "Your identity is an Ed25519 key pair — no phone number, no e-mail, no account provider."
+                                }
                             }
                         }
                         AppButton {
                             visible: !root.narrow
                             text: "Regenerate"
+                            iconName: "refresh"
+                            keepText: true
                             variant: "danger"
                             small: true
+                            accessibleName: "Regenerate identity"
                             onClicked: regenDialog.open()
                         }
                     }
@@ -110,6 +113,8 @@ Item {
                         visible: root.narrow
                         Layout.fillWidth: true
                         text: "Regenerate identity"
+                        iconName: "refresh"
+                        keepText: true
                         variant: "danger"
                         small: true
                         accessibleName: "Regenerate identity"
@@ -136,17 +141,36 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 10
-                                AppTextField {
+                                Rectangle {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    readOnly: true
-                                    mono: true
-                                    text: app.identityPkHex
-                                    accessibleName: "Public key"
+                                    implicitHeight: pkText.implicitHeight + 18
+                                    radius: 9
+                                    color: theme.bg
+                                    border.width: 1
+                                    border.color: theme.border
+                                    TextEdit {
+                                        id: pkText
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.top: parent.top
+                                        anchors.margins: 9
+                                        readOnly: true
+                                        selectByMouse: true
+                                        text: app.identityPkHex
+                                        color: theme.text
+                                        font.family: "monospace"
+                                        font.pixelSize: 12
+                                        wrapMode: TextEdit.WrapAnywhere
+                                        activeFocusOnPress: false
+                                        Accessible.role: Accessible.StaticText
+                                        Accessible.name: "Public key " + app.identityPkHex
+                                    }
                                 }
                                 AppButton {
                                     text: "Copy"
                                     iconName: "copy"
+                                    accessibleName: "Copy public key"
                                     onClicked: app.copyText(app.identityPkHex)
                                 }
                             }
@@ -169,12 +193,17 @@ Item {
                                     onClicked: root.openShareCard()
                                 }
                             }
-                            Text {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: "Contact QR contains only your public identity ID. Anyone can scan it to add you as a contact."
-                                color: theme.textMuted
-                                font.pixelSize: 11
-                                wrapMode: Text.Wrap
+                                spacing: 6
+                                Text {
+                                    text: "Contact QR"
+                                    color: theme.textMuted
+                                    font.pixelSize: 11
+                                }
+                                InfoTip {
+                                    text: "The contact QR contains only your public identity ID. Anyone can scan it to add you as a contact; your display name is fetched and verified from your signed profile entry."
+                                }
                             }
                         }
 
@@ -201,26 +230,50 @@ Item {
                         }
                     }
 
-                    Text {
-                        text: app.delegatedDevice ? "Device key (delegated)" : "Device key"
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                    }
-                    RowLayout {
+                    ColumnLayout {
+                        visible: app.expertMode
                         Layout.fillWidth: true
-                        spacing: 10
-                        AppTextField {
-                            Layout.fillWidth: true
-                            Layout.minimumWidth: 0
-                            readOnly: true
-                            mono: true
-                            text: app.devicePkHex
-                            accessibleName: "Device key"
+                        spacing: 8
+                        Text {
+                            text: app.delegatedDevice ? "Device key (delegated)" : "Device key"
+                            color: theme.textMuted
+                            font.pixelSize: 12
                         }
-                        AppButton {
-                            text: "Copy"
-                            iconName: "copy"
-                            onClicked: app.copyText(app.devicePkHex)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Rectangle {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                implicitHeight: devText.implicitHeight + 18
+                                radius: 9
+                                color: theme.bg
+                                border.width: 1
+                                border.color: theme.border
+                                TextEdit {
+                                    id: devText
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 9
+                                    readOnly: true
+                                    selectByMouse: true
+                                    text: app.devicePkHex
+                                    color: theme.text
+                                    font.family: "monospace"
+                                    font.pixelSize: 12
+                                    wrapMode: TextEdit.WrapAnywhere
+                                    activeFocusOnPress: false
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: "Device key " + app.devicePkHex
+                                }
+                            }
+                            AppButton {
+                                text: "Copy"
+                                iconName: "copy"
+                                accessibleName: "Copy device key"
+                                onClicked: app.copyText(app.devicePkHex)
+                            }
                         }
                     }
                     Text {
@@ -260,18 +313,18 @@ Item {
                     anchors.margins: root.narrow ? 16 : 22
                     spacing: 14
 
-                    Text {
-                        text: "Public profile"
-                        color: theme.text
-                        font.pixelSize: 16
-                        font.weight: Font.DemiBold
-                    }
-                    Text {
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: "Publish your display name and identity so contacts can find you and discover the media you share."
-                        color: theme.textMuted
-                        font.pixelSize: 12
-                        wrapMode: Text.Wrap
+                        spacing: 6
+                        Text {
+                            text: "Public profile"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Publish your display name and identity so contacts can find you and discover the media you share. The signed catalog profile entry also advertises your current address on the network."
+                        }
                     }
 
                     Text {
@@ -313,18 +366,17 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: 3
-                            Text {
-                                text: "Published profile"
-                                color: theme.text
-                                font.pixelSize: 14
-                                font.weight: Font.DemiBold
-                            }
-                            Text {
-                                Layout.fillWidth: true
-                                text: "Publish your profile as a signed catalog entry. Contacts receive it through catalog sync, and your profile also advertises your current address on the network."
-                                color: theme.textMuted
-                                font.pixelSize: 12
-                                wrapMode: Text.Wrap
+                            RowLayout {
+                                spacing: 6
+                                Text {
+                                    text: "Published profile"
+                                    color: theme.text
+                                    font.pixelSize: 14
+                                    font.weight: Font.DemiBold
+                                }
+                                InfoTip {
+                                    text: "Publish your profile as a signed catalog entry. Contacts receive it through catalog sync, and your profile also advertises your current address on the network."
+                                }
                             }
                         }
                         AppButton {
@@ -339,7 +391,7 @@ Item {
                     }
 
                     Rectangle {
-                        visible: app.profilePublished
+                        visible: app.profilePublished && app.expertMode
                         Layout.fillWidth: true
                         implicitHeight: profileEntryCol.implicitHeight + 24
                         radius: 10
@@ -359,7 +411,7 @@ Item {
                                 spacing: 8
                                 Icon { name: "check"; size: 14; color: theme.green }
                                 Text {
-                                    text: "Profile is shared"
+                                    text: "Profile entry (Expert)"
                                     color: theme.green
                                     font.pixelSize: 12
                                     font.weight: Font.DemiBold
@@ -387,6 +439,17 @@ Item {
                         }
                     }
 
+                    RowLayout {
+                        visible: app.profilePublished && !app.expertMode
+                        spacing: 6
+                        Icon { name: "check"; size: 14; color: theme.green }
+                        Text {
+                            text: "Profile published"
+                            color: theme.green
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                        }
+                    }
                     Text {
                         visible: !app.profilePublished
                         text: "Not published yet."
@@ -426,20 +489,21 @@ Item {
         contentItem: ColumnLayout {
             spacing: 12
 
-            Text {
-                text: "Contact card"
-                color: theme.text
-                font.pixelSize: 18
-                font.weight: Font.Bold
-                Accessible.role: Accessible.Heading
-                Accessible.name: text
-            }
-            Text {
+            RowLayout {
                 Layout.fillWidth: true
-                text: "This image contains your display name, public identity ID and contact QR code. Share it as a post or file on any channel."
-                color: theme.textMuted
-                font.pixelSize: 12
-                wrapMode: Text.Wrap
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    text: "Contact card"
+                    color: theme.text
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                InfoTip {
+                    text: "This image contains your display name, public identity ID and contact QR code. Share it as a post or file on any channel."
+                }
             }
             Rectangle {
                 Layout.alignment: Qt.AlignHCenter
@@ -481,6 +545,7 @@ Item {
                     visible: !root.mobilePlatform
                     text: "Save image"
                     iconName: "download"
+                    keepText: true
                     variant: "primary"
                     onClicked: cardSaveDialog.open()
                 }
@@ -488,6 +553,7 @@ Item {
                     visible: root.mobilePlatform
                     text: "Share image"
                     iconName: "share"
+                    keepText: true
                     variant: "primary"
                     onClicked: app.shareContactCard()
                 }
