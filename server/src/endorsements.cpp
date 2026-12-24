@@ -557,12 +557,42 @@ bool Node::createEndorsement(const std::string &subject_hex,
     }
     if (token.empty())
         return false;
+    std::vector<std::string> superseded;
     {
         std::lock_guard<std::mutex> lock(m_endorsements_mutex);
+        for (const auto &kv : m_endorsements) {
+            if (kv.first == verified.id || kv.second.token.empty())
+                continue;
+            p2pp_endorsement_t old;
+            if (p2pp_endorsement_from_token(kv.second.token.c_str(), &old) != 0)
+                continue;
+            if (memcmp(old.endorser_identity, verified.endorser_identity, 32) != 0 ||
+                memcmp(old.subject_identity, verified.subject_identity, 32) != 0)
+                continue;
+            if (old.expires_at != 0 && now > old.expires_at + P2PP_CLOCK_SKEW_SECONDS)
+                continue;
+            bool withdrawn = false;
+            if (!kv.second.withdrawal_token.empty()) {
+                p2pp_endorsement_withdrawal_t w;
+                if (p2pp_endorsement_withdrawal_from_token(
+                        kv.second.withdrawal_token.c_str(), &w) == 0 &&
+                    strcmp(w.endorsement_id, old.id) == 0 &&
+                    memcmp(w.endorser_identity, old.endorser_identity, 32) == 0 &&
+                    memcmp(w.subject_identity, old.subject_identity, 32) == 0)
+                    withdrawn = true;
+            }
+            if (!withdrawn)
+                superseded.push_back(kv.first);
+        }
         StoredEndorsementRecord &rec = m_endorsements[verified.id];
         rec.token = token;
         rec.received_at = now;
         saveEndorsementsLocked();
+    }
+    /* Signing again replaces previous active claims by this identity. */
+    for (const std::string &oldId : superseded) {
+        std::string ignored, werr;
+        withdrawEndorsement(oldId, "superseded", ignored, werr);
     }
     sendEndorsementEnvelope("endorsement", token, subject, "", false);
     addActivity("endorsement", "Endorsed " + subject.substr(0, 8) +
@@ -860,7 +890,7 @@ void Node::fillEndorsementSnapshot(NodeSnapshot &s) const
                   if (a.issued_at != b.issued_at) return a.issued_at > b.issued_at;
                   return a.id < b.id;
               });
-    std::map<std::string, std::pair<int, bool>> summary;
+    std::map<std::string, std::pair<std::set<std::string>, bool>> summary;
     for (const EndorsementViewItem &v : views) {
         const bool active = !v.withdrawn && !v.expired;
         if (!active) continue;
@@ -868,13 +898,15 @@ void Node::fillEndorsementSnapshot(NodeSnapshot &s) const
         if (v.self) {
             entry.second = true;
         } else if (v.trusted && v.from_contact) {
-            entry.first++;
+            /* Trusted contact support is counted once per endorser identity,
+               even if an older peer still holds duplicate claims. */
+            entry.first.insert(v.endorser_identity);
         }
     }
     for (ContactItem &c : s.contacts) {
         auto it = summary.find(c.pk_hex);
         if (it != summary.end()) {
-            c.endorsement_count = it->second.first;
+            c.endorsement_count = static_cast<int>(it->second.first.size());
             c.endorsed_by_me = it->second.second;
         }
     }

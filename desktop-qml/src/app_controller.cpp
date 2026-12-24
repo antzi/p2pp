@@ -13,7 +13,7 @@
 #include "qr_share.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.1"
+#define PEERIA_VERSION "0.4.2"
 #endif
 
 #include <QClipboard>
@@ -730,6 +730,7 @@ AppController::AppController(QObject *parent)
     : QObject(parent),
       m_torrents(new TorrentModel(this)),
       m_contacts(new ContactModel(this)),
+      m_conversations(new ContactModel(this)),
       m_contactShares(new ContactShareModel(this)),
       m_feed(new FeedModel(this)),
       m_conversation(new ConversationModel(this))
@@ -1043,7 +1044,9 @@ void AppController::shareContactCard()
 
 bool AppController::contactExists(const QString &pkHex) const
 {
-    return m_contacts && m_contacts->containsPk(pkHex.trimmed().toLower());
+    const QString key = pkHex.trimmed().toLower();
+    return m_contactNames.contains(key) ||
+           (m_contacts && m_contacts->containsPk(key));
 }
 
 void AppController::scanQrCode(const QString &purpose)
@@ -1168,6 +1171,116 @@ QString AppController::cleanDisplayName(const QString &pkHex, const QString &nam
     return pkHex.left(8);
 }
 
+QString AppController::peerDisplayName(const QString &pkHex) const
+{
+    const QString key = lowerStr(pkHex);
+    if (key.isEmpty())
+        return QString();
+    const QString contact = m_contactNames.value(key).trimmed();
+    if (!contact.isEmpty())
+        return contact;
+    const QString profile = m_peerProfileNames.value(key).trimmed();
+    if (!profile.isEmpty())
+        return profile;
+    return key.left(8);
+}
+
+bool AppController::currentPeerIsContact() const
+{
+    return !m_currentPeerPk.isEmpty() && m_contactNames.contains(m_currentPeerPk);
+}
+
+void AppController::syncCurrentPeer()
+{
+    if (m_currentPeerPk.isEmpty()) {
+        if (!m_currentPeerName.isEmpty()) {
+            m_currentPeerName.clear();
+            emit currentPeerChanged();
+        }
+        return;
+    }
+    const QString newName = peerDisplayName(m_currentPeerPk);
+    if (newName != m_currentPeerName) {
+        m_currentPeerName = newName;
+        emit currentPeerChanged();
+    } else {
+        /* Contact-status and profile-name bindings also listen to this. */
+        emit currentPeerChanged();
+    }
+}
+
+void AppController::rebuildConversationList()
+{
+    if (!m_conversations)
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    QHash<QString, int> lastIndex;
+    QHash<QString, qint64> lastEpoch;
+    QHash<QString, QString> lastPreview;
+    for (int i = 0; i < m_messages.size(); ++i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (!checkHexBytes(sm.peerPkHex, 32, nullptr) ||
+            lowerStr(sm.peerPkHex) == self)
+            continue;
+        const ParsedMessage parsed = parseMessageRaw(sm.text);
+        const QString preview = parsed.text.isEmpty()
+                                    ? QStringLiteral("[media]") : parsed.text;
+        lastIndex[sm.peerPkHex] = i;
+        lastEpoch[sm.peerPkHex] = sm.epoch;
+        lastPreview[sm.peerPkHex] = preview;
+    }
+
+    QVector<ContactEntry> contacts;
+    QSet<QString> contactSet;
+    QStringList ordered = m_contactOrder;
+    for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd();
+         ++it) {
+        if (!ordered.contains(it.key()))
+            ordered.append(it.key());
+    }
+    for (const QString &pk : ordered) {
+        if (!m_contactNames.contains(pk) || pk == self ||
+            !checkHexBytes(pk, 32, nullptr))
+            continue;
+        if (contactSet.contains(pk))
+            continue;
+        contactSet.insert(pk);
+        ContactEntry e;
+        e.pk = QByteArray::fromHex(pk.toLatin1());
+        e.name = m_contactNames.value(pk);
+        e.autoDownload = m_contactAutoDownload.value(pk, false);
+        contacts.append(e);
+    }
+
+    QStringList extraPks;
+    for (auto it = lastIndex.constBegin(); it != lastIndex.constEnd(); ++it) {
+        if (!contactSet.contains(it.key()))
+            extraPks.append(it.key());
+    }
+    std::sort(extraPks.begin(), extraPks.end(), [&](const QString &a, const QString &b) {
+        if (lastEpoch.value(a) != lastEpoch.value(b))
+            return lastEpoch.value(a) > lastEpoch.value(b);
+        return a < b;
+    });
+    QVector<ContactEntry> extras;
+    for (const QString &pk : extraPks) {
+        ContactEntry e;
+        e.pk = QByteArray::fromHex(pk.toLatin1());
+        e.name = m_peerProfileNames.value(pk).trimmed();
+        e.autoDownload = false;
+        extras.append(e);
+    }
+
+    m_conversations->setConversations(contacts, extras);
+    for (auto it = lastPreview.constBegin(); it != lastPreview.constEnd(); ++it)
+        m_conversations->setLastMessage(it.key(), it.value());
+    for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it) {
+        m_conversations->setUnread(it.key(), it.value());
+        if (m_contacts)
+            m_contacts->setUnread(it.key(), it.value());
+    }
+}
+
 void AppController::onDaemonReady()
 {
     m_identityPkHex = QString::fromLatin1(m_core->identityPkHex());
@@ -1256,13 +1369,16 @@ void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
 {
     m_contactNames.clear();
     m_contactAutoDownload.clear();
+    m_contactOrder.clear();
     for (const ContactEntry &c : list) {
         const QString pk = QString::fromLatin1(c.pk.toHex());
         m_contactNames.insert(pk, c.name);
         m_contactAutoDownload.insert(pk, c.autoDownload);
+        m_contactOrder.append(pk);
     }
 
     m_contacts->setContacts(list);
+    rebuildConversationList();
     for (int i = m_messages.size() - 1; i >= 0; --i) {
         const StoredMessage &sm = m_messages.at(i);
         if (!m_contactNames.contains(sm.peerPkHex))
@@ -1278,17 +1394,12 @@ void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
             sm.peerPkHex, parsed.text.isEmpty() ? QStringLiteral("[media]")
                                                 : parsed.text);
     }
-    for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it)
+    for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it) {
         m_contacts->setUnread(it.key(), it.value());
-    refreshEndorsementSummary();
-
-    if (!m_currentPeerPk.isEmpty()) {
-        const QString newName = cleanDisplayName(m_currentPeerPk, m_contactNames.value(m_currentPeerPk));
-        if (newName != m_currentPeerName) {
-            m_currentPeerName = newName;
-            emit currentPeerChanged();
-        }
+        m_conversations->setUnread(it.key(), it.value());
     }
+    refreshEndorsementSummary();
+    syncCurrentPeer();
     refreshFeed();
 }
 
@@ -1380,15 +1491,20 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
 
     const ParsedMessage parsed = parseMessageRaw(body);
     const QString preview = parsed.text.isEmpty() ? QStringLiteral("[media]") : parsed.text;
+    rebuildConversationList();
     m_contacts->setLastMessage(peer, preview);
-    const QString notifyName = cleanDisplayName(peer, m_contactNames.value(peer));
+    m_conversations->setLastMessage(peer, preview);
+    const QString notifyName = peerDisplayName(peer);
     emit notificationRequested(notifyName, preview.left(180));
     if (m_currentPeerPk == peer) {
         rebuildConversation();
-    } else if (m_contactNames.contains(peer)) {
+    } else {
+        /* Incoming messages from non-contacts are real message requests:
+           surface them in Messages and count unread until opened. */
         const int unread = m_unread.value(peer, 0) + 1;
         m_unread.insert(peer, unread);
         m_contacts->setUnread(peer, unread);
+        m_conversations->setUnread(peer, unread);
         updateUnreadTotal();
     }
     refreshFeed();
@@ -1701,13 +1817,18 @@ void AppController::applyOwnSyncState(const QByteArray &json)
         });
         m_contactNames.remove(pk);
         m_contactAutoDownload.remove(pk);
+        m_contactOrder.removeAll(pk);
         m_unread.remove(pk);
         if (m_removedContacts.insert(pk) != m_removedContacts.end())
             saveRemovedContacts();
         contactsChanged = true;
     }
-    if (contactsChanged)
+    if (contactsChanged) {
+        rebuildConversationList();
+        refreshEndorsementSummary();
+        syncCurrentPeer();
         m_core->refreshContacts();
+    }
 
     bool readChanged = false;
     for (auto it = state.readState.constBegin(); it != state.readState.constEnd();
@@ -1769,19 +1890,25 @@ void AppController::applyOwnSyncState(const QByteArray &json)
             peer != m_currentPeerPk) {
             const int unread = m_unread.value(peer, 0) + 1;
             m_unread.insert(peer, unread);
-            m_contacts->setUnread(peer, unread);
         }
     }
+    if (messagesAdded)
+        rebuildConversationList();
     for (const QString &peer : touchedPeers) {
         for (int i = m_messages.size() - 1; i >= 0; --i) {
             if (m_messages.at(i).peerPkHex != peer)
                 continue;
             const ParsedMessage parsed = parseMessageRaw(m_messages.at(i).text);
-            m_contacts->setLastMessage(
-                peer, parsed.text.isEmpty() ? QStringLiteral("[media]")
-                                            : parsed.text);
+            const QString preview = parsed.text.isEmpty()
+                                        ? QStringLiteral("[media]") : parsed.text;
+            m_contacts->setLastMessage(peer, preview);
+            m_conversations->setLastMessage(peer, preview);
             break;
         }
+    }
+    for (auto it = m_unread.constBegin(); it != m_unread.constEnd(); ++it) {
+        m_contacts->setUnread(it.key(), it.value());
+        m_conversations->setUnread(it.key(), it.value());
     }
     for (const QJsonValue &ev : state.endorsements) {
         const QJsonObject e = ev.toObject();
@@ -2613,6 +2740,9 @@ void AppController::refreshFeed()
             post.authorPk = QString::fromStdString(e.author);
             post.authorName = nameFor(post.authorPk);
             post.self = post.authorPk == selfPk;
+            post.authorProfileKnown = profileNames.contains(post.authorPk);
+            post.authorInContacts = post.authorPk != selfPk &&
+                                    contactNames.contains(post.authorPk);
             post.timestamp = static_cast<qint64>(e.ts);
             post.text = QString::fromStdString(e.text);
             post.title = QString();
@@ -2674,6 +2804,8 @@ void AppController::refreshFeed()
             pm.insert(QStringLiteral("infohash"), QString());
             pm.insert(QStringLiteral("authorPk"), post.authorPk);
             pm.insert(QStringLiteral("authorName"), post.authorName);
+            pm.insert(QStringLiteral("authorProfileKnown"), post.authorProfileKnown);
+            pm.insert(QStringLiteral("authorInContacts"), post.authorInContacts);
             pm.insert(QStringLiteral("timestamp"), post.timestamp);
             pm.insert(QStringLiteral("text"), post.text);
             pm.insert(QStringLiteral("media"), post.media);
@@ -2921,7 +3053,7 @@ void AppController::refreshFeed()
         QMetaObject::invokeMethod(this,
             [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
              catalogCollections, contactShares, directoriesToApply,
-             discoveredContactNames]() mutable {
+             discoveredContactNames, profileNames]() mutable {
                 m_feedPending = false;
                 for (const auto &pair : directoriesToApply)
                     applyContactDirectorySnapshot(pair.first, pair.second);
@@ -2958,6 +3090,18 @@ void AppController::refreshFeed()
                         post.embedded[ei] = emb;
                     }
                 }
+                bool peerNamesChanged = false;
+                for (auto pit = profileNames.constBegin();
+                     pit != profileNames.constEnd(); ++pit) {
+                    const QString pk = lowerStr(pit.key());
+                    const QString nm = pit.value().trimmed();
+                    if (pk.isEmpty() || nm.isEmpty())
+                        continue;
+                    if (m_peerProfileNames.value(pk) != nm) {
+                        m_peerProfileNames.insert(pk, nm);
+                        peerNamesChanged = true;
+                    }
+                }
                 bool contactNamesChanged = false;
                 for (auto nit = discoveredContactNames.constBegin();
                      nit != discoveredContactNames.constEnd(); ++nit) {
@@ -2979,6 +3123,11 @@ void AppController::refreshFeed()
                             autoDl ? 1 : 0);
                     });
                     contactNamesChanged = true;
+                }
+                if (contactNamesChanged || peerNamesChanged) {
+                    rebuildConversationList();
+                    refreshEndorsementSummary();
+                    syncCurrentPeer();
                 }
                 if (contactNamesChanged) {
                     m_core->refreshContacts();
@@ -5107,12 +5256,17 @@ void AppController::addContact(const QString &pkHex, const QString &name, bool a
         p2pp_daemon_set_contact_auto_download(d,
             reinterpret_cast<const uint8_t *>(pk.constData()), autoDownload ? 1 : 0);
     });
-    m_core->refreshContacts();
     const QString key = pkHex.trimmed().toLower();
     m_contactNames.insert(key, nm);
     m_contactAutoDownload.insert(key, autoDownload);
+    if (!m_contactOrder.contains(key))
+        m_contactOrder.append(key);
     if (m_removedContacts.remove(key))
         saveRemovedContacts();
+    rebuildConversationList();
+    refreshEndorsementSummary();
+    syncCurrentPeer();
+    m_core->refreshContacts();
     scheduleOwnStateSync();
     toast(QStringLiteral("Contact added"));
     refreshFeed();
@@ -5131,13 +5285,19 @@ void AppController::editContact(const QString &pkHex, const QString &name, bool 
         p2pp_daemon_set_contact_auto_download(d,
             reinterpret_cast<const uint8_t *>(pk.constData()), autoDownload ? 1 : 0);
     });
-    m_core->refreshContacts();
     m_contactNames.insert(key, nm);
     m_contactAutoDownload.insert(key, autoDownload);
+    if (!m_contactOrder.contains(key))
+        m_contactOrder.append(key);
     if (m_removedContacts.remove(key))
         saveRemovedContacts();
+    rebuildConversationList();
+    refreshEndorsementSummary();
+    syncCurrentPeer();
+    m_core->refreshContacts();
     scheduleOwnStateSync();
     toast(QStringLiteral("Contact updated"));
+    refreshFeed();
 }
 
 void AppController::removeContact(const QString &pkHex)
@@ -5149,15 +5309,21 @@ void AppController::removeContact(const QString &pkHex)
     m_core->postAction([pk](p2pp_daemon_t *d) {
         p2pp_daemon_remove_contact(d, reinterpret_cast<const uint8_t *>(pk.constData()));
     });
-    m_core->refreshContacts();
     m_contactNames.remove(key);
     m_contactAutoDownload.remove(key);
+    m_contactOrder.removeAll(key);
     if (m_removedContacts.insert(key) != m_removedContacts.end())
         saveRemovedContacts();
-    if (m_currentPeerPk == key)
+    rebuildConversationList();
+    refreshEndorsementSummary();
+    if (m_currentPeerPk == key && !m_conversations->containsPk(key))
         selectConversation(QString());
+    else
+        syncCurrentPeer();
+    m_core->refreshContacts();
     scheduleOwnStateSync();
     toast(QStringLiteral("Contact removed"));
+    refreshFeed();
 }
 
 void AppController::loadAutoShare()
@@ -5325,26 +5491,41 @@ void AppController::loadEndorsements()
             v.toObject().value(QStringLiteral("withdrawal_token")).toString();
         if (token.isEmpty() && withdrawal.isEmpty())
             continue;
-        p2pp_endorsement_t e;
         const char *reason = nullptr;
+        p2pp_endorsement_t e;
+        bool haveToken = false;
+        QString id;
         if (!token.isEmpty()) {
             if (!p2pp_endorsement_verify(token.toUtf8().constData(), now,
                                          P2PP_CLOCK_SKEW_SECONDS, &e, &reason))
                 continue;
-            EndorsementRecord &rec = m_endorsements[QString::fromLatin1(e.id)];
-            rec.token = token;
-            if (!withdrawal.isEmpty()) {
-                p2pp_endorsement_withdrawal_t w;
-                if (p2pp_endorsement_withdrawal_verify(
-                        withdrawal.toUtf8().constData(), now,
-                        P2PP_CLOCK_SKEW_SECONDS, &w, &reason) &&
-                    QString::fromLatin1(w.endorsement_id) ==
-                        QString::fromLatin1(e.id) &&
-                    std::memcmp(e.endorser_identity, w.endorser_identity, 32) == 0 &&
-                    std::memcmp(e.subject_identity, w.subject_identity, 32) == 0)
-                    rec.withdrawalToken = withdrawal;
+            id = QString::fromLatin1(e.id);
+            haveToken = true;
+        }
+        bool haveWithdrawal = false;
+        if (!withdrawal.isEmpty()) {
+            p2pp_endorsement_withdrawal_t w;
+            if (p2pp_endorsement_withdrawal_verify(
+                    withdrawal.toUtf8().constData(), now,
+                    P2PP_CLOCK_SKEW_SECONDS, &w, &reason)) {
+                if (haveToken) {
+                    if (QString::fromLatin1(w.endorsement_id) == id &&
+                        std::memcmp(e.endorser_identity, w.endorser_identity, 32) == 0 &&
+                        std::memcmp(e.subject_identity, w.subject_identity, 32) == 0)
+                        haveWithdrawal = true;
+                } else {
+                    id = QString::fromLatin1(w.endorsement_id);
+                    haveWithdrawal = true;
+                }
             }
         }
+        if (id.isEmpty() || (!haveToken && !haveWithdrawal))
+            continue;
+        EndorsementRecord &rec = m_endorsements[id];
+        if (haveToken)
+            rec.token = token;
+        if (haveWithdrawal)
+            rec.withdrawalToken = withdrawal;
     }
     refreshEndorsementSummary();
 }
@@ -5353,6 +5534,8 @@ void AppController::saveEndorsements() const
 {
     QJsonArray arr;
     for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
+        if (it.value().token.isEmpty() && it.value().withdrawalToken.isEmpty())
+            continue;
         QJsonObject o;
         o.insert(QStringLiteral("token"), it.value().token);
         o.insert(QStringLiteral("withdrawal_token"), it.value().withdrawalToken);
@@ -5364,6 +5547,8 @@ void AppController::saveEndorsements() const
     if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
         return;
     f.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    f.close();
+    f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 }
 
 void AppController::applyEndorsementToken(const QString &token,
@@ -5377,7 +5562,17 @@ void AppController::applyEndorsementToken(const QString &token,
                                      P2PP_CLOCK_SKEW_SECONDS, &e, &reason))
             return;
         const QString id = QString::fromLatin1(e.id);
-        m_endorsements[id].token = token;
+        EndorsementRecord &rec = m_endorsements[id];
+        rec.token = token;
+        if (!rec.withdrawalToken.isEmpty()) {
+            p2pp_endorsement_withdrawal_t w;
+            if (p2pp_endorsement_withdrawal_from_token(
+                    rec.withdrawalToken.toUtf8().constData(), &w) != 0 ||
+                QString::fromLatin1(w.endorsement_id) != id ||
+                std::memcmp(e.endorser_identity, w.endorser_identity, 32) != 0 ||
+                std::memcmp(e.subject_identity, w.subject_identity, 32) != 0)
+                rec.withdrawalToken.clear();
+        }
     }
     if (!withdrawalToken.isEmpty()) {
         p2pp_endorsement_withdrawal_t w;
@@ -5406,11 +5601,12 @@ void AppController::applyEndorsementToken(const QString &token,
 void AppController::refreshEndorsementSummary()
 {
     const QString own = lowerStr(m_identityPkHex);
-    QHash<QString, int> contactCounts;
+    QHash<QString, QSet<QString>> subjectEndorsers;
     QHash<QString, bool> selfEndorsed;
     QSet<QString> endorsedContacts;
     QHash<QString, QString> ownIds;
-    int ownReceived = 0;
+    QHash<QString, uint64_t> ownIdIssued;
+    QSet<QString> ownEndorserPks;
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
         const EndorsementRecord &rec = it.value();
@@ -5440,23 +5636,55 @@ void AppController::refreshEndorsementSummary()
         if (endorser == own && !subject.isEmpty()) {
             selfEndorsed[subject] = true;
             endorsedContacts.insert(subject);
-            ownIds[subject] = it.key();
+            const uint64_t issued = static_cast<uint64_t>(e.issued_at);
+            if (!ownIds.contains(subject) ||
+                issued >= ownIdIssued.value(subject, 0)) {
+                ownIds[subject] = it.key();
+                ownIdIssued[subject] = issued;
+            }
         } else if (m_contactNames.contains(endorser)) {
-            contactCounts[subject] = contactCounts.value(subject) + 1;
+            /* Count unique trusted contacts, not duplicate endorsement tokens. */
+            subjectEndorsers[subject].insert(endorser);
             if (subject == own)
-                ownReceived++;
+                ownEndorserPks.insert(endorser);
         }
     }
     m_endorsedContacts = endorsedContacts;
     for (auto it = m_contactNames.constBegin(); it != m_contactNames.constEnd(); ++it) {
         const QString pk = lowerStr(it.key());
-        m_contacts->setEndorsement(pk, contactCounts.value(pk, 0),
+        const QSet<QString> endorsers = subjectEndorsers.value(pk);
+        QStringList names;
+        for (const QString &epk : endorsers)
+            names.append(peerDisplayName(epk));
+        names.sort(Qt::CaseInsensitive);
+        m_contacts->setEndorsement(pk, endorsers.size(),
                                    selfEndorsed.value(pk, false),
-                                   ownIds.value(pk, QString()));
+                                   ownIds.value(pk, QString()),
+                                   names.join(QStringLiteral(", ")));
     }
+    QStringList ownPks = ownEndorserPks.values();
+    std::sort(ownPks.begin(), ownPks.end(), [this](const QString &a, const QString &b) {
+        return peerDisplayName(a).localeAwareCompare(peerDisplayName(b)) < 0;
+    });
+    QVariantList ownList;
+    for (const QString &pk : ownPks) {
+        QVariantMap item;
+        item.insert(QStringLiteral("identity"), pk);
+        item.insert(QStringLiteral("name"), peerDisplayName(pk));
+        ownList.append(item);
+    }
+    const int ownReceived = ownPks.size();
+    bool changed = false;
     if (m_ownEndorsementCount != ownReceived) {
         m_ownEndorsementCount = ownReceived;
+        changed = true;
     }
+    if (m_ownEndorsers != ownList) {
+        m_ownEndorsers = ownList;
+        changed = true;
+    }
+    if (changed)
+        emit endorsementsChanged();
 }
 
 void AppController::createEndorsement(const QString &pkHex,
@@ -5473,6 +5701,43 @@ void AppController::createEndorsement(const QString &pkHex,
     const QString role = roleClaim.trimmed();
     const QString noteText = note.trimmed().left(511);
     const QString selfPk = lowerStr(m_identityPkHex);
+    /* One active self endorsement per (endorser, subject): signing again
+       replaces the previous claim instead of inflating contact counts. */
+    QStringList previousIds;
+    const uint64_t nowCheck = static_cast<uint64_t>(std::time(nullptr));
+    for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
+        const EndorsementRecord &rec = it.value();
+        if (rec.token.isEmpty())
+            continue;
+        p2pp_endorsement_t old;
+        if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &old) != 0)
+            continue;
+        const QString endorser = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(old.endorser_identity), 32).toHex());
+        const QString oldSubject = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(old.subject_identity), 32).toHex());
+        if (endorser != selfPk || oldSubject != subject)
+            continue;
+        const bool expired = old.expires_at != 0 &&
+            nowCheck > old.expires_at + P2PP_CLOCK_SKEW_SECONDS;
+        if (expired)
+            continue;
+        bool withdrawn = false;
+        if (!rec.withdrawalToken.isEmpty()) {
+            p2pp_endorsement_withdrawal_t w;
+            if (p2pp_endorsement_withdrawal_from_token(
+                    rec.withdrawalToken.toUtf8().constData(), &w) == 0 &&
+                QString::fromLatin1(w.endorsement_id) == it.key() &&
+                std::memcmp(old.endorser_identity, w.endorser_identity, 32) == 0 &&
+                std::memcmp(old.subject_identity, w.subject_identity, 32) == 0)
+                withdrawn = true;
+        }
+        if (!withdrawn)
+            previousIds.append(it.key());
+    }
+    for (const QString &oldId : previousIds)
+        withdrawEndorsementWithReason(oldId, QStringLiteral("superseded"), false);
+
     m_core->postAction([this, subject, nm, role, noteText, selfPk](p2pp_daemon_t *d) {
         const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
         if (!identity)
@@ -5567,10 +5832,64 @@ void AppController::withdrawEndorsement(const QString &endorsementId)
     p2pp_endorsement_t target;
     if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &target) != 0)
         return;
+    const QString targetSubject = QString::fromLatin1(
+        QByteArray(reinterpret_cast<const char *>(target.subject_identity), 32).toHex());
+    const QString own = lowerStr(m_identityPkHex);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    QStringList ids;
+    ids.append(id);
+    /* The People dialog presents one endorsement per contact. Also withdraw
+       any legacy duplicate active claims by this identity for the same
+       subject so one Withdraw click clears the relationship cleanly. */
+    for (auto it = m_endorsements.constBegin(); it != m_endorsements.constEnd(); ++it) {
+        if (it.key() == id || it.value().token.isEmpty())
+            continue;
+        p2pp_endorsement_t old;
+        if (p2pp_endorsement_from_token(it.value().token.toUtf8().constData(), &old) != 0)
+            continue;
+        const QString endorser = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(old.endorser_identity), 32).toHex());
+        const QString oldSubject = QString::fromLatin1(
+            QByteArray(reinterpret_cast<const char *>(old.subject_identity), 32).toHex());
+        if (endorser != own || oldSubject != targetSubject)
+            continue;
+        if (old.expires_at != 0 && now > old.expires_at + P2PP_CLOCK_SKEW_SECONDS)
+            continue;
+        bool withdrawn = false;
+        if (!it.value().withdrawalToken.isEmpty()) {
+            p2pp_endorsement_withdrawal_t w;
+            if (p2pp_endorsement_withdrawal_from_token(
+                    it.value().withdrawalToken.toUtf8().constData(), &w) == 0 &&
+                QString::fromLatin1(w.endorsement_id) == it.key() &&
+                std::memcmp(old.endorser_identity, w.endorser_identity, 32) == 0 &&
+                std::memcmp(old.subject_identity, w.subject_identity, 32) == 0)
+                withdrawn = true;
+        }
+        if (!withdrawn)
+            ids.append(it.key());
+    }
+    for (int i = 0; i < ids.size(); ++i)
+        withdrawEndorsementWithReason(ids.at(i), QStringLiteral("withdrawn"), i == 0);
+}
+
+void AppController::withdrawEndorsementWithReason(const QString &endorsementId,
+                                                  const QString &reasonText,
+                                                  bool announce)
+{
+    const QString id = lowerStr(endorsementId.trimmed());
+    const EndorsementRecord rec = m_endorsements.value(id);
+    if (rec.token.isEmpty()) {
+        if (announce)
+            toast(QStringLiteral("Endorsement not found"));
+        return;
+    }
+    p2pp_endorsement_t target;
+    if (p2pp_endorsement_from_token(rec.token.toUtf8().constData(), &target) != 0)
+        return;
     const QByteArray targetBytes(rec.token.toUtf8());
     const QString subject = QString::fromLatin1(
         QByteArray(reinterpret_cast<const char *>(target.subject_identity), 32).toHex());
-    m_core->postAction([this, id, targetBytes, subject](p2pp_daemon_t *d) {
+    m_core->postAction([this, id, targetBytes, subject, reasonText, announce](p2pp_daemon_t *d) {
         const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
         p2pp_endorsement_t e;
         if (!identity ||
@@ -5580,9 +5899,11 @@ void AppController::withdrawEndorsement(const QString &endorsementId)
         DesktopSignerFields sf;
         QString err;
         if (!fillDesktopSigner(d, sf, err)) {
-            QMetaObject::invokeMethod(this, [this, err]() {
-                toast(QStringLiteral("Withdrawal failed: ") + err);
-            }, Qt::QueuedConnection);
+            if (announce) {
+                QMetaObject::invokeMethod(this, [this, err]() {
+                    toast(QStringLiteral("Withdrawal failed: ") + err);
+                }, Qt::QueuedConnection);
+            }
             return;
         }
         p2pp_endorsement_withdrawal_t w;
@@ -5594,7 +5915,8 @@ void AppController::withdrawEndorsement(const QString &endorsementId)
         std::memcpy(w.endorser_root_pk, sf.rootPk, 32);
         std::memcpy(w.subject_identity, e.subject_identity, 32);
         w.issued_at = static_cast<uint64_t>(std::time(nullptr));
-        std::snprintf(w.reason, sizeof(w.reason), "%s", "withdrawn");
+        std::snprintf(w.reason, sizeof(w.reason), "%s",
+                      reasonText.toUtf8().constData());
         w.root_chain_count = sf.chainCount;
         for (size_t i = 0; i < sf.chainCount; i++)
             std::memcpy(w.root_chain_tokens[i], sf.chainTokens[i], 1024);
@@ -5619,9 +5941,10 @@ void AppController::withdrawEndorsement(const QString &endorsementId)
         const QString token = QString::fromUtf8(tok);
         std::free(tok);
         broadcastDesktopEnvelope(d, "withdrawal", token.toUtf8(), subject);
-        QMetaObject::invokeMethod(this, [this, token]() {
+        QMetaObject::invokeMethod(this, [this, token, announce]() {
             applyEndorsementToken(QString(), token);
-            toast(QStringLiteral("Endorsement withdrawn"));
+            if (announce)
+                toast(QStringLiteral("Endorsement withdrawn"));
         }, Qt::QueuedConnection);
     });
 }
@@ -5633,10 +5956,11 @@ void AppController::selectConversation(const QString &pkHex)
     if (key.isEmpty()) {
         m_currentPeerName.clear();
     } else {
-        m_currentPeerName = cleanDisplayName(key, m_contactNames.value(key));
+        m_currentPeerName = peerDisplayName(key);
         if (m_unread.value(key, 0) > 0) {
             m_unread.insert(key, 0);
             m_contacts->clearUnread(key);
+            m_conversations->clearUnread(key);
             updateUnreadTotal();
         }
         const quint64 now =
@@ -5673,6 +5997,8 @@ void AppController::sendMessage(const QString &text)
     scheduleOwnStateSync();
     const QString peer = m_currentPeerPk;
     m_contacts->setLastMessage(peer, body);
+    rebuildConversationList();
+    m_conversations->setLastMessage(peer, body);
 
     const QByteArray utf8 = body.toUtf8();
     m_core->postAction([this, pk, utf8, peer](p2pp_daemon_t *d) {
@@ -5798,9 +6124,12 @@ void AppController::sendMessageWithMediaList(const QString &text,
                 savePersistedMessages();
                 scheduleOwnStateSync();
                 const ParsedMessage parsed = parseMessageRaw(rawPayload);
-                m_contacts->setLastMessage(peer, parsed.text.isEmpty()
-                                                     ? QStringLiteral("[media]")
-                                                     : parsed.text);
+                const QString preview = parsed.text.isEmpty()
+                                            ? QStringLiteral("[media]")
+                                            : parsed.text;
+                m_contacts->setLastMessage(peer, preview);
+                rebuildConversationList();
+                m_conversations->setLastMessage(peer, preview);
                 rebuildConversation();
                 refreshFeed();
             }, Qt::QueuedConnection);

@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.2" date="2026-12-24">
+        <description>
+            <p>Peer-relations bugfix release: non-contact messages now appear as message requests with unread counts and an Add contact action; feed posts expose the author's profile information and allow adding the author as a contact; contact additions/removals keep message history visible; endorsements count unique trusted contacts, list endorser names, replace previous active endorsements when re-signing, and refresh immediately after contacts change. Server/Web UI match the same endorsement and add-contact behavior.</p>
+        </description>
+    </release>
     <release version="0.4.1" date="2026-12-24">
         <description>
             <p>Bugfix and mobile UX release: fixed first-use and rotated Android QR camera preview/decoding, wrapped full public keys and moved device/profile internals to Expert, fixed post-quality assessment state persistence and icon-only actions, hid secondary descriptions behind question-mark info buttons, added swipe navigation between mobile tabs, made the feed composer on-demand with a + button, added full post retention details, auto-filled contact names from signed profiles, added Settings identity-anchor linking/migration, and refined space/compact layouts.</p>

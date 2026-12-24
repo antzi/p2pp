@@ -1052,6 +1052,16 @@ Implemented in `core/include/p2pp/identity.h`, `core/src/identity.c`,
   catalog sync and pull-based synthesis; outreach remains a manual message so
   popular identities and contact requests cannot be turned into notification
   spam.
+- **Peer-relation semantics (0.4.2):** a contact is a local, one-sided trust
+  entry; adding someone never silently adds the reverse relation or sends a
+  notification. Instead, incoming non-contact messages are persisted and
+  surfaced as message requests with unread state and an Add contact action,
+  feed posts expose the author profile and Add person action, and removing a
+  contact retains message history. Endorsements are evaluated per unique
+  trusted endorser identity (not per token): Profile/People/Web UI list who
+  endorsed, re-signing replaces the previous active self endorsement, and
+  withdrawing clears legacy duplicate self claims for that subject. Adding a
+  contact immediately refreshes the own endorsement summary.
 - **Tests:** new C unit `test_endorsement` (root/device signatures, claims,
   content-id determinism, tamper/expiry/future/self checks, missing `endorse`
   capability rejection, withdrawals) and multi-peer `endorse` scenario /

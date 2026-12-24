@@ -690,8 +690,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.4.1" and
-          "VERSION 0.4.1" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.4.2" and
+          "VERSION 0.4.2" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

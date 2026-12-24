@@ -17,7 +17,7 @@
 #include "theme.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.1"
+#define PEERIA_VERSION "0.4.2"
 #endif
 
 static void copyDirRecursive(const QString &src, const QString &dst)
@@ -64,6 +64,7 @@ int main(int argc, char *argv[])
     engine.rootContext()->setContextProperty(QStringLiteral("app"), &controller);
     engine.rootContext()->setContextProperty(QStringLiteral("torrents"), controller.torrents());
     engine.rootContext()->setContextProperty(QStringLiteral("contacts"), controller.contacts());
+    engine.rootContext()->setContextProperty(QStringLiteral("conversations"), controller.conversations());
     engine.rootContext()->setContextProperty(QStringLiteral("contactShares"), controller.contactShares());
     engine.rootContext()->setContextProperty(QStringLiteral("feed"), controller.feed());
     engine.rootContext()->setContextProperty(QStringLiteral("conversation"), controller.conversation());

@@ -7,7 +7,9 @@
 #include <QVector>
 #include "contact_entry.h"
 
-/* Contacts shown as People and as conversation targets. */
+/* Contacts shown in People and conversation targets in Messages.
+   Conversation entries may also represent known non-contact peers with
+   pending messages (isContact == false). */
 class ContactModel : public QAbstractListModel {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY countChanged)
@@ -24,6 +26,8 @@ public:
         EndorsementCountRole,
         EndorsedByMeRole,
         OwnEndorsementIdRole,
+        EndorserNamesRole,
+        IsContactRole,
     };
 
     explicit ContactModel(QObject *parent = nullptr);
@@ -35,11 +39,14 @@ public:
     int count() const { return m_entries.size(); }
 
     void setContacts(const QVector<ContactEntry> &contacts);
+    void setConversations(const QVector<ContactEntry> &contacts,
+                          const QVector<ContactEntry> &otherPeers);
     void setUnread(const QString &pkHex, int unread);
     void clearUnread(const QString &pkHex);
     void setLastMessage(const QString &pkHex, const QString &text);
     void setEndorsement(const QString &pkHex, int count, bool endorsedByMe,
-                        const QString &ownEndorsementId);
+                        const QString &ownEndorsementId,
+                        const QString &endorserNames = QString());
     bool containsPk(const QString &pkHex) const;
 
 signals:
@@ -55,9 +62,13 @@ private:
         int endorsementCount = 0;
         bool endorsedByMe = false;
         QString ownEndorsementId;
+        QString endorserNames;
+        bool isContact = true;
     };
 
     int rowFor(const QString &pkHex) const;
+    void replaceEntries(const QVector<ContactEntry> &contacts,
+                        const QVector<ContactEntry> &otherPeers);
     static QString displayNameFor(const Entry &e);
 
     QVector<Entry> m_entries;

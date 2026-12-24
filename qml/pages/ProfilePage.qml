@@ -19,6 +19,15 @@ Item {
         shareCardDialog.open();
     }
 
+    function ownEndorserNames() {
+        var parts = [];
+        for (var i = 0; i < app.ownEndorsers.length; i++) {
+            var item = app.ownEndorsers[i];
+            parts.push(item.name || (item.identity || "").substring(0, 8));
+        }
+        return parts.join(", ");
+    }
+
     PageHeader {
         id: header
         anchors.left: parent.left
@@ -293,6 +302,16 @@ Item {
                         color: app.ownEndorsementCount > 0 ? theme.green : theme.amber
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
+                    }
+                    Text {
+                        visible: app.ownEndorsers.length > 0
+                        Layout.fillWidth: true
+                        text: "From: " + root.ownEndorserNames()
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Endorsed by: " + root.ownEndorserNames()
                     }
                 }
             }

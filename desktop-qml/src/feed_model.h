@@ -13,6 +13,8 @@ struct FeedPost {
     QString authorPk;
     QString authorName;
     bool self = false;
+    bool authorProfileKnown = false;
+    bool authorInContacts = false;
     qint64 timestamp = 0;
     QString text;
     QString title;
@@ -35,6 +37,8 @@ public:
         AuthorPkRole,
         AuthorNameRole,
         SelfRole,
+        AuthorProfileKnownRole,
+        AuthorInContactsRole,
         TimestampRole,
         TextRole,
         TitleRole,

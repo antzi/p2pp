@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
+import "../dialogs"
 
 Item {
     id: root
@@ -18,6 +19,10 @@ Item {
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     property bool composerOpen: false
+    property string peerProfilePk: ""
+    property string peerProfileName: ""
+    property bool peerProfileIsContact: false
+    property bool peerProfileKnown: false
     signal navigate(int page)
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
     property var galleryHoverItem: null
@@ -38,6 +43,19 @@ Item {
     function focusComposer() {
         root.composerOpen = true;
         Qt.callLater(function() { postText.forceActiveFocus(); });
+    }
+
+    function openPeerProfile(pk, name, inContacts, profileKnown) {
+        root.peerProfilePk = pk || "";
+        root.peerProfileName = name || "";
+        root.peerProfileIsContact = inContacts === true;
+        root.peerProfileKnown = profileKnown === true;
+        peerProfileDialog.open();
+    }
+
+    function openAddContact(pk, name, profileKnown) {
+        contactDialog.openForAdd(pk || "",
+                                 profileKnown === true ? (name || "") : "");
     }
 
     Shortcut {
@@ -1250,71 +1268,111 @@ Item {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 10
+                        spacing: 8
 
-                        Avatar {
-                            name: model.authorName
-                            pk: model.authorPk
-                            size: 38
-                        }
-                        ColumnLayout {
+                        RowLayout {
+                            id: authorInfo
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            spacing: 1
-                            RowLayout {
+                            spacing: 10
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "View profile of " + model.authorName
+                            Accessible.focusable: true
+
+                            Avatar {
+                                name: model.authorName
+                                pk: model.authorPk
+                                size: 38
+                            }
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                spacing: 6
+                                Layout.minimumWidth: 0
+                                spacing: 1
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: model.authorName
+                                        color: theme.text
+                                        font.pixelSize: 14
+                                        font.weight: Font.DemiBold
+                                        elide: Text.ElideRight
+                                        maximumLineCount: 1
+                                    }
+                                    Rectangle {
+                                        visible: model.selfPost
+                                        width: selfTxt.implicitWidth + 14
+                                        height: 18
+                                        radius: 9
+                                        color: theme.accentSoft
+                                        Text {
+                                            id: selfTxt
+                                            anchors.centerIn: parent
+                                            text: "Your post"
+                                            color: theme.accent
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                    Rectangle {
+                                        visible: model.repostOf.length > 0
+                                        width: repostTxt.implicitWidth + 14
+                                        height: 18
+                                        radius: 9
+                                        color: theme.surfaceAlt
+                                        border.width: 1
+                                        border.color: theme.border
+                                        Text {
+                                            id: repostTxt
+                                            anchors.centerIn: parent
+                                            text: "Shared post"
+                                            color: theme.textMuted
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                }
                                 Text {
                                     Layout.fillWidth: true
-                                    text: model.authorName
-                                    color: theme.text
-                                    font.pixelSize: 14
-                                    font.weight: Font.DemiBold
+                                    text: root.formatTimestamp(model.timestamp) +
+                                          ((model.title && model.text) ? " · " + model.title : "") +
+                                          (!model.selfPost && !model.authorInContacts
+                                           ? " · not in contacts" : "")
+                                    color: !model.selfPost && !model.authorInContacts
+                                           ? theme.amber : theme.textMuted
+                                    font.pixelSize: 11
                                     elide: Text.ElideRight
                                     maximumLineCount: 1
                                 }
-                                Rectangle {
-                                    visible: model.selfPost
-                                    width: selfTxt.implicitWidth + 14
-                                    height: 18
-                                    radius: 9
-                                    color: theme.accentSoft
-                                    Text {
-                                        id: selfTxt
-                                        anchors.centerIn: parent
-                                        text: "Your post"
-                                        color: theme.accent
-                                        font.pixelSize: 10
-                                        font.weight: Font.DemiBold
+                            }
+
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: {
+                                    if (model.selfPost) {
+                                        root.navigate(4);
+                                        return;
                                     }
-                                }
-                                Rectangle {
-                                    visible: model.repostOf.length > 0
-                                    width: repostTxt.implicitWidth + 14
-                                    height: 18
-                                    radius: 9
-                                    color: theme.surfaceAlt
-                                    border.width: 1
-                                    border.color: theme.border
-                                    Text {
-                                        id: repostTxt
-                                        anchors.centerIn: parent
-                                        text: "Shared post"
-                                        color: theme.textMuted
-                                        font.pixelSize: 10
-                                        font.weight: Font.DemiBold
-                                    }
+                                    root.openPeerProfile(
+                                        model.authorPk, model.authorName,
+                                        model.authorInContacts, model.authorProfileKnown);
                                 }
                             }
-                            Text {
-                                Layout.fillWidth: true
-                                text: root.formatTimestamp(model.timestamp) +
-                                      ((model.title && model.text) ? " · " + model.title : "")
-                                color: theme.textMuted
-                                font.pixelSize: 11
-                                elide: Text.ElideRight
-                                maximumLineCount: 1
-                            }
+                        }
+
+                        AppButton {
+                            visible: !model.selfPost && !model.authorInContacts
+                            text: "Add"
+                            iconName: "plus"
+                            variant: "secondary"
+                            small: true
+                            accessibleName: "Add " + model.authorName + " as contact"
+                            onClicked: root.openAddContact(
+                                model.authorPk, model.authorName,
+                                model.authorProfileKnown)
                         }
                     }
 
@@ -1872,6 +1930,185 @@ Item {
 
     ImageViewer {
         id: imageViewer
+    }
+
+    Dialog {
+        id: peerProfileDialog
+        objectName: "peerProfileDialog"
+        width: Math.min(460, Overlay.overlay ? Overlay.overlay.width - 28 : 460)
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        padding: 22
+        closePolicy: Popup.CloseOnEscape
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle {
+            color: theme.surface
+            radius: 14
+            border.width: 1
+            border.color: theme.border
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 12
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+                Avatar {
+                    name: root.peerProfileName
+                    pk: root.peerProfilePk
+                    size: 56
+                }
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: 5
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.peerProfileName.length > 0
+                              ? root.peerProfileName
+                              : root.peerProfilePk.substring(0, 8)
+                        color: theme.text
+                        font.pixelSize: 18
+                        font.weight: Font.Bold
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                    RowLayout {
+                        spacing: 6
+                        Rectangle {
+                            width: contactStatusTxt.implicitWidth + 14
+                            height: 18
+                            radius: 9
+                            color: root.peerProfileIsContact ? theme.accentSoft
+                                                             : theme.surfaceAlt
+                            border.width: root.peerProfileIsContact ? 0 : 1
+                            border.color: theme.amber
+                            Text {
+                                id: contactStatusTxt
+                                anchors.centerIn: parent
+                                text: root.peerProfileIsContact
+                                      ? "In your contacts" : "Not in contacts"
+                                color: root.peerProfileIsContact ? theme.accent
+                                                                 : theme.amber
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                        Rectangle {
+                            visible: root.peerProfileKnown
+                            width: profileStatusTxt.implicitWidth + 14
+                            height: 18
+                            radius: 9
+                            color: theme.accentSoft
+                            Text {
+                                id: profileStatusTxt
+                                anchors.centerIn: parent
+                                text: "Signed profile"
+                                color: theme.accent
+                                font.pixelSize: 10
+                                font.weight: Font.DemiBold
+                            }
+                        }
+                    }
+                }
+                InfoTip {
+                    text: "Post authors can be added to your contacts from here. Adding a contact is a local decision and is not required for them to see your public posts; messages from people outside your contacts appear as message requests in Messages."
+                }
+            }
+
+            Text {
+                text: "Public key"
+                color: theme.textMuted
+                font.pixelSize: 12
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                implicitHeight: peerPkEdit.implicitHeight + 18
+                radius: 9
+                color: theme.bg
+                border.width: 1
+                border.color: theme.border
+                TextEdit {
+                    id: peerPkEdit
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 9
+                    readOnly: true
+                    selectByMouse: true
+                    text: root.peerProfilePk
+                    color: theme.text
+                    font.family: "monospace"
+                    font.pixelSize: 12
+                    wrapMode: TextEdit.WrapAnywhere
+                    activeFocusOnPress: false
+                    Accessible.role: Accessible.StaticText
+                    Accessible.name: "Public key " + root.peerProfilePk
+                }
+            }
+            Text {
+                visible: !root.peerProfileKnown
+                Layout.fillWidth: true
+                text: "No signed profile entry has been received from this person yet."
+                color: theme.textMuted
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+
+                AppButton {
+                    text: "Copy key"
+                    iconName: "copy"
+                    small: true
+                    accessibleName: "Copy public key"
+                    onClicked: app.copyText(root.peerProfilePk)
+                }
+                AppButton {
+                    visible: !root.peerProfileIsContact
+                    text: "Add person"
+                    iconName: "plus"
+                    variant: "primary"
+                    small: true
+                    keepText: true
+                    accessibleName: "Add " + root.peerProfileName + " to contacts"
+                    onClicked: {
+                        var prefill = root.peerProfileKnown ? root.peerProfileName : "";
+                        peerProfileDialog.close();
+                        contactDialog.openForAdd(root.peerProfilePk, prefill);
+                    }
+                }
+                AppButton {
+                    visible: root.peerProfileIsContact
+                    text: "Message"
+                    iconName: "messages"
+                    variant: "primary"
+                    small: true
+                    accessibleName: "Message " + root.peerProfileName
+                    onClicked: {
+                        app.selectConversation(root.peerProfilePk);
+                        root.navigate(1);
+                        peerProfileDialog.close();
+                    }
+                }
+                AppButton {
+                    text: "Close"
+                    variant: "ghost"
+                    small: true
+                    onClicked: peerProfileDialog.close()
+                }
+            }
+        }
+    }
+
+    ContactDialog {
+        id: contactDialog
+        objectName: "feedContactDialog"
     }
 
     /* Delayed tooltip for gallery tiles */

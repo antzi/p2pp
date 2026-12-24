@@ -49,8 +49,8 @@ Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
 # verify 16 KB page-size alignment of APK/AAB
-./scripts/check-android-16k.sh dist/peeria-0.4.1-android-arm64.apk \
-  dist/peeria-0.4.1-android-arm64.aab
+./scripts/check-android-16k.sh dist/peeria-0.4.2-android-arm64.apk \
+  dist/peeria-0.4.2-android-arm64.aab
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and

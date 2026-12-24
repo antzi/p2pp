@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <mutex>
@@ -24,7 +25,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.1"
+#define PEERIA_VERSION "0.4.2"
 #endif
 
 namespace {
@@ -584,7 +585,8 @@ std::string endorsementSummaryJson(const NodeSnapshot &snap,
                                    const std::string &subject_identity)
 {
     const std::string subject = lower(subject_identity);
-    int trusted_contacts = 0;
+    std::set<std::string> trusted_endorsers;
+    std::set<std::string> listed_endorsers;
     bool endorsed_by_me = false;
     bool fork_warning = false;
     std::ostringstream endorsers;
@@ -594,7 +596,10 @@ std::string endorsementSummaryJson(const NodeSnapshot &snap,
         if (e.subject_identity != subject) continue;
         if (e.withdrawn || e.expired) continue;
         if (e.self) endorsed_by_me = true;
-        if (!e.self && e.from_contact && e.trusted) trusted_contacts++;
+        if (!e.self && e.from_contact && e.trusted)
+            trusted_endorsers.insert(e.endorser_identity);
+        if (!listed_endorsers.insert(e.endorser_identity).second)
+            continue;
         if (!first) endorsers << ",";
         first = false;
         endorsers << "{\"identity\":" << quote(e.endorser_identity)
@@ -605,10 +610,10 @@ std::string endorsementSummaryJson(const NodeSnapshot &snap,
     endorsers << "]";
     for (const ForkWarningItem &fw : snap.fork_warnings)
         if (fw.identity_pk == subject) fork_warning = true;
-    const bool unendorsed = !endorsed_by_me && trusted_contacts == 0;
+    const bool unendorsed = !endorsed_by_me && trusted_endorsers.empty();
     std::ostringstream out;
     out << "{\"subject_identity\":" << quote(subject)
-        << ",\"trusted_contacts\":" << trusted_contacts
+        << ",\"trusted_contacts\":" << trusted_endorsers.size()
         << ",\"endorsed_by_me\":" << (endorsed_by_me ? "true" : "false")
         << ",\"unendorsed\":" << (unendorsed ? "true" : "false")
         << ",\"fork_warning\":" << (fork_warning ? "true" : "false")

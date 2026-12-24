@@ -158,6 +158,33 @@ int main(int argc, char **argv)
         c.clearUnread(keyA);
         CHECK(c.data(c.index(0, 0), ContactModel::UnreadRole).toInt() == 0,
               "unread cleared");
+
+        /* Conversation model can include non-contact message requests while
+           preserving unread/last-message state across refreshes. */
+        ContactEntry extra;
+        extra.pk = QByteArray(32, '\xcc');
+        extra.name = QStringLiteral("Carol");
+        const QString keyC = QString::fromLatin1(extra.pk.toHex());
+        c.setConversations(contacts, {extra});
+        CHECK(c.count() == 3, "conversation list includes contact and request");
+        CHECK(!c.data(c.index(0, 0), ContactModel::IsContactRole).toBool(),
+              "message request marked as non-contact");
+        CHECK(c.data(c.index(0, 0), ContactModel::DisplayNameRole).toString()
+                  == QStringLiteral("Carol"),
+              "message request display name");
+        c.setUnread(keyC, 3);
+        c.setLastMessage(keyC, QStringLiteral("pending hello"));
+        c.setEndorsement(keyC, 1, false, QString(), QStringLiteral("Alice"));
+        c.setConversations(contacts, {extra});
+        CHECK(c.data(c.index(0, 0), ContactModel::UnreadRole).toInt() == 3 &&
+              c.data(c.index(0, 0), ContactModel::LastMessageRole).toString()
+                  == QStringLiteral("pending hello"),
+              "message request state preserved on refresh");
+        CHECK(c.data(c.index(0, 0), ContactModel::EndorserNamesRole).toString()
+                  == QStringLiteral("Alice"),
+              "endorser names exposed by contact model");
+        CHECK(c.data(c.index(1, 0), ContactModel::IsContactRole).toBool(),
+              "contacts follow message requests in conversation list");
     }
 
     /* ContactShareModel: shared contact cards, provenance and profile status. */
@@ -235,6 +262,12 @@ int main(int argc, char **argv)
         CHECK(!f.data(idx, FeedModel::SelfRole).toBool(), "post self flag");
         CHECK(f.data(idx, FeedModel::MediaRole).toList().size() == 1,
               "post media list");
+        post.authorProfileKnown = true;
+        post.authorInContacts = true;
+        f.setPosts({post});
+        CHECK(f.data(f.index(0, 0), FeedModel::AuthorProfileKnownRole).toBool() &&
+              f.data(f.index(0, 0), FeedModel::AuthorInContactsRole).toBool(),
+              "post author profile/contact relation roles");
         CHECK(f.data(idx, FeedModel::MediaRole).toList().at(0).toMap()
                   .value(QStringLiteral("kind")).toString() == QStringLiteral("image"),
               "post media kind");

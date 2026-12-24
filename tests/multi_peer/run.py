@@ -2660,6 +2660,50 @@ def scenario_endorse(cluster: Cluster) -> None:
     check(alice_view["summary"]["trusted_contacts"] >= 1,
           "device-signed endorsement restores trusted support")
 
+    # Re-signing from the same identity replaces the previous active claim
+    # instead of counting twice; duplicates also never inflate contact counts.
+    phone_endorsed2 = phone.post("/api/endorsements", {
+        "subject": alice_pk,
+        "claims": [{"type": "role", "value": "linked-device-v2"}],
+        "note": "updated phone endorsement",
+    })
+    phone_endorsement_id2 = phone_endorsed2["endorsement"]["id"]
+    check(phone_endorsement_id2 != phone_endorsement_id,
+          "re-signing by same identity produces a fresh replacement endorsement")
+    wait_until(lambda: (lambda e: e and e.get("withdrawn"))(
+        has_endorsement(alice, phone_endorsement_id)), timeout=30,
+        description="old endorsement replaced on subject")
+    wait_until(lambda: (lambda e: e and not e.get("withdrawn"))(
+        has_endorsement(alice, phone_endorsement_id2)), timeout=30,
+        description="replacement endorsement reaches subject")
+    wait_until(lambda: (lambda e: e and e.get("withdrawn"))(
+        has_endorsement(carol, phone_endorsement_id)), timeout=30,
+        description="old endorsement replacement reaches viewer")
+    wait_until(lambda: (lambda e: e and not e.get("withdrawn"))(
+        has_endorsement(carol, phone_endorsement_id2)), timeout=30,
+        description="replacement endorsement reaches viewer")
+    alice_view = alice.get(f"/api/endorsements?subject={alice_pk}")
+    check(alice_view["summary"]["trusted_contacts"] == 1,
+          "replacement endorsement counts unique endorser once, not twice")
+    carol_view = carol.get(f"/api/endorsements?subject={alice_pk}")
+    check(carol_view["summary"]["trusted_contacts"] == 1 and
+          sum(1 for e in carol_view["summary"]["endorsers"]
+              if e["identity"] == bob_pk) == 1,
+          "viewer lists each endorser once and keeps trusted count at one")
+    phone.post("/api/endorsements/withdraw", {
+        "id": phone_endorsement_id2, "reason": "withdrawn after update",
+    })
+    wait_until(lambda: (lambda e: e and e.get("withdrawn"))(
+        has_endorsement(alice, phone_endorsement_id2)), timeout=30,
+        description="withdrawal reaches subject after replacement")
+    wait_until(lambda: (lambda e: e and e.get("withdrawn"))(
+        has_endorsement(carol, phone_endorsement_id2)), timeout=30,
+        description="withdrawal reaches viewer after replacement")
+    alice_view = alice.get(f"/api/endorsements?subject={alice_pk}")
+    check(alice_view["summary"]["trusted_contacts"] == 0 and
+          alice_view["summary"]["unendorsed"] is True,
+          "withdrawing replacement removes trusted support completely")
+
     # A device certificate without the endorse capability cannot sign.
     no_end_seed = secrets.token_bytes(32)
     no_end_pk, _ = device_key_info(no_end_seed)

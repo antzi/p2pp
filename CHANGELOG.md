@@ -11,6 +11,34 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.4.2 — 2026-12-24
+
+- Peer-relations UX and correctness:
+  - Contact additions remain local and manual (no automatic reciprocal add or
+    notification), but every incoming relationship is now discoverable. Feed
+    posts show a "not in contacts" hint, open the author's profile card (full
+    public key, signed-profile status, Contact/Not-in-contacts state), and
+    offer Add person directly from the post. Non-contact messages now appear in
+    Messages as "Not in contacts" message requests with unread state, preview,
+    notification and an Add contact action in the thread header; adding the
+    sender moves the conversation into contacts while preserving history.
+  - Removing a contact keeps existing message history visible as a message
+    request instead of hiding it, and synced/contact-name updates refresh the
+    conversation list and current peer identity. The Node Web UI adds contact
+    actions to feed posts and non-contact message threads too.
+  - Endorsements: contact-level trust counts now count unique trusted endorser
+    identities instead of raw tokens; Profile and People (and Node Web UI/API)
+    list the endorser names; adding a contact now immediately refreshes the
+    own-endorsement summary and emits `endorsementsChanged`, so endorsements
+    received before the contact add become visible without waiting for another
+    endorsement. Signing a new endorsement for the same subject replaces
+    (withdraws) the previous active claim, and Withdraw clears legacy duplicate
+    active claims for that contact so counts drop cleanly to zero. Withdrawal-
+    only records now reload correctly and endorsement files are mode 0600.
+  - Added `test_peer_relations` static coverage, extended model tests for
+    message-request/endorsement roles and multi-peer endorsement replacement/
+    deduplication coverage.
+
 ## 0.4.1 — 2026-12-24
 
 - Android QR scanner fixes and UX: fixed the first-run permission flow that

@@ -530,7 +530,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <div id="conversations"></div>
       </div>
       <div class="card">
-        <div class="thread-header" id="thread-header">Select a conversation</div>
+        <div class="row-between" style="margin-bottom:8px">
+          <div class="thread-header" id="thread-header">Select a conversation</div>
+          <button class="btn small primary hidden" id="message-add-contact" data-action="message-add-contact">Add contact</button>
+        </div>
         <div class="messages" id="messages-list"></div>
         <div class="form-row" style="margin-top:10px">
           <input id="message-input" placeholder="Write a message…" disabled>
@@ -674,7 +677,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.4.1</span></div>
+      <div>Peeria Node <span id="about-version">0.4.2</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -1553,8 +1556,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       return;
     }
     el.innerHTML = posts.map(function (e) {
-      const author = profileNames[e.author] ||
-        ((e.author || "").substring(0, 12) + "…");
+      const authorName = profileNames[e.author] || "";
+      const author = authorName || ((e.author || "").substring(0, 12) + "…");
+      const authorIsContact = !!(state && (state.contacts || []).some(function (ct) {
+        return ct.pk === e.author;
+      }));
+      const addAuthorButton = e.author && e.author !== selfPk && !authorIsContact
+        ? ' <button class="btn small" data-action="catalog-add-contact" data-pk="' +
+          esc(e.author) + '" data-name="' + esc(authorName) + '">Add contact</button>'
+        : '';
       const ts = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
       const media = (e.media || []).map(function (m) {
         const url = catalogMediaUrl(m.collection || "", m.path || "");
@@ -1612,7 +1622,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           (isReply ? ' · reply' : '') + (when ? ' · ' + esc(when) : '') + '</div>' +
           '<div class="comment-text">' + linkifyText(c.text || "") + '</div></div>';
       }).join("") : '<div class="hint" style="margin-top:6px">No comments yet.</div>';
-      return '<div class="card"><div class="meta">' + esc(author) + ' · ' + esc(ts) +
+      return '<div class="card"><div class="meta"><span title="' + esc(e.author || "") + '">' +
+        esc(author) + '</span>' + addAuthorButton + ' · ' + esc(ts) +
         '</div><div style="margin-top:6px" class="post-text">' + linkifyText(e.text || "") + '</div>' +
         renderLinkPlaceholders(e.text || "", false) + media +
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
@@ -1676,6 +1687,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     return pk ? pk.substring(0, 8) : "";
   }
 
+  function activeTrustedEndorserNames(subject) {
+    const seen = {};
+    const names = [];
+    (state && state.endorsements ? state.endorsements : []).forEach(function (e) {
+      if (e.subject_identity !== subject || e.withdrawn || e.expired || e.self) return;
+      if (!e.from_contact || !e.trusted) return;
+      const pk = e.endorser_identity || "";
+      if (!pk || seen[pk]) return;
+      seen[pk] = true;
+      names.push(e.endorser_name || pk.substring(0, 8));
+    });
+    return names;
+  }
+
   function renderHeader() {
     if (!state) return;
     const net = state.network || {};
@@ -1699,8 +1724,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const ownEndorsed = Number(ownSummary.trusted_contacts || 0);
     const ownEl = $("own-endorsement-summary");
     if (ownEl) {
+      const ownNames = activeTrustedEndorserNames(state.identity_pk);
       ownEl.textContent = ownEndorsed > 0
-        ? "Endorsed by " + ownEndorsed + " of your contacts"
+        ? "Endorsed by " + ownEndorsed + " of your contacts" +
+          (ownNames.length ? " (" + ownNames.join(", ") + ")" : "")
         : "Not yet endorsed by your contacts";
     }
 
@@ -1747,6 +1774,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const name = c.name || c.pk.substring(0, 8);
       const initial = name.trim().charAt(0).toUpperCase() || "?";
       const devices = c.devices || [];
+      const endorseNames = activeTrustedEndorserNames(c.pk);
       return '<div class="item">' +
         '<div class="avatar small">' + esc(initial) + '</div>' +
         '<div class="item-col">' +
@@ -1768,6 +1796,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
                 ? '<span class="pill seeding">Endorsed by ' + esc(String(c.endorsement_count)) + ' contact(s)</span>'
                 : '<span class="pill warn">Unendorsed</span>')) +
           '</div>' +
+          (endorseNames.length
+            ? '<div class="item-sub">Endorsed by: ' + esc(endorseNames.join(", ")) + '</div>'
+            : '') +
         '</div>' +
         '<div class="item-actions">' +
           '<button class="btn small" data-action="contact-message" data-pk="' + esc(c.pk) + '">Message</button>' +
@@ -1952,12 +1983,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
 
     const header = $("thread-header");
+    const addContactBtn = $("message-add-contact");
     const listEl = $("messages-list");
     const input = $("message-input");
     const mediaInput = $("message-media-path");
     const sendBtn = $("message-send");
     if (!selectedPeer) {
       header.textContent = "Select a conversation";
+      if (addContactBtn) addContactBtn.classList.add("hidden");
       listEl.innerHTML = '<div class="empty">Choose a contact to read and send messages.</div>';
       input.disabled = true;
       mediaInput.disabled = true;
@@ -1967,6 +2000,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       return;
     }
     header.textContent = peerLabel(selectedPeer) + " · " + selectedPeer.substring(0, 16) + "…";
+    if (addContactBtn) {
+      const isContact = (state.contacts || []).some(function (c) { return c.pk === selectedPeer; });
+      addContactBtn.classList.toggle("hidden", isContact);
+    }
     input.disabled = false;
     mediaInput.disabled = false;
     sendBtn.disabled = input.value.trim().length === 0 && mediaInput.value.trim().length === 0;
@@ -2679,6 +2716,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       selectedPeer = el.getAttribute("data-pk");
       lastMessagesKey = "";
       setTab("messages");
+      renderMessages();
+    } else if (action === "catalog-add-contact") {
+      const pk = el.getAttribute("data-pk") || "";
+      const name = el.getAttribute("data-name") || "";
+      if (!/^[0-9a-f]{64}$/i.test(pk)) return;
+      await perform("/api/contacts", {
+        pk: pk, name: /^[0-9a-f]{8}$/i.test(name) ? "" : name, auto_download: false
+      }, "Contact added");
+    } else if (action === "message-add-contact") {
+      if (!selectedPeer) return;
+      const label = peerLabel(selectedPeer);
+      const cleanName = /^[0-9a-f]{8}$/i.test(label) ? "" : label;
+      await perform("/api/contacts", {
+        pk: selectedPeer, name: cleanName, auto_download: false
+      }, "Contact added");
+      lastMessagesKey = "";
       renderMessages();
     } else if (action === "create-endorsement") {
       const subject = ($("endorse-subject") && $("endorse-subject").value || "").trim().toLowerCase();

@@ -49,8 +49,10 @@ class AppController : public QObject {
     Q_PROPERTY(int peerCount READ peerCount NOTIFY networkStatsChanged)
     Q_PROPERTY(QString currentPeerPk READ currentPeerPk NOTIFY currentPeerChanged)
     Q_PROPERTY(QString currentPeerName READ currentPeerName NOTIFY currentPeerChanged)
+    Q_PROPERTY(bool currentPeerIsContact READ currentPeerIsContact NOTIFY currentPeerChanged)
     Q_PROPERTY(int unreadTotal READ unreadTotal NOTIFY unreadTotalChanged)
     Q_PROPERTY(int ownEndorsementCount READ ownEndorsementCount NOTIFY endorsementsChanged)
+    Q_PROPERTY(QVariantList ownEndorsers READ ownEndorsers NOTIFY endorsementsChanged)
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
@@ -84,6 +86,7 @@ public:
 
     TorrentModel *torrents() const { return m_torrents; }
     ContactModel *contacts() const { return m_contacts; }
+    ContactModel *conversations() const { return m_conversations; }
     ContactShareModel *contactShares() const { return m_contactShares; }
     FeedModel *feed() const { return m_feed; }
     ConversationModel *conversation() const { return m_conversation; }
@@ -108,8 +111,10 @@ public:
     int peerCount() const { return m_peerCount; }
     QString currentPeerPk() const { return m_currentPeerPk; }
     QString currentPeerName() const { return m_currentPeerName; }
+    bool currentPeerIsContact() const;
     int unreadTotal() const { return m_unreadTotal; }
     int ownEndorsementCount() const { return m_ownEndorsementCount; }
+    QVariantList ownEndorsers() const { return m_ownEndorsers; }
     bool daemonReady() const { return m_daemonReady; }
     QVariantList sharedMedia() const { return m_sharedMedia; }
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
@@ -367,6 +372,11 @@ private:
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
     void refreshEndorsementSummary();
+    void withdrawEndorsementWithReason(const QString &endorsementId,
+                                       const QString &reason, bool announce);
+    QString peerDisplayName(const QString &pkHex) const;
+    void rebuildConversationList();
+    void syncCurrentPeer();
     struct DirectContactShareRecord {
         QString id;
         QString sharer;
@@ -395,6 +405,7 @@ private:
 
     TorrentModel *m_torrents = nullptr;
     ContactModel *m_contacts = nullptr;
+    ContactModel *m_conversations = nullptr;
     ContactShareModel *m_contactShares = nullptr;
     FeedModel *m_feed = nullptr;
     ConversationModel *m_conversation = nullptr;
@@ -469,6 +480,8 @@ private:
     QHash<QString, QVariantMap> m_catalogMediaRefs;
 
     QHash<QString, QString> m_contactNames;
+    QStringList m_contactOrder;
+    QHash<QString, QString> m_peerProfileNames;
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_messageMediaInfo;
@@ -484,6 +497,7 @@ private:
     QSet<QString> m_dismissedContactShares;
     QHash<QString, ContactDirectoryInfo> m_contactDirectories;
     int m_ownEndorsementCount = 0;
+    QVariantList m_ownEndorsers;
 
     QString m_dataDir;
     QString m_identityPkHex;

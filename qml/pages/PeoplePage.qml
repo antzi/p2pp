@@ -422,6 +422,17 @@ Item {
                                     elide: Text.ElideMiddle
                                     maximumLineCount: 1
                                 }
+                                Text {
+                                    visible: model.endorsementCount > 0 &&
+                                             model.endorserNames.length > 0
+                                    Layout.fillWidth: true
+                                    text: "Endorsed by " + model.endorserNames
+                                    color: theme.textMuted
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: "Endorsed by contacts: " + model.endorserNames
+                                }
                             }
                         }
 
@@ -684,7 +695,7 @@ Item {
                 Accessible.name: text
             }
             InfoTip {
-                text: "Signs an identity_verified claim for this stable identity. Claims are shown relative to your contacts' trust graph; only you can withdraw it."
+                text: "Signs an identity_verified claim for this stable identity. Claims are shown relative to your contacts' trust graph; only you can withdraw it. Signing again replaces your previous active endorsement."
             }
             AppTextField {
                 id: nameField
@@ -725,10 +736,13 @@ Item {
                     onClicked: endorseDialog.close()
                 }
                 AppButton {
-                    text: root.narrow ? "Sign" : "Sign endorsement"
+                    text: endorseDialog.ownEndorsementId.length > 0
+                          ? (root.narrow ? "Update" : "Update endorsement")
+                          : (root.narrow ? "Sign" : "Sign endorsement")
                     iconName: "check"
                     variant: "primary"
-                    accessibleName: "Sign endorsement"
+                    accessibleName: endorseDialog.ownEndorsementId.length > 0
+                                    ? "Update endorsement" : "Sign endorsement"
                     onClicked: {
                         app.createEndorsement(endorseDialog.targetPk,
                                               nameField.text,

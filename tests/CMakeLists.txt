@@ -6,6 +6,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_qr_features
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_qr_features.py)
     set_tests_properties(test_qr_features PROPERTIES TIMEOUT 30)
+    add_test(NAME test_peer_relations
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_relations.py)
+    set_tests_properties(test_peer_relations PROPERTIES TIMEOUT 30)
     add_test(NAME test_vps_hardening
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_vps_hardening.py)
     set_tests_properties(test_vps_hardening PROPERTIES TIMEOUT 30)

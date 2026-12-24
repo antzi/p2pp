@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
+import "../dialogs"
 
 Item {
     id: root
@@ -55,6 +56,13 @@ Item {
         var list = root.localAttachments.slice();
         list.splice(index, 1);
         root.localAttachments = list;
+    }
+
+    function contactPrefillName() {
+        var name = app.currentPeerName || "";
+        if (name === app.currentPeerPk.substring(0, 8))
+            return "";
+        return name;
     }
 
     function sendCurrent() {
@@ -116,7 +124,7 @@ Item {
                 anchors.margins: 8
                 clip: true
                 spacing: 4
-                model: contacts
+                model: conversations
                 Accessible.role: Accessible.List
                 Accessible.name: "Conversations"
 
@@ -127,6 +135,7 @@ Item {
                     activeFocusOnTab: true
                     Accessible.role: Accessible.ListItem
                     Accessible.name: model.displayName +
+                                      (!model.isContact ? ", not in contacts" : "") +
                                       (model.unread > 0 ? ", " + model.unread + " unread" : "")
                     Accessible.description: model.lastMessage.length > 0
                                             ? model.lastMessage : model.shortId
@@ -170,14 +179,36 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             spacing: 2
-                            Text {
+                            RowLayout {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: model.displayName
-                                color: theme.text
-                                font.pixelSize: 13
-                                font.weight: Font.DemiBold
-                                elide: Text.ElideRight
+                                spacing: 6
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: model.displayName
+                                    color: theme.text
+                                    font.pixelSize: 13
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Rectangle {
+                                    visible: !model.isContact
+                                    width: requestLabel.implicitWidth + 12
+                                    height: 16
+                                    radius: 8
+                                    color: theme.surfaceAlt
+                                    border.width: 1
+                                    border.color: theme.amber
+                                    Text {
+                                        id: requestLabel
+                                        anchors.centerIn: parent
+                                        text: "Not in contacts"
+                                        color: theme.amber
+                                        font.pixelSize: 9
+                                        font.weight: Font.DemiBold
+                                    }
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
@@ -217,12 +248,12 @@ Item {
             }
 
             EmptyState {
-                visible: contacts.count === 0
+                visible: conversations.count === 0
                 anchors.centerIn: parent
                 width: parent.width - 16
                 iconName: "people"
-                title: "No contacts yet"
-                subtitle: "Add people from the People page to start messaging."
+                title: "No conversations yet"
+                subtitle: "Add people from the People page to start messaging. Messages from people outside your contacts appear here as requests."
             }
         }
 
@@ -292,6 +323,17 @@ Item {
                                 elide: Text.ElideMiddle
                                 maximumLineCount: 1
                             }
+                        }
+                        AppButton {
+                            visible: !app.currentPeerIsContact &&
+                                     app.currentPeerPk.length > 0
+                            text: "Add contact"
+                            iconName: "plus"
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Add " + app.currentPeerName + " to contacts"
+                            onClicked: contactDialog.openForAdd(
+                                app.currentPeerPk, root.contactPrefillName())
                         }
                         AppButton {
                             visible: root.narrow
@@ -576,6 +618,11 @@ Item {
                 }
             }
         }
+    }
+
+    ContactDialog {
+        id: contactDialog
+        objectName: "messageContactDialog"
     }
 
     MediaAttachDialog {

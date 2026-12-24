@@ -16,6 +16,8 @@ bool FeedModel::samePost(const FeedPost &a, const FeedPost &b)
            a.authorPk == b.authorPk &&
            a.authorName == b.authorName &&
            a.self == b.self &&
+           a.authorProfileKnown == b.authorProfileKnown &&
+           a.authorInContacts == b.authorInContacts &&
            a.timestamp == b.timestamp &&
            a.text == b.text &&
            a.title == b.title &&
@@ -39,6 +41,8 @@ QVariant FeedModel::data(const QModelIndex &index, int role) const
     case AuthorPkRole: return p.authorPk;
     case AuthorNameRole: return p.authorName;
     case SelfRole: return p.self;
+    case AuthorProfileKnownRole: return p.authorProfileKnown;
+    case AuthorInContactsRole: return p.authorInContacts;
     case TimestampRole: return QVariant::fromValue<qlonglong>(p.timestamp);
     case TextRole: return p.text;
     case TitleRole: return p.title;
@@ -61,6 +65,8 @@ QHash<int, QByteArray> FeedModel::roleNames() const
         {AuthorPkRole, "authorPk"},
         {AuthorNameRole, "authorName"},
         {SelfRole, "selfPost"},
+        {AuthorProfileKnownRole, "authorProfileKnown"},
+        {AuthorInContactsRole, "authorInContacts"},
         {TimestampRole, "timestamp"},
         {TextRole, "text"},
         {TitleRole, "title"},
