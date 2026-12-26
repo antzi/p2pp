@@ -276,6 +276,14 @@ Item {
                                         true)
                                 }
                                 AppButton {
+                                    visible: model.isSelf
+                                    text: "Remove"
+                                    variant: "danger"
+                                    small: true
+                                    accessibleName: "Remove contact share"
+                                    onClicked: app.dismissContactShare(model.shareId)
+                                }
+                                AppButton {
                                     visible: !model.isSelf
                                     text: "Hide"
                                     variant: "ghost"

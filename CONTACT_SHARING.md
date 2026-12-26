@@ -172,10 +172,12 @@ proof) to selected contacts instead of publishing a feed entry:
 
 ### Dismissal
 
-- Recipients can hide/dismiss a shared contact by its share ID (feed or direct).
-  The dismissed ID is persisted locally and filtered from API/state/UI listings;
-  it does not delete the sender's feed entry or the local catalog state. A
-  later distinct share of the same contact can still appear.
+- Recipients can hide/dismiss a shared contact by its share ID (feed or direct),
+  and sharers can remove their own feed share with the **Remove** action in the
+  shared contacts list. The dismissed ID is persisted locally and filtered from
+  API/state/UI listings; it does not delete the sender's feed entry, withdraw it
+  from recipients' caches, or remove local catalog state. A later distinct
+  share of the same contact can still appear.
 
 ### Publication rules
 

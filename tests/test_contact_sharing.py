@@ -285,6 +285,19 @@ def main() -> int:
         check(all(s.get("id") != carol_share_id for s in remaining),
               "dismissed contact share stays hidden after restart")
 
+        # Sharer can remove their own feed contact share from the shared list.
+        alice_shares = alice.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(any(s.get("id") == alice_share_id and s.get("self") is True
+                  for s in alice_shares),
+              "own feed contact share appears in shared contacts")
+        status, removed = alice.post("/api/contacts/shares/dismiss", {
+            "id": alice_share_id})
+        check(status == 200 and removed.get("dismissed") == alice_share_id,
+              "sharer removes own contact share")
+        alice_shares = alice.get("/api/contacts/shares")[1].get("contact_shares", [])
+        check(all(s.get("id") != alice_share_id for s in alice_shares),
+              "removed own contact share omitted from shared contacts")
+
         print("test_contact_sharing: all checks passed")
         return 0
     finally:

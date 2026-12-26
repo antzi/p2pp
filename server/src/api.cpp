@@ -26,7 +26,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.6.0"
+#define PEERIA_VERSION "0.6.1"
 #endif
 
 namespace {

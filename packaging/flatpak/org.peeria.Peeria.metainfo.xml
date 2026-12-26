@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.1" date="2026-12-26">
+        <description>
+            <p>Contact sharing bugfix release: fixes selective/direct contact sharing on standalone primary desktop and Android identities by signing contact-share envelopes with the primary device certificate, and adds removal of own contact shares from the Shared contacts list on desktop, Android and Web UI.</p>
+        </description>
+    </release>
     <release version="0.6.0" date="2026-12-26">
         <description>
             <p>Moderation, channel curation and retrieval release: signed moderation grants/revocations/actions with delegated moderators and signed user-level ban lists, unified moderation audit, author-signed post metadata updates and retractions, curated channel manifests with delegated channel moderation/restore controls, per-source channel status/cursors, signed private channel tag/author blocks, opt-in channel push updates, and privacy-preserving Node-side relay fetch with SOCKS5/HTTP proxy support; desktop, Android and Web UI parity.</p>

@@ -19,7 +19,7 @@
 #include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.6.0"
+#define PEERIA_VERSION "0.6.1"
 #endif
 
 #include <QClipboard>
@@ -457,7 +457,7 @@ void broadcastDesktopEnvelope(p2pp_daemon_t *d, const char *kind,
 QByteArray makeSignedEnvelopeJson(p2pp_daemon_t *d, const QString &kind,
                                   const QByteArray &payload)
 {
-    if (!d || !p2pp_daemon_should_sign_v4(d))
+    if (!d)
         return QByteArray();
     const uint8_t *identity = p2pp_daemon_get_identity_pk(d);
     const uint8_t *root = p2pp_daemon_get_root_pk(d);
@@ -7021,7 +7021,7 @@ void AppController::dismissContactShare(const QString &shareId)
         saveContactShares();
     }
     refreshFeed();
-    toast(QStringLiteral("Shared contact hidden"));
+    toast(QStringLiteral("Contact share removed"));
 }
 
 void AppController::shareContact(const QString &pkHex,
@@ -7130,7 +7130,11 @@ void AppController::shareContact(const QString &pkHex,
                     d, QStringLiteral("contact_share"),
                     QByteArray::fromStdString(payload));
                 ok = !wire.isEmpty();
+                if (!ok)
+                    err = "failed to sign contact share";
                 for (const QString &recipient : recipients) {
+                    if (!ok)
+                        break;
                     const QByteArray pk = QByteArray::fromHex(recipient.toLatin1());
                     if (pk.size() != 32 ||
                         p2pp_send_message(
@@ -7139,11 +7143,10 @@ void AppController::shareContact(const QString &pkHex,
                             wire.constData(),
                             static_cast<size_t>(wire.size())) != 0) {
                         ok = false;
+                        err = "failed to send contact share";
                         break;
                     }
                 }
-                if (!ok && err.empty())
-                    err = "failed to send contact share";
             } else {
                 cat::FeedEntry entry;
                 ok = catalog.publishEntry(

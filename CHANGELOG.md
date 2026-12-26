@@ -11,6 +11,22 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.6.1 — 2026-12-26
+
+- **Contact sharing bugfixes:**
+  - Fixed selective/direct contact sharing failing on desktop and Android
+    standalone/primary identities (`failed to send contact share`).
+    Contact-share envelopes are now signed whenever the primary device
+    certificate/root chain is available instead of requiring a rotated/delegated
+    root; signing failures are reported separately from send failures.
+  - Own contact shares can now be removed from the Shared contacts list on
+    desktop/Android (**Remove**) and Web UI; received shares keep **Hide**.
+    Removal persists locally and omits the share from API/state/UI listings;
+    immutable feed history is not rewritten and recipients' existing copies
+    are unaffected.
+  - Extended `test_contact_sharing` and static regression checks; updated
+    `CONTACT_SHARING.md` and release version markers.
+
 ## 0.6.0 — 2026-12-26
 
 - **Signed moderation, delegation and ban records (0.6.0):**

@@ -489,6 +489,8 @@ def main() -> int:
           "openForAdd(" in read("qml/pages/PeoplePage.qml") and
           "prefillPk" in read("qml/dialogs/ContactDialog.qml") and
           "contactShares" in read("qml/pages/PeoplePage.qml") and
+          "Remove contact share" in read("qml/pages/PeoplePage.qml") and
+          "!p2pp_daemon_should_sign_v4(d)" not in app_cpp and
           "contact_share" in read("common/feed.cpp") and
           "parseContactShareExtra" in read("common/catalog_sync.cpp") and
           "publishContactShare" in read("server/src/contact_share.cpp") and
@@ -690,8 +692,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.6.0" and
-          "VERSION 0.6.0" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.6.1" and
+          "VERSION 0.6.1" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and
