@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <fcntl.h>
 #include <filesystem>
@@ -25,7 +26,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.2"
+#define PEERIA_VERSION "0.5.0"
 #endif
 
 namespace {
@@ -440,6 +441,11 @@ std::string contactsJson(const NodeSnapshot &snap)
             << quote(c.endorsed_by_me ? "self" : (c.endorsement_count > 0 ? "contacts" : "none"))
             << ",\"unendorsed\":"
             << ((c.endorsement_count == 0 && !c.endorsed_by_me) ? "true" : "false")
+            << ",\"follower\":" << (c.follower ? "true" : "false")
+            << ",\"following\":" << (c.following ? "true" : "false")
+            << ",\"friend\":" << (c.friend_rel ? "true" : "false")
+            << ",\"blocked\":" << (c.blocked ? "true" : "false")
+            << ",\"allow_conversation\":" << (c.allow_conversation ? "true" : "false")
             << ",\"auto_download\":" << (c.auto_download ? "true" : "false")
             << ",\"devices\":[";
         bool dfirst = true;
@@ -713,7 +719,16 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
         << ",\"fork_warnings\":" << forkWarningsJson(snap)
         << ",\"endorsements\":" << endorsementsArrayJson(snap, "", false)
         << ",\"endorsement_summary\":"
-        << endorsementSummaryJson(snap, snap.identity_pk_hex);
+        << endorsementSummaryJson(snap, snap.identity_pk_hex)
+        << ",\"peer_policy\":"
+        << (snap.peer_policy_json.empty() ? "{}" : snap.peer_policy_json)
+        << ",\"message_requests\":"
+        << (snap.message_requests_json.empty() ? "{\"ok\":true,\"requests\":[]}"
+                                               : snap.message_requests_json)
+        << ",\"channel_subscriptions\":"
+        << (snap.channel_subscriptions_json.empty()
+                ? "{\"ok\":true,\"subscriptions\":[]}"
+                : snap.channel_subscriptions_json);
     if (full) {
         out << ",\"messages\":" << messagesJson(snap, 300)
             << ",\"activity\":" << activityJson(snap);
@@ -1466,10 +1481,75 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(err == "collection not found" ? 404 : 503, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/channels" && method == "GET") {
+        auto lit = req.query.find("limit");
+        size_t limit = 100;
+        if (lit != req.query.end()) {
+            const long v = std::strtol(lit->second.c_str(), nullptr, 10);
+            if (v > 0) limit = static_cast<size_t>(v);
+        }
+        return jsonResponse(200, node.channelsJson(limit) + "\n");
+    }
+    if (path.rfind("/api/channels/", 0) == 0 &&
+        path.size() > strlen("/api/channels/posts") &&
+        path.compare(path.size() - 6, 6, "/posts") == 0 &&
+        method == "GET") {
+        std::string tag = urlDecode(path.substr(strlen("/api/channels/")));
+        tag.resize(tag.size() - 6);
+        if (tag.find('/') != std::string::npos)
+            return jsonError(400, "invalid hashtag channel");
+        size_t limit = 40;
+        uint64_t before_ts = 0;
+        std::string before_id;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end()) {
+            const long v = std::strtol(lit->second.c_str(), nullptr, 10);
+            if (v > 0) limit = static_cast<size_t>(v);
+        }
+        auto bit = req.query.find("before_ts");
+        if (bit != req.query.end())
+            before_ts = static_cast<uint64_t>(
+                std::strtoull(bit->second.c_str(), nullptr, 10));
+        auto iid = req.query.find("before_id");
+        if (iid != req.query.end())
+            before_id = iid->second;
+        bool ok = false;
+        std::string err;
+        const std::string out = node.channelPostsJson(tag, limit, before_ts,
+                                                      before_id, ok, err);
+        if (!ok)
+            return jsonError(400, err);
+        return jsonResponse(200, out + "\n");
+    }
+    if (path == "/api/search" && method == "GET") {
+        auto qit = req.query.find("q");
+        const std::string q = qit == req.query.end() ? std::string() : qit->second;
+        auto sit = req.query.find("scope");
+        const std::string scope = sit == req.query.end() ? std::string("all") : sit->second;
+        auto lit = req.query.find("limit");
+        size_t limit = 60;
+        if (lit != req.query.end()) {
+            const long v = std::strtol(lit->second.c_str(), nullptr, 10);
+            if (v > 0) limit = static_cast<size_t>(v);
+        }
+        return jsonResponse(200, node.searchJson(q, scope, limit) + "\n");
+    }
     if (path == "/api/activity" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
         if (!snap.ok) return jsonError(503, snap.error);
         return jsonResponse(200, "{\"ok\":true,\"activity\":" + activityJson(snap) + "}\n");
+    }
+    if (path == "/api/channels/subscriptions" && method == "GET") {
+        return jsonResponse(200, node.channelSubscriptionsJson() + "\n");
+    }
+    if (path == "/api/peer-policy" && method == "GET") {
+        return jsonResponse(200, node.peerPolicyJson() + "\n");
+    }
+    if (path == "/api/relations" && method == "GET") {
+        return jsonResponse(200, node.peerRelationsJson() + "\n");
+    }
+    if (path == "/api/messages/requests" && method == "GET") {
+        return jsonResponse(200, node.messageRequestsJson() + "\n");
     }
     if (path == "/api/messages" && method == "GET") {
         NodeSnapshot snap = node.snapshot();
@@ -1558,6 +1638,86 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (!parseJsonBody(req, body, parse_error))
         return jsonError(400, parse_error);
 
+    if (path == "/api/peer-policy" && method == "POST") {
+        std::string response, err;
+        if (!node.applyPeerPolicyRequest(peeria::json::serialize(body),
+                                         response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if ((path == "/api/messages/accept" ||
+         path == "/api/messages/decline" ||
+         path == "/api/messages/block" ||
+         path == "/api/messages/unblock" ||
+         path == "/api/messages/allow-conversation" ||
+         path == "/api/messages/remove-allow-conversation") &&
+        method == "POST") {
+        const std::string peer = lower(body.getString("peer", body.getString("pk", "")));
+        std::string response, err;
+        bool ok = false;
+        if (path == "/api/messages/accept" ||
+            path == "/api/messages/allow-conversation") {
+            ok = node.allowConversation(peer, true, response, err);
+        } else if (path == "/api/messages/remove-allow-conversation") {
+            ok = node.allowConversation(peer, false, response, err);
+        } else if (path == "/api/messages/decline") {
+            ok = node.declineMessageRequest(peer, response, err);
+        } else if (path == "/api/messages/block") {
+            ok = node.blockPeer(peer, true, response, err);
+        } else if (path == "/api/messages/unblock") {
+            ok = node.blockPeer(peer, false, response, err);
+        }
+        if (!ok)
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/channels/ingest" && method == "POST") {
+        std::string raw_entry;
+        if (const Value *entry = body.get("entry")) {
+            if (entry->isString())
+                raw_entry = entry->string;
+            else if (entry->isObject())
+                raw_entry = peeria::json::serialize(*entry);
+            else
+                return jsonError(400, "entry must be a signed feed entry object");
+        } else {
+            raw_entry = peeria::json::serialize(body);
+        }
+        std::string response, err;
+        if (!node.ingestChannelEntry(raw_entry, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/channels/subscribe" && method == "POST") {
+        const std::string tag = body.getString("tag", "");
+        std::string response, err;
+        if (!node.subscribeChannel(tag, peeria::json::serialize(body),
+                                   response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/channels/unsubscribe" && method == "POST") {
+        std::string response, err;
+        if (!node.unsubscribeChannel(body.getString("tag", ""), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/channels/include-main" && method == "POST") {
+        std::string response, err;
+        if (!node.setChannelIncludeMainFeed(
+                body.getString("tag", ""), body.getBool("enabled", false),
+                response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/channels/mute" && method == "POST") {
+        std::string response, err;
+        if (!node.setChannelMuted(body.getString("tag", ""),
+                                  body.getBool("muted", false), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
     if (path == "/api/link-preview/resolve") {
         const std::string url = body.getString("url", "");
         if (url.empty())
@@ -1664,6 +1824,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!ok)
             return jsonError(503, "daemon unavailable");
         node.setContactAutoDownload(pk_hex, auto_dl);
+        node.refreshKnownContactsCache();
+        {
+            std::string ferr;
+            if (!node.sendFollowRecord(pk_hex, "follow", ferr) &&
+                !ferr.empty())
+                node.addActivity("relation", "Follow record not sent: " + ferr);
+        }
         node.addActivity("contact", "Contact added: " +
                          (name.empty() ? pk_hex.substr(0, 8) : name));
         node.syncOwnDevices();
@@ -2049,7 +2216,12 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         });
         if (!ok)
             return jsonError(503, "daemon unavailable");
+        {
+            std::string ferr;
+            node.sendFollowRecord(pk_hex, "unfollow", ferr);
+        }
         node.removeContactAutoDownload(pk_hex);
+        node.refreshKnownContactsCache();
         node.addActivity("contact", "Contact removed: " + pk_hex.substr(0, 8));
         node.syncOwnDevices();
         return jsonOk();
@@ -2081,6 +2253,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         uint8_t pk[32];
         if (!parseHex(peer_hex, pk, 32))
             return jsonError(400, "peer must be 64 hexadecimal characters");
+        if (node.peerIsBlocked(peer_hex))
+            return jsonError(403, "peer is blocked");
         const std::string text = body.getString("text", "");
         std::vector<MediaInput> media_inputs;
         if (!parseMediaInputs(body, media_inputs, parse_error))
@@ -2269,7 +2443,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (text.empty() && media.empty() && repost_of.empty())
             return jsonError(400, "text, media or repost_of is required");
         std::string response, err;
-        if (!node.publishCatalogPost(text, media, repost_of, response, err))
+        const std::string comment_policy =
+            cbody.getString("comment_policy", "");
+        if (!node.publishCatalogPost(text, media, repost_of, response, err,
+                                     cbody.getBool("discoverable", false),
+                                     comment_policy))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

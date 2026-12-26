@@ -1,9 +1,13 @@
 #include "catalog_store.h"
+#include "hashtags.h"
 #include "collection_content.h"
+#include "json.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 #include <sqlite3.h>
 
@@ -61,6 +65,170 @@ SegmentMeta readSegmentMeta(sqlite3_stmt *stmt)
     meta.size = colInt64(stmt, 6);
     meta.received_at = colInt64(stmt, 7);
     return meta;
+}
+
+bool loadEntryRawById(sqlite3 *db, const std::string &id, std::string &raw)
+{
+    raw.clear();
+    for (const char *sql : {
+             "SELECT raw FROM entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM pending_entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM channel_entries WHERE entry_id = ? LIMIT 1;",
+         }) {
+        Stmt sel;
+        std::string err;
+        if (!prepare(db, sql, sel, err))
+            return false;
+        bindText(sel.stmt, 1, id);
+        if (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+            raw = colText(sel.stmt, 0);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool lookupFollowStateCb(void *ctx, const std::string &follower,
+                         const std::string &followee, peer::FollowRecord &latest,
+                         bool &found)
+{
+    found = false;
+    sqlite3 *db = static_cast<sqlite3 *>(ctx);
+    Stmt sel;
+    std::string err;
+    if (!prepare(db,
+                 "SELECT seq, action FROM follow_records "
+                 "WHERE follower = ? AND followee = ?;",
+                 sel, err))
+        return false;
+    bindText(sel.stmt, 1, follower);
+    bindText(sel.stmt, 2, followee);
+    if (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+        found = true;
+        latest = peer::FollowRecord();
+        latest.follower = follower;
+        latest.followee = followee;
+        latest.seq = colInt64(sel.stmt, 0);
+        latest.action = colText(sel.stmt, 1);
+    }
+    return true;
+}
+
+bool upsertFollowRecordLocked(sqlite3 *db, const std::string &follower_in,
+                              const std::string &followee_in, uint64_t seq,
+                              const std::string &action,
+                              const std::string &raw, uint64_t now,
+                              bool &changed, std::string &error)
+{
+    error.clear();
+    changed = false;
+    const std::string follower = [&]() {
+        std::string v = follower_in;
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v;
+    }();
+    const std::string followee = [&]() {
+        std::string v = followee_in;
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v;
+    }();
+    Stmt sel;
+    if (!prepare(db,
+                 "SELECT seq, action FROM follow_records "
+                 "WHERE follower = ? AND followee = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, follower);
+    bindText(sel.stmt, 2, followee);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        const uint64_t existing_seq = colInt64(sel.stmt, 0);
+        const std::string existing_action = colText(sel.stmt, 1);
+        if (existing_seq > seq) {
+            error = "stale follow record (lower sequence)";
+            return false;
+        }
+        if (existing_seq == seq) {
+            if (existing_action != action) {
+                error = "conflicting follow record at same sequence";
+                return false;
+            }
+            return true;
+        }
+    } else if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(db);
+        return false;
+    }
+    Stmt ins;
+    if (!prepare(db,
+                 "INSERT INTO follow_records(follower, followee, seq, action, "
+                 "raw, updated_at) VALUES(?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT(follower, followee) DO UPDATE SET "
+                 "seq = excluded.seq, action = excluded.action, "
+                 "raw = excluded.raw, updated_at = excluded.updated_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, follower);
+    bindText(ins.stmt, 2, followee);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(seq));
+    bindText(ins.stmt, 4, action);
+    bindText(ins.stmt, 5, raw);
+    sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(db);
+        return false;
+    }
+    changed = true;
+    return true;
+}
+
+bool verifyCommentAllowedLocked(sqlite3 *db, const std::string &post_id,
+                                const PostActivity &activity, uint64_t now,
+                                bool store_proofs, std::string &error)
+{
+    error.clear();
+    if (activity.kind != "comment")
+        return true;
+    std::string target_raw;
+    if (!loadEntryRawById(db, post_id, target_raw))
+        return true; /* target not held locally; keep for later validation */
+    FeedEntry target;
+    std::string perr;
+    if (!parseFeedEntryJson(target_raw, target, perr))
+        return true;
+    PostMetadata meta;
+    if (!target.extra.empty() &&
+        !parsePostMetadataExtra(target.extra, meta, perr)) {
+        error = perr;
+        return false;
+    }
+    std::vector<std::string> proofs;
+    if (!peer::parseCommentProofs(activity.extra, proofs, error))
+        return false;
+    if (store_proofs) {
+        for (const std::string &raw : proofs) {
+            peer::VerifiedFollowRecord verified;
+            std::string verr;
+            if (!peer::verifyFollowEnvelopeJson(raw, now, 300, verified, verr))
+                continue;
+            bool changed = false;
+            std::string uerr;
+            (void)upsertFollowRecordLocked(db, verified.record.follower,
+                                           verified.record.followee,
+                                           verified.record.seq,
+                                           verified.record.action,
+                                           verified.raw_envelope, now, changed,
+                                           uerr);
+        }
+    }
+    return peer::verifyCommentPolicy(meta.comment_policy,
+                                     !meta.has_comment_policy, target.author,
+                                     activity.author, proofs, now, 300,
+                                     lookupFollowStateCb, db, error);
 }
 
 } // namespace
@@ -215,7 +383,46 @@ bool CatalogStore::initSchema()
         "CREATE TABLE IF NOT EXISTS collection_pins ("
         "  collection_id TEXT PRIMARY KEY,"
         "  pinned_at INTEGER NOT NULL,"
-        "  FOREIGN KEY(collection_id) REFERENCES collections(id));";
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS hashtags ("
+        "  tag TEXT NOT NULL,"
+        "  entry_id TEXT NOT NULL,"
+        "  author TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL,"
+        "  kind TEXT NOT NULL,"
+        "  discoverable INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY(tag, entry_id));"
+        "CREATE INDEX IF NOT EXISTS idx_hashtags_tag_ts "
+        "  ON hashtags(tag, ts DESC, entry_id DESC);"
+        "CREATE INDEX IF NOT EXISTS idx_hashtags_discoverable "
+        "  ON hashtags(discoverable, tag, ts DESC);"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS entries_fts USING fts5("
+        "  entry_id UNINDEXED, author UNINDEXED, kind UNINDEXED, ts UNINDEXED,"
+        "  text, tags, tokenize='unicode61 remove_diacritics 2');"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS post_activity_fts USING fts5("
+        "  activity_id UNINDEXED, post_id UNINDEXED, author UNINDEXED,"
+        "  kind UNINDEXED, ts UNINDEXED, text,"
+        "  tokenize='unicode61 remove_diacritics 2');"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS collections_fts USING fts5("
+        "  collection_id UNINDEXED, author UNINDEXED, ts UNINDEXED,"
+        "  title, files, tokenize='unicode61 remove_diacritics 2');"
+        "CREATE TABLE IF NOT EXISTS follow_records ("
+        "  follower TEXT NOT NULL,"
+        "  followee TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(follower, followee));"
+        "CREATE TABLE IF NOT EXISTS channel_entries ("
+        "  entry_id TEXT PRIMARY KEY,"
+        "  author TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  source TEXT NOT NULL DEFAULT '',"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_channel_entries_ts "
+        "  ON channel_entries(ts DESC, entry_id DESC);";
     std::string err;
     if (!exec(schema, err)) {
         m_error = "catalog schema: " + err;
@@ -225,6 +432,10 @@ bool CatalogStore::initSchema()
               "VALUES('schema_version', '1');",
               err)) {
         m_error = "catalog schema version: " + err;
+        return false;
+    }
+    if (!ensureSearchIndex()) {
+        m_error = err.empty() ? "catalog search index migration failed" : err;
         return false;
     }
     return true;
@@ -501,6 +712,10 @@ bool CatalogStore::addSegment(const FeedSegment &segment, uint64_t now,
             exec("ROLLBACK;", error);
             return false;
         }
+        if (!indexEntryLocked(entries[i], segment.entries_raw[i], error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
     }
     {
         Stmt upsert;
@@ -666,6 +881,7 @@ bool CatalogStore::getEntryById(const std::string &id, FeedEntry &out,
     for (const char *sql : {
              "SELECT raw FROM entries WHERE id = ? LIMIT 1;",
              "SELECT raw FROM pending_entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM channel_entries WHERE entry_id = ? LIMIT 1;",
          }) {
         Stmt sel;
         if (!prepare(m_db, sql, sel, error))
@@ -736,6 +952,10 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
     if (!verifyPostActivity(activity, now, 300, error))
         return false;
     std::lock_guard<std::mutex> lock(m_mutex);
+    if (activity.kind == "comment" &&
+        !verifyCommentAllowedLocked(m_db, activity.post_id, activity, now,
+                                    true, error))
+        return false;
     {
         Stmt exists;
         if (!prepare(m_db, "SELECT raw FROM post_activity WHERE id = ?;",
@@ -772,6 +992,8 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
         return false;
     }
     inserted = true;
+    if (!indexActivityLocked(activity, error))
+        return false;
     if (parsed)
         *parsed = std::move(activity);
     return true;
@@ -828,6 +1050,8 @@ bool CatalogStore::listPostActivity(const std::string &post_id, size_t limit,
         return false;
     bindText(sel.stmt, 1, post_id);
     sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    std::string policy_error;
     while (true) {
         int rc = sqlite3_step(sel.stmt);
         if (rc == SQLITE_ROW) {
@@ -835,6 +1059,12 @@ bool CatalogStore::listPostActivity(const std::string &post_id, size_t limit,
             item.raw = colText(sel.stmt, 0);
             if (!parsePostActivityJson(item.raw, item.activity, error))
                 return false;
+            if (item.activity.kind == "comment" &&
+                !verifyCommentAllowedLocked(m_db, post_id, item.activity, now,
+                                            false, policy_error)) {
+                policy_error.clear();
+                continue;
+            }
             out.push_back(std::move(item));
         } else if (rc == SQLITE_DONE) {
             break;
@@ -1167,6 +1397,403 @@ bool CatalogStore::pageFeedKind(const std::string &kind, size_t limit,
     return true;
 }
 
+bool CatalogStore::applyFollowRecordEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    peer::VerifiedFollowRecord *parsed, std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    peer::VerifiedFollowRecord verified;
+    if (!peer::verifyFollowEnvelopeJson(raw_envelope, now, 300, verified, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!upsertFollowRecordLocked(m_db, verified.record.follower,
+                                  verified.record.followee, verified.record.seq,
+                                  verified.record.action, verified.raw_envelope,
+                                  now, changed, error))
+        return false;
+    if (parsed)
+        *parsed = std::move(verified);
+    return true;
+}
+
+bool CatalogStore::getFollowRecord(const std::string &follower_in,
+                                   const std::string &followee_in,
+                                   peer::FollowRecord &out, bool &found,
+                                   std::string &error) const
+{
+    error.clear();
+    found = false;
+    out = peer::FollowRecord();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    auto lower_copy = [](std::string v) {
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v;
+    };
+    const std::string follower = lower_copy(follower_in);
+    const std::string followee = lower_copy(followee_in);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT seq, action, raw FROM follow_records "
+                 "WHERE follower = ? AND followee = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, follower);
+    bindText(sel.stmt, 2, followee);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        found = true;
+        out.follower = follower;
+        out.followee = followee;
+        out.seq = colInt64(sel.stmt, 0);
+        out.action = colText(sel.stmt, 1);
+        return true;
+    }
+    if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::getFollowRecordRaw(const std::string &follower_in,
+                                      const std::string &followee_in,
+                                      std::string &raw, bool &found,
+                                      std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    found = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    auto lower_copy = [](std::string v) {
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return v;
+    };
+    const std::string follower = lower_copy(follower_in);
+    const std::string followee = lower_copy(followee_in);
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw FROM follow_records WHERE follower = ? AND followee = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, follower);
+    bindText(sel.stmt, 2, followee);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        found = true;
+        raw = colText(sel.stmt, 0);
+        return true;
+    }
+    if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::listFollowing(const std::string &follower_in,
+                                 std::vector<std::string> &out,
+                                 std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string follower = follower_in;
+    std::transform(follower.begin(), follower.end(), follower.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT followee FROM follow_records "
+                 "WHERE follower = ? AND action = 'follow' "
+                 "ORDER BY followee ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, follower);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW)
+            out.push_back(colText(sel.stmt, 0));
+        else if (rc == SQLITE_DONE)
+            break;
+        else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listFollowers(const std::string &followee_in,
+                                 std::vector<std::string> &out,
+                                 std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string followee = followee_in;
+    std::transform(followee.begin(), followee.end(), followee.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT follower FROM follow_records "
+                 "WHERE followee = ? AND action = 'follow' "
+                 "ORDER BY follower ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, followee);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW)
+            out.push_back(colText(sel.stmt, 0));
+        else if (rc == SQLITE_DONE)
+            break;
+        else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listFollowRecordEntries(
+    std::vector<peer::FollowRecord> &records,
+    std::vector<std::string> &raws, std::string &error) const
+{
+    error.clear();
+    records.clear();
+    raws.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT follower, followee, seq, action, raw FROM follow_records "
+                 "ORDER BY follower ASC, followee ASC;",
+                 sel, error))
+        return false;
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            peer::FollowRecord rec;
+            rec.follower = colText(sel.stmt, 0);
+            rec.followee = colText(sel.stmt, 1);
+            rec.seq = colInt64(sel.stmt, 2);
+            rec.action = colText(sel.stmt, 3);
+            records.push_back(std::move(rec));
+            raws.push_back(colText(sel.stmt, 4));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::addChannelEntry(const FeedEntry &entry_in,
+                                   const std::string &raw,
+                                   const std::string &source,
+                                   bool require_discoverable, uint64_t now,
+                                   bool &inserted, std::string &error)
+{
+    error.clear();
+    inserted = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    FeedEntry entry;
+    if (!parseFeedEntryJson(raw, entry, error))
+        return false;
+    if (entry_in.id != entry.id) {
+        error = "channel entry does not match raw payload";
+        return false;
+    }
+    if (!verifyFeedEntry(entry, now, 300, error))
+        return false;
+    if (!(entry.kind == "post" || entry.kind == "repost" ||
+          entry.kind.empty())) {
+        error = "only signed post entries can be cached for channels";
+        return false;
+    }
+    PostMetadata meta;
+    if (!entry.extra.empty() &&
+        !parsePostMetadataExtra(entry.extra, meta, error))
+        return false;
+    const bool discoverable = meta.has_discoverable && meta.discoverable;
+    if (require_discoverable &&
+        (!discoverable || meta.hashtags.empty())) {
+        error = "post is not signed as discoverable in hashtag channels";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!exec("BEGIN IMMEDIATE;", error))
+        return false;
+    {
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT OR IGNORE INTO channel_entries(entry_id, author, ts, "
+                     "raw, source, received_at) VALUES(?, ?, ?, ?, ?, ?);",
+                     ins, error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        bindText(ins.stmt, 1, entry.id);
+        bindText(ins.stmt, 2, entry.author);
+        sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(entry.ts));
+        bindText(ins.stmt, 4, raw);
+        bindText(ins.stmt, 5, source);
+        sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        if (sqlite3_changes(m_db) > 0)
+            inserted = true;
+    }
+    if (inserted && !indexEntryLocked(entry, raw, error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    if (!exec("COMMIT;", error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::channelCacheCount(const std::string &tag, uint64_t &count,
+                                     std::string &error) const
+{
+    error.clear();
+    count = 0;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string canon = peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        error = "invalid hashtag";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT COUNT(DISTINCT h.entry_id) FROM hashtags h "
+                 "JOIN channel_entries c ON c.entry_id = h.entry_id "
+                 "WHERE h.tag = ? AND h.discoverable = 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, canon);
+    if (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+        count = colInt64(sel.stmt, 0);
+        return true;
+    }
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::purgeChannelEntries(const std::string &tag,
+                                       size_t keep_newest, uint64_t now,
+                                       size_t &removed, std::string &error)
+{
+    (void)now;
+    error.clear();
+    removed = 0;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string canon = peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        error = "invalid hashtag";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> ids;
+    {
+        Stmt sel;
+        if (!prepare(m_db,
+                     "SELECT c.entry_id FROM channel_entries c "
+                     "JOIN hashtags h ON h.entry_id = c.entry_id "
+                     "WHERE h.tag = ? AND h.discoverable = 1 "
+                     "ORDER BY c.ts DESC, c.entry_id DESC;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, canon);
+        size_t index = 0;
+        while (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+            if (index++ >= keep_newest)
+                ids.push_back(colText(sel.stmt, 0));
+        }
+    }
+    for (const std::string &id : ids) {
+        bool in_feed = false;
+        {
+            Stmt sel;
+            if (!prepare(m_db, "SELECT 1 FROM entries WHERE id = ? LIMIT 1;",
+                         sel, error))
+                return false;
+            bindText(sel.stmt, 1, id);
+            in_feed = sqlite3_step(sel.stmt) == SQLITE_ROW;
+        }
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM channel_entries WHERE entry_id = ?;",
+                     del, error))
+            return false;
+        bindText(del.stmt, 1, id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        if (!in_feed) {
+            Stmt dh;
+            if (!prepare(m_db, "DELETE FROM hashtags WHERE entry_id = ?;", dh,
+                         error))
+                return false;
+            bindText(dh.stmt, 1, id);
+            if (sqlite3_step(dh.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+        }
+        ++removed;
+    }
+    return true;
+}
+
 bool CatalogStore::addCollection(const CollectionManifest &manifest,
                                  uint64_t now, std::string &error)
 {
@@ -1250,6 +1877,10 @@ bool CatalogStore::addCollection(const CollectionManifest &manifest,
             exec("ROLLBACK;", error);
             return false;
         }
+    }
+    if (!indexCollectionLocked(manifest, error)) {
+        exec("ROLLBACK;", error);
+        return false;
     }
     if (!exec("COMMIT;", error)) {
         exec("ROLLBACK;", error);
@@ -2023,6 +2654,601 @@ bool CatalogStore::countCollections(uint64_t &count, std::string &error) const
         return false;
     }
     count = colInt64(sel.stmt, 0);
+    return true;
+}
+
+
+namespace {
+
+std::string ftsQuotedQuery(const std::string &query)
+{
+    std::string out;
+    size_t i = 0;
+    while (i < query.size()) {
+        while (i < query.size() &&
+               std::isspace(static_cast<unsigned char>(query[i])))
+            ++i;
+        if (i >= query.size())
+            break;
+        size_t start = i;
+        bool quoted = false;
+        if (query[i] == '"') {
+            quoted = true;
+            ++i;
+        }
+        std::string term;
+        if (quoted) {
+            while (i < query.size()) {
+                if (query[i] == '"') {
+                    if (i + 1 < query.size() && query[i + 1] == '"') {
+                        term.push_back('"');
+                        i += 2;
+                        continue;
+                    }
+                    ++i;
+                    break;
+                }
+                term.push_back(query[i++]);
+            }
+        } else {
+            while (i < query.size() &&
+                   !std::isspace(static_cast<unsigned char>(query[i])))
+                term.push_back(query[i++]);
+        }
+        (void)start;
+        if (term.empty())
+            continue;
+        if (term[0] == '#')
+            term.erase(term.begin());
+        if (term.empty())
+            continue;
+        if (!out.empty())
+            out.push_back(' ');
+        out.push_back('"');
+        for (char c : term) {
+            if (c == '"')
+                out += "\"\"";
+            else
+                out.push_back(c);
+        }
+        out.push_back('"');
+    }
+    return out;
+}
+
+} // namespace
+
+bool CatalogStore::indexEntryLocked(const FeedEntry &entry,
+                                    const std::string &raw,
+                                    std::string &error)
+{
+    if (!(entry.kind == "post" || entry.kind == "repost" ||
+          entry.kind.empty()))
+        return true;
+    PostMetadata meta;
+    if (!entry.extra.empty() &&
+        !parsePostMetadataExtra(entry.extra, meta, error))
+        return false;
+    std::vector<std::string> tags = meta.hashtags;
+    if (tags.empty())
+        tags = peeria::hashtags::extractCanonical(entry.text, 32);
+    std::string tags_join;
+    for (const std::string &tag : tags) {
+        if (!tags_join.empty())
+            tags_join.push_back(' ');
+        tags_join += tag;
+    }
+    {
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM entries_fts WHERE entry_id = ?;", del,
+                     error))
+            return false;
+        bindText(del.stmt, 1, entry.id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    {
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO entries_fts(entry_id, author, kind, ts, text, tags) "
+                     "VALUES(?, ?, ?, ?, ?, ?);",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, entry.id);
+        bindText(ins.stmt, 2, entry.author);
+        bindText(ins.stmt, 3, entry.kind);
+        sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(entry.ts));
+        bindText(ins.stmt, 5, entry.text);
+        bindText(ins.stmt, 6, tags_join);
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    {
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM hashtags WHERE entry_id = ?;", del,
+                     error))
+            return false;
+        bindText(del.stmt, 1, entry.id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    for (const std::string &tag : tags) {
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT OR REPLACE INTO hashtags(tag, entry_id, author, ts, "
+                     "kind, discoverable) VALUES(?, ?, ?, ?, ?, ?);",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, tag);
+        bindText(ins.stmt, 2, entry.id);
+        bindText(ins.stmt, 3, entry.author);
+        sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(entry.ts));
+        bindText(ins.stmt, 5, entry.kind);
+        sqlite3_bind_int(ins.stmt, 6,
+                         (meta.has_discoverable && meta.discoverable) ? 1 : 0);
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    (void)raw;
+    return true;
+}
+
+bool CatalogStore::indexActivityLocked(const PostActivity &activity,
+                                       std::string &error)
+{
+    if (activity.kind != "comment")
+        return true;
+    {
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM post_activity_fts WHERE activity_id = ?;",
+                     del, error))
+            return false;
+        bindText(del.stmt, 1, activity.id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO post_activity_fts(activity_id, post_id, author, "
+                 "kind, ts, text) VALUES(?, ?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, activity.id);
+    bindText(ins.stmt, 2, activity.post_id);
+    bindText(ins.stmt, 3, activity.author);
+    bindText(ins.stmt, 4, activity.kind);
+    sqlite3_bind_int64(ins.stmt, 5, static_cast<sqlite3_int64>(activity.ts));
+    bindText(ins.stmt, 6, activity.text);
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::indexCollectionLocked(const CollectionManifest &manifest,
+                                         std::string &error)
+{
+    std::string files;
+    for (const CollectionFile &f : manifest.files) {
+        if (!files.empty())
+            files.push_back('\n');
+        files += f.name;
+        if (!f.path.empty() && f.path != f.name) {
+            files.push_back(' ');
+            files += f.path;
+        }
+    }
+    {
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM collections_fts WHERE collection_id = ?;",
+                     del, error))
+            return false;
+        bindText(del.stmt, 1, manifest.id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO collections_fts(collection_id, author, ts, title, files) "
+                 "VALUES(?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, manifest.id);
+    bindText(ins.stmt, 2, manifest.author);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(manifest.ts));
+    bindText(ins.stmt, 4, manifest.title);
+    bindText(ins.stmt, 5, files);
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::ensureSearchIndex()
+{
+    std::string error;
+    {
+        Stmt sel;
+        if (!prepare(m_db, "SELECT value FROM catalog_meta WHERE key = ?;", sel,
+                     error))
+            return false;
+        bindText(sel.stmt, 1, "search_index_version");
+        if (sqlite3_step(sel.stmt) == SQLITE_ROW &&
+            colText(sel.stmt, 0) == "1")
+            return true;
+    }
+    {
+        Stmt sel;
+        if (!prepare(m_db, "SELECT raw FROM entries;", sel, error))
+            return false;
+        while (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+            std::string raw = colText(sel.stmt, 0);
+            FeedEntry entry;
+            if (!parseFeedEntryJson(raw, entry, error))
+                return false;
+            if (!indexEntryLocked(entry, raw, error))
+                return false;
+        }
+    }
+    {
+        Stmt sel;
+        if (!prepare(m_db, "SELECT raw FROM post_activity WHERE kind = 'comment';",
+                     sel, error))
+            return false;
+        while (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+            std::string raw = colText(sel.stmt, 0);
+            PostActivity activity;
+            if (!parsePostActivityJson(raw, activity, error))
+                return false;
+            if (!indexActivityLocked(activity, error))
+                return false;
+        }
+    }
+    {
+        Stmt sel;
+        if (!prepare(m_db, "SELECT manifest_raw FROM collections;", sel, error))
+            return false;
+        while (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+            std::string raw = colText(sel.stmt, 0);
+            CollectionManifest manifest;
+            if (!parseCollectionJson(raw, manifest, error))
+                return false;
+            if (!indexCollectionLocked(manifest, error))
+                return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT OR REPLACE INTO catalog_meta(key, value) VALUES(?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, "search_index_version");
+    bindText(ins.stmt, 2, "1");
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::getEntryRawById(const std::string &id, std::string &raw,
+                                   std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    if (!ok() || !isHex(id, 64)) {
+        error = "entry id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    for (const char *sql : {
+             "SELECT raw FROM entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM pending_entries WHERE id = ? LIMIT 1;",
+             "SELECT raw FROM channel_entries WHERE entry_id = ? LIMIT 1;",
+         }) {
+        Stmt sel;
+        if (!prepare(m_db, sql, sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            raw = colText(sel.stmt, 0);
+            return true;
+        }
+        if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    error = "entry not found";
+    return false;
+}
+
+bool CatalogStore::searchEntries(const std::string &query, size_t limit,
+                                 std::vector<SearchResult> &out,
+                                 std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok())
+        return false;
+    std::string match = ftsQuotedQuery(query);
+    if (match.empty() || limit == 0)
+        return true;
+    if (limit > 200)
+        limit = 200;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT entry_id, author, kind, ts, "
+                 "snippet(entries_fts, 4, '[[', ']]', '…', 24), "
+                 "bm25(entries_fts) FROM entries_fts "
+                 "WHERE entries_fts MATCH ? "
+                 "AND kind IN ('', 'post', 'repost') "
+                 "ORDER BY bm25(entries_fts) ASC, ts DESC, entry_id DESC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, match);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            SearchResult r;
+            r.id = colText(sel.stmt, 0);
+            r.author = colText(sel.stmt, 1);
+            r.kind = colText(sel.stmt, 2);
+            r.ts = colInt64(sel.stmt, 3);
+            r.snippet = colText(sel.stmt, 4);
+            r.score = sqlite3_column_double(sel.stmt, 5);
+            out.push_back(std::move(r));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::searchComments(const std::string &query, size_t limit,
+                                  std::vector<SearchResult> &out,
+                                  std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok())
+        return false;
+    std::string match = ftsQuotedQuery(query);
+    if (match.empty() || limit == 0)
+        return true;
+    if (limit > 200)
+        limit = 200;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT activity_id, post_id, author, kind, ts, "
+                 "snippet(post_activity_fts, 5, '[[', ']]', '…', 24), "
+                 "bm25(post_activity_fts) FROM post_activity_fts "
+                 "WHERE post_activity_fts MATCH ? AND kind = 'comment' "
+                 "ORDER BY bm25(post_activity_fts) ASC, ts DESC, activity_id DESC "
+                 "LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, match);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            SearchResult r;
+            r.id = colText(sel.stmt, 0);
+            r.post_id = colText(sel.stmt, 1);
+            r.author = colText(sel.stmt, 2);
+            r.kind = "comment";
+            r.ts = colInt64(sel.stmt, 4);
+            r.snippet = colText(sel.stmt, 5);
+            r.score = sqlite3_column_double(sel.stmt, 6);
+            if (out.size() >= limit)
+                continue;
+            Stmt aq;
+            std::string qerr;
+            bool allowed = true;
+            if (prepare(m_db, "SELECT raw FROM post_activity WHERE id = ? LIMIT 1;",
+                        aq, qerr)) {
+                bindText(aq.stmt, 1, r.id);
+                if (sqlite3_step(aq.stmt) == SQLITE_ROW) {
+                    PostActivity activity;
+                    if (parsePostActivityJson(colText(aq.stmt, 0), activity, qerr)) {
+                        std::string perr;
+                        if (!verifyCommentAllowedLocked(m_db, r.post_id, activity,
+                                                        now, false, perr))
+                            allowed = false;
+                    }
+                }
+            }
+            if (!allowed)
+                continue;
+            out.push_back(std::move(r));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::searchCollections(const std::string &query, size_t limit,
+                                     std::vector<CollectionMeta> &out,
+                                     std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok())
+        return false;
+    std::string match = ftsQuotedQuery(query);
+    if (match.empty() || limit == 0)
+        return true;
+    if (limit > 200)
+        limit = 200;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT c.id, c.author, c.infohash, c.title, c.ts, "
+                 "c.block_size, c.total_size, c.received_at "
+                 "FROM collections_fts f JOIN collections c "
+                 "ON c.id = f.collection_id "
+                 "WHERE collections_fts MATCH ? "
+                 "ORDER BY bm25(collections_fts) ASC, c.ts DESC, c.id DESC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, match);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            CollectionMeta m;
+            m.id = colText(sel.stmt, 0);
+            m.author = colText(sel.stmt, 1);
+            m.infohash = colText(sel.stmt, 2);
+            m.title = colText(sel.stmt, 3);
+            m.ts = colInt64(sel.stmt, 4);
+            m.block_size = colInt64(sel.stmt, 5);
+            m.total_size = colInt64(sel.stmt, 6);
+            m.received_at = colInt64(sel.stmt, 7);
+            out.push_back(std::move(m));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listHashtags(size_t limit, bool discoverable_only,
+                                std::vector<HashtagCount> &out,
+                                std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok())
+        return false;
+    if (limit == 0)
+        return true;
+    if (limit > 500)
+        limit = 500;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const char *sql = discoverable_only
+        ? "SELECT tag, COUNT(*) FROM hashtags WHERE discoverable = 1 "
+          "GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT ?;"
+        : "SELECT tag, COUNT(*) FROM hashtags "
+          "GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT ?;";
+    Stmt sel;
+    if (!prepare(m_db, sql, sel, error))
+        return false;
+    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            HashtagCount c;
+            c.tag = colText(sel.stmt, 0);
+            c.count = colInt64(sel.stmt, 1);
+            out.push_back(std::move(c));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::entriesByHashtag(const std::string &tag,
+                                    bool discoverable_only, size_t limit,
+                                    const FeedCursor &before,
+                                    std::vector<FeedEntry> &out,
+                                    FeedCursor &next, bool &more,
+                                    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    next = FeedCursor();
+    more = false;
+    if (!ok())
+        return false;
+    std::string canon = peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        error = "invalid hashtag";
+        return false;
+    }
+    if (limit == 0 || limit > 200)
+        limit = 200;
+    const FeedCursor before_copy = before;
+    std::string sql =
+        "SELECT e.raw, h.ts, h.entry_id FROM hashtags h "
+        "JOIN (SELECT id, raw FROM entries "
+        "UNION SELECT entry_id AS id, raw FROM channel_entries) e "
+        "ON e.id = h.entry_id "
+        "WHERE h.tag = ?";
+    if (discoverable_only)
+        sql += " AND h.discoverable = 1";
+    if (before_copy.valid)
+        sql += " AND (h.ts < ? OR (h.ts = ? AND h.entry_id < ?))";
+    sql += " ORDER BY h.ts DESC, h.entry_id DESC LIMIT ?;";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    bindText(sel.stmt, idx++, canon);
+    if (before_copy.valid) {
+        sqlite3_bind_int64(sel.stmt, idx++,
+                           static_cast<sqlite3_int64>(before_copy.ts));
+        sqlite3_bind_int64(sel.stmt, idx++,
+                           static_cast<sqlite3_int64>(before_copy.ts));
+        bindText(sel.stmt, idx++, before_copy.id);
+    }
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit + 1));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            FeedEntry e;
+            if (!parseFeedEntryJson(colText(sel.stmt, 0), e, error))
+                return false;
+            out.push_back(std::move(e));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    if (out.size() > limit) {
+        out.resize(limit);
+        more = true;
+        next.valid = true;
+        next.ts = out.back().ts;
+        next.id = out.back().id;
+    }
     return true;
 }
 

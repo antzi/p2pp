@@ -9,6 +9,12 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_peer_relations
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_relations.py)
     set_tests_properties(test_peer_relations PROPERTIES TIMEOUT 30)
+    add_test(NAME test_search_channels
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_search_channels.py)
+    set_tests_properties(test_search_channels PROPERTIES TIMEOUT 30)
+    add_test(NAME test_peer_policies_api
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_policies_api.py)
+    set_tests_properties(test_peer_policies_api PROPERTIES TIMEOUT 30)
     add_test(NAME test_vps_hardening
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_vps_hardening.py)
     set_tests_properties(test_vps_hardening PROPERTIES TIMEOUT 30)
@@ -68,6 +74,18 @@ add_test(NAME test_merkle COMMAND test_merkle)
 add_executable(test_catalog test_catalog.cpp)
 target_link_libraries(test_catalog PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog COMMAND test_catalog)
+
+add_executable(test_hashtags_search test_hashtags_search.cpp)
+target_link_libraries(test_hashtags_search PRIVATE peeria_catalog sodium)
+add_test(NAME test_hashtags_search COMMAND test_hashtags_search)
+
+add_executable(test_peer_policies test_peer_policies.cpp)
+target_link_libraries(test_peer_policies PRIVATE peeria_catalog sodium)
+add_test(NAME test_peer_policies COMMAND test_peer_policies)
+
+add_executable(test_directional_feed test_directional_feed.cpp)
+target_link_libraries(test_directional_feed PRIVATE peeria_catalog sodium)
+add_test(NAME test_directional_feed COMMAND test_directional_feed)
 
 add_executable(test_catalog_sync test_catalog_sync.cpp)
 target_link_libraries(test_catalog_sync PRIVATE peeria_catalog sodium)
@@ -136,6 +154,14 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_qr_pairing_contacts.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_qr_pairing_contacts PROPERTIES TIMEOUT 120)
+            add_test(NAME test_search_channels_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_search_channels.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_search_channels_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_peer_policies_api_p2ppd
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_policies_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_peer_policies_api_p2ppd PROPERTIES TIMEOUT 180)
             add_test(NAME test_identity_migration
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_identity_migration.py
                         $<TARGET_FILE:p2ppd>)

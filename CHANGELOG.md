@@ -11,6 +11,75 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.5.0 — 2026-12-26
+
+- **Peer relations, message/comment policies, search and open hashtag channels:**
+  - Added the shared peer-policy module (`common/peer_policy.*`): audience
+    presets (Anyone, Nobody, Followers, Following, union Followers+Following,
+    exclusive Friends), message default Following, comment default Anyone,
+    signed `peeria-follow-v1`/`peeria-unfollow-v1` records with monotonic
+    sequences, and comment relation-proof verification.
+  - The catalog store now persists signed follow records and follow edges,
+    enforces comment audience policies immediately on publish/import, filters
+    revoked comments from local listing and FTS search, and keeps comments from
+    disallowed authors out of verified feeds. Post extras sign the effective
+    `comment_policy` alongside canonical hashtags and `discoverable`.
+  - Directional feed sync now follows the relation model: incoming catalog
+    Hello/HeadUpdate announcements are accepted only from followed peers/self
+    (followed peers may relay public signed feeds they hold for contextual
+    visibility), followers pull missing segments and followees announce their
+    own heads to followers, so a non-followed peer cannot subscribe to or push
+    its feed.
+    Added `GET /api/relations` and reserved shared moderation/delegation/ban
+    hooks (`ModerationHooks`).
+  - Desktop/Android `AppController` and QML now manage message/comment
+    policies, independent Allow conversation and Blocked peer lists, follow
+    records (including migration/resend for existing contacts), message
+    request Allow/Decline/Block flows, per-post comment audience selection in
+    the composer, and relation labels; disallowed commenters get a repost
+    fallback hint. Peer policies, follow records and private channel
+    subscriptions sync through encrypted own-device state.
+  - Peeria Node adds persisted peer policies, allow/block/decline state,
+    signed follow record creation and receive handling, message request
+    queue/accept/decline/block APIs, comment policy enforcement with proof
+    fields, and own-device sync of policies and channel subscriptions.
+  - Added a shared Unicode hashtag parser/canonicalizer (`common/hashtags.*`)
+    with URL-fragment exclusion, case-folding for common scripts, deduplication,
+    length/count limits and signed post metadata (`hashtags`, `discoverable`).
+    Settings supplies the discoverable default (off) and per-post composer
+    override; legacy/unmarked posts are not channel-discoverable.
+  - Added SQLite FTS5 search indexes (schema migration + backfill) for signed
+    feed entries, comments and collections plus a `hashtags` index with
+    discoverability flag; new `CatalogStore` search/query APIs, ranking,
+    snippets, Unicode tag filters and visibility/block/moderation filtering.
+  - Added `AppController` structured search (`searchAll`) across posts,
+    comments, tags, contacts, files and opt-in local message search, plus
+    `postDetail()`/`PostDetailDialog` (full post, author/follow action,
+    clickable tags/channel subscribe, media/embedded posts,
+    reactions/assessments/comments and comment audience indicator). SearchPage
+    has scope tabs, debouncing, snippets and tag/channel actions; QML/Android
+    and Web UI hashtags are clickable.
+  - Added private local open-hashtag channel subscriptions (`channels.json`),
+    a dedicated mobile-accessible Channels page with subscribe/unsubscribe,
+    include-in-main-feed toggle, mute, relay controls and cached/post-detail
+    views. Desktop refreshes channels from followed/friend peers via catalog
+    sync `WantChannel`/`ChannelPosts` and from configured relay Nodes over
+    HTTP, verifies every signed entry client-side, dedupes/caches it separately,
+    and merges enabled channels into the main Feed with blocked-author
+    filtering.
+  - Added bounded catalog sync `WantChannel`, `ChannelPosts`, `WantEntry` and
+    `Entry` messages with cursor pagination and discoverable-only responses.
+    Node adds relay ingestion (`POST /api/channels/ingest`), channel query and
+    subscription APIs (`/api/channels`, `/api/channels/<tag>/posts`,
+    `/api/channels/subscribe|unsubscribe|include-main|mute`), plus
+    `GET /api/search`, `GET /api/peer-policy`, message request actions and
+    Web UI policy settings, request controls, search and post detail.
+  - Added `test_hashtags_search`, `test_peer_policies`,
+    `test_directional_feed`, `test_peer_policies_api` (static, p2ppd API/relay
+    and two-node directional feed relations) and `test_search_channels`
+    static/API coverage; updated design documents `PEER_POLICIES.md` and
+    `SEARCH_CHANNELS.md`.
+
 ## 0.4.2 — 2026-12-24
 
 - Peer-relations UX and correctness:

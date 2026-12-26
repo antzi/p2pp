@@ -20,17 +20,17 @@ def read(rel: str) -> str:
 
 
 def main() -> int:
-    check(read("VERSION").strip() == "0.4.2" and
-          "VERSION 0.4.2" in read("CMakeLists.txt") and
-          '#define PEERIA_VERSION "0.4.2"' in read("desktop-qml/src/main.cpp") and
-          '#define PEERIA_VERSION "0.4.2"' in read("android/src/main.cpp") and
-          '#define PEERIA_VERSION "0.4.2"' in read("server/src/api.cpp") and
-          '#define PEERIA_VERSION "0.4.2"' in read("server/src/node.cpp") and
-          '#define PEERIA_VERSION "0.4.2"' in read("server/src/main.cpp") and
-          "0.4.2" in read("server/web/index.html") and
-          'release version="0.4.2"' in read(
+    check(read("VERSION").strip() == "0.5.0" and
+          "VERSION 0.5.0" in read("CMakeLists.txt") and
+          '#define PEERIA_VERSION "0.5.0"' in read("desktop-qml/src/main.cpp") and
+          '#define PEERIA_VERSION "0.5.0"' in read("android/src/main.cpp") and
+          '#define PEERIA_VERSION "0.5.0"' in read("server/src/api.cpp") and
+          '#define PEERIA_VERSION "0.5.0"' in read("server/src/node.cpp") and
+          '#define PEERIA_VERSION "0.5.0"' in read("server/src/main.cpp") and
+          "0.5.0" in read("server/web/index.html") and
+          'release version="0.5.0"' in read(
               "packaging/flatpak/org.peeria.Peeria.metainfo.xml"),
-          "release version 0.4.2 is wired across desktop, server, Android and Web UI")
+          "release version 0.5.0 is wired across desktop, server, Android and Web UI")
 
     check((ROOT / "third_party/qrcodegen/qrcodegen.hpp").is_file() and
           (ROOT / "third_party/qrcodegen/qrcodegen.cpp").is_file() and
@@ -155,8 +155,8 @@ def main() -> int:
           "QrScanActivity" in read("android/README.md") and
           "CAMERA" in read("android/play-store/console-declarations.md") and
           "QR scanner" in read("android/play-store/privacy-policy.md") and
-          "## 0.4.2" in read("CHANGELOG.md"),
-          "QR contact/pairing formats, Android permissions and 0.4.2 changelog are documented")
+          "## 0.5.0" in read("CHANGELOG.md"),
+          "QR contact/pairing formats, Android permissions and 0.5.0 changelog are documented")
 
     check((ROOT / "tests/test_qr_pairing_contacts.py").is_file() and
           "test_qr_pairing_contacts" in read("tests/CMakeLists.txt") and
@@ -192,8 +192,8 @@ def main() -> int:
           "Theme_DeviceDefault_NoActionBar" in scanner and
           "rotations" in scanner and "scheduleCameraRetry" in scanner,
           "identity-anchor migration UI, optimistic assessments, profile-derived contact names and scanner fixes are wired")
-    check(read("VERSION").strip() == "0.4.2",
-          "release 0.4.2 version marker is ready")
+    check(read("VERSION").strip() == "0.5.0",
+          "release 0.5.0 version marker is ready")
 
     print("test_qr_features: all checks passed")
     return 0

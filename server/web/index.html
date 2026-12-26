@@ -369,6 +369,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="overview">Overview</button>
   <button class="tab" data-tab="catalog">Catalog</button>
+  <button class="tab" data-tab="search">Search</button>
+  <button class="tab" data-tab="channels">Channels</button>
   <button class="tab" data-tab="transfers">Collections</button>
   <button class="tab" data-tab="people">People</button>
   <button class="tab" data-tab="messages">Messages</button>
@@ -503,6 +505,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="card-title">Catalog post (new signed feed)</div>
       <textarea id="catalog-post-text" placeholder="Publish a signed post to the catalog feed…"></textarea>
       <div class="row-between" style="margin-top:12px">
+        <label class="check"><input type="checkbox" id="catalog-post-discoverable"> Discoverable in hashtag channels</label>
+        <select id="catalog-post-comment-policy" aria-label="Comment audience">
+          <option value="anyone">Comments: Anyone</option>
+          <option value="followers">Comments: Followers</option>
+          <option value="following">Comments: Following</option>
+          <option value="followers+following">Comments: Followers + Following</option>
+          <option value="friends">Comments: Friends</option>
+          <option value="nobody">Comments: Nobody</option>
+        </select>
         <div class="hint" style="margin:0">Posts are signed and batched into immutable feed segments and verified collections.</div>
         <button class="btn primary" data-action="create-catalog-post">Publish catalog post</button>
       </div>
@@ -523,6 +534,41 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     <div class="feed-list" id="catalog-feed"></div>
   </section>
 
+  <section class="page" id="page-search">
+    <div class="card">
+      <div class="card-title">Search</div>
+      <div class="hint">Search local catalog posts, hashtags, comments, contacts, messages and shared files. Type <code>#tag</code> for exact hashtag results.</div>
+      <div class="form-row" style="margin-top:10px">
+        <input id="web-search-query" placeholder="Search text or #hashtag…" aria-label="Search query">
+        <select id="web-search-scope" aria-label="Search scope">
+          <option value="all">All</option>
+          <option value="posts">Posts</option>
+          <option value="tags">Tags</option>
+          <option value="comments">Comments</option>
+          <option value="people">People</option>
+          <option value="messages">Messages</option>
+          <option value="files">Files</option>
+        </select>
+        <button class="btn primary" data-action="run-search">Search</button>
+      </div>
+      <div id="web-search-results" class="feed-list" style="margin-top:12px"></div>
+      <div id="web-post-detail" class="card hidden" style="margin-top:12px"></div>
+    </div>
+  </section>
+
+  <section class="page" id="page-channels">
+    <div class="card">
+      <div class="card-title">Open hashtag channels</div>
+      <div class="hint">Follow interest hashtags without following authors. Subscriptions are private/local state and sync only across your own devices. Channel posts are signed discoverable entries from followed/friend peers and configured relay Nodes. Relay Nodes can ingest verified signed discoverable entries through <code>POST /api/channels/ingest</code>.</div>
+      <div class="form-row" style="margin-top:10px">
+        <input id="web-channel-tag" placeholder="#hashtag" aria-label="Hashtag channel to subscribe">
+        <button class="btn primary small" data-action="web-channel-subscribe">Subscribe</button>
+      </div>
+      <div id="web-channel-subscriptions" class="form-row" style="margin-top:10px"></div>
+      <div id="web-channel-body" style="margin-top:12px"></div>
+    </div>
+  </section>
+
   <section class="page" id="page-messages">
     <div class="messenger">
       <div class="card">
@@ -534,6 +580,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           <div class="thread-header" id="thread-header">Select a conversation</div>
           <button class="btn small primary hidden" id="message-add-contact" data-action="message-add-contact">Add contact</button>
         </div>
+        <div class="form-row hidden" id="message-request-actions" style="margin-bottom:8px">
+          <span class="pill" id="message-request-pill">Request</span>
+          <button class="btn small primary hidden" id="message-allow-btn" data-action="message-allow">Allow conversation</button>
+          <button class="btn small hidden" id="message-decline-btn" data-action="message-decline">Decline</button>
+          <button class="btn small danger danger-btn hidden" id="message-block-btn" data-action="message-block">Block</button>
+          <button class="btn small hidden" id="message-unblock-btn" data-action="message-unblock">Unblock</button>
+        </div>
+        <div class="hint hidden" id="message-request-hint" style="margin-bottom:8px">This sender is not currently allowed to start a direct conversation. Allow conversation adds them to your allowlist (not contacts/friends); Decline hides the request without blocking future messages; Block stops future messages.</div>
         <div class="messages" id="messages-list"></div>
         <div class="form-row" style="margin-top:10px">
           <input id="message-input" placeholder="Write a message…" disabled>
@@ -592,6 +646,42 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview.</div>
       <label class="check"><input type="checkbox" id="link-previews-enabled"> Load link previews automatically</label>
       <button class="btn small" data-action="save-link-previews" style="margin-top:8px">Save link preview setting</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Message &amp; comment policies</div>
+      <div class="hint">Followers are people who added you; Following are people you added; Friends are mutual contacts. Followers + Following is their union and Friends is exclusive. Message requests always arrive for non-blocked senders unless allowed; comments are enforced immediately with signed follow proofs. Disallowed commenters can still repost with a comment.</div>
+      <div class="form-row" style="margin-top:10px">
+        <label class="small" for="settings-message-policy">Message audience</label>
+        <select id="settings-message-policy">
+          <option value="anyone">Anyone</option>
+          <option value="nobody">Nobody</option>
+          <option value="followers">Followers</option>
+          <option value="following">Following</option>
+          <option value="followers+following">Followers + Following</option>
+          <option value="friends">Friends</option>
+        </select>
+        <label class="small" for="settings-comment-policy">Default comment audience</label>
+        <select id="settings-comment-policy">
+          <option value="anyone">Anyone</option>
+          <option value="nobody">Nobody</option>
+          <option value="followers">Followers</option>
+          <option value="following">Following</option>
+          <option value="followers+following">Followers + Following</option>
+          <option value="friends">Friends</option>
+        </select>
+        <button class="btn primary small" data-action="save-peer-policy">Save policies</button>
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="settings-allow-pk" class="mono" placeholder="Allow conversation public key (64 hex)">
+        <button class="btn small" data-action="policy-allow-add">Allow conversation</button>
+      </div>
+      <div id="settings-allow-list" class="muted small" style="margin-top:6px"></div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="settings-block-pk" class="mono" placeholder="Block public key (64 hex)">
+        <button class="btn small danger danger-btn" data-action="policy-block-add">Block peer</button>
+      </div>
+      <div id="settings-blocked-list" class="muted small" style="margin-top:6px"></div>
     </div>
 
     <div class="card">
@@ -677,7 +767,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.4.2</span></div>
+      <div>Peeria Node <span id="about-version">0.5.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -1170,6 +1260,24 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
            !/^https?:\/\/(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(url);
   }
 
+  function hashtagifyPlainJs(text) {
+    const raw = String(text || "");
+    const re = /#([\p{L}\p{N}_]{1,64})/gu;
+    let out = "", last = 0, m;
+    while ((m = re.exec(raw)) !== null) {
+      const prev = m.index > 0 ? raw[m.index - 1] : "";
+      if (prev && /[\p{L}\p{N}_]/u.test(prev)) continue;
+      const display = m[0];
+      const canon = m[1].normalize("NFC").toLocaleLowerCase();
+      out += esc(raw.slice(last, m.index));
+      out += '<a href="peeria-tag:' + esc(canon) + '" data-action="open-tag" data-tag="' +
+        esc(canon) + '">' + esc(display) + '</a>';
+      last = m.index + m[0].length;
+    }
+    out += esc(raw.slice(last));
+    return out;
+  }
+
   function linkifyText(text) {
     const raw = String(text || "");
     const re = /https?:\/\/[^\s<>"']+/g;
@@ -1177,15 +1285,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     while ((m = re.exec(raw)) !== null) {
       let url = m[0].replace(/[.,;:!?]+$/g, "");
       const suffix = m[0].slice(url.length);
-      out += esc(raw.slice(last, m.index));
+      out += hashtagifyPlainJs(raw.slice(last, m.index));
       if (u_httpsSafe(url))
         out += '<a href="' + esc(url) + '" target="_blank" rel="noopener noreferrer">' + esc(url) + '</a>';
       else
         out += esc(url);
-      out += esc(suffix);
+      out += hashtagifyPlainJs(suffix);
       last = m.index + m[0].length;
     }
-    out += esc(raw.slice(last));
+    out += hashtagifyPlainJs(raw.slice(last));
     return out.replace(/\n/g, "<br>");
   }
 
@@ -1390,7 +1498,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       el.classList.toggle("active", el.id === "page-" + name);
     });
     if (name === "messages" && state) renderMessages();
-    if (name === "catalog" || name === "transfers") refreshCatalog();
+    if (name === "catalog" || name === "transfers" || name === "search") refreshCatalog();
+    if (name === "channels" && state) renderChannels();
+    if (name === "search") {
+      const q = $("web-search-query");
+      if (q && q.value.trim()) runWebSearch();
+    }
   }
 
   async function refreshCatalog() {
@@ -1938,13 +2051,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   function conversationPeers() {
     const map = new Map();
+    const pp = peerPolicyData();
+    const blocked = new Set(pp.blocked || []);
+    const allow = new Set(pp.allow_conversation || []);
+    const declined = pp.declined_requests || {};
+    const requests = messageRequestPeers();
     (state.contacts || []).forEach(function (c) {
-      map.set(c.pk, { pk: c.pk, name: c.name || c.pk.substring(0, 8), last: null, lastTs: 0 });
+      if (blocked.has(c.pk)) return;
+      map.set(c.pk, { pk: c.pk, name: c.name || c.pk.substring(0, 8), last: null, lastTs: 0,
+        isContact: true, isRequest: !!requests[c.pk], isAllowed: allow.has(c.pk) });
     });
     (state.messages || []).forEach(function (m) {
+      if (blocked.has(m.peer)) return;
       let entry = map.get(m.peer);
       if (!entry) {
-        entry = { pk: m.peer, name: peerLabel(m.peer), last: null, lastTs: 0 };
+        entry = { pk: m.peer, name: peerLabel(m.peer), last: null, lastTs: 0,
+          isContact: false, isRequest: !!requests[m.peer], isAllowed: allow.has(m.peer) };
         map.set(m.peer, entry);
       }
       if (!entry.name || /^[0-9a-f]{8}$/.test(entry.name)) entry.name = peerLabel(m.peer);
@@ -1953,10 +2075,162 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         entry.lastTs = m.timestamp;
       }
     });
-    return Array.from(map.values()).sort(function (a, b) {
+    return Array.from(map.values()).filter(function (p) {
+      if (p.isContact || p.isRequest || p.isAllowed) return true;
+      const d = Number(declined[p.pk] || 0);
+      return !(d && p.lastTs <= d);
+    }).sort(function (a, b) {
+      if (a.isRequest !== b.isRequest) return a.isRequest ? -1 : 1;
       if (a.lastTs !== b.lastTs) return b.lastTs - a.lastTs;
       return a.name.localeCompare(b.name);
     });
+  }
+
+  function peerPolicyData() {
+    return (state && state.peer_policy) || {};
+  }
+
+  function messageRequestPeers() {
+    const out = {};
+    ((state && state.message_requests) || []).forEach(function (r) {
+      if (r && r.peer) out[r.peer] = r;
+    });
+    return out;
+  }
+
+  let webSelectedChannel = "";
+  let webChannelData = null;
+  let webChannelSeq = 0;
+
+  function webChannelTag() {
+    const subs = ((state && state.channel_subscriptions &&
+                   state.channel_subscriptions.subscriptions) || []);
+    return subs.map(function (s) { return s.tag; });
+  }
+
+  function renderChannels() {
+    const box = $("web-channel-subscriptions");
+    const body = $("web-channel-body");
+    if (!box || !body || !state) return;
+    const subs = ((state.channel_subscriptions &&
+                   state.channel_subscriptions.subscriptions) || []);
+    if (!subs.length) {
+      box.innerHTML = '<span class="hint">No subscribed channels yet. Subscribe to a hashtag above.</span>';
+    } else {
+      box.innerHTML = subs.map(function (s) {
+        return '<button class="btn small ' + (webSelectedChannel === s.tag ? "primary" : "") +
+          '" data-action="web-channel-open" data-tag="' + esc(s.tag) + '">#' +
+          esc(s.tag) + (s.include_in_main_feed ? " · main" : "") +
+          (s.muted ? " · muted" : "") + '</button>';
+      }).join("");
+    }
+    if (!subs.some(function (s) { return s.tag === webSelectedChannel; }))
+      webSelectedChannel = subs.length ? subs[0].tag : "";
+    if (!webSelectedChannel) {
+      body.innerHTML = '<div class="empty">Subscribe to a hashtag channel to build a separate interest feed.</div>';
+      return;
+    }
+    const sub = subs.find(function (s) { return s.tag === webSelectedChannel; }) || {};
+    body.innerHTML = '<div class="row-between" style="gap:8px"><div class="item-title">#' +
+      esc(webSelectedChannel) + '</div><div class="form-row">' +
+      '<label class="check"><input type="checkbox" id="web-channel-main"' +
+      (sub.include_in_main_feed ? ' checked' : '') + '> Include in main feed</label>' +
+      '<label class="check"><input type="checkbox" id="web-channel-mute"' +
+      (sub.muted ? ' checked' : '') + '> Mute</label>' +
+      '<button class="btn small" data-action="web-channel-refresh" data-tag="' +
+      esc(webSelectedChannel) + '">Refresh</button>' +
+      '<button class="btn small danger danger-btn" data-action="web-channel-unsubscribe" data-tag="' +
+      esc(webSelectedChannel) + '">Unsubscribe</button></div></div>' +
+      '<div id="web-channel-posts" class="feed-list" style="margin-top:10px"></div>';
+    const mainBox = $("web-channel-main");
+    if (mainBox) mainBox.addEventListener("change", function () {
+      postChannelAction("/api/channels/include-main",
+                        { tag: webSelectedChannel, enabled: mainBox.checked },
+                        "Channel main-feed setting updated");
+    });
+    const muteBox = $("web-channel-mute");
+    if (muteBox) muteBox.addEventListener("change", function () {
+      postChannelAction("/api/channels/mute",
+                        { tag: webSelectedChannel, muted: muteBox.checked },
+                        "Channel mute updated");
+    });
+    loadWebChannelPosts(webSelectedChannel);
+  }
+
+  async function postChannelAction(path, body, okMessage) {
+    try {
+      await postJson(path, body);
+      if (okMessage) showToast(okMessage);
+      await refresh();
+    } catch (e) { showToast(e.message || "Channel update failed", true); }
+  }
+
+  async function loadWebChannelPosts(tag) {
+    const out = $("web-channel-posts");
+    if (!out) return;
+    const seq = ++webChannelSeq;
+    out.innerHTML = '<div class="hint">Loading #' + esc(tag) + ' posts…</div>';
+    try {
+      const data = await apiFetch("/api/channels/" + encodeURIComponent(tag) + "/posts?limit=50");
+      if (seq !== webChannelSeq || !$("web-channel-posts")) return;
+      const entries = data.entries || [];
+      if (!entries.length) {
+        out.innerHTML = '<div class="empty">No discoverable posts for #' + esc(tag) + ' yet.</div>';
+        return;
+      }
+      out.innerHTML = entries.map(function (e) {
+        const author = peerLabel(e.author);
+        const when = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
+        return '<div class="card"><div class="row-between"><div class="item-title">' +
+          esc(author) + '</div><span class="muted small">' + esc(when) + '</span></div>' +
+          '<div class="post-text" style="margin-top:6px">' + linkifyText(e.text || "") + '</div>' +
+          '<div class="form-row" style="margin-top:8px"><button class="btn small" data-action="web-channel-post" data-id="' +
+          esc(e.id || "") + '">Open details</button></div></div>';
+      }).join("");
+      window.__webChannelEntries = entries;
+    } catch (e) {
+      if (seq === webChannelSeq && $("web-channel-posts"))
+        out.innerHTML = '<div class="empty">' + esc(e.message || "Could not load channel") + '</div>';
+    }
+  }
+
+  function renderPeerPolicy() {
+    if (!state) return;
+    const pp = peerPolicyData();
+    const msgSel = $("settings-message-policy");
+    const comSel = $("settings-comment-policy");
+    if (msgSel && document.activeElement !== msgSel)
+      msgSel.value = pp.message_policy || "following";
+    if (comSel && document.activeElement !== comSel)
+      comSel.value = pp.comment_policy || "anyone";
+    const allowBox = $("settings-allow-list");
+    if (allowBox) {
+      const list = pp.allow_conversation || [];
+      allowBox.innerHTML = list.length ? list.map(function (pk) {
+        return '<div class="row-between" style="gap:8px;margin-top:3px"><span class="mono">' +
+          esc(pk.substring(0, 20)) + '… · ' + esc(peerLabel(pk)) +
+          '</span><button class="btn small ghost" data-action="policy-allow-remove" data-pk="' +
+          esc(pk) + '">Remove</button></div>';
+      }).join("") : "No explicit conversation allowlist entries.";
+    }
+    const blockBox = $("settings-blocked-list");
+    if (blockBox) {
+      const list = pp.blocked || [];
+      blockBox.innerHTML = list.length ? list.map(function (pk) {
+        return '<div class="row-between" style="gap:8px;margin-top:3px"><span class="mono">' +
+          esc(pk.substring(0, 20)) + '… · ' + esc(peerLabel(pk)) +
+          '</span><button class="btn small ghost" data-action="policy-block-remove" data-pk="' +
+          esc(pk) + '">Unblock</button></div>';
+      }).join("") : "No blocked peers.";
+    }
+  }
+
+  async function postPeerPolicy(patch, okMessage) {
+    try {
+      await postJson("/api/peer-policy", patch);
+      if (okMessage) showToast(okMessage);
+      await refresh();
+    } catch (e) { showToast(e.message || "Policy update failed", true); }
   }
 
   function renderMessages() {
@@ -1972,10 +2246,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
              (p.last.text || ((p.last.media && p.last.media.length) ? "[media]" : "")))
           : (p.pk.substring(0, 16) + "…");
         const initial = (p.name.trim().charAt(0) || "?").toUpperCase();
+        const badge = p.isRequest ? ' <span class="pill" style="color:var(--amber);border-color:var(--amber)">Request</span>'
+          : (!p.isContact ? ' <span class="pill">Allowed</span>' : '');
         return '<div class="conv-item' + (selectedPeer === p.pk ? " active" : "") +
           '" data-action="select-peer" data-pk="' + esc(p.pk) + '">' +
           '<div class="avatar small">' + esc(initial) + '</div>' +
-          '<div class="conv-meta"><div class="conv-name">' + esc(p.name) + '</div>' +
+          '<div class="conv-meta"><div class="conv-name">' + esc(p.name) + badge + '</div>' +
           '<div class="conv-preview">' + esc(preview) + '</div></div>' +
           (p.last ? '<span class="muted small">' + esc(fmtTime(p.last.timestamp)) + '</span>' : '') +
           '</div>';
@@ -1984,6 +2260,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     const header = $("thread-header");
     const addContactBtn = $("message-add-contact");
+    const requestRow = $("message-request-actions");
+    const requestHint = $("message-request-hint");
+    const allowBtn = $("message-allow-btn");
+    const declineBtn = $("message-decline-btn");
+    const blockBtn = $("message-block-btn");
+    const unblockBtn = $("message-unblock-btn");
     const listEl = $("messages-list");
     const input = $("message-input");
     const mediaInput = $("message-media-path");
@@ -1991,6 +2273,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!selectedPeer) {
       header.textContent = "Select a conversation";
       if (addContactBtn) addContactBtn.classList.add("hidden");
+      if (requestRow) requestRow.classList.add("hidden");
+      if (requestHint) requestHint.classList.add("hidden");
       listEl.innerHTML = '<div class="empty">Choose a contact to read and send messages.</div>';
       input.disabled = true;
       mediaInput.disabled = true;
@@ -2000,10 +2284,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       return;
     }
     header.textContent = peerLabel(selectedPeer) + " · " + selectedPeer.substring(0, 16) + "…";
+    const pp = peerPolicyData();
+    const isBlocked = (pp.blocked || []).indexOf(selectedPeer) >= 0;
+    const isRequest = !!messageRequestPeers()[selectedPeer];
     if (addContactBtn) {
       const isContact = (state.contacts || []).some(function (c) { return c.pk === selectedPeer; });
-      addContactBtn.classList.toggle("hidden", isContact);
+      addContactBtn.classList.toggle("hidden", isContact || isBlocked);
     }
+    if (requestRow) requestRow.classList.remove("hidden");
+    if (requestHint) requestHint.classList.toggle("hidden", !isRequest);
+    if (allowBtn) allowBtn.classList.toggle("hidden", !isRequest);
+    if (declineBtn) declineBtn.classList.toggle("hidden", !isRequest);
+    if (blockBtn) blockBtn.classList.toggle("hidden", isBlocked);
+    if (unblockBtn) unblockBtn.classList.toggle("hidden", !isBlocked);
     input.disabled = false;
     mediaInput.disabled = false;
     sendBtn.disabled = input.value.trim().length === 0 && mediaInput.value.trim().length === 0;
@@ -2495,6 +2788,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderContactShares();
     renderEndorsements();
     renderMessages();
+    renderPeerPolicy();
+    renderChannels();
     syncSettings();
     syncCache();
     syncCompanion();
@@ -2615,6 +2910,73 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     applyZoom();
   }
 
+  async function runWebSearch() {
+    const input = $("web-search-query");
+    const scope = $("web-search-scope") ? $("web-search-scope").value : "all";
+    const q = input ? input.value.trim() : "";
+    const out = $("web-search-results");
+    const detail = $("web-post-detail");
+    if (detail) detail.classList.add("hidden");
+    if (!out) return;
+    if (!q) { out.innerHTML = '<div class="empty">Type text or a #hashtag to search.</div>'; return; }
+    out.innerHTML = '<div class="hint">Searching…</div>';
+    try {
+      const data = await apiFetch("/api/search?q=" + encodeURIComponent(q) +
+                                  "&scope=" + encodeURIComponent(scope) + "&limit=60");
+      const results = data.results || [];
+      if (!results.length) {
+        out.innerHTML = '<div class="empty">No matches for "' + esc(q) + '".</div>';
+        return;
+      }
+      out.innerHTML = results.map(function (r) {
+        const kind = r.kind || "result";
+        return '<div class="card"><div class="row-between"><div class="item-title">' +
+          esc(r.title || "") + '</div><span class="pill">' + esc(kind) + '</span></div>' +
+          '<div class="item-sub">' + esc(r.subtitle || "") + '</div>' +
+          '<div class="form-row" style="margin-top:8px">' +
+          '<button class="btn small primary" data-action="web-search-open" data-kind="' +
+          esc(kind) + '" data-id="' + esc(r.id || "") + '" data-post-id="' +
+          esc(r.postId || "") + '" data-pk="' + esc(r.pk || "") + '" data-tag="' +
+          esc(r.tag || "") + '">Open</button></div></div>';
+      }).join("");
+    } catch (e) {
+      out.innerHTML = '<div class="empty">' + esc(e.message || "Search failed") + '</div>';
+    }
+  }
+
+  async function openWebPostDetail(postId) {
+    const detail = $("web-post-detail");
+    const results = $("web-search-results");
+    if (!detail || !postId) return;
+    if (!catalogFeedData) await refreshCatalog();
+    const entry = ((catalogFeedData && catalogFeedData.entries) || []).find(function (e) {
+      return e.id === postId;
+    });
+    if (!entry) {
+      detail.classList.remove("hidden");
+      detail.innerHTML = '<div class="hint">Post is not available in the local catalog cache.</div>';
+      return;
+    }
+    const author = peerLabel(entry.author);
+    let comments = [];
+    try {
+      const cdata = await apiFetch("/api/catalog/comments?post_id=" + encodeURIComponent(postId));
+      comments = cdata.comments || [];
+    } catch (e) { comments = []; }
+    const commentHtml = comments.length ? comments.map(function (c) {
+      return '<div class="comment-item"><div class="meta">' +
+        esc(peerLabel(c.author)) + '</div><div class="comment-text">' +
+        linkifyText(c.text || "") + '</div></div>';
+    }).join("") : '<div class="hint">No comments yet.</div>';
+    detail.classList.remove("hidden");
+    if (results) results.classList.add("hidden");
+    detail.innerHTML = '<div class="row-between"><div class="item-title">' + esc(author) +
+      '</div><button class="btn small" data-action="web-search-back">Back to results</button></div>' +
+      '<div class="item-sub mono">' + esc(entry.author || "") + '</div>' +
+      '<div class="post-text" style="margin-top:10px">' + linkifyText(entry.text || "") + '</div>' +
+      '<div class="hint" style="margin-top:8px">Comments</div>' + commentHtml;
+  }
+
   document.addEventListener("click", async function (ev) {
     const tab = ev.target.closest(".tab");
     if (tab) { setTab(tab.getAttribute("data-tab")); return; }
@@ -2628,7 +2990,40 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!el) return;
     const action = el.getAttribute("data-action");
 
-    if (action === "publish-profile") {
+    if (action === "run-search") {
+      runWebSearch();
+    } else if (action === "web-search-open") {
+      const kind = el.getAttribute("data-kind") || "";
+      const postId = el.getAttribute("data-post-id") || "";
+      const pk = el.getAttribute("data-pk") || "";
+      const tag = el.getAttribute("data-tag") || "";
+      if (kind === "tag") {
+        if ($("web-search-query")) $("web-search-query").value = "#" + tag;
+        if ($("web-search-scope")) $("web-search-scope").value = "posts";
+        runWebSearch();
+      } else if (kind === "post" || kind === "comment") {
+        openWebPostDetail(postId);
+      } else if (kind === "contact") {
+        setTab("messages");
+        selectedPeer = pk;
+        renderMessages();
+      } else if (kind === "message") {
+        setTab("messages");
+        selectedPeer = pk;
+        renderMessages();
+      } else if (kind === "collection") {
+        setTab("transfers");
+      }
+    } else if (action === "web-search-back") {
+      if ($("web-post-detail")) $("web-post-detail").classList.add("hidden");
+      if ($("web-search-results")) $("web-search-results").classList.remove("hidden");
+    } else if (action === "open-tag") {
+      const tag = el.getAttribute("data-tag") || "";
+      setTab("search");
+      if ($("web-search-query")) $("web-search-query").value = "#" + tag;
+      if ($("web-search-scope")) $("web-search-scope").value = "posts";
+      runWebSearch();
+    } else if (action === "publish-profile") {
       const name = ((state && state.profile_name) || "").trim() || "Peeria Node";
       try {
         await postJson("/api/catalog/profile", { name: name });
@@ -2724,6 +3119,86 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       await perform("/api/contacts", {
         pk: pk, name: /^[0-9a-f]{8}$/i.test(name) ? "" : name, auto_download: false
       }, "Contact added");
+    } else if (action === "web-channel-subscribe") {
+      const raw = (($("web-channel-tag") && $("web-channel-tag").value) || "").trim();
+      if (!raw) { showToast("Enter a hashtag", true); return; }
+      await postChannelAction("/api/channels/subscribe", { tag: raw.replace(/^#/, "") },
+                              "Channel subscribed");
+      webSelectedChannel = raw.replace(/^#/, "").toLowerCase();
+      $("web-channel-tag").value = "";
+      renderChannels();
+    } else if (action === "web-channel-open") {
+      webSelectedChannel = el.getAttribute("data-tag") || "";
+      renderChannels();
+    } else if (action === "web-channel-refresh") {
+      webSelectedChannel = el.getAttribute("data-tag") || webSelectedChannel;
+      loadWebChannelPosts(webSelectedChannel);
+    } else if (action === "web-channel-unsubscribe") {
+      const tag = el.getAttribute("data-tag") || webSelectedChannel;
+      if (!tag) return;
+      if (webSelectedChannel === tag) webSelectedChannel = "";
+      await postChannelAction("/api/channels/unsubscribe", { tag: tag }, "Channel unsubscribed");
+    } else if (action === "web-channel-post") {
+      const id = el.getAttribute("data-id") || "";
+      const entry = (window.__webChannelEntries || []).find(function (e) { return e.id === id; });
+      if (!entry) return;
+      const detail = $("web-post-detail");
+      setTab("search");
+      if (detail) {
+        detail.classList.remove("hidden");
+        if ($("web-search-results")) $("web-search-results").classList.add("hidden");
+        detail.innerHTML = '<div class="row-between"><div class="item-title">' +
+          esc(peerLabel(entry.author)) + '</div><button class="btn small" data-action="web-search-back">Back to search</button></div>' +
+          '<div class="item-sub mono">' + esc(entry.author || "") + '</div>' +
+          '<div class="post-text" style="margin-top:10px">' + linkifyText(entry.text || "") + '</div>';
+      }
+    } else if (action === "save-peer-policy") {
+      const body = {
+        message_policy: $("settings-message-policy") ? $("settings-message-policy").value : "following",
+        comment_policy: $("settings-comment-policy") ? $("settings-comment-policy").value : "anyone"
+      };
+      await postPeerPolicy(body, "Peer policies saved");
+    } else if (action === "policy-allow-add") {
+      const pk = ($("settings-allow-pk") && $("settings-allow-pk").value || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(pk)) { showToast("Enter a 64-hex public key", true); return; }
+      const list = (peerPolicyData().allow_conversation || []).slice();
+      if (list.indexOf(pk) < 0) list.push(pk);
+      $("settings-allow-pk").value = "";
+      await postPeerPolicy({ allow_conversation: list }, "Added to conversation allowlist");
+    } else if (action === "policy-allow-remove") {
+      const pk = el.getAttribute("data-pk") || "";
+      const list = (peerPolicyData().allow_conversation || []).filter(function (p) { return p !== pk; });
+      await postPeerPolicy({ allow_conversation: list }, "Removed from conversation allowlist");
+    } else if (action === "policy-block-add") {
+      const pk = ($("settings-block-pk") && $("settings-block-pk").value || "").trim().toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(pk)) { showToast("Enter a 64-hex public key", true); return; }
+      const list = (peerPolicyData().blocked || []).slice();
+      if (list.indexOf(pk) < 0) list.push(pk);
+      $("settings-block-pk").value = "";
+      await postPeerPolicy({ blocked: list }, "Peer blocked");
+    } else if (action === "policy-block-remove") {
+      const pk = el.getAttribute("data-pk") || "";
+      const list = (peerPolicyData().blocked || []).filter(function (p) { return p !== pk; });
+      await postPeerPolicy({ blocked: list }, "Peer unblocked");
+    } else if (action === "message-allow") {
+      if (!selectedPeer) return;
+      await perform("/api/messages/accept", { peer: selectedPeer }, "Conversation allowed");
+      renderMessages();
+    } else if (action === "message-decline") {
+      if (!selectedPeer) return;
+      await perform("/api/messages/decline", { peer: selectedPeer }, "Request hidden");
+      renderMessages();
+    } else if (action === "message-block") {
+      if (!selectedPeer) return;
+      const pk = selectedPeer;
+      await perform("/api/messages/block", { peer: pk }, "Peer blocked");
+      if (selectedPeer === pk) selectedPeer = "";
+      lastMessagesKey = "";
+      renderMessages();
+    } else if (action === "message-unblock") {
+      if (!selectedPeer) return;
+      await perform("/api/messages/unblock", { peer: selectedPeer }, "Peer unblocked");
+      renderMessages();
     } else if (action === "message-add-contact") {
       if (!selectedPeer) return;
       const label = peerLabel(selectedPeer);
@@ -2785,7 +3260,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const text = ($("catalog-post-text") && $("catalog-post-text").value || "").trim();
       if (!text) { showToast("Write something to publish", true); return; }
       try {
-        await postJson("/api/catalog/posts", { text: text });
+        await postJson("/api/catalog/posts", {
+          text: text,
+          discoverable: !!($("catalog-post-discoverable") && $("catalog-post-discoverable").checked),
+          comment_policy: $("catalog-post-comment-policy") ? $("catalog-post-comment-policy").value : "anyone"
+        });
         $("catalog-post-text").value = "";
         showToast("Catalog post published");
         await refreshCatalog();
@@ -3171,6 +3650,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   });
 
   $("refresh-btn").addEventListener("click", refresh);
+  if ($("web-search-query")) {
+    $("web-search-query").addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter") { ev.preventDefault(); runWebSearch(); }
+    });
+  }
   $("message-input").addEventListener("input", function () {
     $("message-send").disabled = !selectedPeer ||
       (this.value.trim().length === 0 && $("message-media-path").value.trim().length === 0);

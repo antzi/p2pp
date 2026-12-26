@@ -2,6 +2,7 @@
 #define PEERIA_COMMON_FEED_H
 
 #include "catalog_protocol.h"
+#include "peer_policy.h"
 
 #include <cstdint>
 #include <string>
@@ -47,6 +48,14 @@ struct ContactShareInfo {
     std::string device_directory;
 };
 
+struct PostMetadata {
+    std::vector<std::string> hashtags;
+    bool has_discoverable = false;
+    bool discoverable = false;
+    bool has_comment_policy = false;
+    peer::AudiencePolicy comment_policy = peer::defaultCommentPolicy();
+};
+
 struct FeedSegment {
     int version = 1;
     std::string id;
@@ -78,6 +87,15 @@ bool parseContactSharePayload(const std::string &payload,
                               std::string &error);
 bool parseProfileEntryName(const std::string &extra, std::string &name,
                            std::string &error);
+/* Post/repost JSON extra helpers: canonical signed hashtags and the effective
+   channel-discoverability flag. */
+bool parsePostMetadataExtra(const std::string &extra, PostMetadata &out,
+                            std::string &error);
+std::string mergePostMetadataExtra(const std::string &extra,
+                                   const std::vector<std::string> &hashtags,
+                                   bool has_discoverable, bool discoverable,
+                                   std::string &error,
+                                   const std::string &comment_policy = std::string());
 
 std::string feedEntryPayload(const FeedEntry &entry);
 std::string computeFeedEntryId(const FeedEntry &entry);

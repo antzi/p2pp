@@ -23,7 +23,7 @@ if ! command -v dpkg-deb >/dev/null 2>&1; then
 fi
 
 VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
-VERSION="${VERSION:-0.4.2}"
+VERSION="${VERSION:-0.5.0}"
 ARCH="$(dpkg --print-architecture)"
 case "$ARCH" in
     amd64) UNAME_ARCH="x86_64" ;;

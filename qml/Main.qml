@@ -26,7 +26,8 @@ ApplicationWindow {
         { label: "People", icon: "people", page: 2, mobile: true },
         { label: "Transfers", icon: "transfers", page: 3, mobile: false },
         { label: "Profile", icon: "profile", page: 4, mobile: true },
-        { label: "Search", icon: "search", page: 6, mobile: false },
+        { label: "Search", icon: "search", page: 6, mobile: true },
+        { label: "Channels", icon: "hash", page: 9, mobile: true },
         { label: "Servers", icon: "network", page: 7, mobile: false },
         { label: "Child nodes", icon: "network", page: 8, advanced: true, mobile: false },
         { label: "Settings", icon: "settings", page: 5, mobile: true }
@@ -41,7 +42,7 @@ ApplicationWindow {
     })
 
     function goToPage(index) {
-        if (index < 0 || index > 8)
+        if (index < 0 || index > 9)
             return;
         if (index === 8 && !app.expertMode)
             return;
@@ -59,9 +60,9 @@ ApplicationWindow {
     }
 
     /* Mobile tabs come first so swipe navigation stays within Feed, Messages,
-       People, Profile and Settings. Desktop-only pages follow and are reachable
-       from the sidebar/keyboard but are skipped by mobile swipes. */
-    readonly property var pageOrder: [0, 1, 2, 4, 5, 3, 6, 7, 8]
+       People, Profile, Search and Settings. Desktop-only pages follow and are
+       reachable from the sidebar/keyboard but are skipped by mobile swipes. */
+    readonly property var pageOrder: [0, 1, 2, 4, 6, 9, 5, 3, 7, 8]
     function pageToSwipeIndex(page) {
         var idx = pageOrder.indexOf(page);
         return idx < 0 ? 0 : idx;
@@ -228,8 +229,8 @@ ApplicationWindow {
                 interactive: window.mobilePlatform
                 currentIndex: window.pageToSwipeIndex(window.currentPage)
                 onCurrentIndexChanged: {
-                    if (window.mobilePlatform && currentIndex >= 5) {
-                        window.goToPage(4);
+                    if (window.mobilePlatform && currentIndex >= 7) {
+                        window.goToPage(5);
                         return;
                     }
                     window.currentPage = window.swipeIndexToPage(currentIndex);
@@ -258,12 +259,6 @@ ApplicationWindow {
                 ProfilePage {
                     id: profilePage
                 }
-                SettingsPage {
-                    id: settingsPage
-                }
-                TransfersPage {
-                    id: transfersPage
-                }
                 SearchPage {
                     id: searchPage
                     onActivate: function(page, pk) {
@@ -271,6 +266,20 @@ ApplicationWindow {
                             app.selectConversation(pk);
                         window.goToPage(page === 2 ? 1 : page);
                     }
+                }
+                ChannelsPage {
+                    id: channelsPage
+                    onActivate: function(page, pk) {
+                        if (pk.length > 0 && (page === 1 || page === 2))
+                            app.selectConversation(pk);
+                        window.goToPage(page === 2 ? 1 : page);
+                    }
+                }
+                SettingsPage {
+                    id: settingsPage
+                }
+                TransfersPage {
+                    id: transfersPage
                 }
                 DeployPage {
                     id: deployPage
@@ -369,6 +378,10 @@ ApplicationWindow {
         function onContactQrScanned(pkHex) {
             window.goToPage(2);
             peoplePage.openContactFromQr(pkHex);
+        }
+        function onSearchRequested(query) {
+            window.goToPage(6);
+            Qt.callLater(function() { searchPage.setQuery(query); });
         }
     }
 }

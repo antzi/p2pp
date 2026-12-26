@@ -1,0 +1,489 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+import "../components"
+
+Dialog {
+    id: root
+    objectName: "postDetailDialog"
+    property string postId: ""
+    property var post: ({})
+    property string commentDraft: ""
+    property bool contactAdded: false
+
+    width: Math.min(620, Overlay.overlay ? Overlay.overlay.width - 28 : 620)
+    height: Math.min(760, Overlay.overlay ? Overlay.overlay.height - 32 : 760)
+    modal: true
+    anchors.centerIn: Overlay.overlay
+    padding: 0
+    closePolicy: Popup.CloseOnEscape
+    Overlay.modal: Rectangle { color: "#99000000" }
+    background: Rectangle {
+        color: theme.surface
+        radius: 14
+        border.width: 1
+        border.color: theme.border
+    }
+
+    function reload() {
+        post = app.postDetail(postId);
+    }
+
+    function openFor(id) {
+        postId = id;
+        commentDraft = "";
+        contactAdded = false;
+        reload();
+        open();
+    }
+
+    function authorPk() {
+        return post && post.authorPk ? post.authorPk : "";
+    }
+
+    function authorName() {
+        return post && post.authorName ? post.authorName : "";
+    }
+
+    function isContact() {
+        if (contactAdded)
+            return true;
+        if (!post || post.selfPost)
+            return true;
+        return post.authorInContacts === true || app.contactExists(authorPk());
+    }
+
+    function firstTag() {
+        if (!post || !post.hashtags || post.hashtags.length === 0)
+            return "";
+        return String(post.hashtags[0]);
+    }
+
+    function policyLabel(name) {
+        if (name === "followers") return "Followers";
+        if (name === "following") return "Following";
+        if (name === "followers+following") return "Followers + Following";
+        if (name === "friends") return "Friends";
+        if (name === "nobody") return "Nobody";
+        return "Anyone";
+    }
+
+    function statCount(name) {
+        if (!post || !post.stats)
+            return 0;
+        if (name === "reactions")
+            return Number(post.stats.reacted || 0);
+        if (name === "shares")
+            return Number(post.stats.reshares || 0);
+        if (name === "comments")
+            return post.comments ? post.comments.length : 0;
+        var a = post.stats.assessments || ({});
+        return Number(a[name] || 0);
+    }
+
+    function assessmentActive(name) {
+        if (!post || !post.stats)
+            return false;
+        var mine = post.stats.myAssessments || ({});
+        return !!mine[name];
+    }
+
+    contentItem: Item {
+        id: page
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 0
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.margins: 16
+                spacing: 10
+
+                Text {
+                    Layout.fillWidth: true
+                    text: "Post"
+                    color: theme.text
+                    font.pixelSize: 18
+                    font.weight: Font.Bold
+                    Accessible.role: Accessible.Heading
+                    Accessible.name: text
+                }
+                AppButton {
+                    iconName: "close"
+                    variant: "ghost"
+                    small: true
+                    accessibleName: "Close post details"
+                    onClicked: root.close()
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                height: 1
+                color: theme.border
+            }
+
+            Flickable {
+                id: flick
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                contentWidth: width
+                contentHeight: detailCol.implicitHeight
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+
+                ColumnLayout {
+                    id: detailCol
+                    width: flick.width
+                    spacing: 12
+
+                    Text {
+                        visible: !root.post || !root.post.id
+                        Layout.fillWidth: true
+                        Layout.margins: 24
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "Post is no longer available locally."
+                        color: theme.textMuted
+                        font.pixelSize: 13
+                    }
+
+                    ColumnLayout {
+                        visible: !!(root.post && root.post.id)
+                        Layout.fillWidth: true
+                        Layout.margins: 16
+                        spacing: 12
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+                            Avatar {
+                                name: root.authorName()
+                                pk: root.authorPk()
+                                size: 42
+                            }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                spacing: 2
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.authorName().length > 0
+                                          ? root.authorName() : root.authorPk().substring(0, 8)
+                                    color: theme.text
+                                    font.pixelSize: 15
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.post.selfPost
+                                          ? "Your post"
+                                          : (app.policyRevision >= 0
+                                             ? app.peerRelationLabel(root.authorPk())
+                                             : (root.isContact() ? "Contact" : "Not in contacts"))
+                                    color: root.isContact() ? theme.textMuted : theme.amber
+                                    font.pixelSize: 11
+                                }
+                            }
+                            AppButton {
+                                visible: !root.post.selfPost && !root.isContact()
+                                text: "Add contact"
+                                iconName: "plus"
+                                variant: "primary"
+                                small: true
+                                keepText: true
+                                accessibleName: "Add " + root.authorName() + " as contact"
+                                onClicked: {
+                                    app.addContact(root.authorPk(),
+                                                   root.post.authorProfileKnown
+                                                       ? root.authorName() : "",
+                                                   false);
+                                    root.contactAdded = true;
+                                }
+                            }
+                            AppButton {
+                                visible: !root.post.selfPost && root.isContact()
+                                text: "Message"
+                                iconName: "messages"
+                                small: true
+                                accessibleName: "Message " + root.authorName()
+                                onClicked: {
+                                    app.selectConversation(root.authorPk());
+                                    root.close();
+                                    root.navigateRequested(1);
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.post.timestamp
+                                  ? Qt.formatDateTime(new Date(Number(root.post.timestamp) * 1000),
+                                                      "yyyy-MM-dd HH:mm")
+                                  : ""
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                        }
+
+                        LinkifiedText {
+                            visible: (root.post.text || "").length > 0
+                            Layout.fillWidth: true
+                            plainText: root.post.text || ""
+                            color: theme.text
+                            font.pixelSize: 14
+                            lineHeight: 1.3
+                        }
+
+                        Flow {
+                            visible: !!(root.post && root.post.hashtags && root.post.hashtags.length > 0)
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Repeater {
+                                model: root.post.hashtags || []
+                                delegate: AppButton {
+                                    text: "#" + modelData
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Open hashtag " + modelData
+                                    onClicked: {
+                                        app.openTag(modelData);
+                                        root.close();
+                                    }
+                                }
+                            }
+                            AppButton {
+                                visible: root.firstTag().length > 0 &&
+                                         !app.isChannelSubscribed(root.firstTag())
+                                text: "Subscribe #" + root.firstTag()
+                                iconName: "plus"
+                                variant: "secondary"
+                                small: true
+                                accessibleName: "Subscribe to hashtag channel " + root.firstTag()
+                                onClicked: app.subscribeChannel(root.firstTag())
+                            }
+                        }
+
+                        Repeater {
+                            model: root.post.links || []
+                            delegate: LinkPreviewCard {
+                                Layout.fillWidth: true
+                                link: modelData
+                            }
+                        }
+
+                        Repeater {
+                            model: root.post.media || []
+                            delegate: MediaView {
+                                Layout.fillWidth: true
+                                media: modelData
+                                senderPk: root.authorPk()
+                            }
+                        }
+
+                        Repeater {
+                            model: root.post.embedded || []
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: embCol.implicitHeight + 20
+                                radius: 10
+                                color: theme.surfaceAlt
+                                border.width: 1
+                                border.color: theme.border
+                                ColumnLayout {
+                                    id: embCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 10
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: modelData.authorName ||
+                                              (modelData.authorPk || "").substring(0, 8)
+                                        color: theme.text
+                                        font.pixelSize: 12
+                                        font.weight: Font.DemiBold
+                                    }
+                                    LinkifiedText {
+                                        visible: (modelData.text || "").length > 0
+                                        Layout.fillWidth: true
+                                        plainText: modelData.text || ""
+                                        color: theme.text
+                                        font.pixelSize: 13
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            height: 1
+                            color: theme.border
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            AppButton {
+                                iconName: "heart"
+                                text: root.post.stats && root.post.stats.myReaction ? "Reacted" : "React"
+                                variant: root.post.stats && root.post.stats.myReaction ? "primary" : "secondary"
+                                small: true
+                                accessibleName: root.post.stats && root.post.stats.myReaction
+                                                ? "Remove reaction" : "React to post"
+                                onClicked: {
+                                    var active = !!(root.post.stats && root.post.stats.myReaction);
+                                    app.reactToPost(root.postId, "", root.authorPk(), "❤️", active);
+                                    Qt.callLater(root.reload);
+                                }
+                            }
+                            Repeater {
+                                model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
+                                delegate: AppButton {
+                                    iconName: modelData[0]
+                                    text: modelData[1] + (root.statCount(modelData[0]) > 0
+                                                          ? " " + root.statCount(modelData[0]) : "")
+                                    variant: root.assessmentActive(modelData[0]) ? "primary" : "ghost"
+                                    small: true
+                                    accessibleName: (root.assessmentActive(modelData[0]) ? "Remove " : "Add ") +
+                                                    modelData[1] + " post-quality assessment"
+                                    onClicked: {
+                                        app.assessPost(root.postId, modelData[0],
+                                                       root.assessmentActive(modelData[0]));
+                                        Qt.callLater(root.reload);
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Comments (" +
+                                      ((root.post.comments && root.post.comments.length) || 0) + ")"
+                                color: theme.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            Rectangle {
+                                implicitWidth: policyPill.implicitWidth + 14
+                                implicitHeight: 20
+                                radius: 10
+                                color: theme.surfaceAlt
+                                border.width: 1
+                                border.color: theme.border
+                                Text {
+                                    id: policyPill
+                                    anchors.centerIn: parent
+                                    text: "Audience: " + root.policyLabel(root.post.commentPolicy)
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+                        Text {
+                            visible: !!(root.post && root.post.commentPolicy &&
+                                        root.post.commentPolicy !== "anyone")
+                            Layout.fillWidth: true
+                            text: "Comments are restricted to this audience using signed follow proofs. The post author can always comment; if you are outside the audience you can still share the post with your own comment."
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+
+                        Repeater {
+                            model: root.post.comments || []
+                            delegate: Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: commentCol.implicitHeight + 16
+                                radius: 9
+                                color: theme.bg
+                                border.width: 1
+                                border.color: theme.border
+                                ColumnLayout {
+                                    id: commentCol
+                                    anchors.left: parent.left
+                                    anchors.right: parent.right
+                                    anchors.top: parent.top
+                                    anchors.margins: 10
+                                    spacing: 4
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Avatar {
+                                            name: modelData.authorName || ""
+                                            pk: modelData.authorPk || ""
+                                            size: 22
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: modelData.authorName ||
+                                                  (modelData.authorPk || "").substring(0, 8)
+                                            color: theme.text
+                                            font.pixelSize: 11
+                                            font.weight: Font.DemiBold
+                                        }
+                                        Text {
+                                            visible: !modelData.self
+                                            text: modelData.fromContact ? "Contact" : "Other"
+                                            color: modelData.fromContact ? theme.accent : theme.textMuted
+                                            font.pixelSize: 9
+                                        }
+                                    }
+                                    LinkifiedText {
+                                        Layout.fillWidth: true
+                                        plainText: modelData.text || ""
+                                        color: theme.text
+                                        font.pixelSize: 12
+                                    }
+                                }
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            AppTextField {
+                                id: detailCommentField
+                                Layout.fillWidth: true
+                                placeholderText: "Write a comment…"
+                                accessibleName: "Comment text"
+                                text: root.commentDraft
+                                onTextChanged: {
+                                    if (root.commentDraft !== text)
+                                        root.commentDraft = text;
+                                }
+                                onAccepted: {
+                                    if (root.commentDraft.trim().length > 0) {
+                                        app.createComment(root.postId, "", root.commentDraft);
+                                        root.commentDraft = "";
+                                        detailCommentField.text = "";
+                                        Qt.callLater(root.reload);
+                                    }
+                                }
+                            }
+                            AppButton {
+                                iconName: "send"
+                                text: "Comment"
+                                variant: "primary"
+                                small: true
+                                enabled: root.commentDraft.trim().length > 0
+                                accessibleName: "Post comment"
+                                onClicked: {
+                                    app.createComment(root.postId, "", root.commentDraft);
+                                    root.commentDraft = "";
+                                    detailCommentField.text = "";
+                                    Qt.callLater(root.reload);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    signal navigateRequested(int page)
+}

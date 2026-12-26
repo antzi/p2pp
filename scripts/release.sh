@@ -61,7 +61,7 @@ done
 if [ -z "$VERSION" ]; then
     VERSION="$(sed -n 's/^project([^)]* VERSION \([0-9][0-9.]*\).*/\1/p' "$REPO_ROOT/CMakeLists.txt" | head -1)"
 fi
-VERSION="${VERSION:-0.4.2}"
+VERSION="${VERSION:-0.5.0}"
 
 if [ "$(uname -s)" != "Linux" ]; then
     echo "Error: scripts/release.sh currently packages Linux artifacts." >&2

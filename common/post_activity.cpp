@@ -2,6 +2,7 @@
 
 #include "collection.h"
 #include "json.h"
+#include "peer_policy.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -140,6 +141,8 @@ bool preparePostActivity(PostActivity &a, std::string &signing_bytes,
             error = "comment requires text or media";
             return false;
         }
+        if (!peer::validateCommentProofsExtra(a.extra, error))
+            return false;
     } else {
         if (!validateReactionExtra(a.extra, a.kind, error))
             return false;

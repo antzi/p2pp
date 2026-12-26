@@ -135,7 +135,8 @@ Item {
                     activeFocusOnTab: true
                     Accessible.role: Accessible.ListItem
                     Accessible.name: model.displayName +
-                                      (!model.isContact ? ", not in contacts" : "") +
+                                      (model.isRequest ? ", message request" :
+                                       (!model.isContact ? ", allowed conversation" : "")) +
                                       (model.unread > 0 ? ", " + model.unread + " unread" : "")
                     Accessible.description: model.lastMessage.length > 0
                                             ? model.lastMessage : model.shortId
@@ -193,18 +194,18 @@ Item {
                                     elide: Text.ElideRight
                                 }
                                 Rectangle {
-                                    visible: !model.isContact
+                                    visible: model.isRequest || !model.isContact
                                     width: requestLabel.implicitWidth + 12
                                     height: 16
                                     radius: 8
                                     color: theme.surfaceAlt
                                     border.width: 1
-                                    border.color: theme.amber
+                                    border.color: model.isRequest ? theme.amber : theme.border
                                     Text {
                                         id: requestLabel
                                         anchors.centerIn: parent
-                                        text: "Not in contacts"
-                                        color: theme.amber
+                                        text: model.isRequest ? "Request" : "Not in contacts"
+                                        color: model.isRequest ? theme.amber : theme.textMuted
                                         font.pixelSize: 9
                                         font.weight: Font.DemiBold
                                     }
@@ -325,6 +326,34 @@ Item {
                             }
                         }
                         AppButton {
+                            visible: app.currentPeerIsRequest
+                            text: root.narrow ? "Allow" : "Allow conversation"
+                            iconName: "check"
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Allow conversation with " + app.currentPeerName
+                            onClicked: app.acceptConversationRequest(app.currentPeerPk)
+                        }
+                        AppButton {
+                            visible: app.currentPeerIsRequest
+                            text: "Decline"
+                            iconName: "close"
+                            variant: "secondary"
+                            small: true
+                            accessibleName: "Decline message request from " + app.currentPeerName
+                            onClicked: app.declineConversationRequest(app.currentPeerPk)
+                        }
+                        AppButton {
+                            visible: app.currentPeerPk.length > 0 &&
+                                     !app.isPeerBlocked(app.currentPeerPk)
+                            text: root.narrow ? "Block" : "Block"
+                            iconName: "trash"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Block " + app.currentPeerName
+                            onClicked: app.setPeerBlocked(app.currentPeerPk, true)
+                        }
+                        AppButton {
                             visible: !app.currentPeerIsContact &&
                                      app.currentPeerPk.length > 0
                             text: "Add contact"
@@ -350,6 +379,30 @@ Item {
                         width: parent.width
                         height: 1
                         color: theme.border
+                    }
+                }
+
+                Rectangle {
+                    visible: app.currentPeerIsRequest
+                    Layout.fillWidth: true
+                    Layout.leftMargin: root.narrow ? 10 : 14
+                    Layout.rightMargin: root.narrow ? 10 : 14
+                    Layout.topMargin: 8
+                    implicitHeight: requestBannerText.implicitHeight + 16
+                    radius: 9
+                    color: theme.surfaceAlt
+                    border.width: 1
+                    border.color: theme.amber
+                    Text {
+                        id: requestBannerText
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: 8
+                        text: "Message request — this sender is not currently allowed to start a direct conversation. Allow conversation adds them to your allowlist (not contacts/friends); Decline hides the request without blocking future messages; Block stops future messages."
+                        color: theme.text
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
                     }
                 }
 

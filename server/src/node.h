@@ -57,6 +57,11 @@ struct ContactItem {
     bool fork_warning = false;
     int endorsement_count = 0;
     bool endorsed_by_me = false;
+    bool follower = false;
+    bool following = false;
+    bool friend_rel = false;
+    bool blocked = false;
+    bool allow_conversation = false;
     std::vector<ContactDeviceItem> devices;
 };
 
@@ -213,6 +218,9 @@ struct NodeSnapshot {
     uint64_t cache_used_bytes = 0;
     int cache_pinned_count = 0;
     std::map<std::string, CatalogMediaStatus> catalog_media;
+    std::string peer_policy_json;
+    std::string message_requests_json;
+    std::string channel_subscriptions_json;
 };
 
 struct StreamEvent {
@@ -257,7 +265,9 @@ public:
     bool publishCatalogPost(const std::string &text,
                             const std::vector<peeria::catalog::FeedMediaRef> &media,
                             const std::string &repost_of,
-                            std::string &response_json, std::string &error);
+                            std::string &response_json, std::string &error,
+                            bool discoverable = false,
+                            const std::string &comment_policy = std::string());
     bool publishCatalogComment(
         const std::string &post_id, const std::string &parent_id,
         const std::string &text,
@@ -319,6 +329,13 @@ public:
                          const std::string &before_id,
                          const std::vector<std::string> &authors,
                          std::string &response_json, std::string &error);
+    std::string searchJson(const std::string &query, const std::string &scope,
+                           size_t limit);
+    std::string channelPostsJson(const std::string &tag, size_t limit,
+                                 uint64_t before_ts,
+                                 const std::string &before_id,
+                                 bool &ok, std::string &error);
+    std::string channelsJson(size_t limit);
     bool catalogCollectionJson(const std::string &id,
                                std::string &response_json,
                                std::string &error);
@@ -547,6 +564,50 @@ public:
     bool markMessagesRead(const std::string &peer_hex, uint64_t timestamp);
     void broadcastProfileEnvelope(const std::string &name);
 
+    /* Peer policies, follow records, message requests and channels. */
+    std::string peerPolicyJson() const;
+    std::string peerPolicyStateJson() const;
+    std::string peerRelationsJson();
+    std::string followRecordsSyncJson() const;
+    void refreshKnownContactsCache();
+    bool peerIsBlocked(const std::string &peer_hex) const;
+    bool applyPeerPolicyRequest(const std::string &raw,
+                                std::string &response_json,
+                                std::string &error);
+    bool acceptMessageRequest(const std::string &peer_hex,
+                              std::string &response_json,
+                              std::string &error);
+    bool declineMessageRequest(const std::string &peer_hex,
+                               std::string &response_json,
+                               std::string &error);
+    bool allowConversation(const std::string &peer_hex, bool allowed,
+                           std::string &response_json, std::string &error);
+    bool blockPeer(const std::string &peer_hex, bool blocked,
+                   std::string &response_json, std::string &error);
+    bool sendFollowRecord(const std::string &followee_hex,
+                          const std::string &action, std::string &error);
+    bool commentProofsForPost(const std::string &post_author,
+                              const peeria::catalog::PostMetadata &meta,
+                              std::vector<std::string> &proofs,
+                              std::string &error);
+    bool peerRelationState(const std::string &peer_hex,
+                           peeria::peer::RelationState &out) const;
+    std::string messageRequestsJson() const;
+    std::string channelSubscriptionsJson() const;
+    bool subscribeChannel(const std::string &tag,
+                          const std::string &raw_body,
+                          std::string &response_json, std::string &error);
+    bool unsubscribeChannel(const std::string &tag, std::string &response_json,
+                            std::string &error);
+    bool setChannelIncludeMainFeed(const std::string &tag, bool enabled,
+                                   std::string &response_json,
+                                   std::string &error);
+    bool setChannelMuted(const std::string &tag, bool muted,
+                         std::string &response_json, std::string &error);
+    std::vector<std::string> includedChannelTags() const;
+    bool ingestChannelEntry(const std::string &raw_entry,
+                            std::string &response_json, std::string &error);
+
     const ServerConfig &config() const { return m_cfg; }
     std::string identityPkHex() const;
 
@@ -563,6 +624,12 @@ private:
     void threadMain();
     void onEvent(const p2pp_event_t *event);
 
+    void loadPeerPolicy();
+    void savePeerPolicyLocked() const;
+    bool directMessageAllowedFor(const std::string &peer_hex) const;
+    void handleFollowEnvelope(const std::string &raw_envelope);
+    void loadChannelSubscriptions();
+    void saveChannelSubscriptionsLocked() const;
     void loadMessages();
     void appendMessageFile(const MessageItem &msg);
     void storeMessage(const MessageItem &msg);
@@ -633,6 +700,9 @@ private:
     void onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
                          bool has_device_pk);
     void sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32]);
+    void sendOwnCatalogHeadTo(p2pp_daemon_t *d, const std::string &peer_hex);
+    void requestCatalogAuthorFeed(p2pp_daemon_t *d, const std::string &peer_hex,
+                                  const std::string &author_hex);
     void handleCatalogMessage(const std::string &sender_pk_hex,
                               const std::string &raw);
     void handleContentMessage(const std::string &sender_pk_hex,
@@ -791,6 +861,24 @@ private:
     std::atomic<bool> m_auto_rotation_pending{false};
     mutable std::mutex m_contact_prefs_mutex;
     std::map<std::string, bool> m_contact_auto_download;
+    mutable std::mutex m_peer_policy_mutex;
+    peeria::peer::AudiencePolicy m_message_policy =
+        peeria::peer::defaultMessagePolicy();
+    peeria::peer::AudiencePolicy m_comment_policy =
+        peeria::peer::defaultCommentPolicy();
+    std::set<std::string> m_allow_conversation;
+    std::set<std::string> m_blocked_peers;
+    std::map<std::string, uint64_t> m_declined_requests;
+    std::set<std::string> m_known_contacts;
+    uint64_t m_peer_policy_updated_at = 0;
+    struct ChannelSubscription {
+        std::string tag;
+        uint64_t added_at = 0;
+        bool include_in_main_feed = false;
+        bool muted = false;
+    };
+    mutable std::mutex m_channels_mutex;
+    std::map<std::string, ChannelSubscription> m_channel_subscriptions;
     std::vector<MessageItem> m_messages;
     std::vector<ActivityItem> m_activity;
     std::string m_identity_pk_hex;

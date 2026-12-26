@@ -490,6 +490,12 @@ QByteArray OwnDeviceSyncCodec::serializeState(const OwnDeviceSyncState &state)
             removed.append(pk);
         obj.insert(QStringLiteral("removed_contacts"), removed);
     }
+    if (state.hasPeerPolicy || !state.peerPolicy.isEmpty())
+        obj.insert(QStringLiteral("peer_policy"), state.peerPolicy);
+    if (state.hasChannels)
+        obj.insert(QStringLiteral("channels"), state.channels);
+    if (state.hasFollowRecords)
+        obj.insert(QStringLiteral("follow_records"), state.followRecords);
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
 }
 
@@ -561,6 +567,18 @@ bool OwnDeviceSyncCodec::parseState(const QByteArray &json, OwnDeviceSyncState &
         const QString pk = lowerHex(rv.toString());
         if (isHexString(pk, 64))
             state.removedContacts.append(pk);
+    }
+    if (obj.value(QStringLiteral("peer_policy")).isObject()) {
+        state.peerPolicy = obj.value(QStringLiteral("peer_policy")).toObject();
+        state.hasPeerPolicy = true;
+    }
+    if (obj.contains(QStringLiteral("channels"))) {
+        state.channels = obj.value(QStringLiteral("channels")).toArray();
+        state.hasChannels = true;
+    }
+    if (obj.contains(QStringLiteral("follow_records"))) {
+        state.followRecords = obj.value(QStringLiteral("follow_records")).toArray();
+        state.hasFollowRecords = true;
     }
     out = state;
     return true;

@@ -12,6 +12,16 @@ Item {
     property string draftFolder: ""
     property bool draftRecursive: false
     property bool dirty: false
+    readonly property var policyNames: ["Anyone", "Nobody", "Followers", "Following", "Followers + Following", "Friends"]
+    readonly property var policyValues: ["anyone", "nobody", "followers", "following", "followers+following", "friends"]
+    readonly property var policyDescriptions: [
+        "Anyone can start a direct conversation or comment.",
+        "No one is automatically allowed; message requests still arrive unless blocked.",
+        "People who added you as a contact.",
+        "People you added as a contact.",
+        "Union of Followers and Following.",
+        "Mutual contacts only."
+    ]
     property var storage: ({})
     property string logText: ""
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
@@ -34,6 +44,11 @@ Item {
             return [];
         }
         return out;
+    }
+
+    function policyIndex(name) {
+        var idx = root.policyValues.indexOf(String(name || ""));
+        return idx < 0 ? 0 : idx;
     }
 
     function shortRetentionId(id) {
@@ -315,6 +330,353 @@ Item {
                         }
                         InfoTip {
                             text: "Show compact icon buttons where supported instead of text labels; accessible names and tooltips remain available. Turn off to show text labels again."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.discoverableHashtagPosts
+                            accessibleName: "Make my hashtagged posts discoverable in channels"
+                            onToggled: function(value) {
+                                app.setDiscoverableHashtagPosts(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Make my hashtagged posts discoverable in channels"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                        InfoTip {
+                            text: "Default for new posts. When enabled, posts with #hashtags can be found through open hashtag channel search and channel relays. Each post can override this in the composer."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.searchMessagesEnabled
+                            accessibleName: "Include local messages in search"
+                            onToggled: function(value) {
+                                app.setSearchMessagesEnabled(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Include local messages in search"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                        InfoTip {
+                            text: "Off by default. When enabled, Search also scans your local message history on this device. Message content is never published or synced to other peers by this setting."
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: policyCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: policyCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: root.narrow ? 16 : 22
+                    spacing: 12
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Message and comment policies"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Audience sets: Followers are people who added you as a contact (they follow you); Following are people you added; Friends are mutual contacts. Followers and Following combine as a union, while Friends is exclusive. Message requests are always enabled for non-blocked senders unless allowed. Comment policies restrict who can comment immediately using signed follow records; disallowed users can still repost with their own comment."
+                        }
+                    }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 8
+                        Text {
+                            text: "Who can message me"
+                            color: theme.text
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: messagePolicyCombo
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: root.narrow ? 9999 : 280
+                            model: root.policyNames
+                            currentIndex: root.policyIndex(app.messagePolicy)
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Message audience policy"
+                            onActivated: function(index) {
+                                app.setMessagePolicy(root.policyValues[index]);
+                            }
+                        }
+                        Text {
+                            text: "Default comment audience"
+                            color: theme.text
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            id: commentPolicyCombo
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: root.narrow ? 9999 : 280
+                            model: root.policyNames
+                            currentIndex: root.policyIndex(app.commentPolicy)
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Default comment audience policy"
+                            onActivated: function(index) {
+                                app.setCommentPolicy(root.policyValues[index]);
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.policyDescriptions[root.policyIndex(app.messagePolicy)] +
+                              " New posts default to the comment audience above; each post can override it."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+
+                    Text {
+                        Layout.fillWidth: true
+                        text: app.policyRevision >= 0
+                              ? "Relations — Followers (added you): " + app.relationCount("followers") +
+                                " · Following (you added): " + app.relationCount("following") +
+                                " · Friends (mutual): " + app.relationCount("friends")
+                              : ""
+                        color: theme.text
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        visible: app.policyRevision >= 0 && app.relationPeers("followers").length > 0
+                        Repeater {
+                            model: app.policyRevision >= 0 ? app.relationPeers("followers") : []
+                            delegate: Rectangle {
+                                height: 22
+                                radius: 11
+                                color: theme.surfaceAlt
+                                border.width: 1
+                                border.color: theme.border
+                                width: followerChip.implicitWidth + 16
+                                Text {
+                                    id: followerChip
+                                    anchors.centerIn: parent
+                                    text: "Follower · " + modelData.name
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: theme.border }
+
+                    Text {
+                        text: "Allow conversation (independent of contacts/followers)"
+                        color: theme.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: allowPkField
+                            Layout.fillWidth: true
+                            placeholderText: "Public key to allow directly"
+                            accessibleName: "Public key to allow conversation"
+                        }
+                        AppButton {
+                            text: "Allow"
+                            iconName: "plus"
+                            small: true
+                            enabled: allowPkField.text.trim().length === 64
+                            accessibleName: "Add peer to conversation allowlist"
+                            onClicked: {
+                                app.allowConversation(allowPkField.text.trim(), true);
+                                allowPkField.text = "";
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: app.allowConversationList.length > 0
+                        spacing: 4
+                        Repeater {
+                            model: app.allowConversationList
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name + " · " + String(modelData.pk).substring(0, 12) + "…"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    elide: Text.ElideMiddle
+                                }
+                                AppButton {
+                                    text: "Remove"
+                                    small: true
+                                    variant: "ghost"
+                                    accessibleName: "Remove from conversation allowlist"
+                                    onClicked: app.allowConversation(String(modelData.pk), false)
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: theme.border }
+
+                    Text {
+                        text: "Blocked peers"
+                        color: theme.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: blockPkField
+                            Layout.fillWidth: true
+                            placeholderText: "Public key to block"
+                            accessibleName: "Public key to block"
+                        }
+                        AppButton {
+                            text: "Block"
+                            iconName: "trash"
+                            variant: "danger"
+                            small: true
+                            enabled: blockPkField.text.trim().length === 64
+                            accessibleName: "Block peer"
+                            onClicked: {
+                                app.setPeerBlocked(blockPkField.text.trim(), true);
+                                blockPkField.text = "";
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: app.blockedPeerList.length > 0
+                        spacing: 4
+                        Repeater {
+                            model: app.blockedPeerList
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: modelData.name + " · " + String(modelData.pk).substring(0, 12) + "…"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    elide: Text.ElideMiddle
+                                }
+                                AppButton {
+                                    text: "Unblock"
+                                    small: true
+                                    variant: "ghost"
+                                    accessibleName: "Unblock peer"
+                                    onClicked: app.setPeerBlocked(String(modelData.pk), false)
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: theme.border }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Open hashtag channel relay Nodes"
+                            color: theme.text
+                            font.pixelSize: 13
+                            font.weight: Font.DemiBold
+                        }
+                        InfoTip {
+                            text: "Peeria Nodes queried per subscribed hashtag for discoverable signed posts. Subscriptions are private and never published in your profile or catalog; use your own or trusted relay Nodes. Format: http://host:port or http://host:port|api-token."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: relayField
+                            Layout.fillWidth: true
+                            placeholderText: "http://host:port or http://host:port|token"
+                            accessibleName: "Channel relay Node URL"
+                        }
+                        AppButton {
+                            text: "Add"
+                            iconName: "plus"
+                            small: true
+                            enabled: relayField.text.trim().length > 0
+                            accessibleName: "Add channel relay Node"
+                            onClicked: {
+                                app.setChannelRelays(app.channelRelays.concat([relayField.text.trim()]));
+                                relayField.text = "";
+                            }
+                        }
+                    }
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        visible: app.channelRelays.length > 0
+                        spacing: 4
+                        Repeater {
+                            model: app.channelRelays
+                            delegate: RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: String(modelData)
+                                    color: theme.text
+                                    font.pixelSize: 11
+                                    font.family: "monospace"
+                                    elide: Text.ElideMiddle
+                                }
+                                AppButton {
+                                    text: "Remove"
+                                    small: true
+                                    variant: "ghost"
+                                    accessibleName: "Remove channel relay Node"
+                                    onClicked: {
+                                        var out = [];
+                                        for (var i = 0; i < app.channelRelays.length; i++)
+                                            if (app.channelRelays[i] !== modelData)
+                                                out.push(app.channelRelays[i]);
+                                        app.setChannelRelays(out);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

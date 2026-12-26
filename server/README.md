@@ -267,9 +267,26 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/link-preview?url=<url>` | optional `fetch=0`, `force=1` | Cached OpenGraph/oEmbed/PeerTube link preview metadata (state, title, description, host, thumbnail endpoint, platform/media kind); `force=1` fetches even when automatic previews are disabled (Load preview). Private/local addresses, credentials and non-http(s) URLs are rejected. |
 | GET | `/api/link-preview/image/<key>` | — | Serves a cached preview thumbnail with its detected image MIME type |
 | POST | `/api/link-preview/resolve` | `{"url":"https://…"}` | Resolves a direct media URL or optional `yt-dlp` platform page to `{"stream_url","media_kind","title"}`; returns an error when `yt-dlp` is missing/fails so clients fall back to the browser |
+| GET | `/api/search` | `?q=<text>&scope=all\|posts\|tags\|comments\|people\|messages\|files&limit=N` | Local FTS5 catalog search (posts, comments, collections, hashtags, contacts, messages) with Unicode hashtag canonicalization and discoverability-aware tag results |
+| GET | `/api/peer-policy` | — | Current message/comment audience policies, `allow_conversation`, `blocked` and `declined_requests` state (persisted mode 0600) |
+| GET | `/api/relations` | — | Current relation model sets: `followers`, `following`, `friends` (follower/followee signed follow records + contacts) with names |
+| POST | `/api/peer-policy` | partial policy JSON (`message_policy`, `comment_policy`, `allow_conversation`, `blocked`, `declined_requests`) | Update peer reception/comment policies; syncs to own devices and persists |
 | GET | `/api/messages` | `?peer=<hex>` | Local message log with parsed `text` and embedded `media` (optionally filtered) |
-| GET | `/api/activity` | — | Recent activity events |
+| GET | `/api/messages/requests` | — | Pending message requests (non-blocked, non-declined senders not directly allowed by policy/allowlist) |
+| POST | `/api/messages/accept` / `allow-conversation` | `{"peer":"<64 hex>"}` | Add sender to the independent Allow conversation list and clear decline state |
+| POST | `/api/messages/decline` | `{"peer":"<64 hex>"}` | Hide the current message request without blocking future messages |
+| POST | `/api/messages/block` / `unblock` | `{"peer":"<64 hex>"}` | Explicit block (suppresses future messages/requests) or unblock |
+| POST | `/api/messages/remove-allow-conversation` | `{"peer":"<64 hex>"}` | Remove a peer from the Allow conversation list |
+| GET | `/api/channels` | optional `?limit=N` | Discoverable hashtag channels aggregated from signed entries/relay cache |
+| GET | `/api/channels/<tag>/posts` | `?limit=N&before_ts=&before_id=` | Signed discoverable posts for a canonical hashtag channel (newest-first cursor paging) |
+| POST | `/api/channels/ingest` | signed feed entry object or `{"entry":{…}}` | Relay ingestion of a signed discoverable hashtag post; verifies signature, signed `discoverable` flag and hashtags, dedupes |
+| GET | `/api/channels/subscriptions` | — | Private local channel subscriptions (`tag`, `added_at`, `include_in_main_feed`, `muted`) |
+| POST | `/api/channels/subscribe` | `{"tag":"#hashtag","include_in_main_feed":false}` | Subscribe locally/private (never published in profile/catalog; synced only across own devices) |
+| POST | `/api/channels/unsubscribe` | `{"tag":"#hashtag"}` | Unsubscribe from a channel |
+| POST | `/api/channels/include-main` | `{"tag":"#hashtag","enabled":true}` | Toggle merging a subscribed channel into the main feed |
+| POST | `/api/channels/mute` | `{"tag":"#hashtag","muted":true}` | Toggle channel mute |
 | GET | `/api/events` | optional `Last-Event-ID` / `?since=` | Server-Sent Events push stream (`hello`, `activity`, `peer`, `download`, `cache`); works with `EventSource` and `?token=…` auth |
+| GET | `/api/activity` | — | Recent activity events |
 | POST | `/api/cache/prune` | `{}` | Prune oldest unpinned cached contact downloads until under `cache_quota_mb`; returns removed count/freed bytes |
 | POST | `/api/contacts` | `{"pk":"<hex64>","name":"…","auto_download":true}` | Add or update a contact |
 | POST | `/api/contacts/share` | `{"subject":"<hex64>","profile_entry_id":"<optional hex64>","note":"…","via":"<optional hex64>","recipients":["<optional contact hex64>"]}` | Without `recipients`, publish a signed catalog `contact_share` entry in this node's feed (all contacts can sync/re-share it); with `recipients`, send a private signed `contact_share` envelope only to those contacts (must be contacts of this node), including optional verified signed profile and root-signed device-directory snapshots; feed shares also carry any cached root-signed subject directory |
@@ -280,7 +297,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/endorsements` | `{"subject":"<hex64>","claims":[{"type":"identity_verified"},{"type":"name","value":"Alice"},{"type":"role","value":"moderator"},{"type":"custom.x","value":"…"}],"note":"…","visibility":"public","expires_days":730}` | Sign and publish an endorsement (root key on primary, or delegated/rotated device cert with `endorse` capability); notifies subject, contacts and linked devices |
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact catalog collection auto-fetch |
-| POST | `/api/catalog/posts` | `{"text":"…","media":[{"collection":"<64 hex>","path":"media/photo.jpg","name":"photo.jpg","size":6302,"mime":"image/jpeg","kind":"image"}],"repost_of":"<entry id>"}` | Queue a signed catalog post/share entry (sealed within ~1s); `repost_of` must reference a locally held post and carries a signed `referenced_author` hint so contacts resolve the original post/feed from the sharer |
+| POST | `/api/catalog/posts` | `{"text":"…","media":[…],"repost_of":"<entry id>","discoverable":false,"comment_policy":"anyone\|nobody\|followers\|following\|followers+following\|friends"}` | Queue a signed catalog post/share entry (sealed within ~1s); canonical hashtags, effective channel `discoverable` flag and `comment_policy` (defaults to the node's account comment policy) are signed into `extra`; `repost_of` must reference a locally held post and carries a signed `referenced_author` hint so contacts resolve the original post/feed from the sharer |
+| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"","text":"…","media":[…]}` | Publish a signed comment; enforces the post's signed comment audience (OP always allowed), attaching/verifying signed follow/unfollow proofs for restricted audiences |
 | POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"<optional comment id>","text":"…","media":[…]}` | Publish a signed post-swarm comment/reply activity record; target post and parent must be held locally; never enters author feeds |
 | POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false,"scope":"content|post"}` | Publish signed post-swarm activity: `scope:"content"` stores a `reaction`; `scope:"post"` stores an `assessment` (trust/doubt/quality signals) |
 | POST | `/api/catalog/profile` | `{"name":"…"}` | Queue a signed catalog profile entry |

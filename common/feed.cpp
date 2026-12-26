@@ -1,4 +1,5 @@
 #include "feed.h"
+#include "hashtags.h"
 #include "collection.h"
 #include "json.h"
 
@@ -196,6 +197,120 @@ bool parseProfileEntryName(const std::string &extra, std::string &name,
     return true;
 }
 
+bool parsePostMetadataExtra(const std::string &extra, PostMetadata &out,
+                            std::string &error)
+{
+    error.clear();
+    out = PostMetadata();
+    if (extra.empty())
+        return true;
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "post extra must be a JSON object";
+        return false;
+    }
+    if (const json::Value *tags = root.get("hashtags")) {
+        if (!tags->isArray()) {
+            error = "post hashtags must be an array";
+            return false;
+        }
+        for (const json::Value &v : tags->array) {
+            if (!v.isString()) {
+                error = "post hashtag entries must be strings";
+                return false;
+            }
+            std::string canon = hashtags::canonicalize(v.string);
+            if (!hashtags::isValidCanonical(canon)) {
+                error = "invalid post hashtag";
+                return false;
+            }
+            if (std::find(out.hashtags.begin(), out.hashtags.end(), canon) ==
+                out.hashtags.end()) {
+                if (out.hashtags.size() >= 32) break;
+                out.hashtags.push_back(std::move(canon));
+            }
+        }
+    }
+    if (root.has("discoverable")) {
+        out.has_discoverable = true;
+        out.discoverable = root.getBool("discoverable", false);
+    }
+    if (const json::Value *cp = root.get("comment_policy")) {
+        peer::AudiencePolicy policy;
+        if (!peer::parseAudiencePolicyValue(*cp, policy, error))
+            return false;
+        out.has_comment_policy = true;
+        out.comment_policy = policy;
+    }
+    return true;
+}
+
+std::string mergePostMetadataExtra(const std::string &extra,
+                                   const std::vector<std::string> &hashtags_in,
+                                   bool has_discoverable, bool discoverable,
+                                   std::string &error,
+                                   const std::string &comment_policy)
+{
+    error.clear();
+    json::Value root;
+    if (!extra.empty()) {
+        if (!json::parse(extra, root) || !root.isObject()) {
+            error = "post extra must be a JSON object";
+            return std::string();
+        }
+    } else {
+        root.type = json::Type::Object;
+    }
+    std::vector<std::string> tags;
+    for (const std::string &raw : hashtags_in) {
+        std::string canon = hashtags::canonicalize(raw);
+        if (!hashtags::isValidCanonical(canon)) {
+            error = "invalid post hashtag";
+            return std::string();
+        }
+        if (std::find(tags.begin(), tags.end(), canon) == tags.end()) {
+            if (tags.size() >= 32) break;
+            tags.push_back(std::move(canon));
+        }
+    }
+    if (!tags.empty()) {
+        json::Value arr;
+        arr.type = json::Type::Array;
+        for (const std::string &tag : tags) {
+            json::Value v;
+            v.type = json::Type::String;
+            v.string = tag;
+            arr.array.push_back(std::move(v));
+        }
+        root.object["hashtags"] = std::move(arr);
+    } else if (root.object.count("hashtags")) {
+        root.object.erase("hashtags");
+    }
+    if (has_discoverable) {
+        json::Value b;
+        b.type = json::Type::Bool;
+        b.boolean = discoverable;
+        root.object["discoverable"] = std::move(b);
+    }
+    if (!comment_policy.empty()) {
+        peer::AudiencePolicy policy;
+        if (!peer::parseAudiencePolicyName(comment_policy, policy, error))
+            return std::string();
+        json::Value sval;
+        sval.type = json::Type::String;
+        sval.string = peer::audiencePolicyName(policy);
+        root.object["comment_policy"] = std::move(sval);
+    } else if (root.has("comment_policy")) {
+        /* Re-validate any comment policy already present so malformed extras
+           cannot be published/signed. */
+        peer::AudiencePolicy policy;
+        if (!peer::parseAudiencePolicyValue(*root.get("comment_policy"),
+                                            policy, error))
+            return std::string();
+    }
+    return json::serialize(root);
+}
+
 static bool validateCommentExtra(const std::string &extra, std::string &error)
 {
     json::Value root;
@@ -314,6 +429,11 @@ bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
     if (entry.kind == "contact_share") {
         ContactShareInfo info;
         if (!parseContactShareExtra(entry.extra, info, error))
+            return false;
+    }
+    if (entry.kind == "post" || entry.kind == "repost" || entry.kind.empty()) {
+        PostMetadata meta;
+        if (!entry.extra.empty() && !parsePostMetadataExtra(entry.extra, meta, error))
             return false;
     }
     entry.id = computeFeedEntryId(entry);

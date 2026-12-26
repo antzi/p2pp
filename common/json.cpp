@@ -351,5 +351,45 @@ std::string quote(const std::string &text)
     return out;
 }
 
+std::string serialize(const Value &value)
+{
+    switch (value.type) {
+    case Type::Null: return "null";
+    case Type::Bool: return value.boolean ? "true" : "false";
+    case Type::Number: {
+        char buf[64];
+        if (std::floor(value.number) == value.number &&
+            value.number >= -9007199254740992.0 &&
+            value.number <= 9007199254740992.0)
+            std::snprintf(buf, sizeof(buf), "%.0f", value.number);
+        else
+            std::snprintf(buf, sizeof(buf), "%.17g", value.number);
+        return buf;
+    }
+    case Type::String: return quote(value.string);
+    case Type::Array: {
+        std::string out = "[";
+        for (size_t i = 0; i < value.array.size(); ++i) {
+            if (i) out += ",";
+            out += serialize(value.array[i]);
+        }
+        out += "]";
+        return out;
+    }
+    case Type::Object: {
+        std::string out = "{";
+        bool first = true;
+        for (const auto &kv : value.object) {
+            if (!first) out += ",";
+            first = false;
+            out += quote(kv.first) + ":" + serialize(kv.second);
+        }
+        out += "}";
+        return out;
+    }
+    }
+    return "null";
+}
+
 } // namespace json
 } // namespace peeria

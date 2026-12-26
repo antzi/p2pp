@@ -166,7 +166,16 @@ int main(int argc, char **argv)
         extra.name = QStringLiteral("Carol");
         const QString keyC = QString::fromLatin1(extra.pk.toHex());
         c.setConversations(contacts, {extra});
+        QSet<QString> requestSet;
+        requestSet.insert(keyC);
+        c.setRequestPeers(requestSet);
         CHECK(c.count() == 3, "conversation list includes contact and request");
+        CHECK(c.data(c.index(0, 0), ContactModel::IsRequestRole).toBool(),
+              "request role marks pending message request");
+        requestSet.clear();
+        c.setRequestPeers(requestSet);
+        CHECK(!c.data(c.index(0, 0), ContactModel::IsRequestRole).toBool(),
+              "allowed non-contact conversation is not a request");
         CHECK(!c.data(c.index(0, 0), ContactModel::IsContactRole).toBool(),
               "message request marked as non-contact");
         CHECK(c.data(c.index(0, 0), ContactModel::DisplayNameRole).toString()

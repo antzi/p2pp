@@ -13,6 +13,8 @@
 #include "media.h"
 #include "companion.h"
 #include "post_activity.h"
+#include "hashtags.h"
+#include "peer_policy.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -81,6 +83,61 @@ void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
         P2PP_DEBUG("catalog hello not delivered: %s", error.c_str());
 }
 
+void Node::sendOwnCatalogHeadTo(p2pp_daemon_t *d, const std::string &peer_hex)
+{
+    if (!d || !m_catalog || !cat::isHex(peer_hex, 64))
+        return;
+    const std::string peer = lower(peer_hex);
+    const std::string self = identityPkHex();
+    if (!cat::isHex(self, 64) || peer == self)
+        return;
+    cat::FeedHead head;
+    std::string err;
+    {
+        std::lock_guard<std::mutex> lock(m_catalog_mutex);
+        if (!m_catalog->head(self, head, err) || head.head_seq == 0)
+            return;
+    }
+    const cat::CatalogSyncMessage update =
+        cat::CatalogSyncSession::makeHeadUpdate(head);
+    uint8_t pk[32];
+    if (!cat::fromHex(peer, pk, 32))
+        return;
+    if (!sendCatalogFrame(d, pk, update, err))
+        P2PP_DEBUG("catalog head update not delivered: %s", err.c_str());
+}
+
+void Node::requestCatalogAuthorFeed(p2pp_daemon_t *d,
+                                    const std::string &peer_hex,
+                                    const std::string &author_hex)
+{
+    if (!d || !m_catalog || !cat::isHex(peer_hex, 64) ||
+        !cat::isHex(author_hex, 64))
+        return;
+    const std::string peer = lower(peer_hex);
+    const std::string author = lower(author_hex);
+    uint64_t after_seq = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_catalog_mutex);
+        cat::FeedHead head;
+        std::string err;
+        if (m_catalog->head(author, head, err))
+            after_seq = head.head_seq;
+    }
+    cat::CatalogSyncMessage req;
+    req.type = cat::CatalogSyncType::WantSegments;
+    req.author = author;
+    req.after_seq = after_seq;
+    req.limit = 16;
+    std::string wire, err;
+    if (!cat::encodeCatalogSyncMessage(req, wire, err))
+        return;
+    uint8_t pk[32];
+    if (!cat::fromHex(peer, pk, 32))
+        return;
+    p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+}
+
 void Node::handleCatalogMessage(const std::string &sender_pk_hex,
                                 const std::string &raw)
 {
@@ -97,6 +154,36 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
     }
     if (!filterCompanionCatalogMessage(sender, incoming))
         return;
+    /* Directional follow relation: accept feed announcements only from peers
+       we follow (or our own identity). A peer we do not follow cannot push its
+       feed merely because it added us as a contact; followed peers may relay
+       public signed feeds they hold for contextual post-swarm resolution. */
+    if ((incoming.type == cat::CatalogSyncType::Hello ||
+         incoming.type == cat::CatalogSyncType::HeadUpdate) &&
+        !incoming.heads.empty()) {
+        const std::string self = identityPkHex();
+        bool followed = cat::isHex(self, 64) && sender == lower(self);
+        if (!followed) {
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            followed = m_known_contacts.count(sender) != 0;
+        }
+        if (!followed && m_catalog) {
+            std::vector<std::string> following;
+            std::string ferr;
+            {
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                m_catalog->listFollowing(self, following, ferr);
+            }
+            for (const std::string &pk : following) {
+                if (lower(pk) == sender) {
+                    followed = true;
+                    break;
+                }
+            }
+        }
+        if (!followed)
+            return;
+    }
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     std::vector<cat::CatalogSyncMessage> replies;
     std::vector<cat::FeedEntry> imported_entries;
@@ -207,7 +294,8 @@ bool Node::publishCatalogPost(
     const std::string &text,
     const std::vector<cat::FeedMediaRef> &media,
     const std::string &raw_repost_of,
-    std::string &response_json, std::string &error)
+    std::string &response_json, std::string &error, bool discoverable,
+    const std::string &comment_policy)
 {
     error.clear();
     const std::string repost_of = lower(raw_repost_of);
@@ -224,6 +312,21 @@ bool Node::publishCatalogPost(
         }
         extra = "{\"referenced_author\":" + quote(lower(target.author)) + "}";
     }
+    cat::PostMetadata meta;
+    if (!extra.empty() && !cat::parsePostMetadataExtra(extra, meta, error))
+        return false;
+    std::string effective_comment_policy = comment_policy;
+    if (effective_comment_policy.empty()) {
+        std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+        effective_comment_policy =
+            peeria::peer::audiencePolicyName(m_comment_policy);
+    }
+    std::string merged = cat::mergePostMetadataExtra(
+        extra, peeria::hashtags::extractCanonical(text, 32), true,
+        discoverable, error, effective_comment_policy);
+    if (!error.empty())
+        return false;
+    extra = merged;
     const bool ok = publishCatalogEntry("post", text, media, repost_of, extra,
                                         response_json, error);
     if (ok && cat::isHex(repost_of, 64))
@@ -452,6 +555,22 @@ bool Node::publishCatalogComment(
             return false;
         }
     }
+    cat::PostMetadata pmeta;
+    if (!target.extra.empty() &&
+        !cat::parsePostMetadataExtra(target.extra, pmeta, error))
+        return false;
+    std::vector<std::string> proofs;
+    if (!commentProofsForPost(target.author, pmeta, proofs, error))
+        return false;
+    std::string comment_extra = "{\"post_id\":" + quote(pid) +
+                               ",\"parent_id\":" + quote(parent) + "}";
+    if (!proofs.empty()) {
+        const std::string merged =
+            peeria::peer::mergeCommentProofsExtra(comment_extra, proofs, error);
+        if (merged.empty() && !error.empty())
+            return false;
+        comment_extra = merged;
+    }
     std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
     cat::PostActivity activity;
     activity.kind = "comment";
@@ -460,8 +579,7 @@ bool Node::publishCatalogComment(
     activity.text = clean_text;
     activity.media = media;
     activity.ts = static_cast<uint64_t>(std::time(nullptr));
-    activity.extra = "{\"post_id\":" + quote(pid) +
-                     ",\"parent_id\":" + quote(parent) + "}";
+    activity.extra = comment_extra;
     if (!signAndStorePostActivity(activity, error))
         return false;
     const std::string raw = trimTrailingNewline(cat::buildPostActivityJson(activity));
@@ -584,6 +702,22 @@ bool Node::publishCatalogEntry(
     entry.media = media;
     entry.repost_of = repost_of;
     entry.extra = extra;
+    if (kind == "post" || kind == "repost" || kind.empty()) {
+        cat::PostMetadata pmeta;
+        if (!entry.extra.empty() &&
+            !cat::parsePostMetadataExtra(entry.extra, pmeta, error))
+            return false;
+        std::vector<std::string> tags = peeria::hashtags::extractCanonical(text, 32);
+        if (tags.empty())
+            tags = pmeta.hashtags;
+        if (!tags.empty() || pmeta.has_discoverable) {
+            entry.extra = cat::mergePostMetadataExtra(
+                entry.extra, tags, pmeta.has_discoverable, pmeta.discoverable,
+                error);
+            if (!error.empty())
+                return false;
+        }
+    }
     entry.auth.root_pk = m_root_pk_hex;
     entry.auth.device_pk = m_device_pk_hex;
     entry.auth.device_cert = m_device_cert_token;
@@ -713,21 +847,31 @@ void Node::flushPendingCatalog()
             cat::CatalogSyncSession::makeHeadUpdate(new_head);
         std::string update_wire;
         std::string encode_error;
+        std::set<std::string> followers;
+        {
+            std::vector<std::string> edge_list;
+            std::string ferr;
+            m_catalog->listFollowers(author, edge_list, ferr);
+            for (const std::string &pk : edge_list)
+                followers.insert(lower(pk));
+        }
         if (cat::encodeCatalogSyncMessage(update, update_wire, encode_error)) {
-            callSync([&](p2pp_daemon_t *d) {
+            callSync([&, followers, update_wire](p2pp_daemon_t *d) {
+                std::set<std::string> targets = followers;
                 p2pp_contact_t contacts[128];
                 int count = 0;
                 if (p2pp_daemon_list_contacts(d, contacts, 128, &count) == 0) {
-                    for (int i = 0; i < count; ++i) {
-                        p2pp_send_catalog_message(d, contacts[i].pk,
-                                                  update_wire.data(),
-                                                  update_wire.size());
-                    }
+                    for (int i = 0; i < count; ++i)
+                        targets.insert(peeria::catalog::toHex(contacts[i].pk, 32));
                 }
-                uint8_t self_pk[32];
-                if (cat::fromHex(author, self_pk, 32))
-                    p2pp_send_catalog_message(d, self_pk, update_wire.data(),
+                targets.insert(author);
+                for (const std::string &peer : targets) {
+                    uint8_t pk[32];
+                    if (!cat::fromHex(peer, pk, 32))
+                        continue;
+                    p2pp_send_catalog_message(d, pk, update_wire.data(),
                                               update_wire.size());
+                }
             }, 10000);
         }
         if (segment.last_seq == pending.back().entry.seq)
@@ -1057,6 +1201,44 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     cat::FeedCursor next;
     if (!m_catalog->pageFeed(query_authors, limit, before, entries, next, error))
         return false;
+    if (authors.empty() && !before.valid) {
+        const std::vector<std::string> tags = includedChannelTags();
+        if (!tags.empty()) {
+            std::set<std::string> seen;
+            for (const cat::FeedEntry &e : entries)
+                seen.insert(e.id);
+            bool added = false;
+            for (const std::string &tag : tags) {
+                std::vector<cat::FeedEntry> chan;
+                cat::FeedCursor cnext;
+                bool more = false;
+                if (!m_catalog->entriesByHashtag(tag, true, limit,
+                                                 cat::FeedCursor(), chan, cnext,
+                                                 more, error))
+                    continue;
+                for (const cat::FeedEntry &e : chan) {
+                    if (!seen.insert(e.id).second)
+                        continue;
+                    entries.push_back(e);
+                    added = true;
+                }
+            }
+            if (added) {
+                std::sort(entries.begin(), entries.end(),
+                          [](const cat::FeedEntry &a, const cat::FeedEntry &b) {
+                              if (a.ts != b.ts)
+                                  return a.ts > b.ts;
+                              return a.id < b.id;
+                          });
+                if (entries.size() > limit) {
+                    entries.resize(limit);
+                    next.valid = true;
+                    next.ts = entries.back().ts;
+                    next.id = entries.back().id;
+                }
+            }
+        }
+    }
     std::ostringstream out;
     out << "{\"ok\":true,\"entries\":[";
     bool first = true;
@@ -1114,6 +1296,9 @@ bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
         << ",\"records\":[";
     bool first = true;
     for (const cat::StoredPostActivity &record : records) {
+        if (record.activity.kind == "comment" &&
+            peerIsBlocked(record.activity.author))
+            continue;
         if (!first) out << ",";
         first = false;
         out << trimTrailingNewline(record.raw);
@@ -1146,6 +1331,8 @@ bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
         return false;
     for (const cat::StoredPostActivity &record : records) {
         if (record.activity.kind != "comment")
+            continue;
+        if (peerIsBlocked(record.activity.author))
             continue;
         comments.push_back(&record);
         if (comments.size() >= limit)
@@ -1815,4 +2002,237 @@ bool Node::mirrorUnpinCollections(const std::string &post_id,
     addActivity("mirror", all ? "Unpinned all mirrored parent collections"
                               : "Unpinned mirrored parent collection");
     return true;
+}
+
+std::string Node::searchJson(const std::string &query,
+                             const std::string &scope, size_t limit)
+{
+    const std::string q = trimWhitespace(query);
+    if (limit == 0)
+        limit = 60;
+    if (limit > 200)
+        limit = 200;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"query\":" << quote(q) << ",\"results\":[";
+    if (q.empty() || !m_catalog) {
+        out << "]}";
+        return out.str();
+    }
+    const std::string sc = lower(scope.empty() ? "all" : scope);
+    const bool all = sc == "all";
+    std::vector<cat::SearchResult> posts;
+    std::vector<cat::SearchResult> comments;
+    std::vector<cat::CollectionMeta> collections;
+    std::vector<cat::HashtagCount> tags;
+    std::string err;
+    if (all || sc == "posts") {
+        m_catalog->searchEntries(q, all ? 40 : limit, posts, err);
+        err.clear();
+    }
+    if (all || sc == "comments") {
+        m_catalog->searchComments(q, all ? 20 : limit, comments, err);
+        err.clear();
+    }
+    if (all || sc == "files") {
+        m_catalog->searchCollections(q, all ? 20 : limit, collections, err);
+        err.clear();
+    }
+    if (all || sc == "tags") {
+        m_catalog->listHashtags(300, false, tags, err);
+        std::string needle = q;
+        if (!needle.empty() && needle[0] == '#')
+            needle.erase(needle.begin());
+        needle = peeria::hashtags::canonicalize(needle);
+        std::vector<cat::HashtagCount> filtered;
+        for (const auto &t : tags) {
+            if (t.tag.find(needle) != std::string::npos)
+                filtered.push_back(t);
+        }
+        tags = std::move(filtered);
+    }
+    bool first = true;
+    auto beginItem = [&]() {
+        if (!first)
+            out << ",";
+        first = false;
+        out << "{";
+    };
+    for (const auto &hit : posts) {
+        if (out.tellp() > 240000)
+            break;
+        cat::FeedEntry entry;
+        if (!m_catalog->getEntryById(hit.id, entry, err))
+            continue;
+        std::string title = hit.snippet;
+        if (title.empty())
+            title = entry.text.empty() ? "(media post)" : entry.text.substr(0, 120);
+        std::string title_clean;
+        for (size_t p = 0; p < title.size();) {
+            if (title.compare(p, 2, "[[") == 0 ||
+                title.compare(p, 2, "]]") == 0) {
+                p += 2;
+                continue;
+            }
+            title_clean.push_back(title[p++]);
+        }
+        beginItem();
+        out << "\"kind\":\"post\",\"id\":" << quote(entry.id)
+            << ",\"postId\":" << quote(entry.id)
+            << ",\"pk\":" << quote(entry.author)
+            << ",\"title\":" << quote(title_clean)
+            << ",\"subtitle\":" << quote(entry.author.substr(0, 12) + "…")
+            << ",\"timestamp\":" << entry.ts << ",\"page\":0}";
+    }
+    for (const auto &hit : comments) {
+        if (peerIsBlocked(hit.author))
+            continue;
+        cat::FeedEntry post;
+        if (!m_catalog->getEntryById(hit.post_id, post, err))
+            continue;
+        std::string title = hit.snippet;
+        while (title.find("[[") != std::string::npos)
+            title.erase(title.find("[["), 2);
+        while (title.find("]]") != std::string::npos)
+            title.erase(title.find("]]"), 2);
+        beginItem();
+        out << "\"kind\":\"comment\",\"id\":" << quote(hit.id)
+            << ",\"postId\":" << quote(hit.post_id)
+            << ",\"pk\":" << quote(hit.author)
+            << ",\"title\":" << quote(title)
+            << ",\"subtitle\":" << quote("comment on " + post.author.substr(0, 12) + "…")
+            << ",\"timestamp\":" << hit.ts << ",\"page\":0}";
+    }
+    if (all || sc == "tags") {
+        for (const auto &tag : tags) {
+            beginItem();
+            out << "\"kind\":\"tag\",\"id\":" << quote(tag.tag)
+                << ",\"tag\":" << quote(tag.tag)
+                << ",\"title\":" << quote("#" + tag.tag)
+                << ",\"subtitle\":" << quote(std::to_string(tag.count) +
+                                             (tag.count == 1 ? " post" : " posts"))
+                << ",\"page\":6}";
+        }
+    }
+    for (const auto &c : collections) {
+        beginItem();
+        std::string title = c.title.empty() ? c.id.substr(0, 12) : c.title;
+        out << "\"kind\":\"collection\",\"id\":" << quote(c.id)
+            << ",\"pk\":" << quote(c.author)
+            << ",\"title\":" << quote(title)
+            << ",\"subtitle\":" << quote("Shared file · " + c.author.substr(0, 12) + "…")
+            << ",\"page\":3}";
+    }
+    if (all || sc == "people" || sc == "messages") {
+        NodeSnapshot snap = snapshot();
+        const std::string needle = lower(q);
+        if (all || sc == "people") {
+            for (const ContactItem &c : snap.contacts) {
+                const std::string name = !c.name.empty() ? c.name :
+                    (!c.profile_name.empty() ? c.profile_name : c.pk_hex.substr(0, 8));
+                if (lower(name).find(needle) == std::string::npos &&
+                    lower(c.pk_hex).find(needle) == std::string::npos)
+                    continue;
+                beginItem();
+                out << "\"kind\":\"contact\",\"id\":" << quote(c.pk_hex)
+                    << ",\"pk\":" << quote(c.pk_hex)
+                    << ",\"title\":" << quote(name)
+                    << ",\"subtitle\":" << quote(c.pk_hex)
+                    << ",\"page\":2}";
+            }
+        }
+        if (all || sc == "messages") {
+            size_t added = 0;
+            for (size_t idx = snap.messages.size(); idx > 0 && added < 30; --idx) {
+                const MessageItem &m = snap.messages[idx - 1];
+                if (peerIsBlocked(m.peer_pk_hex))
+                    continue;
+                if (lower(m.text).find(needle) == std::string::npos)
+                    continue;
+                ++added;
+                beginItem();
+                out << "\"kind\":\"message\",\"id\":" << quote(m.peer_pk_hex + ":" +
+                                                             std::to_string(m.timestamp))
+                    << ",\"pk\":" << quote(m.peer_pk_hex)
+                    << ",\"title\":" << quote(m.text.substr(0, 140))
+                    << ",\"subtitle\":" << quote(std::string(m.outgoing ? "You → " : "From ") +
+                                                 m.peer_pk_hex.substr(0, 12) + "…")
+                    << ",\"page\":1}";
+            }
+        }
+    }
+    out << "]}";
+    return out.str();
+}
+
+std::string Node::channelsJson(size_t limit)
+{
+    std::ostringstream out;
+    out << "{\"ok\":true,\"channels\":[";
+    if (!m_catalog) {
+        out << "]}";
+        return out.str();
+    }
+    if (limit == 0 || limit > 300)
+        limit = 100;
+    std::vector<cat::HashtagCount> tags;
+    std::string err;
+    m_catalog->listHashtags(limit, true, tags, err);
+    bool first = true;
+    for (const auto &tag : tags) {
+        if (!first) out << ",";
+        first = false;
+        out << "{\"tag\":" << quote(tag.tag)
+            << ",\"count\":" << tag.count << "}";
+    }
+    out << "]}";
+    return out.str();
+}
+
+std::string Node::channelPostsJson(const std::string &tag, size_t limit,
+                                   uint64_t before_ts,
+                                   const std::string &before_id,
+                                   bool &ok, std::string &error)
+{
+    ok = false;
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return std::string();
+    }
+    const std::string canon =
+        peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        error = "invalid hashtag";
+        return std::string();
+    }
+    if (limit == 0 || limit > 100)
+        limit = 40;
+    cat::FeedCursor before;
+    if (!before_id.empty()) {
+        before.valid = true;
+        before.ts = before_ts;
+        before.id = before_id;
+    }
+    std::vector<cat::FeedEntry> entries;
+    cat::FeedCursor next;
+    bool more = false;
+    if (!m_catalog->entriesByHashtag(canon, true, limit, before, entries,
+                                     next, more, error))
+        return std::string();
+    std::ostringstream out;
+    out << "{\"ok\":true,\"tag\":" << quote(canon) << ",\"entries\":[";
+    bool first = true;
+    for (const cat::FeedEntry &e : entries) {
+        if (!first) out << ",";
+        first = false;
+        out << trimTrailingNewline(cat::buildFeedEntryJson(e));
+    }
+    out << "],\"more\":" << (more ? "true" : "false") << ",\"next\":";
+    if (next.valid)
+        out << "{\"ts\":" << next.ts << ",\"id\":" << quote(next.id) << "}";
+    else
+        out << "null";
+    out << "}";
+    ok = true;
+    return out.str();
 }

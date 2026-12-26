@@ -4,6 +4,7 @@
 #include "collection.h"
 #include "feed.h"
 #include "post_activity.h"
+#include "peer_policy.h"
 
 #include <cstdint>
 #include <mutex>
@@ -62,6 +63,21 @@ struct PendingEntry {
 struct StoredPostActivity {
     PostActivity activity;
     std::string raw;
+};
+
+struct SearchResult {
+    std::string id;      /* entry id or activity id */
+    std::string post_id; /* post id for comments, empty otherwise */
+    std::string author;
+    std::string kind;
+    uint64_t ts = 0;
+    double score = 0;
+    std::string snippet;
+};
+
+struct HashtagCount {
+    std::string tag;
+    uint64_t count = 0;
 };
 
 /* Persistent SQLite catalog: append-only feed segments/entries and immutable
@@ -141,6 +157,62 @@ public:
                                std::vector<std::string> &peers,
                                std::string &error) const;
 
+    /* Raw single-entry fetch by id (without fetching the author's feed). */
+    bool getEntryRawById(const std::string &id, std::string &raw,
+                         std::string &error) const;
+
+    /* Local FTS/search index: signed posts, comments, collections, hashtags. */
+    bool searchEntries(const std::string &query, size_t limit,
+                       std::vector<SearchResult> &out,
+                       std::string &error) const;
+    bool searchComments(const std::string &query, size_t limit,
+                        std::vector<SearchResult> &out,
+                        std::string &error) const;
+    bool searchCollections(const std::string &query, size_t limit,
+                           std::vector<CollectionMeta> &out,
+                           std::string &error) const;
+    bool listHashtags(size_t limit, bool discoverable_only,
+                      std::vector<HashtagCount> &out, std::string &error) const;
+
+    /* Signed follow/unfollow records (latest sequence per pair). */
+    bool applyFollowRecordEnvelope(const std::string &raw_envelope,
+                                   uint64_t now, bool &changed,
+                                   peer::VerifiedFollowRecord *parsed,
+                                   std::string &error);
+    bool getFollowRecord(const std::string &follower,
+                         const std::string &followee,
+                         peer::FollowRecord &out, bool &found,
+                         std::string &error) const;
+    bool getFollowRecordRaw(const std::string &follower,
+                            const std::string &followee, std::string &raw,
+                            bool &found, std::string &error) const;
+    /* Active follow edges (latest record action == follow). Used for
+       directional feed announcements and receiving-head filtering. */
+    bool listFollowing(const std::string &follower,
+                       std::vector<std::string> &out,
+                       std::string &error) const;
+    bool listFollowers(const std::string &followee,
+                       std::vector<std::string> &out,
+                       std::string &error) const;
+    bool listFollowRecordEntries(std::vector<peer::FollowRecord> &records,
+                                 std::vector<std::string> &raws,
+                                 std::string &error) const;
+
+    /* Channel/relay cache: signed entries discovered through hashtag channels
+       or single-entry fetch. Kept separate from followed-author feeds. */
+    bool addChannelEntry(const FeedEntry &entry, const std::string &raw,
+                         const std::string &source, bool require_discoverable,
+                         uint64_t now, bool &inserted, std::string &error);
+    bool channelCacheCount(const std::string &tag, uint64_t &count,
+                           std::string &error) const;
+    bool purgeChannelEntries(const std::string &tag, size_t keep_newest,
+                             uint64_t now, size_t &removed,
+                             std::string &error);
+    bool entriesByHashtag(const std::string &tag, bool discoverable_only,
+                          size_t limit, const FeedCursor &before,
+                          std::vector<FeedEntry> &out, FeedCursor &next,
+                          bool &more, std::string &error) const;
+
     /* Verify and store an immutable collection manifest. */
     bool addCollection(const CollectionManifest &manifest, uint64_t now,
                        std::string &error);
@@ -203,6 +275,12 @@ public:
 private:
     bool exec(const char *sql, std::string &error);
     bool initSchema();
+    bool indexEntryLocked(const FeedEntry &entry, const std::string &raw,
+                          std::string &error);
+    bool indexActivityLocked(const PostActivity &activity, std::string &error);
+    bool indexCollectionLocked(const CollectionManifest &manifest,
+                               std::string &error);
+    bool ensureSearchIndex();
 
     sqlite3 *m_db = nullptr;
     bool m_init_ok = false;

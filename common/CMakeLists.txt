@@ -7,7 +7,9 @@ add_library(peeria_catalog STATIC
     collection.cpp
     collection_content.cpp
     feed.cpp
+    hashtags.cpp
     post_activity.cpp
+    peer_policy.cpp
     retention.cpp
     placement.cpp
     worker_directory.cpp

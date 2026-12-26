@@ -1,4 +1,5 @@
 #include "link_preview.h"
+#include "hashtags.h"
 #include "json.h"
 
 extern "C" {
@@ -556,6 +557,27 @@ std::string escapeHtml(const std::string &text)
     return out;
 }
 
+static std::string linkifyHashtagsInPlain(const std::string &text)
+{
+    std::vector<peeria::hashtags::Token> tokens =
+        peeria::hashtags::findTokens(text, 32);
+    if (tokens.empty())
+        return escapeHtml(text);
+    std::string out;
+    size_t pos = 0;
+    for (const auto &tok : tokens) {
+        if (tok.start < pos)
+            continue;
+        out += escapeHtml(text.substr(pos, tok.start - pos));
+        std::string href = "peeria-tag:" + tok.canonical;
+        out += "<a href=\"" + escapeHtml(href) + "\">" +
+               escapeHtml(tok.display) + "</a>";
+        pos = tok.start + tok.length;
+    }
+    out += escapeHtml(text.substr(pos));
+    return out;
+}
+
 std::string linkifyHtml(const std::string &text)
 {
     std::string out;
@@ -566,7 +588,7 @@ std::string linkifyHtml(const std::string &text)
         size_t start = std::min(http == std::string::npos ? text.size() : http,
                                 https == std::string::npos ? text.size() : https);
         if (start >= text.size()) {
-            out += escapeHtml(text.substr(i));
+            out += linkifyHashtagsInPlain(text.substr(i));
             break;
         }
         if (start > 0) {
@@ -577,7 +599,7 @@ std::string linkifyHtml(const std::string &text)
                 continue;
             }
         }
-        out += escapeHtml(text.substr(i, start - i));
+        out += linkifyHashtagsInPlain(text.substr(i, start - i));
         size_t end = start;
         while (end < text.size() && isUrlChar(text[end])) ++end;
         std::string url = text.substr(start, end - start);

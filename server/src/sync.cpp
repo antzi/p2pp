@@ -16,6 +16,7 @@
 #include <sodium.h>
 
 #include "json.h"
+#include "hashtags.h"
 
 extern "C" {
 #include "p2pp/identity.h"
@@ -547,8 +548,16 @@ void Node::sendSyncToOwnDevices(const std::string &directory_raw,
     if (p2pp_daemon_get_device_cert_token(m_daemon, cert_token,
                                           sizeof(cert_token)) != 0)
         return;
+    const std::string sync_state_json = buildSyncStateJson();
+    {
+        peeria::json::Value sync_check;
+        if (!peeria::json::parse(sync_state_json, sync_check)) {
+            P2PP_WARN("own-device sync state JSON is invalid; skipping sync");
+            return;
+        }
+    }
     const std::vector<std::string> chunks =
-        buildSyncChunks(buildSyncStateJson());
+        buildSyncChunks(sync_state_json);
     for (const DeviceDirectoryEntry &e : dir.devices) {
         if (e.revoked) continue;
         if (e.device_pk == device_hex) continue;
@@ -699,8 +708,15 @@ std::string Node::buildSyncStateJson()
     while (!inventory_json.empty() &&
            (inventory_json.back() == '\n' || inventory_json.back() == '\r'))
         inventory_json.pop_back();
+    std::string channels_json = channelSubscriptionsJson();
+    const std::string channels_prefix = "{\"ok\":true,";
+    if (channels_json.rfind(channels_prefix, 0) == 0)
+        channels_json = "{" + channels_json.substr(channels_prefix.size());
     out << "],\"retention\":" << retention_json
-        << ",\"retention_inventory\":" << inventory_json << "}";
+        << ",\"retention_inventory\":" << inventory_json
+        << ",\"peer_policy\":" << peerPolicyStateJson()
+        << ",\"channels\":" << channels_json
+        << ",\"follow_records\":" << followRecordsSyncJson() << "}";
     return out.str();
 }
 
@@ -914,6 +930,122 @@ void Node::applySyncStateJson(const std::string &json)
             }
             if (changed)
                 saveEndorsementsLocked();
+        }
+    }
+    if (const Value *pp = root.get("peer_policy")) {
+        if (pp->isObject()) {
+            bool apply = true;
+            {
+                std::lock_guard<std::mutex> lock(m_peer_policy_mutex);
+                const uint64_t remote_updated = static_cast<uint64_t>(
+                    std::max<long long>(0, pp->getInt("updated_at", 0)));
+                if (remote_updated <= m_peer_policy_updated_at)
+                    apply = false;
+            }
+            if (apply) {
+                peeria::peer::AudiencePolicy mp = peeria::peer::defaultMessagePolicy();
+                peeria::peer::AudiencePolicy cp = peeria::peer::defaultCommentPolicy();
+                std::string perr;
+                if (const Value *v = pp->get("message_policy"))
+                    (void)peeria::peer::parseAudiencePolicyValue(*v, mp, perr);
+                if (const Value *v = pp->get("comment_policy"))
+                    (void)peeria::peer::parseAudiencePolicyValue(*v, cp, perr);
+                auto parseSet = [&](const char *key) {
+                    std::set<std::string> out;
+                    if (const Value *arr = pp->get(key)) {
+                        if (arr->isArray()) {
+                            for (const Value &v : arr->array) {
+                                if (!v.isString())
+                                    continue;
+                                std::string pk = v.string;
+                                std::transform(pk.begin(), pk.end(), pk.begin(),
+                                               [](unsigned char c) {
+                                                   return static_cast<char>(std::tolower(c));
+                                               });
+                                if (looksLikeHex(pk, 64))
+                                    out.insert(pk);
+                            }
+                        }
+                    }
+                    return out;
+                };
+                std::set<std::string> allow = parseSet("allow_conversation");
+                std::set<std::string> blocked = parseSet("blocked");
+                std::map<std::string, uint64_t> declined;
+                if (const Value *dr = pp->get("declined_requests")) {
+                    if (dr->isObject()) {
+                        for (const auto &kv : dr->object) {
+                            if (!kv.second.isNumber())
+                                continue;
+                            std::string pk = kv.first;
+                            std::transform(pk.begin(), pk.end(), pk.begin(),
+                                           [](unsigned char c) {
+                                               return static_cast<char>(std::tolower(c));
+                                           });
+                            if (looksLikeHex(pk, 64))
+                                declined[pk] = static_cast<uint64_t>(std::max<long long>(
+                                    0, static_cast<long long>(kv.second.number)));
+                        }
+                    }
+                }
+                {
+                    std::lock_guard<std::mutex> lock(m_peer_policy_mutex);
+                    m_message_policy = mp;
+                    m_comment_policy = cp;
+                    m_allow_conversation = std::move(allow);
+                    m_blocked_peers = std::move(blocked);
+                    m_declined_requests = std::move(declined);
+                    m_peer_policy_updated_at = static_cast<uint64_t>(
+                        std::max<long long>(0, pp->getInt("updated_at", 0)));
+                    savePeerPolicyLocked();
+                }
+                addActivity("policy", "Peer policy synced from linked device");
+            }
+        }
+    }
+    if (const Value *fr = root.get("follow_records")) {
+        if (fr->isArray() && m_catalog) {
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            for (const Value &fv : fr->array) {
+                std::string raw;
+                if (fv.isString())
+                    raw = fv.string;
+                else if (fv.isObject())
+                    raw = fv.getString("raw", "");
+                if (raw.empty())
+                    continue;
+                bool changed = false;
+                std::string ferr;
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                (void)m_catalog->applyFollowRecordEnvelope(raw, now, changed,
+                                                           nullptr, ferr);
+            }
+        }
+    }
+    if (const Value *ch = root.get("channels")) {
+        if (ch->isObject()) {
+            if (const Value *subs = ch->get("subscriptions")) {
+                if (subs->isArray()) {
+                    std::map<std::string, ChannelSubscription> parsed;
+                    for (const Value &sv : subs->array) {
+                        if (!sv.isObject())
+                            continue;
+                        ChannelSubscription sub;
+                        sub.tag = peeria::hashtags::canonicalize(sv.getString("tag", ""));
+                        if (!peeria::hashtags::isValidCanonical(sub.tag))
+                            continue;
+                        sub.added_at = static_cast<uint64_t>(
+                            std::max<long long>(0, sv.getInt("added_at", 0)));
+                        sub.include_in_main_feed =
+                            sv.getBool("include_in_main_feed", false);
+                        sub.muted = sv.getBool("muted", false);
+                        parsed[sub.tag] = sub;
+                    }
+                    std::lock_guard<std::mutex> lock(m_channels_mutex);
+                    m_channel_subscriptions = std::move(parsed);
+                    saveChannelSubscriptionsLocked();
+                }
+            }
         }
     }
     addActivity("sync", "Synced encrypted state from linked device");
@@ -1241,6 +1373,42 @@ void Node::onContactOnline(const uint8_t *pk, const uint8_t *device_pk,
             sendSyncToOwnDevices(own_dir, true);
         }
     }
+    /* Directional follow relationships on this connection: pull feeds we
+       follow, and push our own head only to peers that follow us. */
+    bool following = false;
+    bool follower = false;
+    {
+        std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+        following = m_known_contacts.count(pk_hex) != 0;
+    }
+    if (m_catalog && peeria::catalog::isHex(pk_hex, 64)) {
+        std::vector<std::string> edges;
+        std::string eerr;
+        {
+            std::lock_guard<std::mutex> clock(m_catalog_mutex);
+            if (m_catalog->listFollowing(own_identity, edges, eerr)) {
+                for (const std::string &pk : edges) {
+                    if (lower(pk) == pk_hex) {
+                        following = true;
+                        break;
+                    }
+                }
+            }
+            edges.clear();
+            if (m_catalog->listFollowers(own_identity, edges, eerr)) {
+                for (const std::string &pk : edges) {
+                    if (lower(pk) == pk_hex) {
+                        follower = true;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (following)
+        requestCatalogAuthorFeed(m_daemon, pk_hex, pk_hex);
+    if (follower)
+        sendOwnCatalogHeadTo(m_daemon, pk_hex);
 }
 
 void Node::pushCompanionDirectoryLocked()

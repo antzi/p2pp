@@ -55,6 +55,7 @@ QVariant ContactModel::data(const QModelIndex &index, int role) const
     case OwnEndorsementIdRole: return e.ownEndorsementId;
     case EndorserNamesRole: return e.endorserNames;
     case IsContactRole: return e.isContact;
+    case IsRequestRole: return e.isRequest;
     default: return QVariant();
     }
 }
@@ -75,6 +76,7 @@ QHash<int, QByteArray> ContactModel::roleNames() const
         {OwnEndorsementIdRole, "ownEndorsementId"},
         {EndorserNamesRole, "endorserNames"},
         {IsContactRole, "isContact"},
+        {IsRequestRole, "isRequest"},
     };
 }
 
@@ -102,6 +104,7 @@ void ContactModel::replaceEntries(const QVector<ContactEntry> &contacts,
         e.name = c.name;
         e.autoDownload = isContact ? c.autoDownload : false;
         e.isContact = isContact;
+        e.isRequest = !isContact;
         auto it = old.constFind(e.pkHex);
         if (it != old.constEnd()) {
             e.unread = it->unread;
@@ -135,6 +138,19 @@ void ContactModel::replaceEntries(const QVector<ContactEntry> &contacts,
     }
     endResetModel();
     emit countChanged();
+}
+
+void ContactModel::setRequestPeers(const QSet<QString> &requestPeers)
+{
+    for (int i = 0; i < m_entries.size(); ++i) {
+        const bool request =
+            requestPeers.contains(m_entries[i].pkHex.trimmed().toLower());
+        if (m_entries[i].isRequest == request)
+            continue;
+        m_entries[i].isRequest = request;
+        const QModelIndex idx = index(i, 0);
+        emit dataChanged(idx, idx, {IsRequestRole});
+    }
 }
 
 void ContactModel::setUnread(const QString &pkHex, int unread)

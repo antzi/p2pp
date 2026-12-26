@@ -33,6 +33,7 @@ struct Value {
 
 bool parse(const std::string &text, Value &out, std::string *error = nullptr);
 std::string quote(const std::string &text);
+std::string serialize(const Value &value);
 
 } // namespace json
 } // namespace peeria

@@ -19,6 +19,16 @@ Item {
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     property bool composerOpen: false
+    property bool postDiscoverable: false
+    property string postCommentPolicy: "account"
+    readonly property var commentPolicyLabels: [
+        "Comments: account default", "Anyone", "Followers", "Following",
+        "Followers + Following", "Friends", "Nobody"
+    ]
+    readonly property var commentPolicyValues: [
+        "account", "anyone", "followers", "following",
+        "followers+following", "friends", "nobody"
+    ]
     property string peerProfilePk: ""
     property string peerProfileName: ""
     property bool peerProfileIsContact: false
@@ -31,6 +41,12 @@ Item {
     property real galleryHoverBottom: 0
     property bool galleryTooltipVisible: false
     readonly property var galleryItem: root.galleryHoverItem || ({})
+    onComposerOpenChanged: {
+        if (composerOpen) {
+            postDiscoverable = app.discoverableHashtagPosts;
+            postCommentPolicy = "account";
+        }
+    }
     onAttachPanelOpenChanged: {
         if (!attachPanelOpen)
             endGalleryHover();
@@ -283,7 +299,9 @@ Item {
         }
         app.createPostAdvancedMulti(postText.text, paths, names,
                                     mediaIhs, postIds,
-                                    root.repostTarget ? root.repostTarget.id : "");
+                                    root.repostTarget ? root.repostTarget.id : "",
+                                    root.postDiscoverable ? 1 : 0,
+                                    root.postCommentPolicy);
     }
 
     PageHeader {
@@ -368,6 +386,51 @@ Item {
                     border.width: 1
                     border.color: postText.activeFocus ? theme.accent : theme.border
                     Behavior on border.color { ColorAnimation { duration: 100 } }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Toggle {
+                    checked: root.postDiscoverable
+                    accessibleName: "Discoverable in hashtag channels"
+                    onToggled: function(value) { root.postDiscoverable = value; }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: "Discoverable in hashtag channels"
+                    color: theme.text
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                }
+                InfoTip {
+                    text: "When enabled, hashtags in this post can be found through open hashtag channel search and configured channel relays. Requires at least one #hashtag. Default follows Settings → Posts with hashtags are discoverable."
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text {
+                    text: "Who can comment"
+                    color: theme.text
+                    font.pixelSize: 12
+                }
+                ComboBox {
+                    id: commentPolicyCombo
+                    Layout.fillWidth: true
+                    Layout.maximumWidth: 260
+                    model: root.commentPolicyLabels
+                    currentIndex: Math.max(0, root.commentPolicyValues.indexOf(root.postCommentPolicy))
+                    Accessible.role: Accessible.ComboBox
+                    Accessible.name: "Comment audience for this post"
+                    onActivated: function(index) {
+                        root.postCommentPolicy = root.commentPolicyValues[index];
+                    }
+                }
+                InfoTip {
+                    text: "Signed into this post. Restricted audiences require verifiable follower/following/friend records; the post author can always comment. People outside the audience can still repost the post with their own comment."
                 }
             }
 

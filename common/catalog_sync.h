@@ -21,6 +21,10 @@ enum class CatalogSyncType {
     CollectionBlocks,
     WantPostActivity,
     PostActivity,
+    WantChannel,
+    ChannelPosts,
+    WantEntry,
+    Entry,
 };
 
 struct CatalogSyncMessage {
@@ -47,6 +51,19 @@ struct CatalogSyncMessage {
     /* WantPostActivity / PostActivity: target post id. PostActivity carries
        raw signed activity JSON in items; more signals additional records. */
     std::string post_id;
+
+    /* Open hashtag channel sync: WantChannel { tag, cursor, limit } and
+       ChannelPosts { tag, entries_raw, next_cursor, more }. Cursors are
+       newest-first (ts, id) pairs. */
+    std::string channel_tag;
+    uint64_t cursor_ts = 0;
+    std::string cursor_id;
+    uint64_t next_cursor_ts = 0;
+    std::string next_cursor_id;
+
+    /* Bounded single-entry fetch: WantEntry carries an entry id; Entry returns
+       the raw signed entry JSON in items. */
+    std::string entry_id;
 };
 
 const char *catalogSyncTypeName(CatalogSyncType type);

@@ -58,6 +58,18 @@ class AppController : public QObject {
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
     Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
     Q_PROPERTY(bool iconOnlyButtons READ iconOnlyButtons NOTIFY iconOnlyButtonsChanged)
+    Q_PROPERTY(bool discoverableHashtagPosts READ discoverableHashtagPosts NOTIFY discoverabilityChanged)
+    Q_PROPERTY(bool searchMessagesEnabled READ searchMessagesEnabled NOTIFY searchMessagesChanged)
+    Q_PROPERTY(QVariantList searchResults READ searchResults NOTIFY searchResultsChanged)
+    Q_PROPERTY(bool searchBusy READ searchBusy NOTIFY searchBusyChanged)
+    Q_PROPERTY(QVariantList channelSubscriptions READ channelSubscriptions NOTIFY channelSubscriptionsChanged)
+    Q_PROPERTY(QStringList channelRelays READ channelRelays NOTIFY channelRelaysChanged)
+    Q_PROPERTY(QString messagePolicy READ messagePolicy NOTIFY peerPolicyChanged)
+    Q_PROPERTY(QString commentPolicy READ commentPolicy NOTIFY peerPolicyChanged)
+    Q_PROPERTY(QVariantList allowConversationList READ allowConversationList NOTIFY peerPolicyChanged)
+    Q_PROPERTY(QVariantList blockedPeerList READ blockedPeerList NOTIFY peerPolicyChanged)
+    Q_PROPERTY(bool currentPeerIsRequest READ currentPeerIsRequest NOTIFY currentPeerChanged)
+    Q_PROPERTY(int policyRevision READ policyRevision NOTIFY peerPolicyChanged)
     Q_PROPERTY(QString identityAnchor READ identityAnchor NOTIFY identityAnchorChanged)
     Q_PROPERTY(bool anchorMigrationBusy READ anchorMigrationBusy NOTIFY anchorMigrationChanged)
     Q_PROPERTY(QString anchorMigrationStatus READ anchorMigrationStatus NOTIFY anchorMigrationChanged)
@@ -120,6 +132,18 @@ public:
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
     bool expertMode() const { return m_expertMode; }
     bool iconOnlyButtons() const { return m_iconOnlyButtons; }
+    bool discoverableHashtagPosts() const { return m_discoverableHashtagPosts; }
+    bool searchMessagesEnabled() const { return m_searchMessagesEnabled; }
+    QVariantList searchResults() const { return m_searchResults; }
+    bool searchBusy() const { return m_searchBusy; }
+    QVariantList channelSubscriptions() const { return m_channelSubscriptions; }
+    QStringList channelRelays() const { return m_channelRelays; }
+    QString messagePolicy() const { return m_messagePolicy; }
+    QString commentPolicy() const { return m_commentPolicy; }
+    QVariantList allowConversationList() const;
+    QVariantList blockedPeerList() const;
+    bool currentPeerIsRequest() const;
+    int policyRevision() const { return m_policyRevision; }
     QString identityAnchor() const { return m_identityAnchor; }
     bool anchorMigrationBusy() const { return m_anchorMigrationBusy; }
     QString anchorMigrationStatus() const { return m_anchorMigrationStatus; }
@@ -154,7 +178,9 @@ public:
                                              const QStringList &names,
                                              const QStringList &attachMediaInfohashes,
                                              const QStringList &attachPostIds,
-                                             const QString &repostOfId);
+                                             const QString &repostOfId,
+                                             int discoverableOverride = -1,
+                                             const QString &commentPolicyOverride = QString());
     Q_INVOKABLE void sendMessageWithMediaList(const QString &text,
                                               const QStringList &paths,
                                               const QStringList &names);
@@ -182,6 +208,35 @@ public:
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
     Q_INVOKABLE void setIconOnlyButtons(bool enabled);
+    Q_INVOKABLE void setDiscoverableHashtagPosts(bool enabled);
+    Q_INVOKABLE void setSearchMessagesEnabled(bool enabled);
+    Q_INVOKABLE void searchAll(const QString &query, const QString &scope);
+    Q_INVOKABLE QVariantMap postDetail(const QString &postId) const;
+    Q_INVOKABLE void openTag(const QString &tag);
+    Q_INVOKABLE void subscribeChannel(const QString &tag);
+    Q_INVOKABLE void unsubscribeChannel(const QString &tag);
+    Q_INVOKABLE void setChannelInMainFeed(const QString &tag, bool enabled);
+    Q_INVOKABLE bool isChannelSubscribed(const QString &tag) const;
+    Q_INVOKABLE QVariantList channelPosts(const QString &tag, int limit = 60) const;
+    Q_INVOKABLE QVariantList localHashtags(int limit = 80) const;
+    Q_INVOKABLE void setChannelRelays(const QStringList &relays);
+    Q_INVOKABLE void setChannelMuted(const QString &tag, bool muted);
+    Q_INVOKABLE void refreshChannels();
+    Q_INVOKABLE void setMessagePolicy(const QString &policy);
+    Q_INVOKABLE void setCommentPolicy(const QString &policy);
+    Q_INVOKABLE void allowConversation(const QString &pkHex, bool allowed);
+    Q_INVOKABLE void acceptConversationRequest(const QString &pkHex);
+    Q_INVOKABLE void declineConversationRequest(const QString &pkHex);
+    Q_INVOKABLE void setPeerBlocked(const QString &pkHex, bool blocked);
+    Q_INVOKABLE bool isConversationAllowed(const QString &pkHex) const;
+    Q_INVOKABLE bool isPeerBlocked(const QString &pkHex) const;
+    Q_INVOKABLE bool isMessageRequest(const QString &pkHex) const;
+    Q_INVOKABLE bool peerIsFollower(const QString &pkHex) const;
+    Q_INVOKABLE bool peerIsFriend(const QString &pkHex) const;
+    Q_INVOKABLE QString peerRelationLabel(const QString &pkHex) const;
+    Q_INVOKABLE QString peerName(const QString &pkHex) const;
+    Q_INVOKABLE QVariantList relationPeers(const QString &kind) const;
+    Q_INVOKABLE int relationCount(const QString &kind) const;
     Q_INVOKABLE void checkForUpdates();
     Q_INVOKABLE void refreshRetentionSettings();
     Q_INVOKABLE void saveRetentionPolicyJson(const QString &jsonText);
@@ -214,7 +269,6 @@ public:
                                   const QStringList &recipients);
     Q_INVOKABLE void dismissContactShare(const QString &shareId);
     Q_INVOKABLE void setCollectionPinned(const QString &collection, bool pinned);
-    Q_INVOKABLE QVariantList search(const QString &query, int limit = 40) const;
     Q_INVOKABLE void createEndorsement(const QString &pkHex,
                                        const QString &nameClaim,
                                        const QString &roleClaim,
@@ -285,6 +339,15 @@ signals:
     void linkPreviewsChanged();
     void expertModeChanged();
     void iconOnlyButtonsChanged();
+    void discoverabilityChanged();
+    void searchMessagesChanged();
+    void searchResultsChanged();
+    void searchBusyChanged();
+    void searchRequested(const QString &query);
+    void channelSubscriptionsChanged();
+    void channelRelaysChanged();
+    void channelPostsChanged();
+    void peerPolicyChanged();
     void identityAnchorChanged();
     void anchorMigrationChanged();
     void onboardingChanged();
@@ -368,6 +431,27 @@ private:
     void loadAutoShare();
     void saveAutoShare() const;
     void scanAutoShareFolder();
+    void loadChannelSubscriptions();
+    void saveChannelSubscriptions() const;
+    void loadChannelCache();
+    void saveChannelCache() const;
+    void fetchChannelFromRelays(const QString &tag);
+    void ingestRelayChannelEntry(const QByteArray &rawEntryJson,
+                                 const QString &sourceTag);
+    void loadPeerPolicy();
+    void savePeerPolicy() const;
+    void loadFollowStates();
+    void saveFollowStates() const;
+    QString followStateKey(const QString &follower, const QString &followee) const;
+    void sendOwnFollowRecord(const QString &followee, const QString &action);
+    void handleIncomingFollowEnvelope(const QString &rawEnvelope,
+                                      const QByteArray &payload);
+    bool isDirectMessageAllowed(const QString &pkHex) const;
+    bool isRequestPeer(const QString &pkHex) const;
+    QJsonObject peerPolicyObject() const;
+    void applyPeerPolicySync(const QJsonObject &obj);
+    QJsonArray channelSubscriptionsSyncArray() const;
+    QJsonArray followRecordsSyncArray() const;
     void loadEndorsements();
     void saveEndorsements() const;
     void applyEndorsementToken(const QString &token, const QString &withdrawalToken);
@@ -419,6 +503,28 @@ private:
     bool m_linkPreviewsEnabled = true;
     bool m_expertMode = false;
     bool m_iconOnlyButtons = false;
+    bool m_discoverableHashtagPosts = false;
+    bool m_searchMessagesEnabled = false;
+    QVariantList m_searchResults;
+    bool m_searchBusy = false;
+    quint64 m_searchSerial = 0;
+    QVariantList m_channelSubscriptions;
+    QStringList m_channelRelays;
+    QVariantList m_channelCachedPosts;
+    QNetworkAccessManager *m_channelNam = nullptr;
+    QString m_messagePolicy = QStringLiteral("following");
+    QString m_commentPolicy = QStringLiteral("anyone");
+    QSet<QString> m_allowConversation;
+    QSet<QString> m_blockedPeers;
+    QHash<QString, qint64> m_declinedRequests;
+    int m_policyRevision = 0;
+    qint64 m_peerPolicyUpdatedAt = 0;
+    struct FollowState {
+        QString action;
+        qint64 seq = 0;
+        QString raw;
+    };
+    QHash<QString, FollowState> m_followStates;
     bool m_anchorMigrationBusy = false;
     QString m_anchorMigrationStatus;
     QString m_anchorMigrationError;

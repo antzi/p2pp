@@ -437,6 +437,10 @@ void CoreThread::eventCallback(const p2pp_event_t *event, void *userdata)
                 peeria::catalog::toHex(event->u.contact.pk, 32);
             self->m_catalog->sendHello(pk);
             self->m_catalog->sendAvailability(pk);
+            /* Directional follow relations: pull feeds we follow and push our
+               own head only to peers that follow us. */
+            self->m_catalog->requestFollowedFeed(pk);
+            self->m_catalog->sendOwnHeadUpdateTo(pk);
         }
         break;
     case P2PP_EVENT_CATALOG_MESSAGE:

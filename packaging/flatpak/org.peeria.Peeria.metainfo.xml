@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-26">
+        <description>
+            <p>Peer policies, search and open hashtag channels: peer relation audience policies (Anyone/Nobody/Followers/Following/Followers+Following/Friends) with signed follow/unfollow records, per-peer Allow conversation/Block lists, message request Allow/Decline/Block flows, proof-backed comment audience enforcement and per-post comment policy, private own-device policy/channel sync; Unicode hashtags with signed discoverability metadata; local SQLite FTS5 search across posts/comments/collections/tags plus opt-in local message search; dedicated post detail; clickable hashtags; private local open-hashtag channels with Channels page, include-in-main-feed/mute controls, peer WantChannel/ChannelPosts sync, relay Node HTTP refresh and signed-entry verification; Node relay ingest/query/subscription, search and policy APIs plus Web UI policy settings, request actions, search and post detail.</p>
+        </description>
+    </release>
     <release version="0.4.2" date="2026-12-24">
         <description>
             <p>Peer-relations bugfix release: non-contact messages now appear as message requests with unread counts and an Add contact action; feed posts expose the author's profile information and allow adding the author as a contact; contact additions/removals keep message history visible; endorsements count unique trusted contacts, list endorser names, replace previous active endorsements when re-signing, and refresh immediately after contacts change. Server/Web UI match the same endorsement and add-contact behavior.</p>

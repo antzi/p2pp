@@ -3,6 +3,7 @@
 
 #include <QAbstractListModel>
 #include <QHash>
+#include <QSet>
 #include <QString>
 #include <QVector>
 #include "contact_entry.h"
@@ -28,6 +29,7 @@ public:
         OwnEndorsementIdRole,
         EndorserNamesRole,
         IsContactRole,
+        IsRequestRole,
     };
 
     explicit ContactModel(QObject *parent = nullptr);
@@ -41,6 +43,7 @@ public:
     void setContacts(const QVector<ContactEntry> &contacts);
     void setConversations(const QVector<ContactEntry> &contacts,
                           const QVector<ContactEntry> &otherPeers);
+    void setRequestPeers(const QSet<QString> &requestPeers);
     void setUnread(const QString &pkHex, int unread);
     void clearUnread(const QString &pkHex);
     void setLastMessage(const QString &pkHex, const QString &text);
@@ -64,6 +67,7 @@ private:
         QString ownEndorsementId;
         QString endorserNames;
         bool isContact = true;
+        bool isRequest = false;
     };
 
     int rowFor(const QString &pkHex) const;

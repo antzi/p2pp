@@ -21,7 +21,7 @@ produced before submitting (see the checklist below).
   SDK platform 36 and build-tools 36.0.0.
 - `versionName` follows the repository `VERSION` / CMake project version;
   `versionCode` defaults to 1 and must be incremented for each upload via
-  `PEERIA_ANDROID_VERSION_CODE` (0.4.2 uses 4002).
+  `PEERIA_ANDROID_VERSION_CODE` (0.5.0 uses 5000).
 
 ## Files
 

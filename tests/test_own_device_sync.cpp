@@ -288,6 +288,42 @@ int main()
                                                  complete, isComplete, error),
           "malformed sync chunk is rejected");
 
+    {
+        OwnDeviceSyncState privateState;
+        privateState.peerPolicy = QJsonObject{
+            {QStringLiteral("message_policy"), QStringLiteral("friends")},
+            {QStringLiteral("comment_policy"), QStringLiteral("followers")},
+            {QStringLiteral("allow_conversation"), QJsonArray{devHex}},
+            {QStringLiteral("blocked"), QJsonArray{}},
+            {QStringLiteral("updated_at"), 1234}};
+        privateState.hasPeerPolicy = true;
+        privateState.channels = QJsonArray{QJsonObject{
+            {QStringLiteral("tag"), QStringLiteral("peeria")},
+            {QStringLiteral("include_in_main_feed"), true},
+            {QStringLiteral("muted"), false}}};
+        privateState.hasChannels = true;
+        privateState.followRecords = QJsonArray{QJsonObject{
+            {QStringLiteral("follower"), devHex},
+            {QStringLiteral("followee"), QString(64, QLatin1Char('b'))},
+            {QStringLiteral("action"), QStringLiteral("follow")},
+            {QStringLiteral("seq"), 1},
+            {QStringLiteral("raw"), QStringLiteral("{}")}}};
+        privateState.hasFollowRecords = true;
+        const QByteArray encoded =
+            OwnDeviceSyncCodec::serializeState(privateState);
+        OwnDeviceSyncState parsedPrivate;
+        CHECK(OwnDeviceSyncCodec::parseState(encoded, parsedPrivate, error) &&
+              parsedPrivate.hasPeerPolicy && parsedPrivate.hasChannels &&
+              parsedPrivate.hasFollowRecords &&
+              parsedPrivate.peerPolicy.value(QStringLiteral("message_policy"))
+                      .toString() == QStringLiteral("friends") &&
+              parsedPrivate.channels.size() == 1 &&
+              parsedPrivate.channels.at(0).toObject()
+                      .value(QStringLiteral("include_in_main_feed")).toBool() &&
+              parsedPrivate.followRecords.size() == 1,
+              "sync state preserves private peer policies, channel subscriptions and follow records");
+    }
+
     unsigned char encPk[crypto_box_PUBLICKEYBYTES];
     unsigned char encSk[crypto_box_SECRETKEYBYTES];
     crypto_box_keypair(encPk, encSk);

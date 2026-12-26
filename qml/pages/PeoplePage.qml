@@ -351,6 +351,27 @@ Item {
                                         maximumLineCount: 1
                                     }
                                     Rectangle {
+                                        readonly property string relationLabel: app.policyRevision >= 0
+                                            ? app.peerRelationLabel(model.pkHex) : ""
+                                        visible: relationLabel.length > 0 &&
+                                                 relationLabel !== "No relation" &&
+                                                 relationLabel !== "Following"
+                                        width: relationPill.implicitWidth + 16
+                                        height: 18
+                                        radius: 9
+                                        color: theme.surfaceAlt
+                                        border.width: 1
+                                        border.color: theme.border
+                                        Text {
+                                            id: relationPill
+                                            anchors.centerIn: parent
+                                            text: parent.relationLabel
+                                            color: theme.textMuted
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                        }
+                                    }
+                                    Rectangle {
                                         visible: model.endorsedByMe
                                         width: endorsedLabel.implicitWidth + 16
                                         height: 18

@@ -1,5 +1,7 @@
 #include "catalog_client.h"
+#include "hashtags.h"
 #include "post_activity.h"
+#include "peer_policy.h"
 #include "json.h"
 
 #include <algorithm>
@@ -304,6 +306,141 @@ void CatalogClient::requestCollection(const std::string &recipient_pk_hex,
         m_cb.send_catalog(recipient_pk_hex, wire);
 }
 
+void CatalogClient::requestChannelFrom(const std::string &recipient_pk_hex,
+                                       const std::string &tag,
+                                       uint64_t cursor_ts,
+                                       const std::string &cursor_id,
+                                       uint32_t limit)
+{
+    if (!m_sync || !m_cb.send_catalog || !isHex(recipient_pk_hex, 64))
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon) || limit == 0 || limit > 64)
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::WantChannel;
+    msg.channel_tag = canon;
+    msg.cursor_ts = cursor_ts;
+    msg.cursor_id = lower(cursor_id);
+    msg.limit = limit;
+    std::string wire, error;
+    if (encodeCatalogSyncMessage(msg, wire, error))
+        m_cb.send_catalog(lower(recipient_pk_hex), wire);
+}
+
+void CatalogClient::requestChannel(const std::string &tag, uint64_t cursor_ts,
+                                   const std::string &cursor_id,
+                                   uint32_t limit)
+{
+    if (!m_cb.list_contacts)
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon))
+        return;
+    for (const std::string &peer : m_cb.list_contacts()) {
+        if (!isHex(peer, 64))
+            continue;
+        requestChannelFrom(peer, canon, cursor_ts, cursor_id, limit);
+    }
+}
+
+void CatalogClient::requestEntryFrom(const std::string &recipient_pk_hex,
+                                     const std::string &entry_id)
+{
+    if (!m_sync || !m_cb.send_catalog || !isHex(recipient_pk_hex, 64) ||
+        !isHex(lower(entry_id), 64))
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::WantEntry;
+    msg.entry_id = lower(entry_id);
+    std::string wire, error;
+    if (encodeCatalogSyncMessage(msg, wire, error))
+        m_cb.send_catalog(lower(recipient_pk_hex), wire);
+}
+
+void CatalogClient::requestAuthorFeed(const std::string &recipient_pk_hex,
+                                      const std::string &author_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog ||
+        !isHex(recipient_pk_hex, 64) || !isHex(author_pk_hex, 64))
+        return;
+    const std::string recipient = lower(recipient_pk_hex);
+    const std::string author = lower(author_pk_hex);
+    uint64_t after_seq = 0;
+    FeedHead local;
+    std::string err;
+    if (m_store->head(author, local, err))
+        after_seq = local.head_seq;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantSegments;
+    req.author = author;
+    req.after_seq = after_seq;
+    req.limit = 16;
+    std::string wire;
+    if (encodeCatalogSyncMessage(req, wire, err))
+        m_cb.send_catalog(recipient, wire);
+}
+
+void CatalogClient::requestFollowedFeed(const std::string &recipient_pk_hex)
+{
+    if (!isHex(recipient_pk_hex, 64))
+        return;
+    const std::string recipient = lower(recipient_pk_hex);
+    bool following = false;
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts()) {
+            if (lower(pk) == recipient) {
+                following = true;
+                break;
+            }
+        }
+    }
+    if (!following && m_store) {
+        std::vector<std::string> edges;
+        std::string err;
+        if (m_store->listFollowing(m_identity.identity_pk, edges, err)) {
+            for (const std::string &pk : edges) {
+                if (lower(pk) == recipient) {
+                    following = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!following)
+        return;
+    requestAuthorFeed(recipient, recipient);
+}
+
+void CatalogClient::sendOwnHeadUpdateTo(const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || !identityReady() ||
+        !isHex(recipient_pk_hex, 64))
+        return;
+    const std::string recipient = lower(recipient_pk_hex);
+    const std::string self = lower(m_identity.identity_pk);
+    std::vector<std::string> followers;
+    std::string err;
+    m_store->listFollowers(self, followers, err);
+    bool allowed = recipient == self;
+    for (const std::string &pk : followers) {
+        if (lower(pk) == recipient) {
+            allowed = true;
+            break;
+        }
+    }
+    if (!allowed)
+        return;
+    FeedHead head;
+    if (!m_store->head(self, head, err) || head.head_seq == 0)
+        return;
+    const CatalogSyncMessage update =
+        CatalogSyncSession::makeHeadUpdate(head);
+    std::string wire;
+    if (encodeCatalogSyncMessage(update, wire, err))
+        m_cb.send_catalog(recipient, wire);
+}
+
 void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
                                          const std::string &raw, uint64_t now)
 {
@@ -314,6 +451,39 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
     std::string error;
     if (!decodeCatalogSyncMessage(raw, incoming, error))
         return;
+    /* Directional relation model: announcements are accepted only from peers
+       we follow (or our own identity). A peer we do not follow cannot push its
+       feed into our store merely by adding us as a contact. A followed peer
+       may also relay public signed feeds it holds for contextual visibility /
+       post-swarm resolution. */
+    if ((incoming.type == CatalogSyncType::Hello ||
+         incoming.type == CatalogSyncType::HeadUpdate) &&
+        !incoming.heads.empty() && isHex(m_identity.identity_pk, 64)) {
+        const std::string self = lower(m_identity.identity_pk);
+        bool followed = sender == self;
+        if (!followed && m_cb.list_contacts) {
+            for (const std::string &pk : m_cb.list_contacts()) {
+                if (lower(pk) == sender) {
+                    followed = true;
+                    break;
+                }
+            }
+        }
+        if (!followed) {
+            std::vector<std::string> following;
+            std::string ferr;
+            if (m_store->listFollowing(self, following, ferr)) {
+                for (const std::string &pk : following) {
+                    if (lower(pk) == sender) {
+                        followed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!followed)
+            return;
+    }
     std::vector<CatalogSyncMessage> replies;
     std::vector<FeedEntry> imported_entries;
     std::vector<PostActivity> imported_activity;
@@ -404,6 +574,22 @@ bool CatalogClient::publishEntry(const std::string &kind,
             }
         }
     }
+    if (kind == "post" || kind == "repost" || kind.empty()) {
+        PostMetadata meta;
+        if (!merged_extra.empty() &&
+            !parsePostMetadataExtra(merged_extra, meta, error))
+            return false;
+        std::vector<std::string> tags = hashtags::extractCanonical(text, 32);
+        if (tags.empty())
+            tags = meta.hashtags;
+        if (!tags.empty() || meta.has_discoverable) {
+            merged_extra = mergePostMetadataExtra(
+                merged_extra, tags, meta.has_discoverable, meta.discoverable,
+                error);
+            if (error.size() > 0)
+                return false;
+        }
+    }
     uint64_t seq = 0;
     if (!m_store->allocateSeq(m_identity.identity_pk, seq, error))
         return false;
@@ -444,13 +630,30 @@ void CatalogClient::broadcastHeadUpdate(const FeedHead &head)
     std::string error;
     if (!encodeCatalogSyncMessage(update, wire, error))
         return;
+    std::set<std::string> targets;
     if (m_cb.list_contacts) {
-        const std::vector<std::string> contacts = m_cb.list_contacts();
-        for (const std::string &pk : contacts)
-            m_cb.send_catalog(pk, wire);
+        for (const std::string &pk : m_cb.list_contacts()) {
+            if (isHex(pk, 64))
+                targets.insert(lower(pk));
+        }
     }
-    if (isHex(m_identity.identity_pk, 64))
-        m_cb.send_catalog(m_identity.identity_pk, wire);
+    /* Announce our own feed to followers (the relation direction that grants
+       them subscription). Contacts that do not follow us will filter/drop
+       this update on receive. */
+    if (m_store && isHex(m_identity.identity_pk, 64)) {
+        std::vector<std::string> followers;
+        std::string ferr;
+        if (m_store->listFollowers(lower(m_identity.identity_pk), followers,
+                                   ferr)) {
+            for (const std::string &pk : followers) {
+                if (isHex(pk, 64))
+                    targets.insert(lower(pk));
+            }
+        }
+        targets.insert(lower(m_identity.identity_pk));
+    }
+    for (const std::string &pk : targets)
+        m_cb.send_catalog(pk, wire);
 }
 
 bool CatalogClient::flushPending(uint64_t now, std::string &error)
@@ -591,7 +794,8 @@ bool CatalogClient::publishComment(const std::string &post_id,
                                    const std::string &text,
                                    const std::vector<FeedMediaRef> &media,
                                    PostActivity &out_activity,
-                                   std::string &error, uint64_t now)
+                                   std::string &error, uint64_t now,
+                                   const std::vector<std::string> &relation_proofs)
 {
     error.clear();
     if (!m_store || !m_sync) {
@@ -639,6 +843,13 @@ bool CatalogClient::publishComment(const std::string &post_id,
     activity.ts = now;
     activity.extra = "{\"post_id\":" + json::quote(pid) +
                      ",\"parent_id\":" + json::quote(parent) + "}";
+    if (!relation_proofs.empty()) {
+        const std::string merged = peer::mergeCommentProofsExtra(
+            activity.extra, relation_proofs, error);
+        if (merged.empty() && !error.empty())
+            return false;
+        activity.extra = merged;
+    }
     if (!signAndStorePostActivity(activity, now, error))
         return false;
     out_activity = activity;

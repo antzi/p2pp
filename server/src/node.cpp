@@ -27,7 +27,7 @@ extern "C" {
 }
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.4.2"
+#define PEERIA_VERSION "0.5.0"
 #endif
 
 namespace {
@@ -162,6 +162,8 @@ bool Node::start(std::string &error)
     }
 
     loadMessages();
+    loadPeerPolicy();
+    loadChannelSubscriptions();
     loadContactAutoDownloadPrefs();
     loadRetentionSettings();
     loadDirectContactShares();
@@ -303,6 +305,31 @@ bool Node::start(std::string &error)
         stop();
         join();
         return false;
+    }
+    refreshKnownContactsCache();
+    {
+        std::set<std::string> contacts;
+        {
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            contacts = m_known_contacts;
+        }
+        const std::string self = identityPkHex();
+        for (const std::string &peer : contacts) {
+            if (peer == self || !peeria::catalog::isHex(peer, 64))
+                continue;
+            bool found = false;
+            peeria::peer::FollowRecord rec;
+            std::string ferr;
+            {
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                if (m_catalog)
+                    m_catalog->getFollowRecord(self, peer, rec, found, ferr);
+            }
+            if (!found || rec.action != "follow") {
+                std::string send_err;
+                sendFollowRecord(peer, "follow", send_err);
+            }
+        }
     }
 
     {
@@ -1260,6 +1287,11 @@ void Node::onEvent(const p2pp_event_t *event)
                 handleContactShareEnvelope(sender, body, true);
                 break;
             }
+            if (env.kind == "peeria-follow-v1" ||
+                env.kind == "peeria-unfollow-v1") {
+                handleFollowEnvelope(raw);
+                break;
+            }
             if (env.kind != "message")
                 break;
         }
@@ -1271,6 +1303,8 @@ void Node::onEvent(const p2pp_event_t *event)
             handleEndorsementEnvelope("withdrawal", raw, true);
             break;
         }
+        if (peerIsBlocked(sender))
+            break;
         MessageItem msg;
         msg.timestamp = static_cast<uint64_t>(std::time(nullptr));
         msg.peer_pk_hex = sender;
@@ -1301,10 +1335,36 @@ void Node::onEvent(const p2pp_event_t *event)
         addActivity("error", std::string("Error: ") +
                     (event->u.error.error ? event->u.error.error : "unknown"));
         break;
-    case P2PP_EVENT_CONTACT_ONLINE:
+    case P2PP_EVENT_CONTACT_ONLINE: {
         onContactOnline(event->u.contact.pk, event->u.contact.device_pk,
                         event->u.contact.has_device_pk != 0);
+        const std::string self = identityPkHex();
+        const std::string peer = toHex(event->u.contact.pk, 32);
+        if (m_catalog && m_daemon && peer != self) {
+            std::string raw;
+            bool found = false;
+            std::string ferr;
+            peeria::peer::FollowRecord rec;
+            bool is_follow = false;
+            {
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                if (m_catalog->getFollowRecord(self, peer, rec, found, ferr) &&
+                    found && rec.action == "follow") {
+                    bool rfound = false;
+                    if (m_catalog->getFollowRecordRaw(self, peer, raw, rfound,
+                                                      ferr) &&
+                        rfound)
+                        is_follow = true;
+                }
+            }
+            if (is_follow && !raw.empty()) {
+                uint8_t pk[32];
+                if (peeria::catalog::fromHex(peer, pk, 32))
+                    p2pp_send_message(m_daemon, pk, raw.data(), raw.size());
+            }
+        }
         break;
+    }
     case P2PP_EVENT_CATALOG_MESSAGE: {
         const std::string sender = toHex(event->u.catalog.sender_pk, 32);
         std::string raw;
@@ -1391,6 +1451,22 @@ NodeSnapshot Node::snapshot()
         s.ok = false;
     } else {
         s.ok = true;
+        {
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            m_known_contacts.clear();
+            for (const ContactItem &c : s.contacts)
+                m_known_contacts.insert(c.pk_hex);
+        }
+        for (ContactItem &c : s.contacts) {
+            peeria::peer::RelationState st;
+            peerRelationState(c.pk_hex, st);
+            c.following = true;
+            c.follower = st.follower;
+            c.friend_rel = st.friend_;
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            c.blocked = m_blocked_peers.count(c.pk_hex) != 0;
+            c.allow_conversation = m_allow_conversation.count(c.pk_hex) != 0;
+        }
     }
 
     if (m_profile_signed)
@@ -1462,6 +1538,9 @@ NodeSnapshot Node::snapshot()
             }
         }
     }
+    s.peer_policy_json = peerPolicyJson();
+    s.message_requests_json = messageRequestsJson();
+    s.channel_subscriptions_json = channelSubscriptionsJson();
     return s;
 }
 

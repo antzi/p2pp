@@ -28,6 +28,7 @@ add_executable(p2ppd
     src/workers.cpp
     src/worker_controller.cpp
     src/endorsements.cpp
+    src/peer_policy.cpp
     src/node.cpp
     src/companion.cpp
     src/http_server.cpp

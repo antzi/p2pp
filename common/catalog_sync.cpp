@@ -2,6 +2,7 @@
 #include "catalog_protocol.h"
 #include "collection_content.h"
 #include "json.h"
+#include "hashtags.h"
 
 #include <cstdlib>
 #include <set>
@@ -78,6 +79,10 @@ const char *catalogSyncTypeName(CatalogSyncType type)
     case CatalogSyncType::CollectionBlocks: return "collection_blocks";
     case CatalogSyncType::WantPostActivity: return "want_post_activity";
     case CatalogSyncType::PostActivity: return "post_activity";
+    case CatalogSyncType::WantChannel: return "want_channel";
+    case CatalogSyncType::ChannelPosts: return "channel_posts";
+    case CatalogSyncType::WantEntry: return "want_entry";
+    case CatalogSyncType::Entry: return "entry";
     }
     return "unknown";
 }
@@ -98,6 +103,10 @@ bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out)
         out = CatalogSyncType::WantPostActivity;
     else if (name == "post_activity")
         out = CatalogSyncType::PostActivity;
+    else if (name == "want_channel") out = CatalogSyncType::WantChannel;
+    else if (name == "channel_posts") out = CatalogSyncType::ChannelPosts;
+    else if (name == "want_entry") out = CatalogSyncType::WantEntry;
+    else if (name == "entry") out = CatalogSyncType::Entry;
     else return false;
     return true;
 }
@@ -267,6 +276,67 @@ bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
             bencode_dict_insert(root, "items", items);
         }
         break;
+    case CatalogSyncType::WantChannel: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        if (!hashtags::isValidCanonical(canon) || message.limit == 0 ||
+            message.limit > kMaxSegmentLimit ||
+            (message.cursor_ts == 0) != message.cursor_id.empty() ||
+            (message.cursor_ts > 0 && !isHex(message.cursor_id, 64))) {
+            freeTree(root);
+            error = "invalid want_channel request";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "cursor_ts",
+                            bencode_new_int(static_cast<int64_t>(message.cursor_ts)));
+        bencode_dict_insert(root, "cursor_id", makeString(message.cursor_id));
+        bencode_dict_insert(root, "limit",
+                            bencode_new_int(static_cast<int64_t>(message.limit)));
+        break;
+    }
+    case CatalogSyncType::ChannelPosts: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        if (!hashtags::isValidCanonical(canon) ||
+            message.items.size() > kMaxItems ||
+            (message.next_cursor_ts == 0) != message.next_cursor_id.empty() ||
+            (message.next_cursor_ts > 0 &&
+             !isHex(message.next_cursor_id, 64))) {
+            freeTree(root);
+            error = "invalid channel_posts response";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        bencode_dict_insert(root, "next_cursor_ts",
+                            bencode_new_int(static_cast<int64_t>(message.next_cursor_ts)));
+        bencode_dict_insert(root, "next_cursor_id",
+                            makeString(message.next_cursor_id));
+        bencode_t *items = bencode_new_list();
+        for (const std::string &item : message.items)
+            bencode_list_append(items, makeString(item));
+        bencode_dict_insert(root, "items", items);
+        break;
+    }
+    case CatalogSyncType::WantEntry:
+        if (!isHex(message.entry_id, 64)) {
+            freeTree(root);
+            error = "invalid want_entry request";
+            return false;
+        }
+        bencode_dict_insert(root, "entry_id", makeString(message.entry_id));
+        break;
+    case CatalogSyncType::Entry: {
+        if (message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "too many entry items in sync response";
+            return false;
+        }
+        bencode_t *items = bencode_new_list();
+        for (const std::string &item : message.items)
+            bencode_list_append(items, makeString(item));
+        bencode_dict_insert(root, "items", items);
+        break;
+    }
     default:
         freeTree(root);
         error = "unknown catalog sync message type";
@@ -489,6 +559,84 @@ bool decodeCatalogSyncMessage(const std::string &raw,
                 it->u.string.len == 0 || it->u.string.len > kMaxResponseBytes) {
                 freeTree(root);
                 error = "malformed post activity item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantChannel: {
+        int64_t cursor_ts = 0, limit = 0;
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !hashtags::isValidCanonical(hashtags::canonicalize(msg.channel_tag)) ||
+            !getIntField(root, "cursor_ts", cursor_ts) || cursor_ts < 0 ||
+            !getStringField(root, "cursor_id", msg.cursor_id) ||
+            !getIntField(root, "limit", limit) || limit <= 0 ||
+            limit > static_cast<int64_t>(kMaxSegmentLimit) ||
+            ((cursor_ts == 0) != msg.cursor_id.empty()) ||
+            (cursor_ts > 0 && !isHex(msg.cursor_id, 64))) {
+            freeTree(root);
+            error = "malformed want_channel request";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        msg.cursor_ts = static_cast<uint64_t>(cursor_ts);
+        msg.limit = static_cast<uint32_t>(limit);
+        break;
+    }
+    case CatalogSyncType::ChannelPosts: {
+        int64_t cursor_ts = 0, more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !hashtags::isValidCanonical(hashtags::canonicalize(msg.channel_tag)) ||
+            !getIntField(root, "more", more) ||
+            !getIntField(root, "next_cursor_ts", cursor_ts) || cursor_ts < 0 ||
+            !getStringField(root, "next_cursor_id", msg.next_cursor_id) ||
+            ((cursor_ts == 0) != msg.next_cursor_id.empty()) ||
+            (cursor_ts > 0 && !isHex(msg.next_cursor_id, 64)) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed channel_posts response";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        msg.more = more != 0;
+        msg.next_cursor_ts = static_cast<uint64_t>(cursor_ts);
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed channel entry item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantEntry:
+        if (!getStringField(root, "entry_id", msg.entry_id) ||
+            !isHex(msg.entry_id, 64)) {
+            freeTree(root);
+            error = "malformed want_entry request";
+            return false;
+        }
+        break;
+    case CatalogSyncType::Entry: {
+        const bencode_t *items = nullptr;
+        if (!getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed entry response";
+            return false;
+        }
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed entry item";
                 return false;
             }
             msg.items.emplace_back(it->u.string.data, it->u.string.len);
@@ -886,6 +1034,126 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
                     break;
             }
             replies.push_back(std::move(want));
+        }
+        return true;
+    }
+    case CatalogSyncType::WantChannel: {
+        const std::string canon = hashtags::canonicalize(in.channel_tag);
+        if (!hashtags::isValidCanonical(canon) || in.limit == 0 ||
+            in.limit > kMaxSegmentLimit) {
+            error = "invalid want_channel request";
+            return false;
+        }
+        FeedCursor before;
+        if (in.cursor_ts > 0 && isHex(in.cursor_id, 64)) {
+            before.valid = true;
+            before.ts = in.cursor_ts;
+            before.id = in.cursor_id;
+        }
+        std::vector<FeedEntry> entries;
+        FeedCursor next;
+        bool more = false;
+        if (!m_store.entriesByHashtag(canon, true, in.limit, before, entries,
+                                      next, more, error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::ChannelPosts;
+        out.channel_tag = canon;
+        out.more = more;
+        if (next.valid) {
+            out.next_cursor_ts = next.ts;
+            out.next_cursor_id = next.id;
+        }
+        size_t bytes = 0;
+        for (const FeedEntry &entry : entries) {
+            if (out.items.size() >= kMaxItems)
+                break;
+            std::string raw;
+            std::string rerr;
+            if (!m_store.getEntryRawById(entry.id, raw, rerr))
+                raw = buildFeedEntryJson(entry);
+            if (raw.size() > kMaxResponseBytes)
+                continue;
+            if (!out.items.empty() && bytes + raw.size() > kMaxResponseBytes)
+                break;
+            bytes += raw.size();
+            out.items.push_back(std::move(raw));
+        }
+        out.more = more && !out.items.empty();
+        if (!entries.empty() || more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::ChannelPosts: {
+        const std::string canon = hashtags::canonicalize(in.channel_tag);
+        if (!hashtags::isValidCanonical(canon) || in.items.size() > kMaxItems) {
+            error = "invalid channel_posts response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            FeedEntry entry;
+            std::string perr;
+            if (!parseFeedEntryJson(raw, entry, perr))
+                continue;
+            PostMetadata meta;
+            if (!entry.extra.empty() &&
+                !parsePostMetadataExtra(entry.extra, meta, perr))
+                continue;
+            bool tag_match = false;
+            for (const std::string &tag : meta.hashtags) {
+                if (tag == canon) {
+                    tag_match = true;
+                    break;
+                }
+            }
+            if (!tag_match)
+                continue;
+            bool inserted = false;
+            std::string aerr;
+            if (!m_store.addChannelEntry(entry, raw, "peer", true, now,
+                                         inserted, aerr))
+                continue;
+            if (inserted && imported_entries)
+                imported_entries->push_back(entry);
+        }
+        return true;
+    }
+    case CatalogSyncType::WantEntry: {
+        if (!isHex(in.entry_id, 64)) {
+            error = "invalid want_entry request";
+            return false;
+        }
+        std::string raw;
+        std::string rerr;
+        if (!m_store.getEntryRawById(in.entry_id, raw, rerr))
+            return true;
+        if (raw.size() > kMaxResponseBytes) {
+            error = "stored entry exceeds sync frame limit";
+            return false;
+        }
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::Entry;
+        out.items.push_back(std::move(raw));
+        replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::Entry: {
+        if (in.items.size() > kMaxItems) {
+            error = "invalid entry response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            FeedEntry entry;
+            std::string perr;
+            if (!parseFeedEntryJson(raw, entry, perr))
+                continue;
+            bool inserted = false;
+            std::string aerr;
+            if (!m_store.addChannelEntry(entry, raw, "entry", false, now,
+                                         inserted, aerr))
+                continue;
+            if (inserted && imported_entries)
+                imported_entries->push_back(entry);
         }
         return true;
     }

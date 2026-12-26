@@ -107,6 +107,24 @@ public:
                            const std::string &collection_id);
     void handleCatalogMessage(const std::string &sender_pk_hex,
                               const std::string &raw, uint64_t now);
+    /* Open hashtag channel / single-entry pull requests. Channel requests are
+       sent per tag to connected contacts (followed/friend peers). */
+    void requestChannel(const std::string &tag, uint64_t cursor_ts = 0,
+                        const std::string &cursor_id = "",
+                        uint32_t limit = 40);
+    void requestChannelFrom(const std::string &recipient_pk_hex,
+                            const std::string &tag, uint64_t cursor_ts = 0,
+                            const std::string &cursor_id = "",
+                            uint32_t limit = 40);
+    void requestEntryFrom(const std::string &recipient_pk_hex,
+                          const std::string &entry_id);
+    /* Directional feed sync helpers: pull a followed author's missing
+       segments for a specific recipient, request a connected contact's feed,
+       and announce our own feed head only to followers (or own devices). */
+    void requestAuthorFeed(const std::string &recipient_pk_hex,
+                           const std::string &author_pk_hex);
+    void requestFollowedFeed(const std::string &recipient_pk_hex);
+    void sendOwnHeadUpdateTo(const std::string &recipient_pk_hex);
 
     /* Publish signed feed events (queued in pending_entries) and seal them
        into immutable feed segments. */
@@ -133,7 +151,8 @@ public:
                         const std::string &parent_id, const std::string &text,
                         const std::vector<FeedMediaRef> &media,
                         PostActivity &out_activity, std::string &error,
-                        uint64_t now = 0);
+                        uint64_t now = 0,
+                        const std::vector<std::string> &relation_proofs = {});
     bool publishReaction(const std::string &post_id,
                          const std::string &reaction, bool remove,
                          const std::string &scope,
