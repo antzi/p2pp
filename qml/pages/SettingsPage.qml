@@ -187,6 +187,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: (typeof app !== "undefined" && app.identityAnchor === "server")
                               ? "Server-held identity — root identity and data live on a dedicated Peeria Node; this app is a delegated device."
                               : "Device-held identity — root identity and data live on this device."
@@ -231,6 +232,7 @@ Item {
                             }
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: (typeof app !== "undefined" &&
                                        app.primaryLinkStatus.length > 0)
                                       ? app.primaryLinkStatus
@@ -332,9 +334,11 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Icon-only action buttons"
                             color: theme.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
                         InfoTip {
                             text: "Show compact icon buttons where supported instead of text labels; accessible names and tooltips remain available. Turn off to show text labels again."
@@ -352,6 +356,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Make my hashtagged posts discoverable in channels"
                             color: theme.text
                             font.pixelSize: 13
@@ -373,6 +378,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Include local messages in search"
                             color: theme.text
                             font.pixelSize: 13
@@ -460,6 +466,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: root.policyDescriptions[root.policyIndex(app.messagePolicy)] +
                               " New posts default to the comment audience above; each post can override it."
                         color: theme.textMuted
@@ -469,6 +476,7 @@ Item {
 
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: app.policyRevision >= 0
                               ? "Relations — Followers (added you): " + app.relationCount("followers") +
                                 " · Following (you added): " + app.relationCount("following") +
@@ -518,6 +526,7 @@ Item {
                         AppTextField {
                             id: allowPkField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             placeholderText: "Public key to allow directly"
                             accessibleName: "Public key to allow conversation"
                         }
@@ -544,6 +553,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: modelData.name + " · " + String(modelData.pk).substring(0, 12) + "…"
                                     color: theme.text
                                     font.pixelSize: 12
@@ -574,6 +584,7 @@ Item {
                         AppTextField {
                             id: blockPkField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             placeholderText: "Public key to block"
                             accessibleName: "Public key to block"
                         }
@@ -601,6 +612,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: modelData.name + " · " + String(modelData.pk).substring(0, 12) + "…"
                                     color: theme.text
                                     font.pixelSize: 12
@@ -639,6 +651,7 @@ Item {
                         AppTextField {
                             id: relayField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             placeholderText: "http://host:port or http://host:port|token"
                             accessibleName: "Channel relay Node URL"
                         }
@@ -665,6 +678,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
                                     text: String(modelData)
                                     color: theme.text
                                     font.pixelSize: 11
@@ -693,6 +707,7 @@ Item {
                         AppTextField {
                             id: relayProxyField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: app.channelRelayProxy
                             placeholderText: "Relay proxy (optional: socks5h://127.0.0.1:9050 or http://host:port)"
                             accessibleName: "Channel relay HTTP or SOCKS5 proxy"
@@ -709,12 +724,14 @@ Item {
                         spacing: 8
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Default channel cache retention (posts per channel)"
                             color: theme.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
                         ComboBox {
-                            Layout.preferredWidth: 130
+                            Layout.preferredWidth: root.narrow ? 108 : 130
                             model: ["50 posts", "100 posts", "200 posts", "500 posts"]
                             currentIndex: root.channelCacheIndex(app.channelCacheLimit)
                             Accessible.role: Accessible.ComboBox
@@ -770,14 +787,17 @@ Item {
                             Layout.fillWidth: true
                             spacing: 8
                             Text {
+                                Layout.maximumWidth: root.narrow ? 120 : 220
                                 text: String(modelData.kind || "") + " · " +
                                       String(modelData.action || "")
                                 color: theme.text
                                 font.pixelSize: 11
                                 font.weight: Font.DemiBold
+                                elide: Text.ElideRight
                             }
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: String(modelData.actor || "").substring(0, 8) + "…" +
                                       (String(modelData.channelTag || "").length > 0
                                           ? " #" + modelData.channelTag : "") +
@@ -844,9 +864,11 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Share files from a folder"
                             color: theme.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -893,9 +915,11 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Include files from sub-folders"
                             color: root.draftEnabled ? theme.text : theme.textMuted
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
                     }
 
@@ -1191,9 +1215,11 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: "Load link previews automatically"
                             color: theme.text
                             font.pixelSize: 13
+                            wrapMode: Text.Wrap
                         }
                     }
                 }
@@ -1460,6 +1486,7 @@ Item {
                             spacing: 8
                             Text {
                                 Layout.fillWidth: true
+                                Layout.minimumWidth: 0
                                 text: modelData.scope + " " +
                                       root.shortRetentionId(modelData.id) + "  " +
                                       JSON.stringify(modelData.value)
@@ -1592,6 +1619,7 @@ Item {
                         spacing: 8
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: app.versionCheckStatus.length > 0
                                   ? app.versionCheckStatus
                                   : "Check whether a newer Peeria version is available."
@@ -1625,6 +1653,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: "Your people. Your media. Your network — nobody else's."
                         color: theme.accent
                         font.pixelSize: 13

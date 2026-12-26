@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import sys
 import tempfile
@@ -33,6 +34,19 @@ def static_checks() -> None:
     detail = read("qml/dialogs/PostDetailDialog.qml")
     app = read("desktop-qml/src/app_controller.cpp")
     web = read("server/web/index.html")
+    swipe_pages = re.findall(
+        r"(FeedPage|MessagesPage|PeoplePage|ProfilePage|SearchPage|ChannelsPage|"
+        r"SettingsPage|TransfersPage|DeployPage|NodesPage)\s*\{\s*\n\s*"
+        r"id:\s*\w+\s*\n\s*clip:\s*true",
+        main)
+    check(len(swipe_pages) == 10,
+          "all SwipeView pages clip overflowing content so adjacent pages cannot bleed")
+    check("Flow {\n            visible: root.selectedTag.length > 0" in channels and
+          "id: tagField\n                Layout.fillWidth: true\n                Layout.minimumWidth: 0" in channels and
+          "Layout.minimumWidth: 0" in channels and
+          "Layout.minimumWidth: 0" in settings and
+          "wrapMode: Text.Wrap" in settings,
+          "narrow-screen channel/settings controls wrap and shrink without overlapping")
     check("postDiscoverable" in feed and
           "Discoverable in hashtag channels" in feed and
           "createPostAdvancedMulti(" in feed and

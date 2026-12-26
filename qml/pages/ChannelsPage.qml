@@ -245,6 +245,7 @@ Item {
             AppTextField {
                 id: tagField
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 placeholderText: "Subscribe to #hashtag"
                 accessibleName: "Subscribe to hashtag"
                 onAccepted: root.subscribeFromField()
@@ -269,6 +270,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: "Subscribed channels"
                 color: theme.text
                 font.pixelSize: 13
@@ -306,6 +308,7 @@ Item {
 
         Text {
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: "Sources: followed/friend peers and " + app.channelRelays.length +
                   " configured relay Node" + (app.channelRelays.length === 1 ? "" : "s") +
                   ". Subscriptions stay private/local and sync only across your own devices."
@@ -346,6 +349,7 @@ Item {
             spacing: 8
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: "#" + root.selectedTag
                 color: theme.text
                 font.pixelSize: 16
@@ -360,64 +364,6 @@ Item {
                 accessibleName: "Publish or update curated manifest for this channel"
                 onClicked: manifestDialog.openForTag(root.selectedTag)
             }
-            Toggle {
-                checked: root.mainFeedIncluded
-                enabled: !root.channelMuted
-                accessibleName: "Include this channel in main feed"
-                onToggled: function(value) {
-                    root.mainFeedIncluded = value;
-                    app.setChannelInMainFeed(root.selectedTag, value);
-                }
-            }
-            Text {
-                text: "Include in main feed"
-                color: theme.text
-                font.pixelSize: 11
-            }
-            Toggle {
-                checked: root.channelMuted
-                accessibleName: "Mute this channel"
-                onToggled: function(value) {
-                    root.channelMuted = value;
-                    app.setChannelMuted(root.selectedTag, value);
-                }
-            }
-            Text {
-                text: "Mute"
-                color: theme.text
-                font.pixelSize: 11
-            }
-            Toggle {
-                checked: root.channelTagBlocked
-                accessibleName: "Block this hashtag channel on this device"
-                onToggled: function(value) {
-                    if (value === root.channelTagBlocked)
-                        return;
-                    root.channelTagBlocked = value;
-                    app.setChannelBlock("tag", root.selectedTag, value);
-                }
-            }
-            Text {
-                text: "Block tag"
-                color: theme.text
-                font.pixelSize: 11
-            }
-            Toggle {
-                checked: root.channelPushEnabled
-                enabled: !root.channelTagBlocked
-                accessibleName: "Receive opt-in push updates for this channel"
-                onToggled: function(value) {
-                    if (value === root.channelPushEnabled)
-                        return;
-                    root.channelPushEnabled = value;
-                    app.setChannelPush(root.selectedTag, value);
-                }
-            }
-            Text {
-                text: "Push updates"
-                color: theme.text
-                font.pixelSize: 11
-            }
             AppButton {
                 iconName: "trash"
                 variant: "danger"
@@ -427,9 +373,86 @@ Item {
             }
         }
 
+        Flow {
+            visible: root.selectedTag.length > 0
+            Layout.fillWidth: true
+            spacing: 10
+            RowLayout {
+                spacing: 4
+                Toggle {
+                    checked: root.mainFeedIncluded
+                    enabled: !root.channelMuted
+                    accessibleName: "Include this channel in main feed"
+                    onToggled: function(value) {
+                        root.mainFeedIncluded = value;
+                        app.setChannelInMainFeed(root.selectedTag, value);
+                    }
+                }
+                Text {
+                    text: "Include in main feed"
+                    color: theme.text
+                    font.pixelSize: 11
+                }
+            }
+            RowLayout {
+                spacing: 4
+                Toggle {
+                    checked: root.channelMuted
+                    accessibleName: "Mute this channel"
+                    onToggled: function(value) {
+                        root.channelMuted = value;
+                        app.setChannelMuted(root.selectedTag, value);
+                    }
+                }
+                Text {
+                    text: "Mute"
+                    color: theme.text
+                    font.pixelSize: 11
+                }
+            }
+            RowLayout {
+                spacing: 4
+                Toggle {
+                    checked: root.channelTagBlocked
+                    accessibleName: "Block this hashtag channel on this device"
+                    onToggled: function(value) {
+                        if (value === root.channelTagBlocked)
+                            return;
+                        root.channelTagBlocked = value;
+                        app.setChannelBlock("tag", root.selectedTag, value);
+                    }
+                }
+                Text {
+                    text: "Block tag"
+                    color: theme.text
+                    font.pixelSize: 11
+                }
+            }
+            RowLayout {
+                spacing: 4
+                Toggle {
+                    checked: root.channelPushEnabled
+                    enabled: !root.channelTagBlocked
+                    accessibleName: "Receive opt-in push updates for this channel"
+                    onToggled: function(value) {
+                        if (value === root.channelPushEnabled)
+                            return;
+                        root.channelPushEnabled = value;
+                        app.setChannelPush(root.selectedTag, value);
+                    }
+                }
+                Text {
+                    text: "Push updates"
+                    color: theme.text
+                    font.pixelSize: 11
+                }
+            }
+        }
+
         Text {
             visible: root.selectedTag.length > 0 && root.channelTagBlocked
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: "This tag is blocked in channel discovery on this device. Unblock it to fetch and show channel posts."
             color: theme.textMuted
             font.pixelSize: 10
@@ -441,13 +464,14 @@ Item {
             Layout.fillWidth: true
             spacing: 8
             Text {
+                Layout.minimumWidth: 0
                 text: "Keep cached posts"
                 color: theme.textMuted
                 font.pixelSize: 11
             }
             ComboBox {
                 id: channelCacheCombo
-                Layout.preferredWidth: 130
+                Layout.preferredWidth: root.narrow ? 108 : 130
                 model: ["50", "100", "200", "500"]
                 currentIndex: Math.max(0, root.cacheLimitValues.indexOf(root.selectedCacheLimit))
                 Accessible.role: Accessible.ComboBox
@@ -459,6 +483,7 @@ Item {
             }
             Text {
                 Layout.fillWidth: true
+                Layout.minimumWidth: 0
                 text: app.channelRevision >= 0
                       ? app.channelSourceStatus(root.selectedTag) : ""
                 color: theme.textMuted
@@ -489,6 +514,7 @@ Item {
                     }
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: String(modelData.label || "") + " · " +
                               String(modelData.statusText || "") + " · " +
                               String(modelData.cursorText || "") + " · " +
@@ -520,6 +546,7 @@ Item {
                     spacing: 1
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: String(modelData.title || "") + " · by " +
                               String(modelData.owner || "").substring(0, 8) + "…" +
                               (modelData.moderators && modelData.moderators.length > 0
@@ -537,6 +564,7 @@ Item {
                         visible: String(modelData.description || "").length > 0 ||
                                  String(modelData.rules || "").length > 0
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: String(modelData.description || "") +
                               (String(modelData.rules || "").length > 0
                                   ? (String(modelData.description || "").length > 0
@@ -570,6 +598,7 @@ Item {
                     spacing: 6
                     Text {
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: String(modelData.label || "")
                         color: theme.textMuted
                         font.pixelSize: 10
@@ -628,6 +657,7 @@ Item {
                         }
                         Text {
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
                             text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
                             color: theme.text
                             font.pixelSize: 12
@@ -649,7 +679,7 @@ Item {
                         maximumLineCount: 4
                         elide: Text.ElideRight
                     }
-                    RowLayout {
+                    Flow {
                         Layout.fillWidth: true
                         spacing: 6
                         AppButton {
@@ -776,7 +806,7 @@ Item {
                 placeholderText: "Moderators (comma-separated public keys)"
                 accessibleName: "Channel manifest moderators"
             }
-            RowLayout {
+            Flow {
                 Layout.fillWidth: true
                 spacing: 8
                 AppButton {

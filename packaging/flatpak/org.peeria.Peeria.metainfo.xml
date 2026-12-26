@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.2" date="2026-12-27">
+        <description>
+            <p>Bugfix release: update checks now use the latest published GitHub Release so a newly tagged build is not advertised before its downloadable assets exist; the release workflow publishes only after all assets upload. Fixed Android Settings/Channels overlap by clipping SwipeView pages and making narrow-screen channel and settings controls wrap safely.</p>
+        </description>
+    </release>
     <release version="0.6.1" date="2026-12-26">
         <description>
             <p>Contact sharing bugfix release: fixes selective/direct contact sharing on standalone primary desktop and Android identities by signing contact-share envelopes with the primary device certificate, and adds removal of own contact shares from the Shared contacts list on desktop, Android and Web UI.</p>

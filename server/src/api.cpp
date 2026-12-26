@@ -26,7 +26,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.6.1"
+#define PEERIA_VERSION "0.6.2"
 #endif
 
 namespace {
@@ -131,10 +131,17 @@ bool fetchVersionText(const std::string &url, std::string &out, std::string &err
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "Peeria-VersionCheck/1.0");
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, versionCurlWrite);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &out);
+    struct curl_slist *headers = nullptr;
+    headers = curl_slist_append(
+        headers,
+        "Accept: application/vnd.github+json, text/plain;q=0.9, */*;q=0.8");
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     const CURLcode rc = curl_easy_perform(curl);
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(curl);
+    if (headers)
+        curl_slist_free_all(headers);
     if (rc != CURLE_OK) {
         error = std::string("version check request failed: ") +
                 curl_easy_strerror(rc);
@@ -155,12 +162,14 @@ std::string serverVersionCheckJson(bool force, std::string &error)
     static std::string cached_url;
     std::lock_guard<std::mutex> lock(mutex);
     const time_t now = std::time(nullptr);
-    /* The GitHub repository VERSION file is the canonical application version
-       source of truth; the env override is for tests/private mirrors only. */
+    /* The latest published GitHub Release is the canonical application version
+       source of truth so tagged-but-not-yet-published releases are not offered
+       before their downloadable assets exist; the env override is for
+       tests/private mirrors only. */
     const char *env_url = std::getenv("PEERIA_VERSION_CHECK_URL");
     const std::string url = env_url && env_url[0]
         ? env_url
-        : "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION";
+        : "https://api.github.com/repos/antzi/p2pp/releases/latest";
     if (!force && !cached.empty() && cached_url == url &&
         now - cached_at < 3600)
         return cached;
@@ -168,17 +177,41 @@ std::string serverVersionCheckJson(bool force, std::string &error)
     if (!fetchVersionText(url, raw, error))
         return std::string();
     std::string latest;
+    bool release_not_available = false;
     const std::string trimmed = trimVersionText(raw);
     if (!trimmed.empty() && trimmed[0] == '{') {
         Value obj;
         if (peeria::json::parse(trimmed, obj) && obj.isObject()) {
-            latest = obj.getString("latest_version",
-                                   obj.getString("version",
-                                                 obj.getString("tag_name", "")));
+            const bool draft = obj.getBool("draft", false);
+            const bool prerelease = obj.getBool("prerelease", false);
+            const Value *assets = obj.get("assets");
+            const bool empty_assets = assets && assets->isArray() &&
+                                      assets->array.empty();
+            if (draft || prerelease || empty_assets) {
+                release_not_available = true;
+            } else {
+                latest = obj.getString("latest_version",
+                                       obj.getString("version",
+                                                     obj.getString("tag_name", "")));
+            }
         }
     } else {
         const size_t nl = trimmed.find_first_of("\r\n");
         latest = nl == std::string::npos ? trimmed : trimmed.substr(0, nl);
+    }
+    const char *env_update = std::getenv("PEERIA_UPDATE_URL");
+    const std::string update_url = env_update && env_update[0]
+        ? env_update : "https://github.com/antzi/p2pp/releases/latest";
+    if (release_not_available) {
+        /* Do not cache: the release may finish uploading its assets shortly. */
+        std::ostringstream out;
+        out << "{\"ok\":true,\"current_version\":" << quote(PEERIA_VERSION)
+            << ",\"latest_version\":\"\""
+            << ",\"update_available\":false"
+            << ",\"status\":\"Latest release is not available for download yet\""
+            << ",\"update_url\":" << quote(update_url)
+            << ",\"source_url\":" << quote(url) << "}\n";
+        return out.str();
     }
     latest = trimVersionText(latest);
     if (latest.size() > 1 && (latest[0] == 'v' || latest[0] == 'V'))
@@ -197,9 +230,6 @@ std::string serverVersionCheckJson(bool force, std::string &error)
         status = "You are running the latest version (v" + current + ")";
     else
         status = "Development build v" + current + " (latest release v" + latest + ")";
-    const char *env_update = std::getenv("PEERIA_UPDATE_URL");
-    const std::string update_url = env_update && env_update[0]
-        ? env_update : "https://github.com/antzi/p2pp/releases/latest";
     std::ostringstream out;
     out << "{\"ok\":true,\"current_version\":" << quote(current)
         << ",\"latest_version\":" << quote(latest)

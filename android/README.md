@@ -95,7 +95,7 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   admin API token), waits for explicit primary approval, and uses the returned
   P2P listen port to link to the primary. HTTPS works with bundled OpenSSL 3
   (`libssl_3.so`/`libcrypto_3.so`, built by `scripts/build-android-openssl.sh`),
-  including update checks against the canonical GitHub VERSION URL.
+  including update checks against the canonical GitHub Releases API.
 - Background lifecycle: `PeeriaBackgroundService` (`dataSync` foreground
   service, persistent low-importance notification with tap-to-open and Stop
   action) is started from the Android entry point and restarted on activity

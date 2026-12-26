@@ -627,7 +627,7 @@ private:
     bool m_updateAvailable = false;
     bool m_versionCheckBusy = false;
     QString m_updateUrl = QStringLiteral("https://github.com/antzi/p2pp/releases/latest");
-    QString m_versionSourceUrl = QStringLiteral("https://raw.githubusercontent.com/antzi/p2pp/master/VERSION");
+    QString m_versionSourceUrl = QStringLiteral("https://api.github.com/repos/antzi/p2pp/releases/latest");
     QString m_retentionSettingsJson;
     QString m_retentionStatus;
     OwnDeviceDirectoryState m_ownDirectory;

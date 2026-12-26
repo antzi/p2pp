@@ -19,7 +19,7 @@
 #include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.6.1"
+#define PEERIA_VERSION "0.6.2"
 #endif
 
 #include <QClipboard>
@@ -3852,11 +3852,12 @@ void AppController::checkForUpdates()
     emit versionCheckChanged();
     if (!m_versionNam)
         m_versionNam = new QNetworkAccessManager(this);
-    /* The GitHub repository VERSION file is the canonical version source of
-       truth; the env override is only for tests/private mirrors. */
+    /* The latest published GitHub Release is the canonical version source of
+       truth so builds tagged ahead of release publication are not advertised
+       before their assets exist; the env override is for tests/private mirrors. */
     QString url = qEnvironmentVariable("PEERIA_VERSION_CHECK_URL").trimmed();
     if (url.isEmpty())
-        url = QStringLiteral("https://raw.githubusercontent.com/antzi/p2pp/master/VERSION");
+        url = QStringLiteral("https://api.github.com/repos/antzi/p2pp/releases/latest");
     m_versionSourceUrl = url;
     QUrl parsed(url);
     if (!parsed.isValid() || parsed.host().isEmpty() ||
@@ -3871,6 +3872,8 @@ void AppController::checkForUpdates()
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::NoLessSafeRedirectPolicy);
     req.setRawHeader("User-Agent", "Peeria-Desktop/" PEERIA_VERSION);
+    req.setRawHeader("Accept",
+                     "application/vnd.github+json, text/plain;q=0.9, */*;q=0.8");
     req.setTransferTimeout(7000);
     QNetworkReply *reply = m_versionNam->get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
@@ -3879,6 +3882,7 @@ void AppController::checkForUpdates()
         const int httpStatus = reply->attribute(
             QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QByteArray raw = reply->readAll();
+        m_latestVersion.clear();
         if (reply->error() != QNetworkReply::NoError ||
             httpStatus < 200 || httpStatus >= 300) {
             m_versionCheckStatus =
@@ -3889,15 +3893,27 @@ void AppController::checkForUpdates()
             return;
         }
         QString latest;
+        bool release_not_available = false;
         const QByteArray trimmed = raw.trimmed();
         if (trimmed.startsWith('{')) {
             QJsonParseError perr;
             const QJsonDocument doc = QJsonDocument::fromJson(trimmed, &perr);
             if (perr.error == QJsonParseError::NoError && doc.isObject()) {
                 const QJsonObject obj = doc.object();
-                latest = obj.value(QStringLiteral("latest_version")).toString(
-                    obj.value(QStringLiteral("version")).toString(
-                        obj.value(QStringLiteral("tag_name")).toString()));
+                const bool draft = obj.value(QStringLiteral("draft")).toBool(false);
+                const bool prerelease =
+                    obj.value(QStringLiteral("prerelease")).toBool(false);
+                const bool empty_assets =
+                    obj.contains(QStringLiteral("assets")) &&
+                    obj.value(QStringLiteral("assets")).isArray() &&
+                    obj.value(QStringLiteral("assets")).toArray().isEmpty();
+                if (draft || prerelease || empty_assets) {
+                    release_not_available = true;
+                } else {
+                    latest = obj.value(QStringLiteral("latest_version")).toString(
+                        obj.value(QStringLiteral("version")).toString(
+                            obj.value(QStringLiteral("tag_name")).toString()));
+                }
             }
         } else {
             latest = QString::fromUtf8(trimmed)
@@ -3907,6 +3923,15 @@ void AppController::checkForUpdates()
         if (latest.startsWith(QLatin1Char('v')) ||
             latest.startsWith(QLatin1Char('V')))
             latest.remove(0, 1);
+        if (release_not_available || latest.isEmpty()) {
+            m_versionCheckStatus = release_not_available
+                ? QStringLiteral("Latest release is not available for download yet")
+                : QStringLiteral("Could not parse latest version information");
+            m_updateAvailable = false;
+            saveVersionCheckResult();
+            emit versionCheckChanged();
+            return;
+        }
         QVector<int> parts;
         if (!parseVersionParts(latest, parts)) {
             m_versionCheckStatus =

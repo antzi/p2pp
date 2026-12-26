@@ -685,15 +685,21 @@ def main() -> int:
           "Retention policy" in settings_qml and
           "applyRetentionPolicyRequest" in read("common/catalog_client.cpp") and
           "retention_policy.json" in read("common/catalog_client.cpp") and
-          "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION" in app_cpp and
-          "https://raw.githubusercontent.com/antzi/p2pp/master/VERSION" in server_api and
+          "https://api.github.com/repos/antzi/p2pp/releases/latest" in app_cpp and
+          "https://api.github.com/repos/antzi/p2pp/releases/latest" in server_api and
+          "raw.githubusercontent.com/antzi/p2pp/master/VERSION" not in app_cpp and
+          "raw.githubusercontent.com/antzi/p2pp/master/VERSION" not in server_api and
+          "application/vnd.github+json" in app_cpp and
+          "application/vnd.github+json" in server_api and
+          "draft: true" in read(".github/workflows/release.yml") and
+          "gh release edit" in read(".github/workflows/release.yml") and
           "source_url" in app_cpp and "source_url" in server_api and
           "/api/version/check" in server_api and "/api/version" in server_api and
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.6.1" and
-          "VERSION 0.6.1" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.6.2" and
+          "VERSION 0.6.2" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

@@ -238,6 +238,7 @@ ApplicationWindow {
 
                 FeedPage {
                     id: feedPage
+                    clip: true
                     onNavigate: function(page) { window.goToPage(page); }
                     onOpenMediaTheater: function(url, name, kind, poster) {
                         mediaTheater.openMedia(url, name, kind, poster);
@@ -245,12 +246,14 @@ ApplicationWindow {
                 }
                 MessagesPage {
                     id: messagesPage
+                    clip: true
                     onOpenMediaTheater: function(url, name, kind, poster) {
                         mediaTheater.openMedia(url, name, kind, poster);
                     }
                 }
                 PeoplePage {
                     id: peoplePage
+                    clip: true
                     onMessageRequested: function(pkHex) {
                         app.selectConversation(pkHex);
                         window.goToPage(1);
@@ -258,9 +261,11 @@ ApplicationWindow {
                 }
                 ProfilePage {
                     id: profilePage
+                    clip: true
                 }
                 SearchPage {
                     id: searchPage
+                    clip: true
                     onActivate: function(page, pk) {
                         if (pk.length > 0 && (page === 1 || page === 2))
                             app.selectConversation(pk);
@@ -269,6 +274,7 @@ ApplicationWindow {
                 }
                 ChannelsPage {
                     id: channelsPage
+                    clip: true
                     onActivate: function(page, pk) {
                         if (pk.length > 0 && (page === 1 || page === 2))
                             app.selectConversation(pk);
@@ -277,15 +283,19 @@ ApplicationWindow {
                 }
                 SettingsPage {
                     id: settingsPage
+                    clip: true
                 }
                 TransfersPage {
                     id: transfersPage
+                    clip: true
                 }
                 DeployPage {
                     id: deployPage
+                    clip: true
                 }
                 NodesPage {
                     id: nodesPage
+                    clip: true
                 }
             }
         }

@@ -11,6 +11,23 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.6.2 — 2026-12-27
+
+- **Update-check release availability bugfix:** desktop and Node update checks
+  now query the latest published GitHub Release
+  (`https://api.github.com/repos/antzi/p2pp/releases/latest`) instead of the
+  repository `VERSION` file on `master`, so a newly tagged version is not
+  advertised before its GitHub Release and downloadable assets are published.
+  Draft, prerelease and assetless release responses are not advertised (the
+  Node API reports a non-update "not available for download yet" status), and
+  the release workflow uploads assets to a draft release and publishes it only
+  after all uploads finish.
+- **Settings / Channels narrow-screen overlap fix:** SwipeView pages now clip
+  their own content so overflowing controls from an adjacent page (Channels)
+  no longer bleed over Settings on Android. Channel action buttons and option
+  toggles wrap instead of widening the page, and Settings field/label rows
+  shrink or wrap safely on narrow screens.
+
 ## 0.6.1 — 2026-12-26
 
 - **Contact sharing bugfixes:**
