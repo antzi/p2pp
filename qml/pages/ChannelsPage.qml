@@ -12,27 +12,113 @@ Item {
                                            Qt.platform.os === "ios"
     readonly property bool narrow: width < 760 || root.mobilePlatform
     property string selectedTag: ""
+    readonly property var cacheLimitValues: [50, 100, 200, 500]
     property var channelPostList: []
+    property var channelSourceList: []
+    property var channelManifestList: []
+    property var channelActionList: []
+    property var activeChannelActionList: []
+    property string channelModerationOwner: ""
     property bool mainFeedIncluded: false
     property bool channelMuted: false
+    property bool channelTagBlocked: false
+    property bool channelPushEnabled: false
+    property int selectedCacheLimit: 100
+
+    function refreshChannelState() {
+        var manifests = channelManifestList || [];
+        var self = app.identityPkHex;
+        var owner = "";
+        for (var i = 0; i < manifests.length; i++) {
+            if (manifests[i].owner === self) {
+                owner = self;
+                break;
+            }
+        }
+        if (owner.length === 0) {
+            for (var j = 0; j < manifests.length; j++) {
+                var mods = manifests[j].moderators || [];
+                if (mods.indexOf(self) >= 0) {
+                    owner = String(manifests[j].owner || "");
+                    break;
+                }
+            }
+        }
+        channelModerationOwner = owner;
+        var latestPost = {};
+        var latestAuthor = {};
+        var active = [];
+        var actions = channelActionList || [];
+        for (var k = 0; k < actions.length; k++) {
+            var a = actions[k];
+            var act = String(a.action || "");
+            var postId = String(a.postId || "");
+            var target = String(a.targetAuthor || "");
+            if (postId.length > 0 &&
+                (act === "hide_post" || act === "unhide_post") &&
+                latestPost[postId] === undefined) {
+                latestPost[postId] = act;
+                if (act === "hide_post") {
+                    active.push({
+                        kind: "post", key: postId, owner: a.owner,
+                        action: "unhide_post",
+                        label: "Hidden post #" + postId.substring(0, 8) + "…",
+                        button: "Restore"
+                    });
+                }
+            } else if (target.length > 0 &&
+                       (act === "ban_author" || act === "unban_author") &&
+                       latestAuthor[target] === undefined) {
+                latestAuthor[target] = act;
+                if (act === "ban_author") {
+                    active.push({
+                        kind: "author", key: target, owner: a.owner,
+                        action: "unban_author",
+                        label: "Banned author " + target.substring(0, 10) + "…",
+                        button: "Unban"
+                    });
+                }
+            }
+        }
+        activeChannelActionList = active;
+    }
 
     function reloadPosts() {
         if (selectedTag.length === 0) {
             channelPostList = [];
+            channelSourceList = [];
+            channelManifestList = [];
+            channelActionList = [];
+            activeChannelActionList = [];
+            channelModerationOwner = "";
+            channelTagBlocked = false;
+            channelPushEnabled = false;
             mainFeedIncluded = false;
             channelMuted = false;
+            selectedCacheLimit = app.channelCacheLimit;
             return;
         }
         channelPostList = app.channelPosts(selectedTag, 80);
+        channelSourceList = app.channelSourceDetails(selectedTag);
+        channelManifestList = app.channelManifests(selectedTag);
+        channelActionList = app.channelActions(selectedTag);
+        channelTagBlocked = app.isChannelBlocked("tag", selectedTag);
+        refreshChannelState();
         var subs = app.channelSubscriptions;
         mainFeedIncluded = false;
         channelMuted = false;
+        channelPushEnabled = false;
+        selectedCacheLimit = app.channelCacheLimit;
         for (var i = 0; i < subs.length; i++) {
             if (subs[i].tag === selectedTag) {
                 mainFeedIncluded = subs[i].includeInMainFeed === true;
                 channelMuted = subs[i].muted === true;
+                channelPushEnabled = subs[i].push === true;
+                selectedCacheLimit = Number(subs[i].cacheLimit || app.channelCacheLimit);
             }
         }
+        if (root.visible)
+            app.markChannelSeen(selectedTag);
     }
 
     function selectTag(tag) {
@@ -90,6 +176,18 @@ Item {
             root.reloadPosts();
         }
         function onChannelRelaysChanged() {
+            root.reloadPosts();
+        }
+        function onChannelSourcesChanged() {
+            root.reloadPosts();
+        }
+        function onChannelManifestsChanged() {
+            root.reloadPosts();
+        }
+        function onChannelActionsChanged() {
+            root.reloadPosts();
+        }
+        function onChannelBlocksChanged() {
             root.reloadPosts();
         }
     }
@@ -184,11 +282,14 @@ Item {
             Repeater {
                 model: app.channelSubscriptions
                 delegate: AppButton {
-                    text: "#" + modelData.tag
+                    readonly property int unread: app.channelRevision >= 0
+                        ? app.channelUnreadCount(modelData.tag) : 0
+                    text: "#" + modelData.tag + (unread > 0 ? " · " + unread + " new" : "")
                     variant: root.selectedTag === modelData.tag ? "primary" : "secondary"
                     small: true
                     keepText: true
-                    accessibleName: "Open channel " + modelData.tag
+                    accessibleName: "Open channel " + modelData.tag +
+                                    (unread > 0 ? ", " + unread + " new posts" : "")
                     onClicked: root.selectTag(modelData.tag)
                 }
             }
@@ -251,6 +352,14 @@ Item {
                 font.weight: Font.Bold
                 elide: Text.ElideRight
             }
+            AppButton {
+                text: "Manifest"
+                variant: "ghost"
+                small: true
+                keepText: true
+                accessibleName: "Publish or update curated manifest for this channel"
+                onClicked: manifestDialog.openForTag(root.selectedTag)
+            }
             Toggle {
                 checked: root.mainFeedIncluded
                 enabled: !root.channelMuted
@@ -278,12 +387,208 @@ Item {
                 color: theme.text
                 font.pixelSize: 11
             }
+            Toggle {
+                checked: root.channelTagBlocked
+                accessibleName: "Block this hashtag channel on this device"
+                onToggled: function(value) {
+                    if (value === root.channelTagBlocked)
+                        return;
+                    root.channelTagBlocked = value;
+                    app.setChannelBlock("tag", root.selectedTag, value);
+                }
+            }
+            Text {
+                text: "Block tag"
+                color: theme.text
+                font.pixelSize: 11
+            }
+            Toggle {
+                checked: root.channelPushEnabled
+                enabled: !root.channelTagBlocked
+                accessibleName: "Receive opt-in push updates for this channel"
+                onToggled: function(value) {
+                    if (value === root.channelPushEnabled)
+                        return;
+                    root.channelPushEnabled = value;
+                    app.setChannelPush(root.selectedTag, value);
+                }
+            }
+            Text {
+                text: "Push updates"
+                color: theme.text
+                font.pixelSize: 11
+            }
             AppButton {
                 iconName: "trash"
                 variant: "danger"
                 small: true
                 accessibleName: "Unsubscribe from " + root.selectedTag
                 onClicked: app.unsubscribeChannel(root.selectedTag)
+            }
+        }
+
+        Text {
+            visible: root.selectedTag.length > 0 && root.channelTagBlocked
+            Layout.fillWidth: true
+            text: "This tag is blocked in channel discovery on this device. Unblock it to fetch and show channel posts."
+            color: theme.textMuted
+            font.pixelSize: 10
+            wrapMode: Text.Wrap
+        }
+
+        RowLayout {
+            visible: root.selectedTag.length > 0
+            Layout.fillWidth: true
+            spacing: 8
+            Text {
+                text: "Keep cached posts"
+                color: theme.textMuted
+                font.pixelSize: 11
+            }
+            ComboBox {
+                id: channelCacheCombo
+                Layout.preferredWidth: 130
+                model: ["50", "100", "200", "500"]
+                currentIndex: Math.max(0, root.cacheLimitValues.indexOf(root.selectedCacheLimit))
+                Accessible.role: Accessible.ComboBox
+                Accessible.name: "Channel cache retention limit"
+                onActivated: function(index) {
+                    root.selectedCacheLimit = root.cacheLimitValues[index];
+                    app.setChannelCacheLimit(root.selectedTag, root.selectedCacheLimit);
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                text: app.channelRevision >= 0
+                      ? app.channelSourceStatus(root.selectedTag) : ""
+                color: theme.textMuted
+                font.pixelSize: 10
+                elide: Text.ElideRight
+            }
+        }
+
+        ColumnLayout {
+            visible: root.selectedTag.length > 0 && root.channelSourceList.length > 0
+            Layout.fillWidth: true
+            spacing: 3
+            Text {
+                text: "Source status"
+                color: theme.text
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: root.channelSourceList
+                delegate: RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        text: String(modelData.kind || "source")
+                        color: theme.textMuted
+                        font.pixelSize: 9
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: String(modelData.label || "") + " · " +
+                              String(modelData.statusText || "") + " · " +
+                              String(modelData.cursorText || "") + " · " +
+                              String(modelData.lastSyncText || "")
+                        color: modelData.ok === true ? theme.text : theme.textMuted
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                        Accessible.name: "Source " + String(modelData.label || "") +
+                                          ": " + String(modelData.statusText || "")
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            visible: root.selectedTag.length > 0 && root.channelManifestList.length > 0
+            Layout.fillWidth: true
+            spacing: 3
+            Text {
+                text: "Curated channels"
+                color: theme.text
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: root.channelManifestList
+                delegate: ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 1
+                    Text {
+                        Layout.fillWidth: true
+                        text: String(modelData.title || "") + " · by " +
+                              String(modelData.owner || "").substring(0, 8) + "…" +
+                              (modelData.moderators && modelData.moderators.length > 0
+                                  ? " · " + modelData.moderators.length + " moderator(s)"
+                                  : "")
+                        color: theme.text
+                        font.pixelSize: 11
+                        elide: Text.ElideRight
+                        Accessible.name: "Curated channel " +
+                                          String(modelData.title || "") +
+                                          " owned by " +
+                                          String(modelData.owner || "").substring(0, 8)
+                    }
+                    Text {
+                        visible: String(modelData.description || "").length > 0 ||
+                                 String(modelData.rules || "").length > 0
+                        Layout.fillWidth: true
+                        text: String(modelData.description || "") +
+                              (String(modelData.rules || "").length > 0
+                                  ? (String(modelData.description || "").length > 0
+                                      ? " · Rules: " : "Rules: ")
+                                    + String(modelData.rules)
+                                  : "")
+                        color: theme.textMuted
+                        font.pixelSize: 10
+                        wrapMode: Text.Wrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                    }
+                }
+            }
+        }
+
+        ColumnLayout {
+            visible: root.selectedTag.length > 0 && root.activeChannelActionList.length > 0
+            Layout.fillWidth: true
+            spacing: 3
+            Text {
+                text: "Channel moderation"
+                color: theme.text
+                font.pixelSize: 11
+                font.weight: Font.DemiBold
+            }
+            Repeater {
+                model: root.activeChannelActionList
+                delegate: RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Text {
+                        Layout.fillWidth: true
+                        text: String(modelData.label || "")
+                        color: theme.textMuted
+                        font.pixelSize: 10
+                        elide: Text.ElideRight
+                    }
+                    AppButton {
+                        text: String(modelData.button || "Undo")
+                        variant: "ghost"
+                        small: true
+                        keepText: true
+                        accessibleName: String(modelData.button || "Undo") +
+                                        " channel moderation action"
+                        onClicked: app.moderateChannelPost(
+                            root.selectedTag, String(modelData.owner || ""),
+                            String(modelData.action || ""),
+                            modelData.kind === "post" ? String(modelData.key) : "",
+                            modelData.kind === "author" ? String(modelData.key) : "")
+                    }
+                }
             }
         }
 
@@ -366,6 +671,43 @@ Item {
                                 root.reloadPosts();
                             }
                         }
+                        AppButton {
+                            visible: modelData.authorPk &&
+                                     modelData.authorPk.length > 0 &&
+                                     modelData.authorPk !== app.identityPkHex &&
+                                     !app.isChannelBlocked("author", modelData.authorPk)
+                            text: "Hide author"
+                            variant: "ghost"
+                            small: true
+                            keepText: true
+                            accessibleName: "Block this author in channels"
+                            onClicked: app.setChannelBlock("author", modelData.authorPk, true)
+                        }
+                        AppButton {
+                            visible: root.channelModerationOwner.length > 0
+                            text: "Hide post"
+                            variant: "ghost"
+                            small: true
+                            keepText: true
+                            accessibleName: "Hide post from this curated channel"
+                            onClicked: app.moderateChannelPost(
+                                root.selectedTag, root.channelModerationOwner,
+                                "hide_post", modelData.id, "")
+                        }
+                        AppButton {
+                            visible: root.channelModerationOwner.length > 0 &&
+                                     modelData.authorPk &&
+                                     modelData.authorPk !== app.identityPkHex &&
+                                     modelData.authorPk !== root.channelModerationOwner
+                            text: "Ban author"
+                            variant: "ghost"
+                            small: true
+                            keepText: true
+                            accessibleName: "Ban author from this curated channel"
+                            onClicked: app.moderateChannelPost(
+                                root.selectedTag, root.channelModerationOwner,
+                                "ban_author", "", modelData.authorPk)
+                        }
                     }
                 }
             }
@@ -394,6 +736,74 @@ Item {
         id: postDetailDialog
         onNavigateRequested: function(page) {
             root.activate(page, "");
+        }
+    }
+
+    Dialog {
+        id: manifestDialog
+        property string tag: ""
+        function openForTag(t) {
+            tag = t;
+            open();
+        }
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(520, Overlay.overlay ? Overlay.overlay.width - 28 : 520)
+        title: "Curated manifest for #" + tag
+        contentItem: ColumnLayout {
+            spacing: 8
+            AppTextField {
+                id: manifestTitleField
+                Layout.fillWidth: true
+                placeholderText: "Title (required)"
+                accessibleName: "Channel manifest title"
+            }
+            AppTextField {
+                id: manifestDescriptionField
+                Layout.fillWidth: true
+                placeholderText: "Description"
+                accessibleName: "Channel manifest description"
+            }
+            AppTextField {
+                id: manifestRulesField
+                Layout.fillWidth: true
+                placeholderText: "Rules"
+                accessibleName: "Channel manifest rules"
+            }
+            AppTextField {
+                id: manifestModeratorsField
+                Layout.fillWidth: true
+                placeholderText: "Moderators (comma-separated public keys)"
+                accessibleName: "Channel manifest moderators"
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                AppButton {
+                    text: "Publish manifest"
+                    variant: "primary"
+                    small: true
+                    keepText: true
+                    enabled: manifestTitleField.text.trim().length > 0
+                    accessibleName: "Publish channel manifest"
+                    onClicked: {
+                        app.publishChannelManifest(
+                            manifestDialog.tag,
+                            manifestTitleField.text,
+                            manifestDescriptionField.text,
+                            manifestRulesField.text,
+                            manifestModeratorsField.text.split(","));
+                        manifestDialog.close();
+                    }
+                }
+                AppButton {
+                    text: "Cancel"
+                    variant: "ghost"
+                    small: true
+                    keepText: true
+                    onClicked: manifestDialog.close()
+                }
+            }
         }
     }
 }

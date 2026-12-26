@@ -496,6 +496,8 @@ QByteArray OwnDeviceSyncCodec::serializeState(const OwnDeviceSyncState &state)
         obj.insert(QStringLiteral("channels"), state.channels);
     if (state.hasFollowRecords)
         obj.insert(QStringLiteral("follow_records"), state.followRecords);
+    if (state.hasChannelBlocks)
+        obj.insert(QStringLiteral("channel_blocks"), state.channelBlocks);
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
 }
 
@@ -579,6 +581,10 @@ bool OwnDeviceSyncCodec::parseState(const QByteArray &json, OwnDeviceSyncState &
     if (obj.contains(QStringLiteral("follow_records"))) {
         state.followRecords = obj.value(QStringLiteral("follow_records")).toArray();
         state.hasFollowRecords = true;
+    }
+    if (obj.contains(QStringLiteral("channel_blocks"))) {
+        state.channelBlocks = obj.value(QStringLiteral("channel_blocks")).toArray();
+        state.hasChannelBlocks = true;
     }
     out = state;
     return true;

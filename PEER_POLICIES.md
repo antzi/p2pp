@@ -1,9 +1,12 @@
 # Peer Relations, Message Policies and Comment Policies
 
-Status: implemented across common/peer_policy, desktop/Android, Peeria Node,
-Web UI and encrypted own-device sync for the 0.5.0 feature batch. This
-document records the peer-relation model and the user-controlled
-reception/comment policies that sit on top of it.
+Status: core peer relations/message/comment policies implemented across
+common/peer_policy, desktop/Android, Peeria Node, Web UI and encrypted
+own-device sync for 0.5.0. The post-0.5.0 slice adds signed moderation grants,
+revocations and hide/ban/unban actions with delegation proofs, catalog sync,
+Node APIs and desktop/Web post-detail controls. This document records the
+peer-relation model and the user-controlled reception/comment policies that sit
+on top of it.
 
 ## 1. Relation vocabulary
 
@@ -158,23 +161,56 @@ For restricted policies (`Followers`, `Following`, `Friends`):
   authoritative view and relaying.
 - Unauthorized/invalid comments are not displayed.
 
-### Revocation, moderation and future delegation
+### Revocation, moderation and delegation
 
 - Follow/unfollow records are signed and versioned; revocation updates are
   propagated so clients can reject stale proofs and hide already accepted
   comments when a revocation is learned.
-- Future moderation will allow the OP author to delegate moderation authority
-  to other peers. Moderation actions (hide comment, per-post/per-author ban)
-  are signed records carrying the moderator signature plus delegation proof
-  verified against the post author. Reserved shared hooks are implemented in
-  `common/peer_policy` (`ModerationHooks`: hidden activity ids, banned authors,
-  delegated moderators; `moderationAllowsComment`, `isDelegatedModerator`)
-  ready for signed records to populate after proof verification.
-- Individual bans/blocklists are user-level signed lists that can suppress
-  messages, requests and comments. Blocking suppresses message requests;
-  comment bans/revocations can remove/hide comments when learned.
+- **Signed moderation records (implemented):** `common/moderation.*` defines
+  OP-signed `peeria-moderation-grant-v1` delegations (scope `all` or a single
+  `post`, optional expiry), delegator-signed
+  `peeria-moderation-revoke-v1` revocations, and
+  `peeria-moderation-action-v1` actions (`hide_comment`, `unhide_comment`,
+  `ban_author`, `unban_author`). Action payloads carry the actor, target post /
+  activity / author, monotonic timestamp/sequence and, when actor != OP,
+  an embedded signed grant proof. Verification checks signatures, grant
+  delegator/moderator/scope/expiry and revocation state before an action can
+  be applied.
+- The catalog store persists grants, revocations and actions, filters hidden
+  comments and banned authors from listing, comment publish/import validation
+  and search, supports post-scoped and global (`post_id` empty) author bans
+  and exchanges records through catalog sync `WantModeration`/`Moderation`
+  frames. Node exposes `GET /api/moderation?post_id=` and
+  `POST /api/moderation/grant|revoke|action` (device-key signed, relayed to
+  post-swarm peers); desktop/Web post detail exposes Hide and Ban author
+  actions for the OP.
+- Reserved overlay hooks remain in `common/peer_policy`
+  (`ModerationHooks`: hidden activity ids, banned authors, delegated
+  moderators; `moderationAllowsComment`, `isDelegatedModerator`).
+- **Signed user-level bans (implemented):** `peeria-user-ban-v1` records
+  (`UserBanRecord`: owner, target, action ban/unban, scope
+  `all|comments|messages`) are signed by the owner and stored in catalog
+  `user_bans`; Node block/unblock and desktop block actions create them, the
+  store enforces `all|comments` bans on comment listing/validation/search and
+  exposes `GET /api/moderation/bans`. Existing blocked-peer sets continue to
+  suppress message requests/messages and sync across own devices; receiving a
+  changed blocked set from a linked device re-creates the signed ban/unban
+  record on that device (Node and desktop). Signed records are transported
+  over catalog sync with owner-scoped `WantUserBans`/`UserBans` frames,
+  included in post moderation responses for the post author, and broadcast to
+  contacts/followers/following on new block/unblock actions.
 - Comment acceptance is policy-based and immediate; moderation is a later
-  revocation/ban overlay rather than a pre-approval queue.
+  revocation/ban overlay rather than a pre-approval queue. Desktop post detail
+  shows moderation history with Restore comment/Unban author, active delegated
+  moderators with Revoke, and a Delegate moderator field; Web UI exposes
+  Hide/Ban author. Post-scoped grants and revocations are broadcast with
+  moderation records, moderation responses include grant records, and applying
+  a delegated action persists its embedded grant proof on any receiving device.
+  Broader moderation audit: store lists unified signed moderation/user-ban/
+  channel-action/channel-manifest records with filters, exposed through
+  `GET /api/moderation/audit` and Web/Settings audit views. Channel
+  owner/moderator actions are covered by `peeria-channel-action-v1` and
+  curated channel manifests.
 
 ## 6. Integration scope
 

@@ -185,6 +185,22 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
             return;
     }
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    if (incoming.type == cat::CatalogSyncType::WantChannelPush ||
+        incoming.type == cat::CatalogSyncType::CancelChannelPush) {
+        const std::string canon =
+            peeria::hashtags::canonicalize(incoming.channel_tag);
+        if (peeria::hashtags::isValidCanonical(canon) && m_catalog) {
+            std::string serr;
+            std::lock_guard<std::mutex> clock(m_catalog_mutex);
+            if (incoming.type == cat::CatalogSyncType::WantChannelPush)
+                (void)m_catalog->addChannelPushSubscriber(canon, sender, now,
+                                                           serr);
+            else
+                (void)m_catalog->removeChannelPushSubscriber(canon, sender,
+                                                              serr);
+        }
+        return;
+    }
     std::vector<cat::CatalogSyncMessage> replies;
     std::vector<cat::FeedEntry> imported_entries;
     std::vector<cat::PostActivity> imported_activity;
@@ -217,8 +233,11 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
         cat::isHex(incoming.post_id, 64)) {
         cat::FeedEntry target;
         std::string err;
-        if (m_catalog->getEntryById(incoming.post_id, target, err))
+        if (m_catalog->getEntryById(incoming.post_id, target, err)) {
             m_catalog->recordPostActivityPeer(incoming.post_id, sender, now, err);
+            requestPostModeration(incoming.post_id, sender, daemon);
+            requestPostOverlay(incoming.post_id, sender, daemon);
+        }
     }
     for (const cat::FeedEntry &entry : imported_entries) {
         if (entry.kind == "profile") {
@@ -256,8 +275,34 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
         std::string err;
         m_catalog->recordPostActivityPeer(entry.id, sender, now, err);
         requestPostActivity(entry.id, sender, daemon);
+        requestPostModeration(entry.id, sender, daemon);
+        requestPostOverlay(entry.id, sender, daemon);
     }
+    if (incoming.type == cat::CatalogSyncType::Moderation)
+        publishStreamEvent("catalog", "{\"type\":\"moderation\",\"post_id\":" +
+                                          quote(incoming.post_id) + "}");
+    if (incoming.type == cat::CatalogSyncType::UserBans)
+        publishStreamEvent("catalog", "{\"type\":\"moderation\",\"owner\":" +
+                                          quote(incoming.ban_owner) + "}");
+    if (incoming.type == cat::CatalogSyncType::PostOverlay)
+        publishStreamEvent("catalog", "{\"type\":\"post_overlay\",\"post_id\":" +
+                                          quote(incoming.post_id) + "}");
+    if (incoming.type == cat::CatalogSyncType::ChannelManifests)
+        publishStreamEvent("catalog", "{\"type\":\"channel_manifest\",\"tag\":" +
+                                          quote(incoming.channel_tag) +
+                                          ",\"owner\":" +
+                                          quote(incoming.manifest_owner) + "}");
+    if (incoming.type == cat::CatalogSyncType::ChannelActions)
+        publishStreamEvent("catalog", "{\"type\":\"channel_action\",\"tag\":" +
+                                          quote(incoming.channel_tag) +
+                                          ",\"owner\":" +
+                                          quote(incoming.manifest_owner) + "}");
+    if (incoming.type == cat::CatalogSyncType::ChannelUpdate)
+        publishStreamEvent("catalog", "{\"type\":\"channel_update\",\"tag\":" +
+                                          quote(incoming.channel_tag) + "}");
     for (const cat::PostActivity &activity : imported_activity) {
+        requestPostModeration(activity.post_id, sender, daemon);
+        requestPostOverlay(activity.post_id, sender, daemon);
         broadcastPostActivity(activity, sender, daemon);
         std::ostringstream ev;
         ev << "{\"type\":\"post_activity\",\"id\":" << quote(activity.id)
@@ -743,6 +788,16 @@ bool Node::publishCatalogEntry(
     const std::string entry_raw = cat::buildFeedEntryJson(entry);
     if (!m_catalog->addPendingEntry(entry, entry_raw, now, error))
         return false;
+    if (kind == "post" || kind == "repost" || kind.empty()) {
+        cat::PostMetadata pmeta;
+        std::string perr;
+        if (!entry.extra.empty() &&
+            cat::parsePostMetadataExtra(entry.extra, pmeta, perr) &&
+            pmeta.has_discoverable && pmeta.discoverable) {
+            for (const std::string &tag : pmeta.hashtags)
+                broadcastChannelUpdate(tag, entry_raw);
+        }
+    }
 
     std::ostringstream out;
     out << "{\"ok\":true,\"id\":" << quote(entry.id)
@@ -1214,9 +1269,11 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
                 bool more = false;
                 if (!m_catalog->entriesByHashtag(tag, true, limit,
                                                  cat::FeedCursor(), chan, cnext,
-                                                 more, error))
+                                                 more, error, identityPkHex()))
                     continue;
                 for (const cat::FeedEntry &e : chan) {
+                    if (peerIsBlocked(e.author))
+                        continue;
                     if (!seen.insert(e.id).second)
                         continue;
                     entries.push_back(e);
@@ -1458,7 +1515,8 @@ bool Node::filterCompanionCatalogMessage(
            other identities. */
         return message.type == cat::CatalogSyncType::WantSegments ||
                message.type == cat::CatalogSyncType::WantCollections ||
-               message.type == cat::CatalogSyncType::WantCollectionBlocks;
+               message.type == cat::CatalogSyncType::WantCollectionBlocks ||
+               message.type == cat::CatalogSyncType::WantUserBans;
     }
     if (message.type == cat::CatalogSyncType::Segments) {
         std::vector<std::string> kept;
@@ -2038,7 +2096,7 @@ std::string Node::searchJson(const std::string &query,
         err.clear();
     }
     if (all || sc == "tags") {
-        m_catalog->listHashtags(300, false, tags, err);
+        m_catalog->listHashtags(300, false, tags, err, identityPkHex());
         std::string needle = q;
         if (!needle.empty() && needle[0] == '#')
             needle.erase(needle.begin());
@@ -2062,6 +2120,8 @@ std::string Node::searchJson(const std::string &query,
             break;
         cat::FeedEntry entry;
         if (!m_catalog->getEntryById(hit.id, entry, err))
+            continue;
+        if (peerIsBlocked(entry.author))
             continue;
         std::string title = hit.snippet;
         if (title.empty())
@@ -2176,7 +2236,7 @@ std::string Node::channelsJson(size_t limit)
         limit = 100;
     std::vector<cat::HashtagCount> tags;
     std::string err;
-    m_catalog->listHashtags(limit, true, tags, err);
+    m_catalog->listHashtags(limit, true, tags, err, identityPkHex());
     bool first = true;
     for (const auto &tag : tags) {
         if (!first) out << ",";
@@ -2217,12 +2277,14 @@ std::string Node::channelPostsJson(const std::string &tag, size_t limit,
     cat::FeedCursor next;
     bool more = false;
     if (!m_catalog->entriesByHashtag(canon, true, limit, before, entries,
-                                     next, more, error))
+                                     next, more, error, identityPkHex()))
         return std::string();
     std::ostringstream out;
     out << "{\"ok\":true,\"tag\":" << quote(canon) << ",\"entries\":[";
     bool first = true;
     for (const cat::FeedEntry &e : entries) {
+        if (peerIsBlocked(e.author))
+            continue;
         if (!first) out << ",";
         first = false;
         out << trimTrailingNewline(cat::buildFeedEntryJson(e));

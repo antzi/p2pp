@@ -2,6 +2,10 @@
 #include "hashtags.h"
 #include "collection_content.h"
 #include "json.h"
+#include "moderation.h"
+#include "post_update.h"
+#include "channel_manifest.h"
+#include "channel_block.h"
 
 #include <algorithm>
 #include <cctype>
@@ -86,6 +90,225 @@ bool loadEntryRawById(sqlite3 *db, const std::string &id, std::string &raw)
         }
     }
     return false;
+}
+
+struct StoredPostOverlayRow {
+    std::string author;
+    std::string action;
+    uint64_t seq = 0;
+    uint64_t issued_at = 0;
+    std::string hashtags;
+    bool discoverable = false;
+    bool has_comment_policy = false;
+    std::string comment_policy;
+    std::string reason;
+    std::string raw;
+    bool exists = false;
+};
+
+bool loadPostOverlayRowLocked(sqlite3 *db, const std::string &post_id,
+                              StoredPostOverlayRow &out, std::string &error)
+{
+    out = StoredPostOverlayRow();
+    Stmt sel;
+    if (!prepare(db,
+                 "SELECT author, action, seq, issued_at, hashtags, discoverable, "
+                 "has_comment_policy, comment_policy, reason, raw "
+                 "FROM post_overlays WHERE post_id = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, post_id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        out.exists = true;
+        out.author = colText(sel.stmt, 0);
+        out.action = colText(sel.stmt, 1);
+        out.seq = colInt64(sel.stmt, 2);
+        out.issued_at = colInt64(sel.stmt, 3);
+        out.hashtags = colText(sel.stmt, 4);
+        out.discoverable = colInt64(sel.stmt, 5) != 0;
+        out.has_comment_policy = colInt64(sel.stmt, 6) != 0;
+        out.comment_policy = colText(sel.stmt, 7);
+        out.reason = colText(sel.stmt, 8);
+        out.raw = colText(sel.stmt, 9);
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(db);
+    return false;
+}
+
+std::vector<std::string> splitOverlayTags(const std::string &joined)
+{
+    std::vector<std::string> tags;
+    size_t start = 0;
+    while (start < joined.size()) {
+        size_t end = joined.find(' ', start);
+        if (end == std::string::npos)
+            end = joined.size();
+        if (end > start)
+            tags.push_back(joined.substr(start, end - start));
+        start = end + 1;
+    }
+    return tags;
+}
+
+std::string joinOverlayTags(const std::vector<std::string> &tags)
+{
+    std::string out;
+    for (const std::string &tag : tags) {
+        if (out.empty())
+            out = tag;
+        else {
+            out.push_back(' ');
+            out += tag;
+        }
+    }
+    return out;
+}
+
+bool computeEffectivePostMetadataLocked(sqlite3 *db, const FeedEntry &entry,
+                                        PostMetadata &out, bool &retracted,
+                                        bool *overlay_updated,
+                                        std::string &error)
+{
+    out = PostMetadata();
+    retracted = false;
+    if (overlay_updated)
+        *overlay_updated = false;
+    if (!entry.extra.empty() &&
+        !parsePostMetadataExtra(entry.extra, out, error))
+        return false;
+    StoredPostOverlayRow overlay;
+    if (!loadPostOverlayRowLocked(db, entry.id, overlay, error))
+        return false;
+    if (!overlay.exists)
+        return true;
+    if (overlay.action == "retract") {
+        retracted = true;
+        return true;
+    }
+    if (overlay.action == "update") {
+        out.hashtags = splitOverlayTags(overlay.hashtags);
+        out.has_discoverable = true;
+        out.discoverable = overlay.discoverable;
+        if (overlay.has_comment_policy) {
+            peer::AudiencePolicy policy;
+            if (!peer::parseAudiencePolicyName(overlay.comment_policy, policy,
+                                               error))
+                return false;
+            out.has_comment_policy = true;
+            out.comment_policy = policy;
+        }
+        if (overlay_updated)
+            *overlay_updated = true;
+    }
+    return true;
+}
+
+bool loadChannelModerationStateLocked(sqlite3 *db, const std::string &tag,
+                                      std::vector<std::string> &hidden_posts,
+                                      std::vector<std::string> &banned_authors,
+                                      std::string &error)
+{
+    hidden_posts.clear();
+    banned_authors.clear();
+    {
+        Stmt sel;
+        if (!prepare(db,
+                     "SELECT post_id, action FROM channel_actions "
+                     "WHERE channel_tag = ? AND post_id != '' "
+                     "AND action IN ('hide_post','unhide_post') "
+                     "ORDER BY post_id ASC, issued_at DESC, seq DESC, "
+                     "rowid DESC;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, tag);
+        std::string last_post;
+        while (true) {
+            int rc = sqlite3_step(sel.stmt);
+            if (rc == SQLITE_ROW) {
+                const std::string post_id = colText(sel.stmt, 0);
+                if (post_id == last_post)
+                    continue;
+                last_post = post_id;
+                if (colText(sel.stmt, 1) == "hide_post")
+                    hidden_posts.push_back(post_id);
+            } else if (rc == SQLITE_DONE) {
+                break;
+            } else {
+                error = sqlite3_errmsg(db);
+                return false;
+            }
+        }
+    }
+    {
+        Stmt sel;
+        if (!prepare(db,
+                     "SELECT target_author, action FROM channel_actions "
+                     "WHERE channel_tag = ? AND target_author != '' "
+                     "AND action IN ('ban_author','unban_author') "
+                     "ORDER BY target_author ASC, issued_at DESC, seq DESC, "
+                     "rowid DESC;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, tag);
+        std::string last_author;
+        while (true) {
+            int rc = sqlite3_step(sel.stmt);
+            if (rc == SQLITE_ROW) {
+                const std::string author = colText(sel.stmt, 0);
+                if (author == last_author)
+                    continue;
+                last_author = author;
+                if (colText(sel.stmt, 1) == "ban_author")
+                    banned_authors.push_back(author);
+            } else if (rc == SQLITE_DONE) {
+                break;
+            } else {
+                error = sqlite3_errmsg(db);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool loadChannelBlockedTargetsLocked(sqlite3 *db, const std::string &owner,
+                                     std::vector<std::string> &blocked_tags,
+                                     std::vector<std::string> &blocked_authors,
+                                     std::string &error)
+{
+    blocked_tags.clear();
+    blocked_authors.clear();
+    if (owner.empty())
+        return true;
+    Stmt sel;
+    if (!prepare(db,
+                 "SELECT target_type, target FROM channel_blocks "
+                 "WHERE owner = ? AND action = 'block' "
+                 "ORDER BY target_type ASC, target ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, owner);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            const std::string type = colText(sel.stmt, 0);
+            const std::string target = colText(sel.stmt, 1);
+            if (type == "tag")
+                blocked_tags.push_back(target);
+            else if (type == "author")
+                blocked_authors.push_back(target);
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(db);
+            return false;
+        }
+    }
+    return true;
 }
 
 bool lookupFollowStateCb(void *ctx, const std::string &follower,
@@ -186,6 +409,75 @@ bool upsertFollowRecordLocked(sqlite3 *db, const std::string &follower_in,
     return true;
 }
 
+bool moderationAllowsCommentLocked(sqlite3 *db, const std::string &post_author,
+                                   const std::string &post_id,
+                                   const std::string &activity_id,
+                                   const std::string &commenter,
+                                   std::string &error)
+{
+    auto latestAction = [&](const std::string &sql,
+                            const std::vector<std::string> &params)
+        -> std::string {
+        Stmt sel;
+        std::string qerr;
+        if (!prepare(db, sql.c_str(), sel, qerr))
+            return std::string();
+        for (size_t i = 0; i < params.size(); ++i)
+            bindText(sel.stmt, static_cast<int>(i + 1), params[i]);
+        if (sqlite3_step(sel.stmt) == SQLITE_ROW)
+            return colText(sel.stmt, 0);
+        return std::string();
+    };
+    const std::string comment_action = latestAction(
+        "SELECT action FROM moderation_actions "
+        "WHERE post_id = ? AND activity_id = ? "
+        "AND action IN ('hide_comment','unhide_comment') "
+        "ORDER BY issued_at DESC, seq DESC, rowid DESC LIMIT 1;",
+        {post_id, activity_id});
+    if (comment_action == "hide_comment") {
+        error = "comment hidden by moderation";
+        return false;
+    }
+    const std::string global_ban = latestAction(
+        "SELECT action FROM moderation_actions "
+        "WHERE author = ? AND target_author = ? AND post_id = '' "
+        "AND action IN ('ban_author','unban_author') "
+        "ORDER BY issued_at DESC, seq DESC, rowid DESC LIMIT 1;",
+        {post_author, commenter});
+    if (global_ban == "ban_author") {
+        error = "comment author banned by moderation";
+        return false;
+    }
+    const std::string post_ban = latestAction(
+        "SELECT action FROM moderation_actions "
+        "WHERE author = ? AND target_author = ? AND post_id = ? "
+        "AND action IN ('ban_author','unban_author') "
+        "ORDER BY issued_at DESC, seq DESC, rowid DESC LIMIT 1;",
+        {post_author, commenter, post_id});
+    if (post_ban == "ban_author") {
+        error = "comment author banned by moderation";
+        return false;
+    }
+    {
+        Stmt sel;
+        std::string qerr;
+        if (prepare(db,
+                    "SELECT action FROM user_bans "
+                    "WHERE owner = ? AND target = ? AND scope IN ('all','comments') "
+                    "ORDER BY issued_at DESC, seq DESC, rowid DESC LIMIT 1;",
+                    sel, qerr)) {
+            bindText(sel.stmt, 1, post_author);
+            bindText(sel.stmt, 2, commenter);
+            if (sqlite3_step(sel.stmt) == SQLITE_ROW &&
+                colText(sel.stmt, 0) == "ban") {
+                error = "comment author blocked by signed user ban";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool verifyCommentAllowedLocked(sqlite3 *db, const std::string &post_id,
                                 const PostActivity &activity, uint64_t now,
                                 bool store_proofs, std::string &error)
@@ -201,9 +493,14 @@ bool verifyCommentAllowedLocked(sqlite3 *db, const std::string &post_id,
     if (!parseFeedEntryJson(target_raw, target, perr))
         return true;
     PostMetadata meta;
-    if (!target.extra.empty() &&
-        !parsePostMetadataExtra(target.extra, meta, perr)) {
+    bool retracted = false;
+    if (!computeEffectivePostMetadataLocked(db, target, meta, retracted,
+                                            nullptr, perr)) {
         error = perr;
+        return false;
+    }
+    if (retracted) {
+        error = "post has been retracted";
         return false;
     }
     std::vector<std::string> proofs;
@@ -225,10 +522,13 @@ bool verifyCommentAllowedLocked(sqlite3 *db, const std::string &post_id,
                                            uerr);
         }
     }
-    return peer::verifyCommentPolicy(meta.comment_policy,
-                                     !meta.has_comment_policy, target.author,
-                                     activity.author, proofs, now, 300,
-                                     lookupFollowStateCb, db, error);
+    if (!peer::verifyCommentPolicy(meta.comment_policy,
+                                   !meta.has_comment_policy, target.author,
+                                   activity.author, proofs, now, 300,
+                                   lookupFollowStateCb, db, error))
+        return false;
+    return moderationAllowsCommentLocked(db, target.author, post_id,
+                                         activity.id, activity.author, error);
 }
 
 } // namespace
@@ -422,7 +722,110 @@ bool CatalogStore::initSchema()
         "  source TEXT NOT NULL DEFAULT '',"
         "  received_at INTEGER NOT NULL);"
         "CREATE INDEX IF NOT EXISTS idx_channel_entries_ts "
-        "  ON channel_entries(ts DESC, entry_id DESC);";
+        "  ON channel_entries(ts DESC, entry_id DESC);"
+        "CREATE TABLE IF NOT EXISTS moderation_grants ("
+        "  grant_id TEXT PRIMARY KEY,"
+        "  delegator TEXT NOT NULL,"
+        "  moderator TEXT NOT NULL,"
+        "  scope TEXT NOT NULL,"
+        "  post_id TEXT NOT NULL DEFAULT '',"
+        "  issued_at INTEGER NOT NULL,"
+        "  expires_at INTEGER NOT NULL DEFAULT 0,"
+        "  seq INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS moderation_revokes ("
+        "  grant_id TEXT PRIMARY KEY,"
+        "  delegator TEXT NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS moderation_actions ("
+        "  id TEXT PRIMARY KEY,"
+        "  action TEXT NOT NULL,"
+        "  author TEXT NOT NULL,"
+        "  actor TEXT NOT NULL,"
+        "  post_id TEXT NOT NULL DEFAULT '',"
+        "  activity_id TEXT NOT NULL DEFAULT '',"
+        "  target_author TEXT NOT NULL DEFAULT '',"
+        "  issued_at INTEGER NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_moderation_actions_post "
+        "  ON moderation_actions(post_id, activity_id, author, target_author);"
+        "CREATE TABLE IF NOT EXISTS user_bans ("
+        "  id TEXT PRIMARY KEY,"
+        "  owner TEXT NOT NULL,"
+        "  target TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  scope TEXT NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_user_bans_owner_target "
+        "  ON user_bans(owner, target, scope, issued_at DESC, seq DESC);"
+        "CREATE TABLE IF NOT EXISTS post_overlays ("
+        "  post_id TEXT PRIMARY KEY,"
+        "  author TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
+        "  hashtags TEXT NOT NULL DEFAULT '',"
+        "  discoverable INTEGER NOT NULL DEFAULT 0,"
+        "  has_comment_policy INTEGER NOT NULL DEFAULT 0,"
+        "  comment_policy TEXT NOT NULL DEFAULT '',"
+        "  reason TEXT NOT NULL DEFAULT '',"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS channel_manifests ("
+        "  tag TEXT NOT NULL,"
+        "  owner TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
+        "  title TEXT NOT NULL,"
+        "  description TEXT NOT NULL DEFAULT '',"
+        "  rules TEXT NOT NULL DEFAULT '',"
+        "  moderators TEXT NOT NULL DEFAULT '',"
+        "  raw TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(tag, owner));"
+        "CREATE INDEX IF NOT EXISTS idx_channel_manifests_tag "
+        "  ON channel_manifests(tag, updated_at DESC);"
+        "CREATE TABLE IF NOT EXISTS channel_actions ("
+        "  id TEXT PRIMARY KEY,"
+        "  channel_tag TEXT NOT NULL,"
+        "  owner TEXT NOT NULL,"
+        "  actor TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  post_id TEXT NOT NULL DEFAULT '',"
+        "  target_author TEXT NOT NULL DEFAULT '',"
+        "  issued_at INTEGER NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE INDEX IF NOT EXISTS idx_channel_actions_tag "
+        "  ON channel_actions(channel_tag, post_id, target_author, "
+        "  issued_at DESC, seq DESC);"
+        "CREATE TABLE IF NOT EXISTS channel_blocks ("
+        "  owner TEXT NOT NULL,"
+        "  target_type TEXT NOT NULL,"
+        "  target TEXT NOT NULL,"
+        "  action TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
+        "  raw TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(owner, target_type, target));"
+        "CREATE INDEX IF NOT EXISTS idx_channel_blocks_owner_action "
+        "  ON channel_blocks(owner, action, target_type);"
+        "CREATE TABLE IF NOT EXISTS channel_push_subscribers ("
+        "  tag TEXT NOT NULL,"
+        "  peer_pk TEXT NOT NULL,"
+        "  updated_at INTEGER NOT NULL,"
+        "  PRIMARY KEY(tag, peer_pk));";
     std::string err;
     if (!exec(schema, err)) {
         m_error = "catalog schema: " + err;
@@ -1297,7 +1700,7 @@ bool CatalogStore::pageFeed(const std::vector<std::string> &authors,
         if (i) sql += ",";
         sql += "?";
     }
-    sql += ")";
+    sql += ") AND id NOT IN (SELECT post_id FROM post_overlays WHERE action = 'retract')";
     if (before_copy.valid)
         sql += " AND (ts < ? OR (ts = ? AND id < ?))";
     sql += " ORDER BY ts DESC, id DESC LIMIT ?;";
@@ -1355,7 +1758,8 @@ bool CatalogStore::pageFeedKind(const std::string &kind, size_t limit,
     }
     if (kind.empty() || limit == 0)
         return true;
-    std::string sql = "SELECT raw FROM entries WHERE kind = ?";
+    std::string sql = "SELECT raw FROM entries WHERE kind = ?"
+                      " AND id NOT IN (SELECT post_id FROM post_overlays WHERE action = 'retract')";
     if (before_copy.valid)
         sql += " AND (ts < ? OR (ts = ? AND id < ?))";
     sql += " ORDER BY ts DESC, id DESC LIMIT ?;";
@@ -1621,6 +2025,1599 @@ bool CatalogStore::listFollowRecordEntries(
     return true;
 }
 
+bool CatalogStore::applyModerationRecordEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string kind;
+    if (!peeria::moderation::parseModerationEnvelopeKind(raw_envelope, kind,
+                                                         error))
+        return false;
+    if (kind == peeria::moderation::kGrantEnvelopeKind) {
+        peeria::moderation::ModerationGrant grant;
+        if (!peeria::moderation::verifyModerationGrantEnvelope(
+                raw_envelope, now, 300, grant, error))
+            return false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Stmt exists;
+        if (!prepare(m_db,
+                     "SELECT seq, raw FROM moderation_grants WHERE grant_id = ?;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, grant.id);
+        int rc = sqlite3_step(exists.stmt);
+        if (rc == SQLITE_ROW) {
+            const uint64_t old_seq = colInt64(exists.stmt, 0);
+            const std::string old_raw = colText(exists.stmt, 1);
+            if (old_seq > grant.seq) {
+                error = "stale moderation grant";
+                return false;
+            }
+            if (old_seq == grant.seq && old_raw == raw_envelope)
+                return true;
+        } else if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO moderation_grants(grant_id, delegator, moderator, "
+                     "scope, post_id, issued_at, expires_at, seq, raw, updated_at) "
+                     "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(grant_id) DO UPDATE SET "
+                     "delegator=excluded.delegator, moderator=excluded.moderator, "
+                     "scope=excluded.scope, post_id=excluded.post_id, "
+                     "issued_at=excluded.issued_at, expires_at=excluded.expires_at, "
+                     "seq=excluded.seq, raw=excluded.raw, updated_at=excluded.updated_at;",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, grant.id);
+        bindText(ins.stmt, 2, grant.delegator);
+        bindText(ins.stmt, 3, grant.moderator);
+        bindText(ins.stmt, 4, grant.scope);
+        bindText(ins.stmt, 5, grant.post_id);
+        sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(grant.issued_at));
+        sqlite3_bind_int64(ins.stmt, 7, static_cast<sqlite3_int64>(grant.expires_at));
+        sqlite3_bind_int64(ins.stmt, 8, static_cast<sqlite3_int64>(grant.seq));
+        bindText(ins.stmt, 9, raw_envelope);
+        sqlite3_bind_int64(ins.stmt, 10, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        changed = true;
+        return true;
+    }
+    if (kind == peeria::moderation::kRevokeEnvelopeKind) {
+        peeria::moderation::ModerationRevoke revoke;
+        if (!peeria::moderation::verifyModerationRevokeEnvelope(
+                raw_envelope, now, 300, revoke, error))
+            return false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        {
+            Stmt gsel;
+            if (!prepare(m_db,
+                         "SELECT delegator FROM moderation_grants WHERE grant_id = ? LIMIT 1;",
+                         gsel, error))
+                return false;
+            bindText(gsel.stmt, 1, revoke.grant_id);
+            if (sqlite3_step(gsel.stmt) == SQLITE_ROW &&
+                colText(gsel.stmt, 0) != revoke.delegator) {
+                error = "moderation revoke delegator does not match grant";
+                return false;
+            }
+        }
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO moderation_revokes(grant_id, delegator, issued_at, "
+                     "seq, raw, updated_at) VALUES(?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(grant_id) DO UPDATE SET "
+                     "delegator=excluded.delegator, issued_at=excluded.issued_at, "
+                     "seq=excluded.seq, raw=excluded.raw, updated_at=excluded.updated_at;",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, revoke.grant_id);
+        bindText(ins.stmt, 2, revoke.delegator);
+        sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(revoke.issued_at));
+        sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(revoke.seq));
+        bindText(ins.stmt, 5, raw_envelope);
+        sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        changed = true;
+        return true;
+    }
+    if (kind == peeria::moderation::kUserBanEnvelopeKind) {
+        peeria::moderation::UserBanRecord ban;
+        if (!peeria::moderation::verifyUserBanEnvelope(raw_envelope, now, 300,
+                                                       ban, error))
+            return false;
+        std::lock_guard<std::mutex> lock(m_mutex);
+        Stmt exists;
+        if (!prepare(m_db, "SELECT 1 FROM user_bans WHERE id = ? LIMIT 1;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, ban.id);
+        if (sqlite3_step(exists.stmt) == SQLITE_ROW)
+            return true;
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO user_bans(id, owner, target, action, scope, "
+                     "issued_at, seq, raw, received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, ban.id);
+        bindText(ins.stmt, 2, ban.owner);
+        bindText(ins.stmt, 3, ban.target);
+        bindText(ins.stmt, 4, ban.action);
+        bindText(ins.stmt, 5, ban.scope);
+        sqlite3_bind_int64(ins.stmt, 6, static_cast<sqlite3_int64>(ban.issued_at));
+        sqlite3_bind_int64(ins.stmt, 7, static_cast<sqlite3_int64>(ban.seq));
+        bindText(ins.stmt, 8, raw_envelope);
+        sqlite3_bind_int64(ins.stmt, 9, static_cast<sqlite3_int64>(now));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        changed = true;
+        return true;
+    }
+    peeria::moderation::ModerationAction action;
+    peeria::moderation::ModerationGrant delegation;
+    if (!peeria::moderation::verifyModerationActionEnvelope(
+            raw_envelope, now, 300, action, &delegation, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!delegation.id.empty()) {
+        Stmt gexists;
+        if (!prepare(m_db,
+                     "SELECT seq FROM moderation_grants WHERE grant_id = ? LIMIT 1;",
+                     gexists, error))
+            return false;
+        bindText(gexists.stmt, 1, delegation.id);
+        int grc = sqlite3_step(gexists.stmt);
+        bool store_grant = true;
+        if (grc == SQLITE_ROW) {
+            if (colInt64(gexists.stmt, 0) > delegation.seq) {
+                error = "stale moderation grant";
+                return false;
+            }
+            if (colInt64(gexists.stmt, 0) == delegation.seq)
+                store_grant = false;
+        } else if (grc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        if (store_grant) {
+            Stmt gins;
+            if (!prepare(m_db,
+                         "INSERT INTO moderation_grants(grant_id, delegator, moderator, "
+                         "scope, post_id, issued_at, expires_at, seq, raw, updated_at) "
+                         "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                         "ON CONFLICT(grant_id) DO UPDATE SET "
+                         "delegator=excluded.delegator, moderator=excluded.moderator, "
+                         "scope=excluded.scope, post_id=excluded.post_id, "
+                         "issued_at=excluded.issued_at, expires_at=excluded.expires_at, "
+                         "seq=excluded.seq, raw=excluded.raw, updated_at=excluded.updated_at;",
+                         gins, error))
+                return false;
+            bindText(gins.stmt, 1, delegation.id);
+            bindText(gins.stmt, 2, delegation.delegator);
+            bindText(gins.stmt, 3, delegation.moderator);
+            bindText(gins.stmt, 4, delegation.scope);
+            bindText(gins.stmt, 5, delegation.post_id);
+            sqlite3_bind_int64(gins.stmt, 6,
+                               static_cast<sqlite3_int64>(delegation.issued_at));
+            sqlite3_bind_int64(gins.stmt, 7,
+                               static_cast<sqlite3_int64>(delegation.expires_at));
+            sqlite3_bind_int64(gins.stmt, 8,
+                               static_cast<sqlite3_int64>(delegation.seq));
+            bindText(gins.stmt, 9, action.delegation);
+            sqlite3_bind_int64(gins.stmt, 10, static_cast<sqlite3_int64>(now));
+            if (sqlite3_step(gins.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+            changed = true;
+        }
+        Stmt rev;
+        if (!prepare(m_db,
+                     "SELECT delegator FROM moderation_revokes WHERE grant_id = ? LIMIT 1;",
+                     rev, error))
+            return false;
+        bindText(rev.stmt, 1, delegation.id);
+        if (sqlite3_step(rev.stmt) == SQLITE_ROW &&
+            colText(rev.stmt, 0) == delegation.delegator) {
+            error = "delegated moderator grant has been revoked";
+            return false;
+        }
+        Stmt gsel;
+        if (!prepare(m_db,
+                     "SELECT seq FROM moderation_grants WHERE grant_id = ? LIMIT 1;",
+                     gsel, error))
+            return false;
+        bindText(gsel.stmt, 1, delegation.id);
+        if (sqlite3_step(gsel.stmt) == SQLITE_ROW &&
+            colInt64(gsel.stmt, 0) > delegation.seq) {
+            error = "stale moderation grant";
+            return false;
+        }
+    }
+    {
+        Stmt exists;
+        if (!prepare(m_db, "SELECT 1 FROM moderation_actions WHERE id = ? LIMIT 1;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, action.id);
+        if (sqlite3_step(exists.stmt) == SQLITE_ROW)
+            return true;
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO moderation_actions(id, action, author, actor, post_id, "
+                 "activity_id, target_author, issued_at, seq, raw, received_at) "
+                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, action.id);
+    bindText(ins.stmt, 2, action.action);
+    bindText(ins.stmt, 3, action.author);
+    bindText(ins.stmt, 4, action.actor);
+    bindText(ins.stmt, 5, action.post_id);
+    bindText(ins.stmt, 6, action.activity_id);
+    bindText(ins.stmt, 7, action.target_author);
+    sqlite3_bind_int64(ins.stmt, 8, static_cast<sqlite3_int64>(action.issued_at));
+    sqlite3_bind_int64(ins.stmt, 9, static_cast<sqlite3_int64>(action.seq));
+    bindText(ins.stmt, 10, raw_envelope);
+    sqlite3_bind_int64(ins.stmt, 11, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    changed = true;
+    return true;
+}
+
+bool CatalogStore::listModerationRecordsForPost(
+    const std::string &post_id, size_t limit, std::vector<std::string> &raws,
+    std::string &error) const
+{
+    error.clear();
+    raws.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    if (limit == 0 || limit > 256)
+        limit = 128;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string post_author;
+    {
+        std::string raw;
+        if (loadEntryRawById(m_db, post_id, raw)) {
+            FeedEntry entry;
+            std::string perr;
+            if (parseFeedEntryJson(raw, entry, perr))
+                post_author = entry.author;
+        }
+    }
+    {
+        Stmt grants;
+        if (!prepare(m_db,
+                     "SELECT raw FROM moderation_grants "
+                     "WHERE post_id = ? OR (scope = 'all' AND delegator = ?) "
+                     "ORDER BY issued_at ASC, grant_id ASC LIMIT ?;",
+                     grants, error))
+            return false;
+        bindText(grants.stmt, 1, post_id);
+        bindText(grants.stmt, 2, post_author);
+        sqlite3_bind_int64(grants.stmt, 3,
+                           static_cast<sqlite3_int64>(limit - raws.size()));
+        while (sqlite3_step(grants.stmt) == SQLITE_ROW) {
+            raws.push_back(colText(grants.stmt, 0));
+            if (raws.size() >= limit)
+                break;
+        }
+    }
+    Stmt sel;
+    if (raws.size() < limit) {
+        if (!prepare(m_db,
+                     "SELECT raw FROM moderation_actions "
+                     "WHERE post_id = ? OR (post_id = '' AND author = ?) "
+                     "ORDER BY issued_at ASC, id ASC LIMIT ?;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, post_id);
+        bindText(sel.stmt, 2, post_author);
+        sqlite3_bind_int64(sel.stmt, 3,
+                           static_cast<sqlite3_int64>(limit - raws.size()));
+        while (true) {
+            int rc = sqlite3_step(sel.stmt);
+            if (rc == SQLITE_ROW) {
+                raws.push_back(colText(sel.stmt, 0));
+                if (raws.size() >= limit)
+                    break;
+            } else if (rc == SQLITE_DONE) {
+                break;
+            } else {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+        }
+    }
+    if (raws.size() < limit) {
+        Stmt rev;
+        if (!prepare(m_db,
+                     "SELECT raw FROM moderation_revokes "
+                     "ORDER BY issued_at ASC, grant_id ASC LIMIT ?;",
+                     rev, error))
+            return false;
+        sqlite3_bind_int64(rev.stmt, 1,
+                           static_cast<sqlite3_int64>(limit - raws.size()));
+        while (sqlite3_step(rev.stmt) == SQLITE_ROW) {
+            raws.push_back(colText(rev.stmt, 0));
+            if (raws.size() >= limit)
+                break;
+        }
+    }
+    if (!post_author.empty() && raws.size() < limit) {
+        Stmt bans;
+        if (!prepare(m_db,
+                     "SELECT raw FROM user_bans "
+                     "WHERE owner = ? AND scope IN ('all','comments') "
+                     "ORDER BY issued_at ASC, id ASC LIMIT ?;",
+                     bans, error))
+            return false;
+        bindText(bans.stmt, 1, post_author);
+        sqlite3_bind_int64(bans.stmt, 2,
+                           static_cast<sqlite3_int64>(limit - raws.size()));
+        while (sqlite3_step(bans.stmt) == SQLITE_ROW) {
+            raws.push_back(colText(bans.stmt, 0));
+            if (raws.size() >= limit)
+                break;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listModerationActionsForPost(
+    const std::string &post_id_in, size_t limit,
+    std::vector<peeria::moderation::ModerationAction> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string post_id = post_id_in;
+    std::transform(post_id.begin(), post_id.end(), post_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    if (limit == 0 || limit > 500)
+        limit = 100;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string post_author;
+    {
+        std::string raw;
+        if (loadEntryRawById(m_db, post_id, raw)) {
+            FeedEntry entry;
+            std::string perr;
+            if (parseFeedEntryJson(raw, entry, perr))
+                post_author = entry.author;
+        }
+    }
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT id, action, author, actor, post_id, activity_id, "
+                 "target_author, issued_at, seq FROM moderation_actions "
+                 "WHERE post_id = ? OR (post_id = '' AND author = ?) "
+                 "ORDER BY issued_at ASC, id ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, post_id);
+    bindText(sel.stmt, 2, post_author);
+    sqlite3_bind_int64(sel.stmt, 3, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            peeria::moderation::ModerationAction a;
+            a.id = colText(sel.stmt, 0);
+            a.action = colText(sel.stmt, 1);
+            a.author = colText(sel.stmt, 2);
+            a.actor = colText(sel.stmt, 3);
+            a.post_id = colText(sel.stmt, 4);
+            a.activity_id = colText(sel.stmt, 5);
+            a.target_author = colText(sel.stmt, 6);
+            a.issued_at = colInt64(sel.stmt, 7);
+            a.seq = colInt64(sel.stmt, 8);
+            out.push_back(std::move(a));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listModerationGrantsForPost(
+    const std::string &post_id_in,
+    std::vector<ModerationGrantStatus> &out, std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string post_id = post_id_in;
+    std::transform(post_id.begin(), post_id.end(), post_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string post_author;
+    {
+        std::string raw;
+        if (loadEntryRawById(m_db, post_id, raw)) {
+            FeedEntry entry;
+            std::string perr;
+            if (parseFeedEntryJson(raw, entry, perr))
+                post_author = entry.author;
+        }
+    }
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT g.grant_id, g.delegator, g.moderator, g.scope, "
+                 "g.post_id, g.issued_at, g.expires_at, g.seq, "
+                 "CASE WHEN r.grant_id IS NULL THEN 0 ELSE 1 END "
+                 "FROM moderation_grants g "
+                 "LEFT JOIN moderation_revokes r ON r.grant_id = g.grant_id "
+                 "  AND r.delegator = g.delegator "
+                 "WHERE g.post_id = ? OR (g.scope = 'all' AND g.delegator = ?) "
+                 "ORDER BY g.issued_at ASC, g.grant_id ASC LIMIT 256;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, post_id);
+    bindText(sel.stmt, 2, post_author);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            ModerationGrantStatus st;
+            st.grant.id = colText(sel.stmt, 0);
+            st.grant.delegator = colText(sel.stmt, 1);
+            st.grant.moderator = colText(sel.stmt, 2);
+            st.grant.scope = colText(sel.stmt, 3);
+            st.grant.post_id = colText(sel.stmt, 4);
+            st.grant.issued_at = colInt64(sel.stmt, 5);
+            st.grant.expires_at = colInt64(sel.stmt, 6);
+            st.grant.seq = colInt64(sel.stmt, 7);
+            st.revoked = colInt64(sel.stmt, 8) != 0;
+            out.push_back(std::move(st));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::getModerationGrant(
+    const std::string &grant_id_in, peeria::moderation::ModerationGrant &out,
+    std::string &error) const
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string grant_id = grant_id_in;
+    std::transform(grant_id.begin(), grant_id.end(), grant_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(grant_id, 64)) {
+        error = "grant_id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT grant_id, delegator, moderator, scope, post_id, "
+                 "issued_at, expires_at, seq FROM moderation_grants "
+                 "WHERE grant_id = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, grant_id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        out.id = colText(sel.stmt, 0);
+        out.delegator = colText(sel.stmt, 1);
+        out.moderator = colText(sel.stmt, 2);
+        out.scope = colText(sel.stmt, 3);
+        out.post_id = colText(sel.stmt, 4);
+        out.issued_at = colInt64(sel.stmt, 5);
+        out.expires_at = colInt64(sel.stmt, 6);
+        out.seq = colInt64(sel.stmt, 7);
+        return true;
+    }
+    if (rc == SQLITE_DONE) {
+        error = "moderation grant not found";
+        return false;
+    }
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::listUserBanRecords(const std::string &owner_in,
+                                      size_t limit,
+                                      std::vector<std::string> &raws,
+                                      std::string &error) const
+{
+    error.clear();
+    raws.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string owner = owner_in;
+    std::transform(owner.begin(), owner.end(), owner.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(owner, 64)) {
+        error = "owner must be 64 hex";
+        return false;
+    }
+    if (limit == 0 || limit > 500)
+        limit = 100;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw FROM user_bans WHERE owner = ? "
+                 "ORDER BY issued_at ASC, id ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, owner);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    while (sqlite3_step(sel.stmt) == SQLITE_ROW) {
+        raws.push_back(colText(sel.stmt, 0));
+        if (raws.size() >= limit)
+            break;
+    }
+    return true;
+}
+
+bool CatalogStore::applyPostOverlayEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    peeria::post::PostOverlayRecord *parsed, std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    peeria::post::PostOverlayRecord record;
+    if (!peeria::post::verifyPostOverlayEnvelope(raw_envelope, now, 300,
+                                                 record, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string entry_raw;
+    if (!loadEntryRawById(m_db, record.post_id, entry_raw)) {
+        error = "post not found";
+        return false;
+    }
+    FeedEntry entry;
+    if (!parseFeedEntryJson(entry_raw, entry, error))
+        return false;
+    if (entry.author != record.author) {
+        error = "post overlay author does not match post author";
+        return false;
+    }
+    StoredPostOverlayRow existing;
+    if (!loadPostOverlayRowLocked(m_db, record.post_id, existing, error))
+        return false;
+    if (existing.exists) {
+        if (existing.author != record.author) {
+            error = "post overlay author does not match post author";
+            return false;
+        }
+        if (existing.action == "retract" && record.action == "update") {
+            error = "post has been retracted";
+            return false;
+        }
+        if (existing.seq > record.seq) {
+            error = "stale post overlay";
+            return false;
+        }
+        if (existing.seq == record.seq) {
+            if (existing.raw == raw_envelope &&
+                existing.action == record.action)
+                return true;
+            error = "conflicting post overlay at the same sequence";
+            return false;
+        }
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO post_overlays(post_id, author, action, seq, "
+                 "issued_at, hashtags, discoverable, has_comment_policy, "
+                 "comment_policy, reason, raw, received_at) "
+                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT(post_id) DO UPDATE SET "
+                 "author=excluded.author, action=excluded.action, "
+                 "seq=excluded.seq, issued_at=excluded.issued_at, "
+                 "hashtags=excluded.hashtags, discoverable=excluded.discoverable, "
+                 "has_comment_policy=excluded.has_comment_policy, "
+                 "comment_policy=excluded.comment_policy, reason=excluded.reason, "
+                 "raw=excluded.raw, received_at=excluded.received_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, record.post_id);
+    bindText(ins.stmt, 2, record.author);
+    bindText(ins.stmt, 3, record.action);
+    sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(record.seq));
+    sqlite3_bind_int64(ins.stmt, 5, static_cast<sqlite3_int64>(record.issued_at));
+    bindText(ins.stmt, 6, joinOverlayTags(record.hashtags));
+    sqlite3_bind_int(ins.stmt, 7, record.discoverable ? 1 : 0);
+    sqlite3_bind_int(ins.stmt, 8, record.has_comment_policy ? 1 : 0);
+    bindText(ins.stmt, 9,
+             record.has_comment_policy
+                 ? peer::audiencePolicyName(record.comment_policy)
+                 : std::string());
+    bindText(ins.stmt, 10, record.reason);
+    bindText(ins.stmt, 11, raw_envelope);
+    sqlite3_bind_int64(ins.stmt, 12, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    if (!indexEntryLocked(entry, entry_raw, error))
+        return false;
+    changed = true;
+    if (parsed)
+        *parsed = record;
+    return true;
+}
+
+bool CatalogStore::getPostOverlay(const std::string &post_id_in,
+                                  peeria::post::PostOverlayRecord &out,
+                                  bool &exists, std::string &error) const
+{
+    error.clear();
+    out = peeria::post::PostOverlayRecord();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string post_id = post_id_in;
+    std::transform(post_id.begin(), post_id.end(), post_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    StoredPostOverlayRow row;
+    if (!loadPostOverlayRowLocked(m_db, post_id, row, error))
+        return false;
+    if (!row.exists)
+        return true;
+    exists = true;
+    out.action = row.action;
+    out.post_id = post_id;
+    out.author = row.author;
+    out.seq = row.seq;
+    out.issued_at = row.issued_at;
+    out.hashtags = splitOverlayTags(row.hashtags);
+    out.discoverable = row.discoverable;
+    out.has_comment_policy = row.has_comment_policy;
+    if (row.has_comment_policy) {
+        if (!peer::parseAudiencePolicyName(row.comment_policy,
+                                           out.comment_policy, error))
+            return false;
+    }
+    out.reason = row.reason;
+    return true;
+}
+
+bool CatalogStore::getPostOverlayRaw(const std::string &post_id_in,
+                                     std::string &raw, bool &exists,
+                                     std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string post_id = post_id_in;
+    std::transform(post_id.begin(), post_id.end(), post_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    StoredPostOverlayRow row;
+    if (!loadPostOverlayRowLocked(m_db, post_id, row, error))
+        return false;
+    if (!row.exists)
+        return true;
+    exists = true;
+    raw = row.raw;
+    return true;
+}
+
+bool CatalogStore::isPostRetracted(const std::string &post_id, bool &retracted,
+                                   std::string &error) const
+{
+    peeria::post::PostOverlayRecord record;
+    bool exists = false;
+    if (!getPostOverlay(post_id, record, exists, error))
+        return false;
+    retracted = exists && record.action == "retract";
+    return true;
+}
+
+bool CatalogStore::effectivePostMetadata(const std::string &post_id_in,
+                                         PostMetadata &out, bool &retracted,
+                                         std::string &error) const
+{
+    error.clear();
+    out = PostMetadata();
+    retracted = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string post_id = post_id_in;
+    std::transform(post_id.begin(), post_id.end(), post_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(post_id, 64)) {
+        error = "post id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::string entry_raw;
+    if (!loadEntryRawById(m_db, post_id, entry_raw)) {
+        error = "entry not found";
+        return false;
+    }
+    FeedEntry entry;
+    if (!parseFeedEntryJson(entry_raw, entry, error))
+        return false;
+    return computeEffectivePostMetadataLocked(m_db, entry, out, retracted,
+                                              nullptr, error);
+}
+
+bool CatalogStore::applyChannelManifestEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    peeria::channel::ChannelManifest *parsed, std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    peeria::channel::ChannelManifest manifest;
+    if (!peeria::channel::verifyManifestEnvelope(raw_envelope, now, 300,
+                                                 manifest, error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT seq, raw FROM channel_manifests "
+                 "WHERE tag = ? AND owner = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, manifest.tag);
+    bindText(sel.stmt, 2, manifest.owner);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        const uint64_t old_seq = colInt64(sel.stmt, 0);
+        const std::string old_raw = colText(sel.stmt, 1);
+        if (old_seq > manifest.seq) {
+            error = "stale channel manifest";
+            return false;
+        }
+        if (old_seq == manifest.seq) {
+            if (old_raw == raw_envelope)
+                return true;
+            error = "conflicting channel manifest at the same sequence";
+            return false;
+        }
+    } else if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO channel_manifests(tag, owner, seq, issued_at, "
+                 "title, description, rules, moderators, raw, updated_at) "
+                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT(tag, owner) DO UPDATE SET "
+                 "seq=excluded.seq, issued_at=excluded.issued_at, "
+                 "title=excluded.title, description=excluded.description, "
+                 "rules=excluded.rules, moderators=excluded.moderators, "
+                 "raw=excluded.raw, updated_at=excluded.updated_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, manifest.tag);
+    bindText(ins.stmt, 2, manifest.owner);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(manifest.seq));
+    sqlite3_bind_int64(ins.stmt, 4,
+                       static_cast<sqlite3_int64>(manifest.issued_at));
+    bindText(ins.stmt, 5, manifest.title);
+    bindText(ins.stmt, 6, manifest.description);
+    bindText(ins.stmt, 7, manifest.rules);
+    bindText(ins.stmt, 8, joinOverlayTags(manifest.moderators));
+    bindText(ins.stmt, 9, raw_envelope);
+    sqlite3_bind_int64(ins.stmt, 10, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    changed = true;
+    if (parsed)
+        *parsed = manifest;
+    return true;
+}
+
+bool CatalogStore::getChannelManifest(const std::string &tag_in,
+                                      const std::string &owner_in,
+                                      peeria::channel::ChannelManifest &out,
+                                      bool &exists, std::string &error) const
+{
+    error.clear();
+    out = peeria::channel::ChannelManifest();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string tag = hashtags::canonicalize(tag_in);
+    const std::string owner = [&]() {
+        std::string s = owner_in;
+        std::transform(s.begin(), s.end(), s.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    }();
+    if (!hashtags::isValidCanonical(tag) || !isHex(owner, 64)) {
+        error = "channel manifest requires canonical tag and 64-hex owner";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT owner, tag, title, description, rules, moderators, "
+                 "seq, issued_at FROM channel_manifests "
+                 "WHERE tag = ? AND owner = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, tag);
+    bindText(sel.stmt, 2, owner);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_DONE)
+        return true;
+    if (rc != SQLITE_ROW) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    exists = true;
+    out.owner = colText(sel.stmt, 0);
+    out.tag = colText(sel.stmt, 1);
+    out.title = colText(sel.stmt, 2);
+    out.description = colText(sel.stmt, 3);
+    out.rules = colText(sel.stmt, 4);
+    out.moderators = splitOverlayTags(colText(sel.stmt, 5));
+    out.seq = colInt64(sel.stmt, 6);
+    out.issued_at = colInt64(sel.stmt, 7);
+    return true;
+}
+
+bool CatalogStore::listChannelManifests(
+    const std::string &tag_filter_in, const std::string &owner_filter_in,
+    size_t limit, std::vector<StoredChannelManifest> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0 || limit > 200)
+        limit = 100;
+    std::string tag_filter;
+    if (!tag_filter_in.empty()) {
+        tag_filter = hashtags::canonicalize(tag_filter_in);
+        if (!hashtags::isValidCanonical(tag_filter)) {
+            error = "invalid channel tag";
+            return false;
+        }
+    }
+    std::string owner_filter;
+    if (!owner_filter_in.empty()) {
+        owner_filter = owner_filter_in;
+        std::transform(owner_filter.begin(), owner_filter.end(),
+                       owner_filter.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!isHex(owner_filter, 64)) {
+            error = "owner filter must be 64 hex";
+            return false;
+        }
+    }
+    std::string sql =
+        "SELECT tag, owner, title, description, rules, moderators, seq, "
+        "issued_at, raw FROM channel_manifests WHERE 1 = 1";
+    if (!tag_filter.empty())
+        sql += " AND tag = ?";
+    if (!owner_filter.empty())
+        sql += " AND owner = ?";
+    sql += " ORDER BY updated_at DESC, tag ASC, owner ASC LIMIT ?;";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    if (!tag_filter.empty())
+        bindText(sel.stmt, idx++, tag_filter);
+    if (!owner_filter.empty())
+        bindText(sel.stmt, idx++, owner_filter);
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            StoredChannelManifest item;
+            item.manifest.tag = colText(sel.stmt, 0);
+            item.manifest.owner = colText(sel.stmt, 1);
+            item.manifest.title = colText(sel.stmt, 2);
+            item.manifest.description = colText(sel.stmt, 3);
+            item.manifest.rules = colText(sel.stmt, 4);
+            item.manifest.moderators = splitOverlayTags(colText(sel.stmt, 5));
+            item.manifest.seq = colInt64(sel.stmt, 6);
+            item.manifest.issued_at = colInt64(sel.stmt, 7);
+            item.raw = colText(sel.stmt, 8);
+            out.push_back(std::move(item));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::getChannelManifestRaw(const std::string &tag_in,
+                                         const std::string &owner_in,
+                                         std::string &raw, bool &exists,
+                                         std::string &error) const
+{
+    error.clear();
+    raw.clear();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string tag = hashtags::canonicalize(tag_in);
+    std::string owner = owner_in;
+    std::transform(owner.begin(), owner.end(), owner.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!hashtags::isValidCanonical(tag) || !isHex(owner, 64)) {
+        error = "channel manifest requires canonical tag and 64-hex owner";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT raw FROM channel_manifests "
+                 "WHERE tag = ? AND owner = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, tag);
+    bindText(sel.stmt, 2, owner);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        exists = true;
+        raw = colText(sel.stmt, 0);
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::applyChannelActionEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    peeria::channel::ChannelAction *parsed, std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    peeria::channel::ChannelAction action;
+    peeria::channel::ChannelManifest proof_manifest;
+    if (!peeria::channel::verifyActionEnvelope(raw_envelope, now, 300, action,
+                                               &proof_manifest, error))
+        return false;
+    if (!action.manifest.empty()) {
+        bool manifest_changed = false;
+        std::string manifest_error;
+        /* Best-effort persist the embedded manifest proof; if it is stale a
+           newer local manifest remains and is checked below. */
+        (void)applyChannelManifestEnvelope(action.manifest, now,
+                                           manifest_changed, nullptr,
+                                           manifest_error);
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (action.actor != action.owner) {
+        Stmt sel;
+        if (!prepare(m_db,
+                     "SELECT owner, tag, title, description, rules, "
+                     "moderators, seq, issued_at FROM channel_manifests "
+                     "WHERE tag = ? AND owner = ? LIMIT 1;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, action.channel_tag);
+        bindText(sel.stmt, 2, action.owner);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc != SQLITE_ROW) {
+            error = "channel manifest required for moderator action";
+            return false;
+        }
+        peeria::channel::ChannelManifest current;
+        current.owner = colText(sel.stmt, 0);
+        current.tag = colText(sel.stmt, 1);
+        current.title = colText(sel.stmt, 2);
+        current.description = colText(sel.stmt, 3);
+        current.rules = colText(sel.stmt, 4);
+        current.moderators = splitOverlayTags(colText(sel.stmt, 5));
+        current.seq = colInt64(sel.stmt, 6);
+        current.issued_at = colInt64(sel.stmt, 7);
+        if (!peeria::channel::manifestModeratorAuthorized(current,
+                                                          action.actor)) {
+            error = "channel moderator is no longer authorized";
+            return false;
+        }
+    }
+    const std::string id = sha256Hex(raw_envelope);
+    {
+        Stmt exists;
+        if (!prepare(m_db, "SELECT 1 FROM channel_actions WHERE id = ? LIMIT 1;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, id);
+        if (sqlite3_step(exists.stmt) == SQLITE_ROW)
+            return true;
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO channel_actions(id, channel_tag, owner, actor, "
+                 "action, post_id, target_author, issued_at, seq, raw, "
+                 "received_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, id);
+    bindText(ins.stmt, 2, action.channel_tag);
+    bindText(ins.stmt, 3, action.owner);
+    bindText(ins.stmt, 4, action.actor);
+    bindText(ins.stmt, 5, action.action);
+    bindText(ins.stmt, 6, action.post_id);
+    bindText(ins.stmt, 7, action.target_author);
+    sqlite3_bind_int64(ins.stmt, 8, static_cast<sqlite3_int64>(action.issued_at));
+    sqlite3_bind_int64(ins.stmt, 9, static_cast<sqlite3_int64>(action.seq));
+    bindText(ins.stmt, 10, raw_envelope);
+    sqlite3_bind_int64(ins.stmt, 11, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    changed = true;
+    if (parsed)
+        *parsed = action;
+    return true;
+}
+
+bool CatalogStore::listChannelActions(
+    const std::string &tag_filter_in, const std::string &owner_filter_in,
+    size_t limit, std::vector<StoredChannelAction> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0 || limit > 500)
+        limit = 200;
+    std::string tag_filter;
+    if (!tag_filter_in.empty()) {
+        tag_filter = hashtags::canonicalize(tag_filter_in);
+        if (!hashtags::isValidCanonical(tag_filter)) {
+            error = "invalid channel tag";
+            return false;
+        }
+    }
+    std::string owner_filter;
+    if (!owner_filter_in.empty()) {
+        owner_filter = owner_filter_in;
+        std::transform(owner_filter.begin(), owner_filter.end(),
+                       owner_filter.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        if (!isHex(owner_filter, 64)) {
+            error = "owner filter must be 64 hex";
+            return false;
+        }
+    }
+    std::string sql =
+        "SELECT channel_tag, owner, actor, action, post_id, target_author, "
+        "issued_at, seq, raw FROM channel_actions WHERE 1 = 1";
+    if (!tag_filter.empty())
+        sql += " AND channel_tag = ?";
+    if (!owner_filter.empty())
+        sql += " AND owner = ?";
+    sql += " ORDER BY issued_at DESC, seq DESC, rowid DESC LIMIT ?;";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    if (!tag_filter.empty())
+        bindText(sel.stmt, idx++, tag_filter);
+    if (!owner_filter.empty())
+        bindText(sel.stmt, idx++, owner_filter);
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            StoredChannelAction item;
+            item.action.channel_tag = colText(sel.stmt, 0);
+            item.action.owner = colText(sel.stmt, 1);
+            item.action.actor = colText(sel.stmt, 2);
+            item.action.action = colText(sel.stmt, 3);
+            item.action.post_id = colText(sel.stmt, 4);
+            item.action.target_author = colText(sel.stmt, 5);
+            item.action.issued_at = colInt64(sel.stmt, 6);
+            item.action.seq = colInt64(sel.stmt, 7);
+            item.raw = colText(sel.stmt, 8);
+            out.push_back(std::move(item));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::listModerationAudit(
+    size_t limit, const std::string &action_filter,
+    const std::string &actor_filter, const std::string &post_id_filter,
+    const std::string &channel_filter,
+    std::vector<ModerationAuditEntry> &out, std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0 || limit > 500)
+        limit = 100;
+    std::string post_filter = post_id_filter;
+    std::transform(post_filter.begin(), post_filter.end(), post_filter.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!post_filter.empty() && !isHex(post_filter, 64)) {
+        error = "post_id must be 64 hex";
+        return false;
+    }
+    std::string channel = channel_filter;
+    if (!channel.empty()) {
+        channel = hashtags::canonicalize(channel);
+        if (!hashtags::isValidCanonical(channel)) {
+            error = "invalid channel tag";
+            return false;
+        }
+    }
+    std::string actor = actor_filter;
+    std::transform(actor.begin(), actor.end(), actor.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string action = action_filter;
+    std::transform(action.begin(), action.end(), action.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string sql =
+        "SELECT kind, action, actor, post_id, activity_id, target_author, "
+        "channel_tag, issued_at, seq, raw FROM ("
+        " SELECT 'grant' AS kind, 'grant' AS action, delegator AS actor, "
+        " post_id, '' AS activity_id, moderator AS target_author, "
+        " '' AS channel_tag, issued_at, seq, raw FROM moderation_grants"
+        " UNION ALL SELECT 'revoke','revoke',delegator,'','','','',issued_at,seq,raw "
+        " FROM moderation_revokes"
+        " UNION ALL SELECT 'action',action,actor,post_id,activity_id,"
+        " target_author,'',issued_at,seq,raw FROM moderation_actions"
+        " UNION ALL SELECT 'user_ban',action,owner,'','',target,'',issued_at,seq,raw "
+        " FROM user_bans"
+        " UNION ALL SELECT 'channel_action',action,actor,post_id,'',"
+        " target_author,channel_tag,issued_at,seq,raw FROM channel_actions"
+        " UNION ALL SELECT 'channel_manifest','manifest',owner,'','','',tag,"
+        " issued_at,seq,raw FROM channel_manifests"
+        " UNION ALL SELECT 'channel_block',action,owner,'','',"
+        " CASE WHEN target_type = 'author' THEN target ELSE '' END,"
+        " CASE WHEN target_type = 'tag' THEN target ELSE '' END,"
+        " issued_at,seq,raw FROM channel_blocks"
+        ") WHERE 1 = 1";
+    if (!action.empty())
+        sql += " AND (action = ? OR kind = ?)";
+    if (!actor.empty())
+        sql += " AND actor = ?";
+    if (!post_filter.empty())
+        sql += " AND post_id = ?";
+    if (!channel.empty())
+        sql += " AND channel_tag = ?";
+    sql += " ORDER BY issued_at DESC, seq DESC, kind ASC, action ASC LIMIT ?;";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    if (!action.empty()) {
+        bindText(sel.stmt, idx++, action);
+        bindText(sel.stmt, idx++, action);
+    }
+    if (!actor.empty())
+        bindText(sel.stmt, idx++, actor);
+    if (!post_filter.empty())
+        bindText(sel.stmt, idx++, post_filter);
+    if (!channel.empty())
+        bindText(sel.stmt, idx++, channel);
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            ModerationAuditEntry e;
+            e.kind = colText(sel.stmt, 0);
+            e.action = colText(sel.stmt, 1);
+            e.actor = colText(sel.stmt, 2);
+            e.post_id = colText(sel.stmt, 3);
+            e.activity_id = colText(sel.stmt, 4);
+            e.target_author = colText(sel.stmt, 5);
+            e.channel_tag = colText(sel.stmt, 6);
+            e.issued_at = colInt64(sel.stmt, 7);
+            e.seq = colInt64(sel.stmt, 8);
+            e.raw = colText(sel.stmt, 9);
+            out.push_back(std::move(e));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::applyChannelBlockEnvelope(
+    const std::string &raw_envelope, uint64_t now, bool &changed,
+    peeria::channel::ChannelBlockRecord *parsed, std::string &error)
+{
+    changed = false;
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    peeria::channel::ChannelBlockRecord record;
+    if (!peeria::channel::verifyBlockEnvelope(raw_envelope, now, 300, record,
+                                              error))
+        return false;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT seq, raw FROM channel_blocks "
+                 "WHERE owner = ? AND target_type = ? AND target = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, record.owner);
+    bindText(sel.stmt, 2, record.target_type);
+    bindText(sel.stmt, 3, record.target);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        const uint64_t old_seq = colInt64(sel.stmt, 0);
+        const std::string old_raw = colText(sel.stmt, 1);
+        if (old_seq > record.seq) {
+            error = "stale channel block";
+            return false;
+        }
+        if (old_seq == record.seq) {
+            if (old_raw == raw_envelope)
+                return true;
+            error = "conflicting channel block at the same sequence";
+            return false;
+        }
+    } else if (rc != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO channel_blocks(owner, target_type, target, action, "
+                 "seq, issued_at, raw, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+                 "ON CONFLICT(owner, target_type, target) DO UPDATE SET "
+                 "action=excluded.action, seq=excluded.seq, "
+                 "issued_at=excluded.issued_at, raw=excluded.raw, "
+                 "updated_at=excluded.updated_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, record.owner);
+    bindText(ins.stmt, 2, record.target_type);
+    bindText(ins.stmt, 3, record.target);
+    bindText(ins.stmt, 4, record.action);
+    sqlite3_bind_int64(ins.stmt, 5, static_cast<sqlite3_int64>(record.seq));
+    sqlite3_bind_int64(ins.stmt, 6,
+                       static_cast<sqlite3_int64>(record.issued_at));
+    bindText(ins.stmt, 7, raw_envelope);
+    sqlite3_bind_int64(ins.stmt, 8, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    changed = true;
+    if (parsed)
+        *parsed = record;
+    return true;
+}
+
+bool CatalogStore::getChannelBlock(const std::string &owner_in,
+                                   const std::string &target_type_in,
+                                   const std::string &target_in,
+                                   peeria::channel::ChannelBlockRecord &out,
+                                   bool &exists, std::string &error) const
+{
+    error.clear();
+    out = peeria::channel::ChannelBlockRecord();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string owner = owner_in;
+    std::transform(owner.begin(), owner.end(), owner.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string target_type = target_type_in;
+    std::transform(target_type.begin(), target_type.end(), target_type.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    std::string target = target_in;
+    if (target_type == "tag")
+        target = hashtags::canonicalize(target);
+    else
+        std::transform(target.begin(), target.end(), target.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(owner, 64) ||
+        (target_type != "tag" && target_type != "author")) {
+        error = "invalid channel block lookup";
+        return false;
+    }
+    if (target_type == "tag" ? !hashtags::isValidCanonical(target)
+                             : !isHex(target, 64)) {
+        error = "invalid channel block target";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT owner, action, target_type, target, seq, issued_at "
+                 "FROM channel_blocks WHERE owner = ? AND target_type = ? "
+                 "AND target = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, owner);
+    bindText(sel.stmt, 2, target_type);
+    bindText(sel.stmt, 3, target);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_DONE)
+        return true;
+    if (rc != SQLITE_ROW) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    exists = true;
+    out.owner = colText(sel.stmt, 0);
+    out.action = colText(sel.stmt, 1);
+    out.target_type = colText(sel.stmt, 2);
+    out.target = colText(sel.stmt, 3);
+    out.seq = colInt64(sel.stmt, 4);
+    out.issued_at = colInt64(sel.stmt, 5);
+    return true;
+}
+
+bool CatalogStore::listChannelBlocks(
+    const std::string &owner_in, size_t limit,
+    std::vector<StoredChannelBlock> &out, std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string owner = owner_in;
+    std::transform(owner.begin(), owner.end(), owner.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(owner, 64)) {
+        error = "owner must be 64 hex";
+        return false;
+    }
+    if (limit == 0 || limit > 500)
+        limit = 200;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT owner, action, target_type, target, seq, issued_at, raw "
+                 "FROM channel_blocks WHERE owner = ? "
+                 "ORDER BY target_type ASC, target ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, owner);
+    sqlite3_bind_int64(sel.stmt, 2, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            StoredChannelBlock item;
+            item.record.owner = colText(sel.stmt, 0);
+            item.record.action = colText(sel.stmt, 1);
+            item.record.target_type = colText(sel.stmt, 2);
+            item.record.target = colText(sel.stmt, 3);
+            item.record.seq = colInt64(sel.stmt, 4);
+            item.record.issued_at = colInt64(sel.stmt, 5);
+            item.raw = colText(sel.stmt, 6);
+            out.push_back(std::move(item));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::addChannelPushSubscriber(const std::string &tag_in,
+                                             const std::string &peer_pk_in,
+                                             uint64_t now, std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string tag = hashtags::canonicalize(tag_in);
+    std::string peer = peer_pk_in;
+    std::transform(peer.begin(), peer.end(), peer.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!hashtags::isValidCanonical(tag) || !isHex(peer, 64)) {
+        error = "channel push subscription requires canonical tag and 64-hex peer";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO channel_push_subscribers(tag, peer_pk, updated_at) "
+                 "VALUES(?, ?, ?) ON CONFLICT(tag, peer_pk) DO UPDATE SET "
+                 "updated_at=excluded.updated_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, tag);
+    bindText(ins.stmt, 2, peer);
+    sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::removeChannelPushSubscriber(const std::string &tag_in,
+                                                const std::string &peer_pk_in,
+                                                std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string tag = hashtags::canonicalize(tag_in);
+    std::string peer = peer_pk_in;
+    std::transform(peer.begin(), peer.end(), peer.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!hashtags::isValidCanonical(tag) || !isHex(peer, 64)) {
+        error = "channel push subscription requires canonical tag and 64-hex peer";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt del;
+    if (!prepare(m_db,
+                 "DELETE FROM channel_push_subscribers "
+                 "WHERE tag = ? AND peer_pk = ?;",
+                 del, error))
+        return false;
+    bindText(del.stmt, 1, tag);
+    bindText(del.stmt, 2, peer);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::listChannelPushSubscribers(
+    const std::string &tag_in, std::vector<std::string> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    const std::string tag = hashtags::canonicalize(tag_in);
+    if (!hashtags::isValidCanonical(tag)) {
+        error = "invalid hashtag";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT peer_pk FROM channel_push_subscribers "
+                 "WHERE tag = ? ORDER BY peer_pk ASC;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, tag);
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            out.push_back(colText(sel.stmt, 0));
+            if (out.size() >= 256)
+                break;
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CatalogStore::addChannelEntry(const FeedEntry &entry_in,
                                    const std::string &raw,
                                    const std::string &source,
@@ -1785,6 +3782,15 @@ bool CatalogStore::purgeChannelEntries(const std::string &tag,
                 return false;
             bindText(dh.stmt, 1, id);
             if (sqlite3_step(dh.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+            Stmt df;
+            if (!prepare(m_db, "DELETE FROM entries_fts WHERE entry_id = ?;", df,
+                         error))
+                return false;
+            bindText(df.stmt, 1, id);
+            if (sqlite3_step(df.stmt) != SQLITE_DONE) {
                 error = sqlite3_errmsg(m_db);
                 return false;
             }
@@ -2726,11 +4732,38 @@ bool CatalogStore::indexEntryLocked(const FeedEntry &entry,
           entry.kind.empty()))
         return true;
     PostMetadata meta;
-    if (!entry.extra.empty() &&
-        !parsePostMetadataExtra(entry.extra, meta, error))
+    bool retracted = false;
+    bool overlay_updated = false;
+    if (!computeEffectivePostMetadataLocked(m_db, entry, meta, retracted,
+                                            &overlay_updated, error))
         return false;
+    if (retracted) {
+        {
+            Stmt del;
+            if (!prepare(m_db, "DELETE FROM entries_fts WHERE entry_id = ?;",
+                         del, error))
+                return false;
+            bindText(del.stmt, 1, entry.id);
+            if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+        }
+        {
+            Stmt del;
+            if (!prepare(m_db, "DELETE FROM hashtags WHERE entry_id = ?;", del,
+                         error))
+                return false;
+            bindText(del.stmt, 1, entry.id);
+            if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+        }
+        return true;
+    }
     std::vector<std::string> tags = meta.hashtags;
-    if (tags.empty())
+    if (tags.empty() && !overlay_updated)
         tags = peeria::hashtags::extractCanonical(entry.text, 32);
     std::string tags_join;
     for (const std::string &tag : tags) {
@@ -3145,7 +5178,8 @@ bool CatalogStore::searchCollections(const std::string &query, size_t limit,
 
 bool CatalogStore::listHashtags(size_t limit, bool discoverable_only,
                                 std::vector<HashtagCount> &out,
-                                std::string &error) const
+                                std::string &error,
+                                const std::string &viewer_owner) const
 {
     error.clear();
     out.clear();
@@ -3155,16 +5189,36 @@ bool CatalogStore::listHashtags(size_t limit, bool discoverable_only,
         return true;
     if (limit > 500)
         limit = 500;
-    std::lock_guard<std::mutex> lock(m_mutex);
-    const char *sql = discoverable_only
-        ? "SELECT tag, COUNT(*) FROM hashtags WHERE discoverable = 1 "
-          "GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT ?;"
-        : "SELECT tag, COUNT(*) FROM hashtags "
-          "GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT ?;";
-    Stmt sel;
-    if (!prepare(m_db, sql, sel, error))
+    std::string viewer = viewer_owner;
+    std::transform(viewer.begin(), viewer.end(), viewer.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!viewer.empty() && !isHex(viewer, 64)) {
+        error = "viewer owner must be 64 hex";
         return false;
-    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> blocked_tags;
+    std::vector<std::string> blocked_authors;
+    if (!loadChannelBlockedTargetsLocked(m_db, viewer, blocked_tags,
+                                         blocked_authors, error))
+        return false;
+    std::string sql = "SELECT tag, COUNT(*) FROM hashtags WHERE 1 = 1";
+    if (discoverable_only)
+        sql += " AND discoverable = 1";
+    for (size_t i = 0; i < blocked_tags.size(); ++i)
+        sql += " AND tag != ?";
+    for (size_t i = 0; i < blocked_authors.size(); ++i)
+        sql += " AND author != ?";
+    sql += " GROUP BY tag ORDER BY COUNT(*) DESC, tag ASC LIMIT ?;";
+    Stmt sel;
+    if (!prepare(m_db, sql.c_str(), sel, error))
+        return false;
+    int idx = 1;
+    for (const std::string &tag : blocked_tags)
+        bindText(sel.stmt, idx++, tag);
+    for (const std::string &author : blocked_authors)
+        bindText(sel.stmt, idx++, author);
+    sqlite3_bind_int64(sel.stmt, idx, static_cast<sqlite3_int64>(limit));
     while (true) {
         int rc = sqlite3_step(sel.stmt);
         if (rc == SQLITE_ROW) {
@@ -3187,7 +5241,8 @@ bool CatalogStore::entriesByHashtag(const std::string &tag,
                                     const FeedCursor &before,
                                     std::vector<FeedEntry> &out,
                                     FeedCursor &next, bool &more,
-                                    std::string &error) const
+                                    std::string &error,
+                                    const std::string &viewer_owner) const
 {
     error.clear();
     out.clear();
@@ -3198,6 +5253,13 @@ bool CatalogStore::entriesByHashtag(const std::string &tag,
     std::string canon = peeria::hashtags::canonicalize(tag);
     if (!peeria::hashtags::isValidCanonical(canon)) {
         error = "invalid hashtag";
+        return false;
+    }
+    std::string viewer = viewer_owner;
+    std::transform(viewer.begin(), viewer.end(), viewer.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!viewer.empty() && !isHex(viewer, 64)) {
+        error = "viewer owner must be 64 hex";
         return false;
     }
     if (limit == 0 || limit > 200)
@@ -3211,15 +5273,44 @@ bool CatalogStore::entriesByHashtag(const std::string &tag,
         "WHERE h.tag = ?";
     if (discoverable_only)
         sql += " AND h.discoverable = 1";
+    sql += " AND NOT EXISTS (SELECT 1 FROM post_overlays o "
+           "WHERE o.post_id = h.entry_id AND o.action = 'retract')";
+    std::lock_guard<std::mutex> lock(m_mutex);
+    std::vector<std::string> blocked_tags;
+    std::vector<std::string> blocked_authors;
+    if (!loadChannelBlockedTargetsLocked(m_db, viewer, blocked_tags,
+                                         blocked_authors, error))
+        return false;
+    if (std::find(blocked_tags.begin(), blocked_tags.end(), canon) !=
+        blocked_tags.end())
+        return true;
+    std::vector<std::string> hidden_posts;
+    std::vector<std::string> banned_authors;
+    if (!loadChannelModerationStateLocked(m_db, canon, hidden_posts,
+                                          banned_authors, error))
+        return false;
+    for (size_t i = 0; i < hidden_posts.size(); ++i)
+        sql += " AND h.entry_id != ?";
+    for (const std::string &author : banned_authors)
+        blocked_authors.push_back(author);
+    std::sort(blocked_authors.begin(), blocked_authors.end());
+    blocked_authors.erase(std::unique(blocked_authors.begin(),
+                                      blocked_authors.end()),
+                          blocked_authors.end());
+    for (size_t i = 0; i < blocked_authors.size(); ++i)
+        sql += " AND h.author != ?";
     if (before_copy.valid)
         sql += " AND (h.ts < ? OR (h.ts = ? AND h.entry_id < ?))";
     sql += " ORDER BY h.ts DESC, h.entry_id DESC LIMIT ?;";
-    std::lock_guard<std::mutex> lock(m_mutex);
     Stmt sel;
     if (!prepare(m_db, sql.c_str(), sel, error))
         return false;
     int idx = 1;
     bindText(sel.stmt, idx++, canon);
+    for (const std::string &pid : hidden_posts)
+        bindText(sel.stmt, idx++, pid);
+    for (const std::string &author : blocked_authors)
+        bindText(sel.stmt, idx++, author);
     if (before_copy.valid) {
         sqlite3_bind_int64(sel.stmt, idx++,
                            static_cast<sqlite3_int64>(before_copy.ts));

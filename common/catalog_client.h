@@ -163,6 +163,37 @@ public:
                           std::string &error) const;
     void requestPostActivity(const std::string &post_id,
                              const std::string &recipient_pk_hex = "");
+    void requestModeration(const std::string &post_id,
+                           const std::string &recipient_pk_hex = "");
+    void broadcastModerationRecord(const std::string &post_id,
+                                   const std::string &raw_record,
+                                   const std::string &exclude_pk_hex = "");
+    /* Signed user-level ban/unban list transport (owner-scoped). */
+    void requestUserBans(const std::string &owner_pk_hex,
+                         const std::string &recipient_pk_hex = "");
+    void broadcastUserBanRecord(const std::string &raw_record,
+                                const std::string &exclude_pk_hex = "");
+    void requestPostOverlay(const std::string &post_id,
+                            const std::string &recipient_pk_hex = "");
+    void broadcastPostOverlayRecord(const std::string &post_id,
+                                    const std::string &raw_record,
+                                    const std::string &exclude_pk_hex = "");
+    void requestChannelManifest(const std::string &tag,
+                                const std::string &owner_pk_hex = "",
+                                const std::string &recipient_pk_hex = "");
+    void broadcastChannelManifest(const std::string &raw_record,
+                                  const std::string &exclude_pk_hex = "");
+    void requestChannelActions(const std::string &tag,
+                               const std::string &owner_pk_hex = "",
+                               const std::string &recipient_pk_hex = "");
+    void broadcastChannelAction(const std::string &raw_record,
+                                const std::string &exclude_pk_hex = "");
+    /* Explicit opt-in channel push subscriptions and updates. */
+    void setChannelPushSubscription(const std::string &tag, bool enabled,
+                                    const std::string &recipient_pk_hex = "");
+    void broadcastChannelUpdate(const std::string &tag,
+                                const std::string &raw_entry,
+                                const std::string &exclude_pk_hex = "");
     void ensurePostMediaRetained(const std::string &post_id, uint64_t now,
                                  const std::string &action = "");
 
@@ -261,6 +292,10 @@ private:
     uint64_t m_blocks_served = 0;
     uint64_t m_retries = 0;
     std::map<std::string, uint64_t> m_activity_requested;
+    std::map<std::string, uint64_t> m_moderation_requested;
+    std::map<std::string, uint64_t> m_user_bans_requested;
+    std::map<std::string, uint64_t> m_post_overlay_requested;
+    std::map<std::string, uint64_t> m_channel_manifest_requested;
     mutable std::mutex m_retention_mutex;
     RetentionSettings m_retention_settings;
 };

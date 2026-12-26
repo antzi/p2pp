@@ -5,6 +5,7 @@
 #include "hashtags.h"
 #include "media.h"
 #include "peer_policy.h"
+#include "channel_block.h"
 
 #include <algorithm>
 #include <cctype>
@@ -554,6 +555,8 @@ bool Node::blockPeer(const std::string &peer_hex, bool blocked,
         m_peer_policy_updated_at = std::max<uint64_t>(now, m_peer_policy_updated_at + 1);
         savePeerPolicyLocked();
     }
+    if (m_catalog && m_daemon)
+        recordSignedUserBan(peer, blocked);
     addActivity("policy", blocked ? "Blocked peer " + peer.substr(0, 8)
                                   : "Unblocked peer " + peer.substr(0, 8));
     syncOwnDevices();
@@ -805,6 +808,33 @@ bool Node::ingestChannelEntry(const std::string &raw_entry,
                                         inserted, error))
             return false;
     }
+    if (inserted) {
+        peeria::catalog::PostMetadata meta;
+        std::string perr;
+        if (!entry.extra.empty() &&
+            peeria::catalog::parsePostMetadataExtra(entry.extra, meta, perr)) {
+            std::vector<std::pair<std::string, uint32_t>> limits;
+            {
+                std::lock_guard<std::mutex> lock(m_channels_mutex);
+                for (const std::string &tag : meta.hashtags) {
+                    auto it = m_channel_subscriptions.find(tag);
+                    if (it != m_channel_subscriptions.end())
+                        limits.emplace_back(tag, it->second.cache_limit);
+                }
+            }
+            for (const auto &item : limits) {
+                size_t removed = 0;
+                std::string perf;
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                (void)m_catalog->purgeChannelEntries(item.first, item.second,
+                                                     now, removed, perf);
+            }
+            if (meta.has_discoverable && meta.discoverable) {
+                for (const std::string &tag : meta.hashtags)
+                    broadcastChannelUpdate(tag, raw_entry);
+            }
+        }
+    }
     std::ostringstream out;
     out << "{\"ok\":true,\"id\":" << quote(entry.id)
         << ",\"inserted\":" << (inserted ? "true" : "false") << "}\n";
@@ -839,8 +869,23 @@ void Node::loadChannelSubscriptions()
                 continue;
             sub.added_at = static_cast<uint64_t>(
                 std::max<long long>(0, v.getInt("added_at", 0)));
+            sub.last_seen = static_cast<uint64_t>(
+                std::max<long long>(0, v.getInt("last_seen", 0)));
+            sub.last_sync_at = static_cast<uint64_t>(
+                std::max<long long>(0, v.getInt("last_sync_at", 0)));
             sub.include_in_main_feed = v.getBool("include_in_main_feed", false);
             sub.muted = v.getBool("muted", false);
+            sub.push_enabled = v.getBool("push", false);
+            const long long lim = v.getInt("cache_limit", 200);
+            sub.cache_limit = static_cast<uint32_t>(
+                std::min<long long>(2000, std::max<long long>(10, lim)));
+            if (const peeria::json::Value *src = v.get("sources")) {
+                if (src->isObject()) {
+                    std::string raw = peeria::json::serialize(*src);
+                    if (!raw.empty() && raw.size() <= 16384)
+                        sub.sources_json = raw;
+                }
+            }
             m_channel_subscriptions[sub.tag] = sub;
         }
     }
@@ -860,9 +905,15 @@ void Node::saveChannelSubscriptionsLocked() const
         first = false;
         f << "{\"tag\":" << quote(sub.tag)
           << ",\"added_at\":" << sub.added_at
+          << ",\"last_seen\":" << sub.last_seen
+          << ",\"last_sync_at\":" << sub.last_sync_at
           << ",\"include_in_main_feed\":"
           << (sub.include_in_main_feed ? "true" : "false")
-          << ",\"muted\":" << (sub.muted ? "true" : "false") << "}";
+          << ",\"muted\":" << (sub.muted ? "true" : "false")
+          << ",\"push\":" << (sub.push_enabled ? "true" : "false")
+          << ",\"cache_limit\":" << sub.cache_limit
+          << ",\"sources\":" << (sub.sources_json.empty() ? "{}" : sub.sources_json)
+          << "}";
     }
     f << "]}\n";
     f.close();
@@ -881,9 +932,15 @@ std::string Node::channelSubscriptionsJson() const
         first = false;
         out << "{\"tag\":" << quote(sub.tag)
             << ",\"added_at\":" << sub.added_at
+            << ",\"last_seen\":" << sub.last_seen
+            << ",\"last_sync_at\":" << sub.last_sync_at
             << ",\"include_in_main_feed\":"
             << (sub.include_in_main_feed ? "true" : "false")
-            << ",\"muted\":" << (sub.muted ? "true" : "false") << "}";
+            << ",\"muted\":" << (sub.muted ? "true" : "false")
+            << ",\"push\":" << (sub.push_enabled ? "true" : "false")
+            << ",\"cache_limit\":" << sub.cache_limit
+            << ",\"sources\":" << (sub.sources_json.empty() ? "{}" : sub.sources_json)
+            << "}";
     }
     out << "]}";
     return out.str();
@@ -900,10 +957,31 @@ bool Node::subscribeChannel(const std::string &tag,
         return false;
     }
     bool include = false;
+    uint32_t cache_limit = 0;
+    bool has_push = false;
+    bool push_enabled = false;
+    std::string sources_json;
     if (!raw_body.empty()) {
         peeria::json::Value body;
-        if (peeria::json::parse(raw_body, body) && body.isObject())
+        if (peeria::json::parse(raw_body, body) && body.isObject()) {
             include = body.getBool("include_in_main_feed", false);
+            if (body.get("push")) {
+                has_push = true;
+                push_enabled = body.getBool("push", false);
+            }
+            if (const peeria::json::Value *cl = body.get("cache_limit")) {
+                if (cl->isNumber() && cl->number >= 10)
+                    cache_limit = static_cast<uint32_t>(
+                        std::min<long long>(2000, static_cast<long long>(cl->number)));
+            }
+            if (const peeria::json::Value *src = body.get("sources")) {
+                if (src->isObject()) {
+                    std::string raw = peeria::json::serialize(*src);
+                    if (!raw.empty() && raw.size() <= 16384)
+                        sources_json = raw;
+                }
+            }
+        }
     }
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
     {
@@ -914,13 +992,28 @@ bool Node::subscribeChannel(const std::string &tag,
             sub.tag = canon;
             sub.added_at = now;
             sub.include_in_main_feed = include;
+            if (cache_limit > 0)
+                sub.cache_limit = cache_limit;
+            if (has_push)
+                sub.push_enabled = push_enabled;
+            if (!sources_json.empty())
+                sub.sources_json = sources_json;
             m_channel_subscriptions[canon] = sub;
-        } else if (include != it->second.include_in_main_feed) {
-            it->second.include_in_main_feed = include;
+        } else {
+            if (include != it->second.include_in_main_feed)
+                it->second.include_in_main_feed = include;
+            if (cache_limit > 0)
+                it->second.cache_limit = cache_limit;
+            if (has_push)
+                it->second.push_enabled = push_enabled;
+            if (!sources_json.empty())
+                it->second.sources_json = sources_json;
         }
         saveChannelSubscriptionsLocked();
     }
     addActivity("channel", "Subscribed to #" + canon);
+    if (has_push)
+        announceChannelPush(canon, push_enabled);
     syncOwnDevices();
     response_json = channelSubscriptionsJson();
     return true;
@@ -992,6 +1085,208 @@ bool Node::setChannelMuted(const std::string &tag, bool muted,
     syncOwnDevices();
     response_json = channelSubscriptionsJson();
     return true;
+}
+
+bool Node::setChannelBlock(const std::string &target_type_in,
+                           const std::string &target_in, bool blocked,
+                           std::string &response_json, std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string owner = lowerCopy(identityPkHex());
+    const std::string target_type = lowerCopy(target_type_in);
+    const std::string action = blocked ? "block" : "unblock";
+    if (!peeria::catalog::isHex(owner, 64)) {
+        error = "identity is not ready";
+        return false;
+    }
+    if (target_type != "tag" && target_type != "author") {
+        error = "target_type must be tag or author";
+        return false;
+    }
+    std::string target;
+    if (target_type == "tag") {
+        target = peeria::hashtags::canonicalize(target_in);
+        if (!peeria::hashtags::isValidCanonical(target)) {
+            error = "invalid hashtag";
+            return false;
+        }
+    } else {
+        target = lowerCopy(target_in);
+        if (!peeria::catalog::isHex(target, 64)) {
+            error = "target author must be 64 hex";
+            return false;
+        }
+        if (target == owner) {
+            error = "cannot block self";
+            return false;
+        }
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    peeria::channel::ChannelBlockRecord record;
+    record.owner = owner;
+    record.action = action;
+    record.target_type = target_type;
+    record.target = target;
+    record.issued_at = now;
+    bool exists = false;
+    {
+        peeria::channel::ChannelBlockRecord existing;
+        std::lock_guard<std::mutex> clock(m_catalog_mutex);
+        if (!m_catalog->getChannelBlock(owner, target_type, target, existing,
+                                        exists, error))
+            return false;
+        record.seq = static_cast<uint64_t>(
+            std::max<long long>(1,
+                static_cast<long long>(std::chrono::duration_cast<std::chrono::microseconds>(
+                    std::chrono::system_clock::now().time_since_epoch()).count())));
+        if (exists && existing.seq >= record.seq)
+            record.seq = existing.seq + 1;
+    }
+    std::string raw;
+    if (!signModerationEnvelope(
+            peeria::channel::kBlockEnvelopeKind,
+            peeria::channel::blockPayloadJson(record), raw, error))
+        return false;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> clock(m_catalog_mutex);
+        if (!m_catalog->applyChannelBlockEnvelope(raw, now, changed, nullptr,
+                                                  error))
+            return false;
+    }
+    addActivity("policy", std::string(blocked ? "Blocked " : "Unblocked ") +
+                              (target_type == "tag" ? "#" + target : "author") +
+                              " in channels");
+    syncOwnDevices();
+    response_json = channelBlocksJson();
+    return true;
+}
+
+std::string Node::channelBlocksJson() const
+{
+    const std::string owner = lowerCopy(identityPkHex());
+    std::ostringstream out;
+    out << "{\"ok\":true,\"owner\":" << quote(owner) << ",\"blocks\":[";
+    if (!m_catalog || !peeria::catalog::isHex(owner, 64)) {
+        out << "]}";
+        return out.str();
+    }
+    std::vector<peeria::catalog::StoredChannelBlock> blocks;
+    std::string err;
+    {
+        std::lock_guard<std::mutex> clock(m_catalog_mutex);
+        if (!m_catalog->listChannelBlocks(owner, 256, blocks, err)) {
+            out << "]}";
+            return out.str();
+        }
+    }
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        if (i) out << ",";
+        const auto &r = blocks[i].record;
+        out << "{\"owner\":" << quote(r.owner)
+            << ",\"action\":" << quote(r.action)
+            << ",\"target_type\":" << quote(r.target_type)
+            << ",\"target\":" << quote(r.target)
+            << ",\"seq\":" << r.seq
+            << ",\"issued_at\":" << r.issued_at
+            << ",\"raw\":" << quote(blocks[i].raw) << "}";
+    }
+    out << "]}";
+    return out.str();
+}
+
+std::string Node::channelBlocksSyncJson() const
+{
+    const std::string owner = lowerCopy(identityPkHex());
+    if (!m_catalog || !peeria::catalog::isHex(owner, 64))
+        return "[]";
+    std::vector<peeria::catalog::StoredChannelBlock> blocks;
+    std::string err;
+    {
+        std::lock_guard<std::mutex> clock(m_catalog_mutex);
+        if (!m_catalog->listChannelBlocks(owner, 256, blocks, err))
+            return "[]";
+    }
+    std::ostringstream out;
+    out << "[";
+    for (size_t i = 0; i < blocks.size(); ++i) {
+        if (i) out << ",";
+        out << quote(blocks[i].raw);
+    }
+    out << "]";
+    return out.str();
+}
+
+void Node::broadcastChannelUpdate(const std::string &tag,
+                                  const std::string &raw_entry)
+{
+    if (!m_catalog || !m_catalog_sync || raw_entry.empty())
+        return;
+    const std::string canon = peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return;
+    std::vector<std::string> subscribers;
+    std::string error;
+    {
+        std::lock_guard<std::mutex> clock(m_catalog_mutex);
+        if (!m_catalog->listChannelPushSubscribers(canon, subscribers, error))
+            return;
+    }
+    if (subscribers.empty())
+        return;
+    peeria::catalog::CatalogSyncMessage msg;
+    msg.type = peeria::catalog::CatalogSyncType::ChannelUpdate;
+    msg.channel_tag = canon;
+    msg.items.push_back(raw_entry);
+    std::string wire;
+    if (!peeria::catalog::encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    callSync([&, subscribers, wire](p2pp_daemon_t *d) mutable {
+        std::set<std::string> sent;
+        for (const std::string &raw_peer : subscribers) {
+            const std::string peer = lowerCopy(raw_peer);
+            if (!peeria::catalog::isHex(peer, 64) || !sent.insert(peer).second)
+                continue;
+            uint8_t pk[32];
+            if (!peeria::catalog::fromHex(peer, pk, 32))
+                continue;
+            p2pp_send_catalog_message(d, pk, wire.data(), wire.size());
+        }
+    }, 10000);
+}
+
+void Node::announceChannelPush(const std::string &tag, bool enabled)
+{
+    if (!m_catalog_sync || !m_daemon)
+        return;
+    const std::string canon = peeria::hashtags::canonicalize(tag);
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return;
+    peeria::catalog::CatalogSyncMessage msg;
+    msg.type = enabled ? peeria::catalog::CatalogSyncType::WantChannelPush
+                       : peeria::catalog::CatalogSyncType::CancelChannelPush;
+    msg.channel_tag = canon;
+    std::string wire, error;
+    if (!peeria::catalog::encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    callSync([&, wire](p2pp_daemon_t *d) {
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+            return;
+        std::set<std::string> sent;
+        for (int i = 0; i < count; ++i) {
+            uint8_t *pk = contacts[i].pk;
+            uint8_t pk_copy[32];
+            std::memcpy(pk_copy, pk, 32);
+            (void)sent;
+            p2pp_send_catalog_message(d, pk_copy, wire.data(), wire.size());
+        }
+    }, 10000);
 }
 
 std::vector<std::string> Node::includedChannelTags() const

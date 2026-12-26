@@ -44,6 +44,7 @@ struct ServerConfig {
     std::string worker_provisioner_env_file;
     int worker_daily_provision_limit = 0;
     std::string worker_primary_host;
+    std::string socks_proxy;        /* optional SOCKS5/HTTP proxy for outbound relay fetches */
     std::string parent_tunnel;      /* host:port of a paired companion reverse tunnel */
                                  /* (delegated/mobile devices reuse it to reach primary) */
     std::string config_path;

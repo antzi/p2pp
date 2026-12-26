@@ -9,6 +9,10 @@ add_library(peeria_catalog STATIC
     feed.cpp
     hashtags.cpp
     post_activity.cpp
+    moderation.cpp
+    post_update.cpp
+    channel_manifest.cpp
+    channel_block.cpp
     peer_policy.cpp
     retention.cpp
     placement.cpp

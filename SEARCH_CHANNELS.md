@@ -1,10 +1,13 @@
 # Hashtags, Local Search and Open Hashtag Channels
 
-Status: phases 1–3 implemented for 0.5.0 (hashtag/search/post detail, private
-open-hashtag subscriptions + own-device sync + channel cache/feed inclusion,
-and channel transport with catalog sync WantChannel/ChannelPosts/WantEntry/
-Entry, Node relay ingest/query APIs, followed/friend peer queries and relay
-Node HTTP refresh). Phase 4 future layers remain as described below.
+Status: phases 1–10 implemented (0.5.0 baseline: hashtag/search/post detail,
+private open-hashtag subscriptions + own-device sync + channel cache/feed
+inclusion, channel transport with catalog sync WantChannel/ChannelPosts/
+WantEntry/Entry, Node relay ingest/query APIs and relay Node HTTP refresh;
+0.6.0: unread/retention/source status, post update/retraction overlays,
+curated channel manifests, delegated channel moderation, channel blocks,
+opt-in channel push updates and privacy-preserving Node/SOCKS relay fetch).
+Only the pairing-with-additional-peer-policies layer remains future.
 
 ## 1. Goals
 
@@ -50,8 +53,9 @@ Shared parser in `common/hashtags.{h,cpp}`:
   - per-post override in the composer: use account default / discoverable /
     not discoverable.
 - Legacy or unmarked posts are not channel-discoverable by default.
-- Feed entries are immutable; changing discoverability later requires a future
-  signed retraction/update record.
+- Feed entries are immutable; changing discoverability or hashtags later uses
+  an author-signed update record, and retraction uses an author-signed
+  terminal retraction record (see phase 5).
 
 ### Rendering
 
@@ -205,9 +209,64 @@ channel_subscriptions(
    single-entry `WantEntry`/`Entry` fetch; pull/cursor refresh on foreground,
    periodic timer and manual refresh; relay HTTP refresh; Web UI search/channel
    query and post detail parity.
-4. **Future:** curated/owned channels, delegated moderation, privacy-preserving
-   retrieval, pairing channels with peer policies/moderation, signed
-   retraction/update records, optional relay push updates.
+4. **Implemented (post-0.5.0):** per-channel unread/new state (`last_seen`),
+   per-channel cache retention (`cache_limit`, default 100, Settings default,
+   desktop memory/SQLite/FTS pruning and Node relay pruning), subscription
+   `added_at`/`last_sync_at` metadata, Channels page unread badges, retention
+   selector and cache/source status, plus own-device sync of all channel
+   subscription fields.
+5. **Implemented (post-0.5.0):** author-signed post metadata update and
+   terminal retraction records (`peeria-post-update-v1`/`peeria-post-retract-v1`)
+   with `post_overlays` persistence, effective metadata/comment-policy
+   enforcement, FTS/hashtag reindexing, feed/search/channel exclusion on
+   retraction, `WantPostOverlay`/`PostOverlay` catalog sync, Node
+   update/retract/overlay APIs and desktop/Web post-detail controls.
+   Per-source channel status/cursors (`sources` in subscriptions, synced
+   across own devices): relay/peer kind, label, status/error, fetched/new
+   counts, newest cursor and next older page cursor, last sync/OK timestamps,
+   Channels page **Source status** rows, and Node subscription
+   storage/sync/API exposure.
+6. **Implemented (post-0.5.0):** curated/owned channel manifests
+   (`peeria-channel-manifest-v1`) keyed by canonical tag/owner with title,
+   description, rules, monotonic sequence and delegated moderator list;
+   `channel_manifests` persistence, `WantChannelManifest`/`ChannelManifests`
+   catalog sync, Node `POST /api/channels/manifest` and
+   `GET /api/channels/<tag>/manifest`, desktop `channelManifests`/
+   `publishChannelManifest` and Channels page manifest list + publish dialog.
+7. **Implemented (post-0.5.0):** channel-scoped owner/delegated-moderator
+   actions (`peeria-channel-action-v1`): `hide_post`/`unhide_post`,
+   `ban_author`/`unban_author` with embedded manifest proof, current-manifest
+   authorization (removed moderators rejected), `channel_actions` persistence,
+   latest-state channel query filtering, `WantChannelActions`/`ChannelActions`
+   catalog sync, Node `POST /api/channels/<tag>/action` and
+   `GET /api/channels/<tag>/actions`, desktop and Web UI channel moderation
+   controls and reversible Channel moderation list (Web UI also shows curated
+   manifests with a publish form).
+8. **Implemented (post-0.5.0):** private identity-signed channel tag/author
+   block records (`peeria-channel-block-v1`) stored in `channel_blocks`,
+   viewer-scoped hiding in channel tag/author queries, own-device encrypted
+   sync of raw block records, Node `/api/channels/block|unblock|blocks`,
+   desktop Channels Block tag/Hide author controls and Web UI Block/Unblock
+   tag + Block author controls; channel block records appear in moderation
+   audit.
+9. **Implemented (post-0.5.0):** explicit opt-in channel push
+   (`WantChannelPush`/`CancelChannelPush`/`ChannelUpdate` catalog sync,
+   `channel_push_subscribers`, subscribers only receive updates for tags they
+   explicitly requested; verification/discoverability/tag checks on receive;
+   desktop/Node subscription `push` flag sync, publish/ingest broadcast and
+   desktop/Web UI Push updates toggles).
+10. **Implemented (post-0.5.0):** privacy-preserving channel retrieval:
+    server-side Node relay fetch (`POST /api/channels/fetch-relay`) verifies
+    and ingests signed discoverable entries with optional relay API token and
+    outbound SOCKS5/HTTP proxy config (`--socks-proxy`/`PEERIA_SOCKS_PROXY`,
+    DNS-safe `socks5h://`), so clients can route relay queries through their
+    own Node; desktop relay HTTP fetches support a persisted SOCKS5/HTTP proxy
+    setting for Tor/Orbot or operator proxies. Node fetch updates subscribed
+    channel `sources` status/cursors/errors for own-device/UI parity and
+    filters locally blocked authors from fetched/channel/search results.
+11. **Future:** pairing channels with additional peer policies/moderation
+    layers (channel posts already honor peer blocks, channel blocks, retractions
+    and channel moderation actions).
 
 ## 7. Tests
 

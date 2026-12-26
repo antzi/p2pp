@@ -278,6 +278,43 @@ public:
     bool catalogPostActivityJson(const std::string &post_id, size_t limit,
                                  std::string &response_json, std::string &error);
     std::string catalogPostPeerReviewJson(const std::string &post_id);
+    bool catalogPostOverlayJson(const std::string &post_id,
+                                std::string &response_json, std::string &error);
+    bool updateCatalogPost(const std::string &post_id, bool has_discoverable,
+                           bool discoverable, bool has_hashtags,
+                           const std::vector<std::string> &hashtags,
+                           const std::string &comment_policy,
+                           std::string &response_json, std::string &error);
+    bool retractCatalogPost(const std::string &post_id,
+                            const std::string &reason,
+                            std::string &response_json, std::string &error);
+    bool publishChannelManifest(const std::string &tag,
+                                const std::string &title,
+                                const std::string &description,
+                                const std::string &rules,
+                                const std::vector<std::string> &moderators,
+                                std::string &response_json, std::string &error);
+    bool channelManifestsJson(const std::string &tag,
+                              std::string &response_json, std::string &error);
+    bool setChannelBlock(const std::string &target_type,
+                         const std::string &target, bool blocked,
+                         std::string &response_json, std::string &error);
+    bool fetchChannelFromRelay(const std::string &relay_url,
+                               const std::string &tag,
+                               const std::string &token,
+                               std::string &response_json, std::string &error);
+    bool updateChannelSourceStatus(const std::string &tag,
+                                   const std::string &source_key,
+                                   const std::string &fields_json);
+    bool createChannelAction(const std::string &tag,
+                             const std::string &owner,
+                             const std::string &action,
+                             const std::string &post_id,
+                             const std::string &target_author,
+                             std::string &response_json, std::string &error);
+    bool channelActionsJson(const std::string &tag, const std::string &owner,
+                            size_t limit, std::string &response_json,
+                            std::string &error);
     std::string retentionSettingsJson() const;
     bool applyRetentionPolicyRequest(const std::string &raw,
                                      std::string &response_json,
@@ -594,6 +631,8 @@ public:
                            peeria::peer::RelationState &out) const;
     std::string messageRequestsJson() const;
     std::string channelSubscriptionsJson() const;
+    std::string channelBlocksJson() const;
+    std::string channelBlocksSyncJson() const;
     bool subscribeChannel(const std::string &tag,
                           const std::string &raw_body,
                           std::string &response_json, std::string &error);
@@ -607,6 +646,31 @@ public:
     std::vector<std::string> includedChannelTags() const;
     bool ingestChannelEntry(const std::string &raw_entry,
                             std::string &response_json, std::string &error);
+    /* Signed moderation/delegation/ban records. */
+    bool createModerationGrant(const std::string &moderator,
+                               const std::string &scope,
+                               const std::string &post_id,
+                               uint64_t expires_at,
+                               std::string &response_json, std::string &error);
+    bool revokeModerationGrant(const std::string &grant_id, uint64_t seq,
+                               std::string &response_json, std::string &error);
+    bool createModerationAction(const std::string &action,
+                                const std::string &author,
+                                const std::string &post_id,
+                                const std::string &activity_id,
+                                const std::string &target_author,
+                                const std::string &delegation_raw,
+                                std::string &response_json, std::string &error);
+    bool moderationRecordsJson(const std::string &post_id,
+                               std::string &response_json, std::string &error);
+    bool moderationBanRecordsJson(const std::string &owner,
+                                  std::string &response_json,
+                                  std::string &error);
+    bool moderationAuditJson(size_t limit, const std::string &action,
+                             const std::string &actor,
+                             const std::string &post_id,
+                             const std::string &channel,
+                             std::string &response_json, std::string &error);
 
     const ServerConfig &config() const { return m_cfg; }
     std::string identityPkHex() const;
@@ -730,6 +794,28 @@ private:
     void ensurePostMediaRetained(const std::string &post_id,
                                  const std::string &action = "");
     void flushPendingCatalog();
+    bool signModerationEnvelope(const std::string &kind,
+                                const std::string &payload,
+                                std::string &raw_envelope, std::string &error);
+    bool recordSignedUserBan(const std::string &target_hex, bool banned,
+                             p2pp_daemon_t *direct_daemon = nullptr);
+    void broadcastUserBanRecord(const std::string &raw_record);
+    void broadcastModerationRecord(const std::string &post_id,
+                                   const std::string &raw_record);
+    void requestPostModeration(const std::string &post_id,
+                               const std::string &peer_pk = "",
+                               p2pp_daemon_t *direct_daemon = nullptr);
+    void broadcastPostOverlayRecord(const std::string &post_id,
+                                    const std::string &raw_record);
+    void requestPostOverlay(const std::string &post_id,
+                            const std::string &peer_pk = "",
+                            p2pp_daemon_t *direct_daemon = nullptr);
+    void broadcastChannelUpdate(const std::string &tag,
+                                const std::string &raw_entry);
+    void announceChannelPush(const std::string &tag, bool enabled);
+    void broadcastChannelManifest(const std::string &tag,
+                                  const std::string &raw_record);
+    void broadcastChannelAction(const std::string &raw_record);
     bool saveWorkersLocked(std::string &error) const;
     bool buildWorkerDirectoryLocked(uint64_t now, std::string &error);
     bool ingestContactDirectory(const std::string &expected_identity,
@@ -874,8 +960,13 @@ private:
     struct ChannelSubscription {
         std::string tag;
         uint64_t added_at = 0;
+        uint64_t last_seen = 0;
+        uint64_t last_sync_at = 0;
         bool include_in_main_feed = false;
         bool muted = false;
+        uint32_t cache_limit = 200;
+        bool push_enabled = false;
+        std::string sources_json = "{}";
     };
     mutable std::mutex m_channels_mutex;
     std::map<std::string, ChannelSubscription> m_channel_subscriptions;

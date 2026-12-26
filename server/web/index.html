@@ -685,6 +685,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     </div>
 
     <div class="card">
+      <div class="card-title">Moderation audit</div>
+      <div class="hint">Recent signed moderation actions, grants/revocations, user-level bans/blocks and channel moderation/manifests.</div>
+      <div id="moderation-audit-body" class="muted small" style="margin-top:8px"></div>
+      <div class="form-row" style="margin-top:8px">
+        <button class="btn small" data-action="refresh-moderation-audit">Refresh audit</button>
+      </div>
+    </div>
+
+    <div class="card">
       <div class="card-title">Cache &amp; pins</div>
       <div class="hint">Pin important collections so automatic cache pruning never removes them. Cached-media quota applies to old unpinned downloaded collections (authored collections are never pruned).</div>
       <div id="cache-body" class="muted small"></div>
@@ -767,7 +776,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.5.0</span></div>
+      <div>Peeria Node <span id="about-version">0.6.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -2137,10 +2146,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       (sub.include_in_main_feed ? ' checked' : '') + '> Include in main feed</label>' +
       '<label class="check"><input type="checkbox" id="web-channel-mute"' +
       (sub.muted ? ' checked' : '') + '> Mute</label>' +
+      '<label class="check"><input type="checkbox" id="web-channel-push"' +
+      (sub.push ? ' checked' : '') + '> Push updates</label>' +
       '<button class="btn small" data-action="web-channel-refresh" data-tag="' +
       esc(webSelectedChannel) + '">Refresh</button>' +
       '<button class="btn small danger danger-btn" data-action="web-channel-unsubscribe" data-tag="' +
-      esc(webSelectedChannel) + '">Unsubscribe</button></div></div>' +
+      esc(webSelectedChannel) + '">Unsubscribe</button>' +
+      '<span id="web-channel-block-tag-slot"></span></div></div>' +
+      '<div id="web-channel-manifests" style="margin-top:8px"></div>' +
+      '<div id="web-channel-moderation" style="margin-top:8px"></div>' +
       '<div id="web-channel-posts" class="feed-list" style="margin-top:10px"></div>';
     const mainBox = $("web-channel-main");
     if (mainBox) mainBox.addEventListener("change", function () {
@@ -2154,7 +2168,122 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
                         { tag: webSelectedChannel, muted: muteBox.checked },
                         "Channel mute updated");
     });
-    loadWebChannelPosts(webSelectedChannel);
+    const pushBox = $("web-channel-push");
+    if (pushBox) pushBox.addEventListener("change", async function () {
+      try {
+        await postJson("/api/channels/subscribe", {
+          tag: webSelectedChannel,
+          include_in_main_feed: !!sub.include_in_main_feed,
+          push: pushBox.checked
+        });
+        showToast(pushBox.checked ? "Channel push updates enabled"
+                                  : "Channel push updates disabled");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel update failed", true); }
+    });
+    const channelForLoad = webSelectedChannel;
+    loadWebChannelMeta(channelForLoad).finally(function () {
+      if (webSelectedChannel === channelForLoad)
+        loadWebChannelPosts(channelForLoad);
+    });
+  }
+
+  async function loadWebChannelMeta(tag) {
+    const agree = $("web-channel-manifests");
+    const modBox = $("web-channel-moderation");
+    if (!agree || !modBox) return;
+    window.__webChannelModOwner = "";
+    window.__webChannelManifestTag = tag;
+    try {
+      const [mdata, adata, bdata] = await Promise.all([
+        apiFetch("/api/channels/" + encodeURIComponent(tag) + "/manifest"),
+        apiFetch("/api/channels/" + encodeURIComponent(tag) + "/actions?limit=100"),
+        apiFetch("/api/channels/blocks")
+      ]);
+      if (window.__webChannelManifestTag !== tag) return;
+      const manifests = mdata.manifests || [];
+      const actions = adata.actions || [];
+      const blocks = bdata.blocks || [];
+      const self = (state && state.identity_pk) || "";
+      const tagBlocked = blocks.some(function (b) {
+        return b.target_type === "tag" && b.target === tag && b.action === "block";
+      });
+      const tagSlot = $("web-channel-block-tag-slot");
+      if (tagSlot) {
+        tagSlot.innerHTML = '<button class="btn small ' +
+          (tagBlocked ? "danger danger-btn" : "") +
+          '" data-action="web-channel-block-tag" data-tag="' + esc(tag) +
+          '" data-blocked="' + (tagBlocked ? "false" : "true") + '">' +
+          (tagBlocked ? "Unblock tag" : "Block tag") + '</button>';
+      }
+      let modOwner = "";
+      manifests.forEach(function (m) {
+        if (m.owner === self) modOwner = self;
+      });
+      if (!modOwner) {
+        manifests.forEach(function (m) {
+          if (!modOwner && (m.moderators || []).indexOf(self) >= 0)
+            modOwner = m.owner || "";
+        });
+      }
+      window.__webChannelModOwner = modOwner;
+      const manifestHtml = manifests.length ? manifests.map(function (m) {
+        const mods = (m.moderators || []).length;
+        return '<div class="card" style="padding:8px;margin-bottom:6px"><div class="row-between">' +
+          '<div class="item-title">' + esc(m.title || "") + ' · by ' +
+          esc((m.owner || "").substring(0, 8)) + '…</div>' +
+          '<span class="pill">seq ' + esc(String(m.seq || 0)) + '</span></div>' +
+          (m.description ? '<div class="hint">' + esc(m.description) + '</div>' : '') +
+          (m.rules ? '<div class="hint">Rules: ' + esc(m.rules) + '</div>' : '') +
+          '<div class="hint">' + (mods > 0 ? mods + " moderator(s)" : "Owner moderated") +
+          '</div></div>';
+      }).join("") : '<div class="hint">No curated manifest for this channel yet.</div>';
+      agree.innerHTML = '<details><summary class="hint">Curated channel manifests (' +
+        manifests.length + ')</summary><div style="margin-top:6px">' + manifestHtml +
+        '<div class="card" style="padding:8px;margin-top:6px">' +
+        '<div class="hint">Publish/update your curated manifest</div>' +
+        '<input id="web-channel-manifest-title" placeholder="Title" style="margin-top:4px">' +
+        '<input id="web-channel-manifest-desc" placeholder="Description" style="margin-top:4px">' +
+        '<input id="web-channel-manifest-rules" placeholder="Rules" style="margin-top:4px">' +
+        '<input id="web-channel-manifest-mods" placeholder="Moderators (comma-separated public keys)" style="margin-top:4px">' +
+        '<div class="form-row" style="margin-top:6px"><button class="btn small primary" data-action="web-channel-manifest-publish" data-tag="' +
+        esc(tag) + '">Publish manifest</button></div></div></div></details>';
+      const latestPost = {};
+      const latestAuthor = {};
+      const active = [];
+      actions.forEach(function (a) {
+        const act = a.action || "";
+        if (a.post_id && (act === "hide_post" || act === "unhide_post") &&
+            latestPost[a.post_id] === undefined) {
+          latestPost[a.post_id] = act;
+          if (act === "hide_post") {
+            active.push({ kind: "post", key: a.post_id, owner: a.owner,
+              action: "unhide_post", button: "Restore",
+              label: "Hidden post #" + a.post_id.substring(0, 8) + "…" });
+          }
+        } else if (a.target_author &&
+                   (act === "ban_author" || act === "unban_author") &&
+                   latestAuthor[a.target_author] === undefined) {
+          latestAuthor[a.target_author] = act;
+          if (act === "ban_author") {
+            active.push({ kind: "author", key: a.target_author, owner: a.owner,
+              action: "unban_author", button: "Unban",
+              label: "Banned author " + a.target_author.substring(0, 10) + "…" });
+          }
+        }
+      });
+      modBox.innerHTML = active.length ? '<div class="card" style="padding:8px"><div class="hint">Channel moderation</div>' +
+        active.map(function (item) {
+          return '<div class="row-between" style="gap:8px;margin-top:4px"><span class="hint">' +
+            esc(item.label) + '</span><button class="btn small ghost" data-action="web-channel-undo" data-tag="' +
+            esc(tag) + '" data-owner="' + esc(item.owner || "") + '" data-action-name="' +
+            esc(item.action) + '" data-kind="' + esc(item.kind) + '" data-key="' +
+            esc(item.key) + '">' + esc(item.button) + '</button></div>';
+        }).join("") + '</div>' : "";
+    } catch (e) {
+      agree.innerHTML = "";
+      modBox.innerHTML = "";
+    }
   }
 
   async function postChannelAction(path, body, okMessage) {
@@ -2178,14 +2307,29 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         out.innerHTML = '<div class="empty">No discoverable posts for #' + esc(tag) + ' yet.</div>';
         return;
       }
+      const modOwner = window.__webChannelModOwner || "";
+      const self = (state && state.identity_pk) || "";
       out.innerHTML = entries.map(function (e) {
         const author = peerLabel(e.author);
         const when = e.ts ? new Date(e.ts * 1000).toLocaleString() : "";
+        let controls = "";
+        if (modOwner) {
+          controls += '<button class="btn small ghost" data-action="web-channel-hide" data-tag="' +
+            esc(tag) + '" data-owner="' + esc(modOwner) + '" data-post-id="' +
+            esc(e.id || "") + '">Hide post</button>';
+          if (e.author !== self && e.author !== modOwner)
+            controls += '<button class="btn small ghost" data-action="web-channel-ban" data-tag="' +
+              esc(tag) + '" data-owner="' + esc(modOwner) + '" data-author="' +
+              esc(e.author || "") + '">Ban author</button>';
+        }
+        if (e.author && e.author !== self)
+          controls += '<button class="btn small ghost" data-action="web-channel-block-author" data-author="' +
+            esc(e.author || "") + '">Block author</button>';
         return '<div class="card"><div class="row-between"><div class="item-title">' +
           esc(author) + '</div><span class="muted small">' + esc(when) + '</span></div>' +
           '<div class="post-text" style="margin-top:6px">' + linkifyText(e.text || "") + '</div>' +
           '<div class="form-row" style="margin-top:8px"><button class="btn small" data-action="web-channel-post" data-id="' +
-          esc(e.id || "") + '">Open details</button></div></div>';
+          esc(e.id || "") + '">Open details</button>' + controls + '</div></div>';
       }).join("");
       window.__webChannelEntries = entries;
     } catch (e) {
@@ -2222,6 +2366,33 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '</span><button class="btn small ghost" data-action="policy-block-remove" data-pk="' +
           esc(pk) + '">Unblock</button></div>';
       }).join("") : "No blocked peers.";
+    }
+  }
+
+  async function renderModerationAudit() {
+    const box = $("moderation-audit-body");
+    if (!box) return;
+    try {
+      const data = await apiFetch("/api/moderation/audit?limit=80");
+      const entries = data.entries || [];
+      if (!entries.length) {
+        box.innerHTML = '<div class="hint">No moderation records yet.</div>';
+        return;
+      }
+      box.innerHTML = entries.map(function (e) {
+        const actors = String(e.actor || "").substring(0, 10);
+        let detail = "";
+        if (e.channel_tag) detail += " #" + esc(e.channel_tag);
+        if (e.post_id) detail += " post " + esc(String(e.post_id).substring(0, 10)) + "…";
+        if (e.target_author) detail += " target " + esc(String(e.target_author).substring(0, 10)) + "…";
+        const when = e.issued_at ? new Date(e.issued_at * 1000).toLocaleString() : "";
+        return '<div class="row-between" style="gap:8px;margin-top:3px">' +
+          '<span><span class="pill">' + esc(e.kind || "") + '</span> ' +
+          esc(e.action || "") + ' · ' + esc(actors + "…") + detail + '</span>' +
+          '<span class="muted small">' + esc(when) + '</span></div>';
+      }).join("");
+    } catch (e) {
+      box.innerHTML = '<div class="hint">' + esc(e.message || "Audit unavailable") + '</div>';
     }
   }
 
@@ -2789,6 +2960,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     renderEndorsements();
     renderMessages();
     renderPeerPolicy();
+    renderModerationAudit();
     renderChannels();
     syncSettings();
     syncCache();
@@ -2944,10 +3116,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  let webDetailPostId = "";
+
   async function openWebPostDetail(postId) {
     const detail = $("web-post-detail");
     const results = $("web-search-results");
     if (!detail || !postId) return;
+    webDetailPostId = postId;
     if (!catalogFeedData) await refreshCatalog();
     const entry = ((catalogFeedData && catalogFeedData.entries) || []).find(function (e) {
       return e.id === postId;
@@ -2963,10 +3138,36 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const cdata = await apiFetch("/api/catalog/comments?post_id=" + encodeURIComponent(postId));
       comments = cdata.comments || [];
     } catch (e) { comments = []; }
+    let overlay = null;
+    try {
+      overlay = await apiFetch("/api/catalog/posts/overlay?post_id=" +
+                               encodeURIComponent(postId));
+    } catch (e) { overlay = null; }
+    const isOp = !!(state && entry.author === state.identity_pk);
+    const effectiveDiscoverable = !!(overlay && overlay.effective &&
+                                     overlay.effective.discoverable);
+    const ownerControls = isOp ? '<div class="form-row" style="margin-top:8px">' +
+      '<button class="btn small ghost" data-action="web-post-discoverable" data-post-id="' +
+      esc(postId) + '" data-discoverable="' + (effectiveDiscoverable ? "false" : "true") + '">' +
+      (effectiveDiscoverable ? "Hide from channels" : "Make discoverable") + '</button>' +
+      '<button class="btn small danger" data-action="web-post-retract" data-post-id="' +
+      esc(postId) + '">Retract post</button></div>' : '';
     const commentHtml = comments.length ? comments.map(function (c) {
+      let moderation = "";
+      if (isOp) {
+        moderation = '<div class="form-row" style="margin-top:4px">' +
+          '<button class="btn small ghost" data-action="web-mod-hide" data-post-id="' +
+          esc(postId) + '" data-activity-id="' + esc(c.id || "") + '">Hide</button>';
+        if (c.author !== (state && state.identity_pk)) {
+          moderation += '<button class="btn small ghost" data-action="web-mod-ban" data-post-id="' +
+            esc(postId) + '" data-target-author="' + esc(c.author || "") +
+            '">Ban author</button>';
+        }
+        moderation += '</div>';
+      }
       return '<div class="comment-item"><div class="meta">' +
         esc(peerLabel(c.author)) + '</div><div class="comment-text">' +
-        linkifyText(c.text || "") + '</div></div>';
+        linkifyText(c.text || "") + '</div>' + moderation + '</div>';
     }).join("") : '<div class="hint">No comments yet.</div>';
     detail.classList.remove("hidden");
     if (results) results.classList.add("hidden");
@@ -2974,6 +3175,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       '</div><button class="btn small" data-action="web-search-back">Back to results</button></div>' +
       '<div class="item-sub mono">' + esc(entry.author || "") + '</div>' +
       '<div class="post-text" style="margin-top:10px">' + linkifyText(entry.text || "") + '</div>' +
+      ownerControls +
       '<div class="hint" style="margin-top:8px">Comments</div>' + commentHtml;
   }
 
@@ -3014,6 +3216,49 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       } else if (kind === "collection") {
         setTab("transfers");
       }
+    } else if (action === "web-mod-hide") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const activityId = el.getAttribute("data-activity-id") || "";
+      try {
+        await postJson("/api/moderation/action", {
+          action: "hide_comment", post_id: postId, activity_id: activityId
+        });
+        showToast("Comment hidden");
+        await refreshCatalog();
+        openWebPostDetail(postId || webDetailPostId);
+      } catch (e) { showToast(e.message || "Moderation failed", true); }
+    } else if (action === "web-mod-ban") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const target = el.getAttribute("data-target-author") || "";
+      try {
+        await postJson("/api/moderation/action", {
+          action: "ban_author", post_id: postId, target_author: target
+        });
+        showToast("Author banned from this post");
+        await refreshCatalog();
+        openWebPostDetail(postId || webDetailPostId);
+      } catch (e) { showToast(e.message || "Moderation failed", true); }
+    } else if (action === "web-post-discoverable") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const value = el.getAttribute("data-discoverable") === "true";
+      try {
+        await postJson("/api/catalog/posts/update", {
+          post_id: postId, discoverable: value
+        });
+        showToast(value ? "Post is now discoverable in channels"
+                        : "Post is no longer discoverable");
+        await refreshCatalog();
+        openWebPostDetail(postId);
+      } catch (e) { showToast(e.message || "Post update failed", true); }
+    } else if (action === "web-post-retract") {
+      const postId = el.getAttribute("data-post-id") || "";
+      try {
+        await postJson("/api/catalog/posts/retract", { post_id: postId });
+        showToast("Post retracted");
+        await refreshCatalog();
+        if ($("web-post-detail")) $("web-post-detail").classList.add("hidden");
+        if ($("web-search-results")) $("web-search-results").classList.remove("hidden");
+      } catch (e) { showToast(e.message || "Retract failed", true); }
     } else if (action === "web-search-back") {
       if ($("web-post-detail")) $("web-post-detail").classList.add("hidden");
       if ($("web-search-results")) $("web-search-results").classList.remove("hidden");
@@ -3138,6 +3383,76 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       if (!tag) return;
       if (webSelectedChannel === tag) webSelectedChannel = "";
       await postChannelAction("/api/channels/unsubscribe", { tag: tag }, "Channel unsubscribed");
+    } else if (action === "web-channel-block-tag") {
+      const tag = el.getAttribute("data-tag") || "";
+      const blocked = el.getAttribute("data-blocked") === "true";
+      try {
+        await postJson(blocked ? "/api/channels/block" : "/api/channels/unblock", {
+          target_type: "tag", target: tag
+        });
+        showToast(blocked ? "Tag blocked in channels" : "Tag unblocked in channels");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel block failed", true); }
+    } else if (action === "web-channel-block-author") {
+      const author = el.getAttribute("data-author") || "";
+      try {
+        await postJson("/api/channels/block", {
+          target_type: "author", target: author
+        });
+        showToast("Author blocked in channels");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel block failed", true); }
+    } else if (action === "web-channel-hide") {
+      const tag = el.getAttribute("data-tag") || "";
+      try {
+        await postJson("/api/channels/" + encodeURIComponent(tag) + "/action", {
+          action: "hide_post",
+          post_id: el.getAttribute("data-post-id") || "",
+          owner: el.getAttribute("data-owner") || ""
+        });
+        showToast("Post hidden from channel");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel action failed", true); }
+    } else if (action === "web-channel-ban") {
+      const tag = el.getAttribute("data-tag") || "";
+      try {
+        await postJson("/api/channels/" + encodeURIComponent(tag) + "/action", {
+          action: "ban_author",
+          target_author: el.getAttribute("data-author") || "",
+          owner: el.getAttribute("data-owner") || ""
+        });
+        showToast("Author banned from channel");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel action failed", true); }
+    } else if (action === "web-channel-undo") {
+      const tag = el.getAttribute("data-tag") || "";
+      const kind = el.getAttribute("data-kind") || "";
+      const key = el.getAttribute("data-key") || "";
+      try {
+        await postJson("/api/channels/" + encodeURIComponent(tag) + "/action", {
+          action: el.getAttribute("data-action-name") || "",
+          owner: el.getAttribute("data-owner") || "",
+          post_id: kind === "post" ? key : "",
+          target_author: kind === "author" ? key : ""
+        });
+        showToast("Channel moderation restored");
+        await refresh();
+      } catch (e) { showToast(e.message || "Channel action failed", true); }
+    } else if (action === "web-channel-manifest-publish") {
+      const tag = el.getAttribute("data-tag") || "";
+      const title = (($("web-channel-manifest-title") && $("web-channel-manifest-title").value) || "").trim();
+      const desc = (($("web-channel-manifest-desc") && $("web-channel-manifest-desc").value) || "").trim();
+      const rules = (($("web-channel-manifest-rules") && $("web-channel-manifest-rules").value) || "").trim();
+      const modsRaw = (($("web-channel-manifest-mods") && $("web-channel-manifest-mods").value) || "");
+      const moderators = modsRaw.split(",").map(function (x) { return x.trim(); }).filter(function (x) { return x.length > 0; });
+      try {
+        await postJson("/api/channels/manifest", {
+          tag: tag, title: title, description: desc, rules: rules,
+          moderators: moderators
+        });
+        showToast("Channel manifest published");
+        await loadWebChannelMeta(tag);
+      } catch (e) { showToast(e.message || "Manifest publish failed", true); }
     } else if (action === "web-channel-post") {
       const id = el.getAttribute("data-id") || "";
       const entry = (window.__webChannelEntries || []).find(function (e) { return e.id === id; });
@@ -3152,6 +3467,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '<div class="item-sub mono">' + esc(entry.author || "") + '</div>' +
           '<div class="post-text" style="margin-top:10px">' + linkifyText(entry.text || "") + '</div>';
       }
+    } else if (action === "refresh-moderation-audit") {
+      renderModerationAudit();
+      showToast("Moderation audit refreshed");
     } else if (action === "save-peer-policy") {
       const body = {
         message_policy: $("settings-message-policy") ? $("settings-message-policy").value : "following",

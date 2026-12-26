@@ -716,7 +716,8 @@ std::string Node::buildSyncStateJson()
         << ",\"retention_inventory\":" << inventory_json
         << ",\"peer_policy\":" << peerPolicyStateJson()
         << ",\"channels\":" << channels_json
-        << ",\"follow_records\":" << followRecordsSyncJson() << "}";
+        << ",\"follow_records\":" << followRecordsSyncJson()
+        << ",\"channel_blocks\":" << channelBlocksSyncJson() << "}";
     return out.str();
 }
 
@@ -988,8 +989,15 @@ void Node::applySyncStateJson(const std::string &json)
                         }
                     }
                 }
+                std::set<std::string> changed_blocked;
                 {
                     std::lock_guard<std::mutex> lock(m_peer_policy_mutex);
+                    for (const std::string &pk : blocked)
+                        if (!m_blocked_peers.count(pk))
+                            changed_blocked.insert(pk);
+                    for (const std::string &pk : m_blocked_peers)
+                        if (!blocked.count(pk))
+                            changed_blocked.insert(pk);
                     m_message_policy = mp;
                     m_comment_policy = cp;
                     m_allow_conversation = std::move(allow);
@@ -999,6 +1007,8 @@ void Node::applySyncStateJson(const std::string &json)
                         std::max<long long>(0, pp->getInt("updated_at", 0)));
                     savePeerPolicyLocked();
                 }
+                for (const std::string &pk : changed_blocked)
+                    recordSignedUserBan(pk, blocked.count(pk) != 0, m_daemon);
                 addActivity("policy", "Peer policy synced from linked device");
             }
         }
@@ -1022,6 +1032,21 @@ void Node::applySyncStateJson(const std::string &json)
             }
         }
     }
+    if (const Value *cb = root.get("channel_blocks")) {
+        if (cb->isArray() && m_catalog) {
+            const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+            std::lock_guard<std::mutex> clock(m_catalog_mutex);
+            for (const Value &cv : cb->array) {
+                if (!cv.isString() || cv.string.empty())
+                    continue;
+                bool changed = false;
+                std::string berr;
+                (void)m_catalog->applyChannelBlockEnvelope(cv.string, now,
+                                                           changed, nullptr,
+                                                           berr);
+            }
+        }
+    }
     if (const Value *ch = root.get("channels")) {
         if (ch->isObject()) {
             if (const Value *subs = ch->get("subscriptions")) {
@@ -1036,9 +1061,24 @@ void Node::applySyncStateJson(const std::string &json)
                             continue;
                         sub.added_at = static_cast<uint64_t>(
                             std::max<long long>(0, sv.getInt("added_at", 0)));
+                        sub.last_seen = static_cast<uint64_t>(
+                            std::max<long long>(0, sv.getInt("last_seen", 0)));
+                        sub.last_sync_at = static_cast<uint64_t>(
+                            std::max<long long>(0, sv.getInt("last_sync_at", 0)));
                         sub.include_in_main_feed =
                             sv.getBool("include_in_main_feed", false);
                         sub.muted = sv.getBool("muted", false);
+                        sub.push_enabled = sv.getBool("push", false);
+                        const long long lim = sv.getInt("cache_limit", 200);
+                        sub.cache_limit = static_cast<uint32_t>(
+                            std::min<long long>(2000, std::max<long long>(10, lim)));
+                        if (const Value *src = sv.get("sources")) {
+                            if (src->isObject()) {
+                                std::string raw = peeria::json::serialize(*src);
+                                if (!raw.empty() && raw.size() <= 16384)
+                                    sub.sources_json = raw;
+                            }
+                        }
                         parsed[sub.tag] = sub;
                     }
                     std::lock_guard<std::mutex> lock(m_channels_mutex);

@@ -25,6 +25,19 @@ enum class CatalogSyncType {
     ChannelPosts,
     WantEntry,
     Entry,
+    WantModeration,
+    Moderation,
+    WantUserBans,
+    UserBans,
+    WantPostOverlay,
+    PostOverlay,
+    WantChannelManifest,
+    ChannelManifests,
+    WantChannelActions,
+    ChannelActions,
+    WantChannelPush,
+    CancelChannelPush,
+    ChannelUpdate,
 };
 
 struct CatalogSyncMessage {
@@ -64,6 +77,33 @@ struct CatalogSyncMessage {
     /* Bounded single-entry fetch: WantEntry carries an entry id; Entry returns
        the raw signed entry JSON in items. */
     std::string entry_id;
+
+    /* Signed moderation records for a post (WantModeration {post_id};
+       Moderation {post_id, raw records in items, more}). */
+
+    /* Signed user-level ban/unban records owned by one identity
+       (WantUserBans {ban_owner}; UserBans {ban_owner, raw records in items,
+       more}). */
+    std::string ban_owner;
+
+    /* Author-signed post metadata update/retraction overlay for a post
+       (WantPostOverlay {post_id}; PostOverlay {post_id, raw records in items,
+       more}). */
+
+    /* Owner-signed curated channel manifests for a canonical tag
+       (WantChannelManifest {channel_tag, manifest_owner optional};
+       ChannelManifests {channel_tag, manifest_owner optional, raw records in
+       items, more}). */
+    std::string manifest_owner;
+
+    /* Owner/moderator-signed channel moderation actions for a canonical tag
+       (WantChannelActions {channel_tag, manifest_owner optional owner filter};
+       ChannelActions {channel_tag, manifest_owner optional, raw records in
+       items, more}). */
+
+    /* Explicit opt-in channel push: WantChannelPush/CancelChannelPush
+       {channel_tag}; ChannelUpdate {channel_tag, signed discoverable entry raw
+       JSON in items}. */
 };
 
 const char *catalogSyncTypeName(CatalogSyncType type);

@@ -11,6 +11,177 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.6.0 — 2026-12-26
+
+- **Signed moderation, delegation and ban records (0.6.0):**
+  - Added `common/moderation.*` with self-contained signed envelopes for
+    `peeria-moderation-grant-v1` (OP-authored delegation, post/global scope,
+    expiry), `peeria-moderation-revoke-v1` and
+    `peeria-moderation-action-v1` (`hide_comment`, `unhide_comment`,
+    `ban_author`, `unban_author`), including delegation-proof verification,
+    expiry/scope checks and revocation checks.
+  - `CatalogStores` persists grants/revocations/actions, applies signed
+    moderation overlays to comment listing, publish/import validation and FTS
+    comment search, supports post-scoped and global author bans, and exchanges
+    records through catalog sync `WantModeration`/`Moderation` frames.
+  - Peeria Node adds `GET /api/moderation?post_id=` and
+    `POST /api/moderation/grant|revoke|action`, signs records with the device
+    key, relays actions to post-swarm peers and runs the same enforcement.
+  - Desktop `AppController` adds moderation/delegation actions and Post detail
+    comment moderation controls plus moderation history with Restore
+    comment/Unban author and a Delegate moderator field; Web UI post detail
+    adds Hide/Ban author actions. Added signed user-level ban list records
+    (`peeria-user-ban-v1`, scopes `all|comments|messages`) stored/enforced by
+    the catalog store (`user_bans`), created automatically by Node
+    block/unblock and desktop block actions, with `GET /api/moderation/bans`.
+    Own-device peer-policy sync creates matching signed ban/unban records on
+    the receiving device (Node and desktop), block/unblock broadcasts
+    `UserBans` records to contacts/followers/following, and catalog sync adds
+    owner-scoped `WantUserBans`/`UserBans` transport plus automatic user-ban
+    pulls for newly imported post authors. Delegation records now sync with
+    posts: catalog moderation responses include grant records, applying a
+    delegated action persists its embedded grant proof, Node and desktop
+    broadcast post-scoped grants/revocations, and Post detail lists active
+    delegated moderators with a Revoke action. Added `test_moderation`,
+    `test_moderation_api` and p2ppd API coverage; `PEER_POLICIES.md`, `PLAN.md`
+    and `server/README.md` updated.
+- **Signed post metadata update and retraction records (0.6.0):**
+  - Added `common/post_update.*` (`peeria-post-update-v1`,
+    `peeria-post-retract-v1`): author-signed envelopes carrying complete
+    effective metadata snapshots (canonical hashtags, discoverability,
+    optional comment policy) or terminal retractions with optional reason,
+    verified against the original post author.
+  - Catalog store persists `post_overlays`, reindexes FTS/hashtags and
+    effective comment-policy enforcement, excludes retracted posts from feed
+    paging, search, channel tags/queries and new comments, and exposes
+    effective metadata/overlay queries.
+  - Catalog sync adds `WantPostOverlay`/`PostOverlay`; desktop/node clients
+    request overlays for imported posts/activity and broadcast author-signed
+    updates/retractions to post-swarm peers/author.
+  - Node adds `POST /api/catalog/posts/update`, `POST /api/catalog/posts/retract`
+    and `GET /api/catalog/posts/overlay`. Desktop Post detail adds a
+    discoverability toggle and Retract post action; Web UI post detail adds
+    Make discoverable/Hide from channels and Retract post buttons.
+  - Added `test_post_overlay` and extended `test_search_channels` API checks;
+    updated `SEARCH_CHANNELS.md`, `PLAN.md`, `server/README.md` and this log.
+- **Curated/owned channel manifests (0.6.0):**
+  - Added `common/channel_manifest.*` (`peeria-channel-manifest-v1`):
+    owner-signed manifests per canonical tag with title, description, rules,
+    monotonic sequence and delegated moderator identities, verified against
+    the owner envelope author.
+  - Catalog store persists `channel_manifests` per `(tag, owner)` with
+    stale/conflicting sequence rejection, tag/owner lookup/listing and
+    moderator authorization helper.
+  - Catalog sync adds `WantChannelManifest`/`ChannelManifests` with optional
+    owner filter and tag/owner verification; desktop and Node request/broadcast
+    own manifests across contacts/followers/following.
+  - Node adds `POST /api/channels/manifest` and
+    `GET /api/channels/<tag>/manifest`; desktop AppController gains
+    `channelManifests`/`publishChannelManifest`, and the Channels page lists
+    curated manifests with a Manifest publish/update dialog.
+  - Added `test_channel_manifest` and extended `test_search_channels` API
+    checks; updated `SEARCH_CHANNELS.md`, `PLAN.md`, `server/README.md` and
+    this log.
+- **Delegated channel moderation actions (0.6.0):**
+  - Added `peeria-channel-action-v1` (`ChannelAction`) for channel-scoped
+    `hide_post`/`unhide_post` and `ban_author`/`unban_author`, signed by the
+    manifest owner or a listed moderator with embedded manifest proof; store
+    revalidates against the current manifest so removed moderators are
+    rejected.
+  - Catalog store persists `channel_actions` and filters channel listings
+    (`entriesByHashtag`) by latest per-post hide/unhide and per-author
+    ban/unban state; effective state is reversible via newer actions.
+  - Catalog sync adds `WantChannelActions`/`ChannelActions`; desktop and Node
+    request/broadcast actions.
+  - Node adds `POST /api/channels/<tag>/action` and
+    `GET /api/channels/<tag>/actions`; desktop AppController adds
+    `channelActions`/`moderateChannelPost` and the Channels page exposes
+    Hide post/Ban author controls plus a Channel moderation list with
+    Restore/Unban.
+  - Extended `test_channel_manifest` and `test_search_channels` API checks;
+    updated `SEARCH_CHANNELS.md`, `PLAN.md`, `server/README.md` and this log.
+  - Web UI Channels page shows curated manifests with a publish form, channel
+    Hide post/Ban author controls for authorized curators/moderators and a
+    Channel moderation restore/unban list.
+- **Unified moderation audit views (0.6.0):**
+  - Catalog store `listModerationAudit` unions signed grants, revocations,
+    moderation actions, user-level bans, channel actions and channel manifests
+    newest-first with action/actor/post/channel filters and validation.
+  - Node adds `GET /api/moderation/audit?limit=&action=&actor=&post_id=&channel=`;
+    Web UI Settings gains a Moderation audit card with refresh, and desktop
+    `AppController` caches the audit for a Settings moderation audit list.
+- **Signed private channel tag/author block records (0.6.0):**
+  - Added `common/channel_block.*` (`peeria-channel-block-v1`):
+    identity-signed block/unblock records for canonical channel tags or
+    author identities, stored in `channel_blocks` with monotonic sequence and
+    stale/conflict validation and included in the unified moderation audit.
+  - Channel queries (`entriesByHashtag`, `listHashtags`) accept an optional
+    viewer owner and hide blocked tags/authors for that owner without
+    affecting other identities; Node channel endpoints/search use the local
+    identity as viewer.
+  - Channel block records sync only across the owner's own devices (Node
+    encrypted own-device state `channel_blocks`, desktop `OwnDeviceSyncState`
+    `channel_blocks` raw envelopes) and are exposed via
+    `GET /api/channels/blocks`, `POST /api/channels/block` and
+    `POST /api/channels/unblock`.
+  - Desktop `AppController` adds `channelBlocks`, `isChannelBlocked` and
+    `setChannelBlock`; Channels page adds a Block tag toggle and Hide author
+    control. Web UI Channels adds Block/Unblock tag and Block author controls.
+  - Added `test_channel_block`, extended `test_search_channels` and
+    `test_peer_policies_api`; updated `SEARCH_CHANNELS.md`, `PLAN.md` and
+    `server/README.md`.
+- **Opt-in channel push updates (0.6.0):**
+  - Added catalog sync `WantChannelPush`/`CancelChannelPush`/`ChannelUpdate`
+    frames and `channel_push_subscribers` persistence; senders only push to
+    peers that explicitly opted in to a tag.
+  - `CatalogSyncSession` verifies pushed signed entries, requires discoverable
+    metadata containing the pushed tag and imports them into the channel cache.
+  - Desktop/Node channel subscriptions persist/sync `push` opt-in; desktop
+    announces subscriptions to contacts and broadcasts `ChannelUpdate` when
+    publishing discoverable tagged posts. Node announces subscriptions to
+    contacts, broadcasts updates on published posts and relay-ingested
+    discoverable entries, and records/removes peer push subscribers.
+  - Channels pages (desktop/Web UI) add a Push updates toggle; Node subscription
+    API accepts/returns `push`.
+  - Added `test_channel_push` and extended `test_search_channels` /
+    `test_peer_policies_api`; updated docs.
+- **Privacy-preserving channel retrieval (0.6.0):**
+  - Node adds server-side `POST /api/channels/fetch-relay`: fetches a canonical
+    tag feed from an HTTP(S) relay with optional API token, verifies signed
+    discoverable entries, ingests them into the channel cache, prunes
+    subscribed cache limits and broadcasts push updates. The client device no
+    longer has to contact third-party relays directly.
+  - Node supports optional outbound proxy configuration (`--socks-proxy`,
+    `PEERIA_SOCKS_PROXY`, `socks_proxy` key; `socks5h://host:port`, `http://`
+    or bare host:port) applied to relay fetches for Tor/Orbot/SOCKS5 routing.
+  - Desktop channel relay fetches honor an optional persisted relay proxy
+    (`channel_relay_proxy` preference, `setChannelRelayProxy`, Settings
+    "Save proxy" field) using Qt `QNetworkProxy` HTTP/SOCKS5 proxy support.
+  - Extended `test_search_channels` with a mock-relay API fetch/token/ingest
+    test and proxy wiring checks; updated `SEARCH_CHANNELS.md`, `PLAN.md`,
+    `server/README.md` and this log.
+  - Node relay fetch now records per-subscription source status/cursors
+    (`relay:<base>`, ok/status/error/fetched/added/cursor/next/more/timestamps)
+    for own-device sync/UI parity, returns the `source` object in responses,
+    and filters locally blocked authors from fetched entries, channel queries,
+    channel-inclusive feed and search results.
+- **Channel unread indicators, per-channel cache retention and source status:**
+  - Channel subscriptions now persist `added_at`, `last_seen`, `last_sync_at`
+    and per-channel `cache_limit` (default 100; configurable in Settings),
+    sync across own devices including Node storage, and drive unread/new
+    counts in the Channels page and search subscription labels.
+  - Desktop prunes channel cache memory/SQLite `channel_entries`/tag index/FTS
+    rows to the per-channel limit, exposes per-channel retention and cache/source
+    status, and lets Settings change the default retention for new channels.
+  - Node subscribes accept/return/persist/sync `cache_limit` and prune
+    channel cache entries after relay ingestion accordingly.
+  - Per-source channel status and cursors: subscriptions persist/sync a
+    `sources` map with relay/peer kind, label, HTTP/network status, error,
+    fetched/new counts, cursor (newest ts/id), older page cursor and last
+    sync/OK timestamps; relay fetches record per-relay status/cursor and
+    failures, peer refresh records aggregate peer status/cursor, and the
+    Channels page shows per-source status rows (`channelSourceDetails`).
+
 ## 0.5.0 — 2026-12-26
 
 - **Peer relations, message/comment policies, search and open hashtag channels:**

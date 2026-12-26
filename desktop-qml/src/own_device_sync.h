@@ -50,9 +50,11 @@ struct OwnDeviceSyncState {
     QJsonObject peerPolicy;
     QJsonArray channels;
     QJsonArray followRecords;
+    QJsonArray channelBlocks;
     bool hasPeerPolicy = false;
     bool hasChannels = false;
     bool hasFollowRecords = false;
+    bool hasChannelBlocks = false;
 };
 
 struct OwnDeviceSyncChunkAssembly {

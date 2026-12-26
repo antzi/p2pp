@@ -26,7 +26,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.5.0"
+#define PEERIA_VERSION "0.6.0"
 #endif
 
 namespace {
@@ -1135,6 +1135,14 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                  ",\"contact_shares\":" + node.contactSharesJson() +
                                  ",\"fork_warnings\":" + forkWarningsJson(snap) + "}\n");
     }
+    if (path == "/api/catalog/posts/overlay" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        std::string response, err;
+        if (!node.catalogPostOverlayJson(post_id, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/feed" && method == "GET") {
         size_t limit = 50;
         uint64_t before_ts = 0;
@@ -1491,6 +1499,42 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, node.channelsJson(limit) + "\n");
     }
     if (path.rfind("/api/channels/", 0) == 0 &&
+        path.size() > strlen("/api/channels/actions") &&
+        path.compare(path.size() - 8, 8, "/actions") == 0 &&
+        method == "GET") {
+        std::string tag = urlDecode(path.substr(strlen("/api/channels/")));
+        tag.resize(tag.size() - 8);
+        if (tag.find('/') != std::string::npos)
+            return jsonError(400, "invalid hashtag channel");
+        std::string owner;
+        auto oit = req.query.find("owner");
+        if (oit != req.query.end())
+            owner = oit->second;
+        size_t limit = 200;
+        auto lit = req.query.find("limit");
+        if (lit != req.query.end()) {
+            const long v = std::strtol(lit->second.c_str(), nullptr, 10);
+            if (v > 0) limit = static_cast<size_t>(v);
+        }
+        std::string response, err;
+        if (!node.channelActionsJson(tag, owner, limit, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path.rfind("/api/channels/", 0) == 0 &&
+        path.size() > strlen("/api/channels/manifest") &&
+        path.compare(path.size() - 9, 9, "/manifest") == 0 &&
+        method == "GET") {
+        std::string tag = urlDecode(path.substr(strlen("/api/channels/")));
+        tag.resize(tag.size() - 9);
+        if (tag.find('/') != std::string::npos)
+            return jsonError(400, "invalid hashtag channel");
+        std::string response, err;
+        if (!node.channelManifestsJson(tag, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/channels/", 0) == 0 &&
         path.size() > strlen("/api/channels/posts") &&
         path.compare(path.size() - 6, 6, "/posts") == 0 &&
         method == "GET") {
@@ -1542,11 +1586,48 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/channels/subscriptions" && method == "GET") {
         return jsonResponse(200, node.channelSubscriptionsJson() + "\n");
     }
+    if (path == "/api/channels/blocks" && method == "GET") {
+        return jsonResponse(200, node.channelBlocksJson() + "\n");
+    }
     if (path == "/api/peer-policy" && method == "GET") {
         return jsonResponse(200, node.peerPolicyJson() + "\n");
     }
     if (path == "/api/relations" && method == "GET") {
         return jsonResponse(200, node.peerRelationsJson() + "\n");
+    }
+    if (path == "/api/moderation" && method == "GET") {
+        auto pit = req.query.find("post_id");
+        const std::string post_id = pit == req.query.end() ? std::string() : pit->second;
+        std::string response, err;
+        if (!node.moderationRecordsJson(post_id, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/moderation/audit" && method == "GET") {
+        auto q = [&](const char *key) {
+            auto it = req.query.find(key);
+            return it == req.query.end() ? std::string() : it->second;
+        };
+        size_t limit = 100;
+        const std::string lim = q("limit");
+        if (!lim.empty()) {
+            const long v = std::strtol(lim.c_str(), nullptr, 10);
+            if (v > 0) limit = static_cast<size_t>(v);
+        }
+        std::string response, err;
+        if (!node.moderationAuditJson(limit, q("action"), q("actor"),
+                                      q("post_id"), q("channel"), response,
+                                      err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/moderation/bans" && method == "GET") {
+        auto oit = req.query.find("owner");
+        const std::string owner = oit == req.query.end() ? std::string() : oit->second;
+        std::string response, err;
+        if (!node.moderationBanRecordsJson(owner, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
     }
     if (path == "/api/messages/requests" && method == "GET") {
         return jsonResponse(200, node.messageRequestsJson() + "\n");
@@ -1671,6 +1752,87 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response + "\n");
     }
+    if (path.rfind("/api/channels/", 0) == 0 &&
+        path.size() > strlen("/api/channels/action") &&
+        path.compare(path.size() - 7, 7, "/action") == 0 &&
+        method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot create channel actions");
+        std::string tag = urlDecode(path.substr(strlen("/api/channels/")));
+        tag.resize(tag.size() - 7);
+        if (tag.find('/') != std::string::npos)
+            return jsonError(400, "invalid hashtag channel");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        std::string response, err;
+        if (!node.createChannelAction(
+                tag, cbody.getString("owner", ""),
+                cbody.getString("action", ""),
+                cbody.getString("post_id", ""),
+                cbody.getString("target_author", ""), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/channels/manifest" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot publish channel manifests");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        std::vector<std::string> moderators;
+        if (const Value *mv = cbody.get("moderators")) {
+            if (!mv->isArray())
+                return jsonError(400, "moderators must be an array");
+            for (const Value &item : mv->array) {
+                if (!item.isString())
+                    return jsonError(400, "moderator entries must be strings");
+                moderators.push_back(item.string);
+            }
+        }
+        std::string response, err;
+        if (!node.publishChannelManifest(
+                cbody.getString("tag", ""), cbody.getString("title", ""),
+                cbody.getString("description", ""),
+                cbody.getString("rules", ""), moderators, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if ((path == "/api/channels/block" || path == "/api/channels/unblock") &&
+        method == "POST") {
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        std::string response, err;
+        if (!node.setChannelBlock(cbody.getString("target_type", ""),
+                                  cbody.getString("target", ""),
+                                  path == "/api/channels/block", response,
+                                  err))
+            return jsonError(400, err);
+        return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/channels/fetch-relay" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot fetch channel relays");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        std::string response, err;
+        if (!node.fetchChannelFromRelay(cbody.getString("url", ""),
+                                        cbody.getString("tag", ""),
+                                        cbody.getString("token", ""),
+                                        response, err)) {
+            const bool upstream =
+                err.rfind("relay request failed", 0) == 0 ||
+                err.rfind("relay returned", 0) == 0;
+            return jsonError(upstream ? 502 : 400, err);
+        }
+        return jsonResponse(200, response);
+    }
     if (path == "/api/channels/ingest" && method == "POST") {
         std::string raw_entry;
         if (const Value *entry = body.get("entry")) {
@@ -1717,6 +1879,38 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                   body.getBool("muted", false), response, err))
             return jsonError(400, err);
         return jsonResponse(200, response + "\n");
+    }
+    if (path == "/api/moderation/grant" && method == "POST") {
+        const uint64_t expires_at = static_cast<uint64_t>(
+            std::max<long long>(0, body.getInt("expires_at", 0)));
+        std::string response, err;
+        if (!node.createModerationGrant(
+                body.getString("moderator", ""),
+                body.getString("scope", ""),
+                body.getString("post_id", ""), expires_at, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/moderation/revoke" && method == "POST") {
+        const uint64_t seq = static_cast<uint64_t>(
+            std::max<long long>(0, body.getInt("seq", 0)));
+        std::string response, err;
+        if (!node.revokeModerationGrant(body.getString("grant_id", ""), seq,
+                                        response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/moderation/action" && method == "POST") {
+        std::string response, err;
+        if (!node.createModerationAction(
+                body.getString("action", ""),
+                body.getString("author", ""),
+                body.getString("post_id", ""),
+                body.getString("activity_id", ""),
+                body.getString("target_author", ""),
+                body.getString("delegation", ""), response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
     }
     if (path == "/api/link-preview/resolve") {
         const std::string url = body.getString("url", "");
@@ -2448,6 +2642,50 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         if (!node.publishCatalogPost(text, media, repost_of, response, err,
                                      cbody.getBool("discoverable", false),
                                      comment_policy))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/posts/update" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot update catalog posts");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        const std::string post_id = cbody.getString("post_id", "");
+        std::vector<std::string> hashtags;
+        const bool has_hashtags = cbody.get("hashtags") != nullptr;
+        if (const Value *hv = cbody.get("hashtags")) {
+            if (!hv->isArray())
+                return jsonError(400, "hashtags must be an array");
+            for (const Value &item : hv->array) {
+                if (!item.isString())
+                    return jsonError(400, "hashtag entries must be strings");
+                hashtags.push_back(item.string);
+            }
+        }
+        const bool has_discoverable = cbody.get("discoverable") != nullptr;
+        const bool discoverable = cbody.getBool("discoverable", false);
+        const std::string comment_policy =
+            cbody.getString("comment_policy", "");
+        std::string response, err;
+        if (!node.updateCatalogPost(post_id, has_discoverable, discoverable,
+                                    has_hashtags, hashtags, comment_policy,
+                                    response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/posts/retract" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot retract catalog posts");
+        Value cbody;
+        std::string cparse_error;
+        if (!parseJsonBody(req, cbody, cparse_error))
+            return jsonError(400, cparse_error);
+        const std::string post_id = cbody.getString("post_id", "");
+        const std::string reason = cbody.getString("reason", "");
+        std::string response, err;
+        if (!node.retractCatalogPost(post_id, reason, response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

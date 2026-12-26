@@ -29,6 +29,10 @@ add_executable(p2ppd
     src/worker_controller.cpp
     src/endorsements.cpp
     src/peer_policy.cpp
+    src/moderation.cpp
+    src/post_overlay.cpp
+    src/channel_manifest.cpp
+    src/channel_relay.cpp
     src/node.cpp
     src/companion.cpp
     src/http_server.cpp

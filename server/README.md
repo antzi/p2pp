@@ -188,6 +188,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --companion-api-token T API token for the paired companion node (if required)
 --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)
 --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)
+--socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches (e.g. socks5h://127.0.0.1:9050)
 --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)
 --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)
 --worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to provider commands
@@ -209,7 +210,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_CACHE_QUOTA_MB`, `PEERIA_DHT_ASSIST`, `PEERIA_PARENT_TUNNEL`,
 `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
 `PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`,
-`PEERIA_LINK_PREVIEWS`, `PEERIA_WORKER_PROVIDER`,
+`PEERIA_SOCKS_PROXY`, `PEERIA_LINK_PREVIEWS`, `PEERIA_WORKER_PROVIDER`,
 `PEERIA_WORKER_PROVISIONER_ENV_FILE`, `PEERIA_WORKER_DAILY_PROVISION_LIMIT`,
 `PEERIA_WORKER_PRIMARY_HOST`. Optional video-link resolution also honours
 `PEERIA_YTDLP_BIN` (otherwise `yt-dlp` is looked up on `PATH`; if missing,
@@ -258,7 +259,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
 | GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply activity records for a post, oldest-first |
 | POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post; exchanged only within the post swarm, never in author feeds |
-| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments excluded from the main feed) with cursor pagination and author feed heads |
+| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments excluded from the main feed; retracted posts excluded) with cursor pagination and author feed heads |
+| GET | `/api/catalog/posts/overlay` | `?post_id=<64 hex>` | Effective hashtags/discoverability/comment policy plus signed update/retraction overlay and retracted status |
 | GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
 | GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
 | GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking and progressively serves still-downloading audio/video by requesting/awaiting only the blocks needed for the requested range). If API token auth is on, use `?token=<token>` in media URLs. |
@@ -270,6 +272,12 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | GET | `/api/search` | `?q=<text>&scope=all\|posts\|tags\|comments\|people\|messages\|files&limit=N` | Local FTS5 catalog search (posts, comments, collections, hashtags, contacts, messages) with Unicode hashtag canonicalization and discoverability-aware tag results |
 | GET | `/api/peer-policy` | — | Current message/comment audience policies, `allow_conversation`, `blocked` and `declined_requests` state (persisted mode 0600) |
 | GET | `/api/relations` | — | Current relation model sets: `followers`, `following`, `friends` (follower/followee signed follow records + contacts) with names |
+| GET | `/api/moderation` | `?post_id=<64 hex>` | Signed moderation actions/grants/revocations applicable to a post (hidden comments, banned authors, revokes, relevant user bans) |
+| GET | `/api/moderation/bans` | optional `?owner=<64 hex>` | Signed user-level ban/unban records owned by this identity (default owner=self); also exchanged via catalog sync `WantUserBans`/`UserBans` |
+| GET | `/api/moderation/audit` | optional `?limit=N&action=&actor=&post_id=&channel=` | Unified newest-first audit of signed moderation actions, grants/revocations, user-level bans, channel actions and channel manifests |
+| POST | `/api/moderation/grant` | `{"moderator":"<64 hex>","scope":"all"\|"post","post_id":"<64 hex>","expires_at":N}` | OP-signed delegation grant for a moderator (embedded as proof in delegated actions) |
+| POST | `/api/moderation/revoke` | `{"grant_id":"<64 hex>","seq":N}` | Revoke a previously issued moderation grant |
+| POST | `/api/moderation/action` | `{"action":"hide_comment\|unhide_comment\|ban_author\|unban_author","author":"<64 hex>","post_id":"<64 hex>","activity_id":"<64 hex>","target_author":"<64 hex>","delegation":"<grant envelope>"}` | Sign/store a moderation action (author defaults to self; delegated actions require a valid grant proof), enforce it on comments and relay to post-swarm peers |
 | POST | `/api/peer-policy` | partial policy JSON (`message_policy`, `comment_policy`, `allow_conversation`, `blocked`, `declined_requests`) | Update peer reception/comment policies; syncs to own devices and persists |
 | GET | `/api/messages` | `?peer=<hex>` | Local message log with parsed `text` and embedded `media` (optionally filtered) |
 | GET | `/api/messages/requests` | — | Pending message requests (non-blocked, non-declined senders not directly allowed by policy/allowlist) |
@@ -279,9 +287,17 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/messages/remove-allow-conversation` | `{"peer":"<64 hex>"}` | Remove a peer from the Allow conversation list |
 | GET | `/api/channels` | optional `?limit=N` | Discoverable hashtag channels aggregated from signed entries/relay cache |
 | GET | `/api/channels/<tag>/posts` | `?limit=N&before_ts=&before_id=` | Signed discoverable posts for a canonical hashtag channel (newest-first cursor paging) |
+| POST | `/api/channels/fetch-relay` | `{"url":"https://relay.example","tag":"#hashtag","token":"optional relay API token"}` | Node-side relay fetch (client device does not contact third-party relay directly): validates HTTP(S) URL, fetches `/api/channels/<tag>/posts`, verifies signed discoverable entries, ingests/prunes/pushes, updates subscribed channel `sources` status/cursors and returns fetched entries + `source` status |
 | POST | `/api/channels/ingest` | signed feed entry object or `{"entry":{…}}` | Relay ingestion of a signed discoverable hashtag post; verifies signature, signed `discoverable` flag and hashtags, dedupes |
-| GET | `/api/channels/subscriptions` | — | Private local channel subscriptions (`tag`, `added_at`, `include_in_main_feed`, `muted`) |
-| POST | `/api/channels/subscribe` | `{"tag":"#hashtag","include_in_main_feed":false}` | Subscribe locally/private (never published in profile/catalog; synced only across own devices) |
+| GET | `/api/channels/<tag>/manifest` | — | Owner-signed curated channel manifests for a canonical tag (title, description, rules, moderators, seq, raw) |
+| POST | `/api/channels/manifest` | `{"tag":"#hashtag","title":"…","description":"…","rules":"…","moderators":["<64 hex>"]}` | Publish/update this identity's signed curated channel manifest (`peeria-channel-manifest-v1`) and broadcast it through catalog sync |
+| GET | `/api/channels/<tag>/actions` | optional `?owner=<64 hex>&limit=N` | Signed channel moderation actions (hide/unhide post, ban/unban author) and history |
+| POST | `/api/channels/<tag>/action` | `{"action":"hide_post","post_id":"<64 hex>"}` or `{"action":"ban_author","target_author":"<64 hex>","owner":"<owner pk optional>"}` | Owner/moderator-signed channel action (`peeria-channel-action-v1`); moderator actions embed the manifest proof and are checked against the current manifest |
+| GET | `/api/channels/blocks` | — | Identity-signed private channel tag/author block records (synced across own devices only) |
+| POST | `/api/channels/block` | `{"target_type":"tag","target":"#hashtag"}` or `{"target_type":"author","target":"<64 hex>"}` | Create a signed private block record; hides the tag/author in this identity's channel queries |
+| POST | `/api/channels/unblock` | same as block | Create a newer signed unblock record |
+| GET | `/api/channels/subscriptions` | — | Private local channel subscriptions (`tag`, `added_at`, `last_seen`, `last_sync_at`, `include_in_main_feed`, `muted`, `cache_limit`, `sources`) |
+| POST | `/api/channels/subscribe` | `{"tag":"#hashtag","include_in_main_feed":false,"cache_limit":100,"push":false,"sources":{...}}` | Subscribe locally/private (never published in profile/catalog; synced only across own devices); optional per-channel cache retention limit (10–2000, default 200 on Node), explicit opt-in `push` channel updates (sends `WantChannelPush`/`CancelChannelPush` to contacts) and synced per-source status/cursor map |
 | POST | `/api/channels/unsubscribe` | `{"tag":"#hashtag"}` | Unsubscribe from a channel |
 | POST | `/api/channels/include-main` | `{"tag":"#hashtag","enabled":true}` | Toggle merging a subscribed channel into the main feed |
 | POST | `/api/channels/mute` | `{"tag":"#hashtag","muted":true}` | Toggle channel mute |
@@ -298,6 +314,8 @@ All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 | POST | `/api/endorsements/withdraw` | `{"id":"<64 hex>","reason":"…"}` | Endorser-only signed withdrawal; propagates to subject/contacts/linked devices |
 | POST | `/api/contacts/auto-download` | `{"pk":"<hex64>","enabled":true}` | Toggle per-contact catalog collection auto-fetch |
 | POST | `/api/catalog/posts` | `{"text":"…","media":[…],"repost_of":"<entry id>","discoverable":false,"comment_policy":"anyone\|nobody\|followers\|following\|followers+following\|friends"}` | Queue a signed catalog post/share entry (sealed within ~1s); canonical hashtags, effective channel `discoverable` flag and `comment_policy` (defaults to the node's account comment policy) are signed into `extra`; `repost_of` must reference a locally held post and carries a signed `referenced_author` hint so contacts resolve the original post/feed from the sharer |
+| POST | `/api/catalog/posts/update` | `{"post_id":"<64 hex>","hashtags":["tag"],"discoverable":true,"comment_policy":"friends"}` | Author-signed metadata update overlay (`peeria-post-update-v1`); unspecified fields preserve effective metadata; broadcast to post-swarm peers |
+| POST | `/api/catalog/posts/retract` | `{"post_id":"<64 hex>","reason":"…"}` | Author-signed terminal retraction (`peeria-post-retract-v1`); hides the post from feed/search/channels and rejects new comments |
 | POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"","text":"…","media":[…]}` | Publish a signed comment; enforces the post's signed comment audience (OP always allowed), attaching/verifying signed follow/unfollow proofs for restricted audiences |
 | POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"<optional comment id>","text":"…","media":[…]}` | Publish a signed post-swarm comment/reply activity record; target post and parent must be held locally; never enters author feeds |
 | POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false,"scope":"content|post"}` | Publish signed post-swarm activity: `scope:"content"` stores a `reaction`; `scope:"post"` stores an `assessment` (trust/doubt/quality signals) |

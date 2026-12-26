@@ -4,6 +4,10 @@
 #include "collection.h"
 #include "feed.h"
 #include "post_activity.h"
+#include "moderation.h"
+#include "post_update.h"
+#include "channel_manifest.h"
+#include "channel_block.h"
 #include "peer_policy.h"
 
 #include <cstdint>
@@ -82,6 +86,34 @@ struct HashtagCount {
 
 /* Persistent SQLite catalog: append-only feed segments/entries and immutable
    signed collection manifests. Independent of the active transfer table. */
+struct StoredChannelManifest {
+    channel::ChannelManifest manifest;
+    std::string raw;
+};
+
+struct StoredChannelAction {
+    channel::ChannelAction action;
+    std::string raw;
+};
+
+struct StoredChannelBlock {
+    channel::ChannelBlockRecord record;
+    std::string raw;
+};
+
+struct ModerationAuditEntry {
+    std::string kind; /* grant|revoke|action|user_ban|channel_action|channel_manifest */
+    std::string action;
+    std::string actor;
+    std::string post_id;
+    std::string activity_id;
+    std::string target_author;
+    std::string channel_tag;
+    uint64_t issued_at = 0;
+    uint64_t seq = 0;
+    std::string raw;
+};
+
 class CatalogStore {
 public:
     explicit CatalogStore(const std::string &path);
@@ -172,7 +204,8 @@ public:
                            std::vector<CollectionMeta> &out,
                            std::string &error) const;
     bool listHashtags(size_t limit, bool discoverable_only,
-                      std::vector<HashtagCount> &out, std::string &error) const;
+                      std::vector<HashtagCount> &out, std::string &error,
+                      const std::string &viewer_owner = "") const;
 
     /* Signed follow/unfollow records (latest sequence per pair). */
     bool applyFollowRecordEnvelope(const std::string &raw_envelope,
@@ -198,6 +231,107 @@ public:
                                  std::vector<std::string> &raws,
                                  std::string &error) const;
 
+    /* Signed moderation grants/revocations/actions and comment overlay. */
+    bool applyModerationRecordEnvelope(const std::string &raw_envelope,
+                                       uint64_t now, bool &changed,
+                                       std::string &error);
+    bool listModerationRecordsForPost(const std::string &post_id,
+                                      size_t limit,
+                                      std::vector<std::string> &raws,
+                                      std::string &error) const;
+    bool listModerationActionsForPost(
+        const std::string &post_id, size_t limit,
+        std::vector<moderation::ModerationAction> &out,
+        std::string &error) const;
+    struct ModerationGrantStatus {
+        moderation::ModerationGrant grant;
+        bool revoked = false;
+    };
+    bool listModerationGrantsForPost(
+        const std::string &post_id,
+        std::vector<ModerationGrantStatus> &out, std::string &error) const;
+    bool getModerationGrant(const std::string &grant_id,
+                            moderation::ModerationGrant &out,
+                            std::string &error) const;
+    bool listUserBanRecords(const std::string &owner, size_t limit,
+                            std::vector<std::string> &raws,
+                            std::string &error) const;
+
+    /* Author-signed post metadata update / retraction overlay. */
+    bool applyPostOverlayEnvelope(const std::string &raw_envelope, uint64_t now,
+                                  bool &changed,
+                                  post::PostOverlayRecord *parsed,
+                                  std::string &error);
+    bool getPostOverlay(const std::string &post_id,
+                        post::PostOverlayRecord &out, bool &exists,
+                        std::string &error) const;
+    bool getPostOverlayRaw(const std::string &post_id, std::string &raw,
+                           bool &exists, std::string &error) const;
+    bool isPostRetracted(const std::string &post_id, bool &retracted,
+                         std::string &error) const;
+    bool effectivePostMetadata(const std::string &post_id, PostMetadata &out,
+                               bool &retracted, std::string &error) const;
+
+    /* Owner-signed curated/owned channel manifests. */
+    bool applyChannelManifestEnvelope(const std::string &raw_envelope,
+                                      uint64_t now, bool &changed,
+                                      channel::ChannelManifest *parsed,
+                                      std::string &error);
+    bool getChannelManifest(const std::string &tag,
+                            const std::string &owner,
+                            channel::ChannelManifest &out, bool &exists,
+                            std::string &error) const;
+    bool listChannelManifests(const std::string &tag_filter,
+                              const std::string &owner_filter, size_t limit,
+                              std::vector<StoredChannelManifest> &out,
+                              std::string &error) const;
+    bool getChannelManifestRaw(const std::string &tag,
+                               const std::string &owner, std::string &raw,
+                               bool &exists, std::string &error) const;
+    bool applyChannelActionEnvelope(const std::string &raw_envelope,
+                                    uint64_t now, bool &changed,
+                                    channel::ChannelAction *parsed,
+                                    std::string &error);
+    bool listChannelActions(const std::string &tag_filter,
+                            const std::string &owner_filter, size_t limit,
+                            std::vector<StoredChannelAction> &out,
+                            std::string &error) const;
+
+    /* Identity-signed private channel tag/author block records. */
+    bool applyChannelBlockEnvelope(const std::string &raw_envelope,
+                                   uint64_t now, bool &changed,
+                                   channel::ChannelBlockRecord *parsed,
+                                   std::string &error);
+    bool getChannelBlock(const std::string &owner,
+                         const std::string &target_type,
+                         const std::string &target,
+                         channel::ChannelBlockRecord &out, bool &exists,
+                         std::string &error) const;
+    bool listChannelBlocks(const std::string &owner, size_t limit,
+                           std::vector<StoredChannelBlock> &out,
+                           std::string &error) const;
+
+    /* Explicit opt-in channel push subscribers (peer identities that asked
+       to receive ChannelUpdate pushes for a canonical tag). */
+    bool addChannelPushSubscriber(const std::string &tag,
+                                  const std::string &peer_pk_hex,
+                                  uint64_t now, std::string &error);
+    bool removeChannelPushSubscriber(const std::string &tag,
+                                     const std::string &peer_pk_hex,
+                                     std::string &error);
+    bool listChannelPushSubscribers(const std::string &tag,
+                                    std::vector<std::string> &out,
+                                    std::string &error) const;
+
+    /* Unified signed moderation audit across standard, user-ban and channel
+       records, newest first with optional filters. */
+    bool listModerationAudit(size_t limit, const std::string &action_filter,
+                             const std::string &actor_filter,
+                             const std::string &post_id_filter,
+                             const std::string &channel_filter,
+                             std::vector<ModerationAuditEntry> &out,
+                             std::string &error) const;
+
     /* Channel/relay cache: signed entries discovered through hashtag channels
        or single-entry fetch. Kept separate from followed-author feeds. */
     bool addChannelEntry(const FeedEntry &entry, const std::string &raw,
@@ -211,7 +345,8 @@ public:
     bool entriesByHashtag(const std::string &tag, bool discoverable_only,
                           size_t limit, const FeedCursor &before,
                           std::vector<FeedEntry> &out, FeedCursor &next,
-                          bool &more, std::string &error) const;
+                          bool &more, std::string &error,
+                          const std::string &viewer_owner = "") const;
 
     /* Verify and store an immutable collection manifest. */
     bool addCollection(const CollectionManifest &manifest, uint64_t now,

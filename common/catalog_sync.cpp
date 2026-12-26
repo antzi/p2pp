@@ -1,9 +1,14 @@
 #include "catalog_sync.h"
+#include "moderation.h"
+#include "post_update.h"
+#include "channel_manifest.h"
 #include "catalog_protocol.h"
 #include "collection_content.h"
 #include "json.h"
 #include "hashtags.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <set>
 
@@ -23,6 +28,13 @@ constexpr size_t kMaxItems = 64;
 constexpr size_t kMaxIds = 64;
 constexpr uint32_t kMaxSegmentLimit = 64;
 constexpr uint32_t kDefaultSegmentBatch = 8;
+
+std::string lower(std::string s)
+{
+    for (char &c : s)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
+}
 
 bencode_t *makeString(const std::string &s)
 {
@@ -83,6 +95,19 @@ const char *catalogSyncTypeName(CatalogSyncType type)
     case CatalogSyncType::ChannelPosts: return "channel_posts";
     case CatalogSyncType::WantEntry: return "want_entry";
     case CatalogSyncType::Entry: return "entry";
+    case CatalogSyncType::WantModeration: return "want_moderation";
+    case CatalogSyncType::Moderation: return "moderation";
+    case CatalogSyncType::WantUserBans: return "want_user_bans";
+    case CatalogSyncType::UserBans: return "user_bans";
+    case CatalogSyncType::WantPostOverlay: return "want_post_overlay";
+    case CatalogSyncType::PostOverlay: return "post_overlay";
+    case CatalogSyncType::WantChannelManifest: return "want_channel_manifest";
+    case CatalogSyncType::ChannelManifests: return "channel_manifests";
+    case CatalogSyncType::WantChannelActions: return "want_channel_actions";
+    case CatalogSyncType::ChannelActions: return "channel_actions";
+    case CatalogSyncType::WantChannelPush: return "want_channel_push";
+    case CatalogSyncType::CancelChannelPush: return "cancel_channel_push";
+    case CatalogSyncType::ChannelUpdate: return "channel_update";
     }
     return "unknown";
 }
@@ -107,6 +132,26 @@ bool catalogSyncTypeFromName(const std::string &name, CatalogSyncType &out)
     else if (name == "channel_posts") out = CatalogSyncType::ChannelPosts;
     else if (name == "want_entry") out = CatalogSyncType::WantEntry;
     else if (name == "entry") out = CatalogSyncType::Entry;
+    else if (name == "want_moderation") out = CatalogSyncType::WantModeration;
+    else if (name == "moderation") out = CatalogSyncType::Moderation;
+    else if (name == "want_user_bans") out = CatalogSyncType::WantUserBans;
+    else if (name == "user_bans") out = CatalogSyncType::UserBans;
+    else if (name == "want_post_overlay") out = CatalogSyncType::WantPostOverlay;
+    else if (name == "post_overlay") out = CatalogSyncType::PostOverlay;
+    else if (name == "want_channel_manifest")
+        out = CatalogSyncType::WantChannelManifest;
+    else if (name == "channel_manifests")
+        out = CatalogSyncType::ChannelManifests;
+    else if (name == "want_channel_actions")
+        out = CatalogSyncType::WantChannelActions;
+    else if (name == "channel_actions")
+        out = CatalogSyncType::ChannelActions;
+    else if (name == "want_channel_push")
+        out = CatalogSyncType::WantChannelPush;
+    else if (name == "cancel_channel_push")
+        out = CatalogSyncType::CancelChannelPush;
+    else if (name == "channel_update")
+        out = CatalogSyncType::ChannelUpdate;
     else return false;
     return true;
 }
@@ -331,6 +376,174 @@ bool encodeCatalogSyncMessage(const CatalogSyncMessage &message,
             error = "too many entry items in sync response";
             return false;
         }
+        bencode_t *items = bencode_new_list();
+        for (const std::string &item : message.items)
+            bencode_list_append(items, makeString(item));
+        bencode_dict_insert(root, "items", items);
+        break;
+    }
+    case CatalogSyncType::WantModeration:
+        if (!isHex(message.post_id, 64)) {
+            freeTree(root);
+            error = "invalid want_moderation request";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        break;
+    case CatalogSyncType::Moderation:
+        if (!isHex(message.post_id, 64) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid moderation response";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    case CatalogSyncType::WantUserBans:
+        if (!isHex(message.ban_owner, 64)) {
+            freeTree(root);
+            error = "invalid want_user_bans request";
+            return false;
+        }
+        bencode_dict_insert(root, "owner", makeString(message.ban_owner));
+        break;
+    case CatalogSyncType::UserBans:
+        if (!isHex(message.ban_owner, 64) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid user_bans response";
+            return false;
+        }
+        bencode_dict_insert(root, "owner", makeString(message.ban_owner));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    case CatalogSyncType::WantPostOverlay:
+        if (!isHex(message.post_id, 64)) {
+            freeTree(root);
+            error = "invalid want_post_overlay request";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        break;
+    case CatalogSyncType::PostOverlay:
+        if (!isHex(message.post_id, 64) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid post_overlay response";
+            return false;
+        }
+        bencode_dict_insert(root, "post_id", makeString(message.post_id));
+        bencode_dict_insert(root, "more", bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    case CatalogSyncType::WantChannelManifest: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        const std::string owner = lower(message.manifest_owner);
+        if (!hashtags::isValidCanonical(canon) ||
+            (!owner.empty() && !isHex(owner, 64))) {
+            freeTree(root);
+            error = "invalid want_channel_manifest request";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "owner", makeString(owner));
+        break;
+    }
+    case CatalogSyncType::ChannelManifests: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        const std::string owner = lower(message.manifest_owner);
+        if (!hashtags::isValidCanonical(canon) ||
+            (!owner.empty() && !isHex(owner, 64)) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid channel_manifests response";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "owner", makeString(owner));
+        bencode_dict_insert(root, "more",
+                            bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    }
+    case CatalogSyncType::WantChannelActions: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        const std::string owner = lower(message.manifest_owner);
+        if (!hashtags::isValidCanonical(canon) ||
+            (!owner.empty() && !isHex(owner, 64))) {
+            freeTree(root);
+            error = "invalid want_channel_actions request";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "owner", makeString(owner));
+        break;
+    }
+    case CatalogSyncType::ChannelActions: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        const std::string owner = lower(message.manifest_owner);
+        if (!hashtags::isValidCanonical(canon) ||
+            (!owner.empty() && !isHex(owner, 64)) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid channel_actions response";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        bencode_dict_insert(root, "owner", makeString(owner));
+        bencode_dict_insert(root, "more",
+                            bencode_new_int(message.more ? 1 : 0));
+        {
+            bencode_t *items = bencode_new_list();
+            for (const std::string &item : message.items)
+                bencode_list_append(items, makeString(item));
+            bencode_dict_insert(root, "items", items);
+        }
+        break;
+    }
+    case CatalogSyncType::WantChannelPush:
+    case CatalogSyncType::CancelChannelPush: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        if (!hashtags::isValidCanonical(canon)) {
+            freeTree(root);
+            error = "invalid channel push subscription request";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
+        break;
+    }
+    case CatalogSyncType::ChannelUpdate: {
+        const std::string canon = hashtags::canonicalize(message.channel_tag);
+        if (!hashtags::isValidCanonical(canon) ||
+            message.items.size() > kMaxItems) {
+            freeTree(root);
+            error = "invalid channel_update message";
+            return false;
+        }
+        bencode_dict_insert(root, "tag", makeString(canon));
         bencode_t *items = bencode_new_list();
         for (const std::string &item : message.items)
             bencode_list_append(items, makeString(item));
@@ -637,6 +850,207 @@ bool decodeCatalogSyncMessage(const std::string &raw,
                 it->u.string.len > kMaxResponseBytes) {
                 freeTree(root);
                 error = "malformed entry item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantModeration:
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64)) {
+            freeTree(root);
+            error = "malformed want_moderation request";
+            return false;
+        }
+        break;
+    case CatalogSyncType::Moderation: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed moderation response";
+            return false;
+        }
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed moderation item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantUserBans:
+        if (!getStringField(root, "owner", msg.ban_owner) ||
+            !isHex(msg.ban_owner, 64)) {
+            freeTree(root);
+            error = "malformed want_user_bans request";
+            return false;
+        }
+        break;
+    case CatalogSyncType::UserBans: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "owner", msg.ban_owner) ||
+            !isHex(msg.ban_owner, 64) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed user_bans response";
+            return false;
+        }
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed user ban item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantPostOverlay:
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64)) {
+            freeTree(root);
+            error = "malformed want_post_overlay request";
+            return false;
+        }
+        break;
+    case CatalogSyncType::PostOverlay: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "post_id", msg.post_id) ||
+            !isHex(msg.post_id, 64) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed post_overlay response";
+            return false;
+        }
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed post overlay item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantChannelManifest: {
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !getStringField(root, "owner", msg.manifest_owner) ||
+            !hashtags::isValidCanonical(
+                hashtags::canonicalize(msg.channel_tag)) ||
+            (!msg.manifest_owner.empty() &&
+             !isHex(lower(msg.manifest_owner), 64))) {
+            freeTree(root);
+            error = "malformed want_channel_manifest request";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        msg.manifest_owner = lower(msg.manifest_owner);
+        break;
+    }
+    case CatalogSyncType::ChannelManifests:
+    case CatalogSyncType::ChannelActions: {
+        int64_t more = 0;
+        const bencode_t *items = nullptr;
+        const bool is_actions =
+            msg.type == CatalogSyncType::ChannelActions;
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !getStringField(root, "owner", msg.manifest_owner) ||
+            !hashtags::isValidCanonical(
+                hashtags::canonicalize(msg.channel_tag)) ||
+            (!msg.manifest_owner.empty() &&
+             !isHex(lower(msg.manifest_owner), 64)) ||
+            !getIntField(root, "more", more) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = is_actions ? "malformed channel_actions response"
+                               : "malformed channel_manifests response";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        msg.manifest_owner = lower(msg.manifest_owner);
+        msg.more = more != 0;
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = is_actions ? "malformed channel action item"
+                                   : "malformed channel manifest item";
+                return false;
+            }
+            msg.items.emplace_back(it->u.string.data, it->u.string.len);
+        }
+        break;
+    }
+    case CatalogSyncType::WantChannelActions: {
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !getStringField(root, "owner", msg.manifest_owner) ||
+            !hashtags::isValidCanonical(
+                hashtags::canonicalize(msg.channel_tag)) ||
+            (!msg.manifest_owner.empty() &&
+             !isHex(lower(msg.manifest_owner), 64))) {
+            freeTree(root);
+            error = "malformed want_channel_actions request";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        msg.manifest_owner = lower(msg.manifest_owner);
+        break;
+    }
+    case CatalogSyncType::WantChannelPush:
+    case CatalogSyncType::CancelChannelPush: {
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !hashtags::isValidCanonical(
+                hashtags::canonicalize(msg.channel_tag))) {
+            freeTree(root);
+            error = "malformed channel push subscription request";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        break;
+    }
+    case CatalogSyncType::ChannelUpdate: {
+        const bencode_t *items = nullptr;
+        if (!getStringField(root, "tag", msg.channel_tag) ||
+            !hashtags::isValidCanonical(
+                hashtags::canonicalize(msg.channel_tag)) ||
+            !getListField(root, "items", items) ||
+            items->u.list.count > kMaxItems) {
+            freeTree(root);
+            error = "malformed channel_update message";
+            return false;
+        }
+        msg.channel_tag = hashtags::canonicalize(msg.channel_tag);
+        for (size_t i = 0; i < items->u.list.count; ++i) {
+            const bencode_t *it = items->u.list.items[i];
+            if (!it || it->type != BENCODE_STRING || it->u.string.len == 0 ||
+                it->u.string.len > kMaxResponseBytes) {
+                freeTree(root);
+                error = "malformed channel update item";
                 return false;
             }
             msg.items.emplace_back(it->u.string.data, it->u.string.len);
@@ -1152,6 +1566,327 @@ bool CatalogSyncSession::handleMessage(const CatalogSyncMessage &in,
             if (!m_store.addChannelEntry(entry, raw, "entry", false, now,
                                          inserted, aerr))
                 continue;
+            if (inserted && imported_entries)
+                imported_entries->push_back(entry);
+        }
+        return true;
+    }
+    case CatalogSyncType::WantModeration: {
+        if (!isHex(in.post_id, 64)) {
+            error = "invalid want_moderation request";
+            return false;
+        }
+        FeedEntry target;
+        if (!m_store.getEntryById(in.post_id, target, error)) {
+            error.clear();
+            return true;
+        }
+        std::vector<std::string> raws;
+        if (!m_store.listModerationRecordsForPost(in.post_id, 256, raws,
+                                                  error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::Moderation;
+        out.post_id = in.post_id;
+        size_t bytes = 0;
+        bool remaining = false;
+        for (const std::string &raw : raws) {
+            if (out.items.size() >= kMaxItems ||
+                (!out.items.empty() &&
+                 bytes + raw.size() > kMaxResponseBytes)) {
+                remaining = true;
+                continue;
+            }
+            if (raw.size() > kMaxResponseBytes) {
+                error = "moderation record exceeds sync frame limit";
+                return false;
+            }
+            bytes += raw.size();
+            out.items.push_back(raw);
+        }
+        out.more = remaining;
+        if (!out.items.empty() || out.more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::Moderation: {
+        if (!isHex(in.post_id, 64) || in.items.size() > kMaxItems) {
+            error = "invalid moderation response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            bool changed = false;
+            std::string rerr;
+            if (!m_store.applyModerationRecordEnvelope(raw, now, changed, rerr)) {
+                /* Untrusted transport: ignore malformed/unauthorized records. */
+                error.clear();
+                continue;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantUserBans: {
+        const std::string owner = lower(in.ban_owner);
+        if (!isHex(owner, 64)) {
+            error = "invalid want_user_bans request";
+            return false;
+        }
+        std::vector<std::string> raws;
+        if (!m_store.listUserBanRecords(owner, 256, raws, error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::UserBans;
+        out.ban_owner = owner;
+        size_t bytes = 0;
+        bool remaining = false;
+        for (const std::string &raw : raws) {
+            if (out.items.size() >= kMaxItems ||
+                (!out.items.empty() &&
+                 bytes + raw.size() > kMaxResponseBytes)) {
+                remaining = true;
+                continue;
+            }
+            if (raw.size() > kMaxResponseBytes) {
+                error = "user ban record exceeds sync frame limit";
+                return false;
+            }
+            bytes += raw.size();
+            out.items.push_back(raw);
+        }
+        out.more = remaining;
+        if (!out.items.empty() || out.more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::UserBans: {
+        const std::string owner = lower(in.ban_owner);
+        if (!isHex(owner, 64) || in.items.size() > kMaxItems) {
+            error = "invalid user_bans response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            peeria::moderation::UserBanRecord parsed;
+            std::string rerr;
+            if (!peeria::moderation::verifyUserBanEnvelope(raw, now, 300,
+                                                           parsed, rerr) ||
+                parsed.owner != owner) {
+                /* Untrusted transport: ignore malformed/mismatched records. */
+                error.clear();
+                continue;
+            }
+            bool changed = false;
+            if (!m_store.applyModerationRecordEnvelope(raw, now, changed, rerr)) {
+                error.clear();
+                continue;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantPostOverlay: {
+        const std::string post_id = lower(in.post_id);
+        if (!isHex(post_id, 64)) {
+            error = "invalid want_post_overlay request";
+            return false;
+        }
+        std::string raw;
+        bool exists = false;
+        if (!m_store.getPostOverlayRaw(post_id, raw, exists, error))
+            return false;
+        if (exists && !raw.empty()) {
+            CatalogSyncMessage out;
+            out.type = CatalogSyncType::PostOverlay;
+            out.post_id = post_id;
+            out.items.push_back(raw);
+            replies.push_back(std::move(out));
+        }
+        return true;
+    }
+    case CatalogSyncType::PostOverlay: {
+        const std::string post_id = lower(in.post_id);
+        if (!isHex(post_id, 64) || in.items.size() > kMaxItems) {
+            error = "invalid post_overlay response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            peeria::post::PostOverlayRecord parsed;
+            std::string rerr;
+            if (!peeria::post::verifyPostOverlayEnvelope(raw, now, 300, parsed,
+                                                         rerr) ||
+                parsed.post_id != post_id) {
+                error.clear();
+                continue;
+            }
+            bool changed = false;
+            if (!m_store.applyPostOverlayEnvelope(raw, now, changed, nullptr,
+                                                  rerr)) {
+                error.clear();
+                continue;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantChannelManifest: {
+        const std::string tag = hashtags::canonicalize(in.channel_tag);
+        const std::string owner = lower(in.manifest_owner);
+        if (!hashtags::isValidCanonical(tag) ||
+            (!owner.empty() && !isHex(owner, 64))) {
+            error = "invalid want_channel_manifest request";
+            return false;
+        }
+        std::vector<StoredChannelManifest> manifests;
+        if (!m_store.listChannelManifests(tag, owner, 64, manifests, error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::ChannelManifests;
+        out.channel_tag = tag;
+        out.manifest_owner = owner;
+        size_t bytes = 0;
+        bool remaining = false;
+        for (const StoredChannelManifest &m : manifests) {
+            if (out.items.size() >= kMaxItems ||
+                (!out.items.empty() &&
+                 bytes + m.raw.size() > kMaxResponseBytes)) {
+                remaining = true;
+                continue;
+            }
+            if (m.raw.size() > kMaxResponseBytes) {
+                error = "channel manifest exceeds sync frame limit";
+                return false;
+            }
+            bytes += m.raw.size();
+            out.items.push_back(m.raw);
+        }
+        out.more = remaining;
+        if (!out.items.empty() || out.more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::ChannelManifests: {
+        const std::string tag = hashtags::canonicalize(in.channel_tag);
+        const std::string owner = lower(in.manifest_owner);
+        if (!hashtags::isValidCanonical(tag) ||
+            (!owner.empty() && !isHex(owner, 64)) ||
+            in.items.size() > kMaxItems) {
+            error = "invalid channel_manifests response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            peeria::channel::ChannelManifest manifest;
+            std::string rerr;
+            if (!peeria::channel::verifyManifestEnvelope(raw, now, 300,
+                                                         manifest, rerr) ||
+                manifest.tag != tag ||
+                (!owner.empty() && manifest.owner != owner)) {
+                error.clear();
+                continue;
+            }
+            bool changed = false;
+            if (!m_store.applyChannelManifestEnvelope(raw, now, changed,
+                                                      nullptr, rerr)) {
+                error.clear();
+                continue;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantChannelActions: {
+        const std::string tag = hashtags::canonicalize(in.channel_tag);
+        const std::string owner = lower(in.manifest_owner);
+        if (!hashtags::isValidCanonical(tag) ||
+            (!owner.empty() && !isHex(owner, 64))) {
+            error = "invalid want_channel_actions request";
+            return false;
+        }
+        std::vector<StoredChannelAction> actions;
+        if (!m_store.listChannelActions(tag, owner, 200, actions, error))
+            return false;
+        CatalogSyncMessage out;
+        out.type = CatalogSyncType::ChannelActions;
+        out.channel_tag = tag;
+        out.manifest_owner = owner;
+        size_t bytes = 0;
+        bool remaining = false;
+        for (const StoredChannelAction &a : actions) {
+            if (out.items.size() >= kMaxItems ||
+                (!out.items.empty() &&
+                 bytes + a.raw.size() > kMaxResponseBytes)) {
+                remaining = true;
+                continue;
+            }
+            if (a.raw.size() > kMaxResponseBytes) {
+                error = "channel action exceeds sync frame limit";
+                return false;
+            }
+            bytes += a.raw.size();
+            out.items.push_back(a.raw);
+        }
+        out.more = remaining;
+        if (!out.items.empty() || out.more)
+            replies.push_back(std::move(out));
+        return true;
+    }
+    case CatalogSyncType::ChannelActions: {
+        const std::string tag = hashtags::canonicalize(in.channel_tag);
+        const std::string owner = lower(in.manifest_owner);
+        if (!hashtags::isValidCanonical(tag) ||
+            (!owner.empty() && !isHex(owner, 64)) ||
+            in.items.size() > kMaxItems) {
+            error = "invalid channel_actions response";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            peeria::channel::ChannelAction action;
+            std::string rerr;
+            if (!peeria::channel::verifyActionEnvelope(raw, now, 300, action,
+                                                       nullptr, rerr) ||
+                action.channel_tag != tag ||
+                (!owner.empty() && action.owner != owner)) {
+                error.clear();
+                continue;
+            }
+            bool changed = false;
+            if (!m_store.applyChannelActionEnvelope(raw, now, changed,
+                                                    nullptr, rerr)) {
+                error.clear();
+                continue;
+            }
+        }
+        return true;
+    }
+    case CatalogSyncType::WantChannelPush:
+    case CatalogSyncType::CancelChannelPush:
+        return true;
+    case CatalogSyncType::ChannelUpdate: {
+        const std::string tag = hashtags::canonicalize(in.channel_tag);
+        if (!hashtags::isValidCanonical(tag) ||
+            in.items.size() > kMaxItems) {
+            error = "invalid channel_update message";
+            return false;
+        }
+        for (const std::string &raw : in.items) {
+            FeedEntry entry;
+            std::string rerr;
+            if (!parseFeedEntryJson(raw, entry, rerr) ||
+                !verifyFeedEntry(entry, now, 300, rerr) ||
+                !(entry.kind == "post" || entry.kind == "repost" ||
+                  entry.kind.empty())) {
+                error.clear();
+                continue;
+            }
+            PostMetadata meta;
+            if (!parsePostMetadataExtra(entry.extra, meta, rerr) ||
+                !meta.has_discoverable || !meta.discoverable ||
+                std::find(meta.hashtags.begin(), meta.hashtags.end(), tag) ==
+                    meta.hashtags.end()) {
+                error.clear();
+                continue;
+            }
+            bool inserted = false;
+            if (!m_store.addChannelEntry(entry, raw, "push", true, now,
+                                         inserted, rerr)) {
+                error.clear();
+                continue;
+            }
             if (inserted && imported_entries)
                 imported_entries->push_back(entry);
         }

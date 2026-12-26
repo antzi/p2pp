@@ -137,12 +137,24 @@ def api_checks(p2ppd: str) -> None:
               "state snapshot includes peer policy and channel subscriptions")
 
         # Channel subscriptions and own-device state fields.
+        sources = {
+            "relay:https://relay.example": {
+                "kind": "relay", "label": "https://relay.example",
+                "ok": True, "status": 200, "cursorTs": 1234,
+                "cursorId": "a" * 64, "lastOkAt": 1234,
+            },
+        }
         status, subs = node.post("/api/channels/subscribe",
-                                 {"tag": "Peeria", "include_in_main_feed": True})
+                                 {"tag": "Peeria", "include_in_main_feed": True,
+                                  "cache_limit": 60, "sources": sources})
         check(status == 200 and any(s.get("tag") == "peeria" and
-                                    s.get("include_in_main_feed") is True
+                                    s.get("include_in_main_feed") is True and
+                                    s.get("cache_limit") == 60 and
+                                    s.get("sources", {}).get(
+                                        "relay:https://relay.example", {}
+                                    ).get("cursorTs") == 1234
                                     for s in subs.get("subscriptions", [])),
-              "channel subscription stored privately with include-main-feed toggle")
+              "channel subscription stored privately with include-main-feed toggle, retention and source status")
         status, subs = node.post("/api/channels/include-main",
                                  {"tag": "peeria", "enabled": False})
         check(status == 200 and subs["subscriptions"][0]["include_in_main_feed"] is False,
@@ -153,7 +165,9 @@ def api_checks(p2ppd: str) -> None:
               "channel mute toggle updates")
         status, _ = node.post("/api/channels/unsubscribe", {"tag": "peeria"})
         check(status == 200, "unsubscribe removes private channel")
-        status, subs = node.post("/api/channels/subscribe", {"tag": "syncedtag"})
+        status, subs = node.post("/api/channels/subscribe",
+                                 {"tag": "syncedtag", "cache_limit": 80,
+                                  "push": True, "sources": sources})
         check(status == 200, "private channel saved for own-device sync test")
 
         # Pair a delegated device and verify policy/channel state syncs privately.
@@ -185,11 +199,31 @@ def api_checks(p2ppd: str) -> None:
                 dchs = ds.get("channel_subscriptions", {}).get("subscriptions", [])
                 if (dps.get("message_policy") == "nobody" and
                         dps.get("comment_policy") == "followers" and
-                        any(c.get("tag") == "syncedtag" for c in dchs)):
+                        any(c.get("tag") == "syncedtag" and
+                            c.get("cache_limit") == 80 and
+                            c.get("push") is True and
+                            c.get("sources", {}).get(
+                                "relay:https://relay.example", {}
+                            ).get("ok") is True for c in dchs)):
                     synced = True
                     break
                 time.sleep(0.2)
             check(synced, "own-device sync carries peer policy and private channel subscriptions")
+            status, _ = node.post("/api/channels/block", {
+                "target_type": "tag", "target": "syncblock"})
+            check(status == 200, "primary channel block recorded for sync")
+            block_deadline = time.time() + 12
+            block_synced = False
+            while time.time() < block_deadline:
+                _, dblocks = delegated.get("/api/channels/blocks")
+                if any(b.get("target_type") == "tag" and
+                       b.get("target") == "syncblock" and
+                       b.get("action") == "block"
+                       for b in dblocks.get("blocks", [])):
+                    block_synced = True
+                    break
+                time.sleep(0.2)
+            check(block_synced, "own-device sync carries signed channel block records")
         finally:
             delegated.stop()
 

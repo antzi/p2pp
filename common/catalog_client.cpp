@@ -2,6 +2,8 @@
 #include "hashtags.h"
 #include "post_activity.h"
 #include "peer_policy.h"
+#include "moderation.h"
+#include "channel_manifest.h"
 #include "json.h"
 
 #include <algorithm>
@@ -451,6 +453,20 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
     std::string error;
     if (!decodeCatalogSyncMessage(raw, incoming, error))
         return;
+    if (incoming.type == CatalogSyncType::WantChannelPush ||
+        incoming.type == CatalogSyncType::CancelChannelPush) {
+        const std::string canon = hashtags::canonicalize(incoming.channel_tag);
+        if (hashtags::isValidCanonical(canon)) {
+            std::string serr;
+            if (incoming.type == CatalogSyncType::WantChannelPush)
+                (void)m_store->addChannelPushSubscriber(canon, sender, now,
+                                                        serr);
+            else
+                (void)m_store->removeChannelPushSubscriber(canon, sender,
+                                                           serr);
+        }
+        return;
+    }
     /* Directional relation model: announcements are accepted only from peers
        we follow (or our own identity). A peer we do not follow cannot push its
        feed into our store merely by adding us as a contact. A followed peer
@@ -513,9 +529,17 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
         std::string err;
         m_store->recordPostActivityPeer(entry.id, sender, now, err);
         requestPostActivity(entry.id, sender);
+        requestModeration(entry.id, sender);
+        requestPostOverlay(entry.id, sender);
+        if (isHex(entry.author, 64) && identityReady() &&
+            lower(entry.author) != lower(m_identity.identity_pk))
+            requestUserBans(entry.author);
     }
-    for (const PostActivity &activity : imported_activity)
+    for (const PostActivity &activity : imported_activity) {
+        requestModeration(activity.post_id, sender);
+        requestPostOverlay(activity.post_id, sender);
         broadcastPostActivity(activity, sender);
+    }
 }
 
 bool CatalogClient::publishEntry(const std::string &kind,
@@ -616,6 +640,16 @@ bool CatalogClient::publishEntry(const std::string &kind,
     if (!m_store->addPendingEntry(entry, raw, now, error))
         return false;
     out_entry = entry;
+    if (kind == "post" || kind == "repost" || kind.empty()) {
+        PostMetadata pmeta;
+        std::string perr;
+        if (!merged_extra.empty() &&
+            parsePostMetadataExtra(merged_extra, pmeta, perr) &&
+            pmeta.has_discoverable && pmeta.discoverable) {
+            for (const std::string &tag : pmeta.hashtags)
+                broadcastChannelUpdate(tag, raw);
+        }
+    }
     if (isHex(normalized_repost, 64))
         ensurePostMediaRetained(normalized_repost, now, "share");
     return true;
@@ -783,6 +817,468 @@ void CatalogClient::broadcastPostActivity(const PostActivity &activity,
     for (const std::string &raw_peer : peers) {
         const std::string peer = lower(raw_peer);
         if (!isHex(peer, 64) || peer == exclude_pk_hex ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::requestModeration(const std::string &post_id,
+                                       const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog || !isHex(post_id, 64))
+        return;
+    const std::string pid = lower(post_id);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    auto last = m_moderation_requested.find(pid);
+    if (last != m_moderation_requested.end() && now < last->second + 15)
+        return;
+    m_moderation_requested[pid] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantModeration;
+    req.post_id = pid;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        m_store->listPostActivityPeers(pid, peers, error);
+        FeedEntry target;
+        if (m_store->getEntryById(pid, target, error) &&
+            isHex(target.author, 64))
+            peers.push_back(lower(target.author));
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::broadcastModerationRecord(
+    const std::string &post_id, const std::string &raw_record,
+    const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || !isHex(post_id, 64) ||
+        raw_record.empty())
+        return;
+    const std::string pid = lower(post_id);
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::Moderation;
+    msg.post_id = pid;
+    msg.items.push_back(raw_record);
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    m_store->listPostActivityPeers(pid, peers, error);
+    FeedEntry target;
+    if (m_store->getEntryById(pid, target, error) &&
+        isHex(target.author, 64))
+        peers.push_back(lower(target.author));
+    if (isHex(m_identity.identity_pk, 64))
+        peers.push_back(lower(m_identity.identity_pk));
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::requestUserBans(const std::string &owner_pk_hex,
+                                    const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog ||
+        !isHex(owner_pk_hex, 64))
+        return;
+    const std::string owner = lower(owner_pk_hex);
+    const std::string recipient
+        = isHex(recipient_pk_hex, 64) ? lower(recipient_pk_hex) : owner;
+    if (owner == m_identity.identity_pk && !isHex(recipient_pk_hex, 64))
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const std::string key = owner + ":" + recipient;
+    auto last = m_user_bans_requested.find(key);
+    if (last != m_user_bans_requested.end() && now < last->second + 15)
+        return;
+    m_user_bans_requested[key] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantUserBans;
+    req.ban_owner = owner;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    m_cb.send_catalog(recipient, wire);
+}
+
+void CatalogClient::broadcastUserBanRecord(const std::string &raw_record,
+                                           const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || raw_record.empty() ||
+        !identityReady())
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    peeria::moderation::UserBanRecord parsed;
+    std::string error;
+    if (!peeria::moderation::verifyUserBanEnvelope(raw_record, now, 300,
+                                                   parsed, error))
+        return;
+    const std::string self = lower(m_identity.identity_pk);
+    if (parsed.owner != self)
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::UserBans;
+    msg.ban_owner = self;
+    msg.items.push_back(raw_record);
+    std::string wire;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts())
+            peers.push_back(pk);
+    }
+    std::string lerr;
+    m_store->listFollowers(self, peers, lerr);
+    m_store->listFollowing(self, peers, lerr);
+    peers.push_back(self);
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::requestPostOverlay(const std::string &post_id,
+                                       const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog || !isHex(post_id, 64))
+        return;
+    const std::string pid = lower(post_id);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    auto last = m_post_overlay_requested.find(pid);
+    if (last != m_post_overlay_requested.end() && now < last->second + 15)
+        return;
+    m_post_overlay_requested[pid] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantPostOverlay;
+    req.post_id = pid;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        m_store->listPostActivityPeers(pid, peers, error);
+        FeedEntry target;
+        if (m_store->getEntryById(pid, target, error) &&
+            isHex(target.author, 64))
+            peers.push_back(lower(target.author));
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::broadcastPostOverlayRecord(
+    const std::string &post_id, const std::string &raw_record,
+    const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || !isHex(post_id, 64) ||
+        raw_record.empty())
+        return;
+    const std::string pid = lower(post_id);
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::PostOverlay;
+    msg.post_id = pid;
+    msg.items.push_back(raw_record);
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    m_store->listPostActivityPeers(pid, peers, error);
+    FeedEntry target;
+    if (m_store->getEntryById(pid, target, error) &&
+        isHex(target.author, 64))
+        peers.push_back(lower(target.author));
+    if (isHex(m_identity.identity_pk, 64))
+        peers.push_back(lower(m_identity.identity_pk));
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::requestChannelManifest(const std::string &tag,
+                                          const std::string &owner_pk_hex,
+                                          const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog)
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon))
+        return;
+    const std::string owner = owner_pk_hex.empty() ? std::string()
+                                                   : lower(owner_pk_hex);
+    if (!owner.empty() && !isHex(owner, 64))
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const std::string key = canon + ":" + owner;
+    auto last = m_channel_manifest_requested.find(key);
+    if (last != m_channel_manifest_requested.end() && now < last->second + 15)
+        return;
+    m_channel_manifest_requested[key] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantChannelManifest;
+    req.channel_tag = canon;
+    req.manifest_owner = owner;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        if (m_cb.list_contacts) {
+            for (const std::string &pk : m_cb.list_contacts())
+                peers.push_back(pk);
+        }
+        if (!owner.empty())
+            peers.push_back(owner);
+        if (isHex(m_identity.identity_pk, 64)) {
+            std::string lerr;
+            m_store->listFollowers(lower(m_identity.identity_pk), peers, lerr);
+            m_store->listFollowing(lower(m_identity.identity_pk), peers, lerr);
+        }
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::broadcastChannelManifest(const std::string &raw_record,
+                                             const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || raw_record.empty() ||
+        !identityReady())
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    peeria::channel::ChannelManifest manifest;
+    std::string error;
+    if (!peeria::channel::verifyManifestEnvelope(raw_record, now, 300,
+                                                 manifest, error))
+        return;
+    const std::string self = lower(m_identity.identity_pk);
+    if (manifest.owner != self)
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::ChannelManifests;
+    msg.channel_tag = manifest.tag;
+    msg.manifest_owner = self;
+    msg.items.push_back(raw_record);
+    std::string wire;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts())
+            peers.push_back(pk);
+    }
+    std::string lerr;
+    m_store->listFollowers(self, peers, lerr);
+    m_store->listFollowing(self, peers, lerr);
+    peers.push_back(self);
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::requestChannelActions(const std::string &tag,
+                                          const std::string &owner_pk_hex,
+                                          const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog)
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon))
+        return;
+    const std::string owner = owner_pk_hex.empty() ? std::string()
+                                                   : lower(owner_pk_hex);
+    if (!owner.empty() && !isHex(owner, 64))
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    const std::string key = "actions:" + canon + ":" + owner;
+    auto last = m_channel_manifest_requested.find(key);
+    if (last != m_channel_manifest_requested.end() && now < last->second + 15)
+        return;
+    m_channel_manifest_requested[key] = now;
+    CatalogSyncMessage req;
+    req.type = CatalogSyncType::WantChannelActions;
+    req.channel_tag = canon;
+    req.manifest_owner = owner;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(req, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        if (m_cb.list_contacts) {
+            for (const std::string &pk : m_cb.list_contacts())
+                peers.push_back(pk);
+        }
+        if (!owner.empty())
+            peers.push_back(owner);
+        if (isHex(m_identity.identity_pk, 64)) {
+            std::string lerr;
+            m_store->listFollowers(lower(m_identity.identity_pk), peers, lerr);
+            m_store->listFollowing(lower(m_identity.identity_pk), peers, lerr);
+        }
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::broadcastChannelAction(const std::string &raw_record,
+                                           const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || raw_record.empty() ||
+        !identityReady())
+        return;
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    peeria::channel::ChannelAction action;
+    std::string error;
+    if (!peeria::channel::verifyActionEnvelope(raw_record, now, 300, action,
+                                               nullptr, error))
+        return;
+    const std::string self = lower(m_identity.identity_pk);
+    if (action.actor != self)
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::ChannelActions;
+    msg.channel_tag = action.channel_tag;
+    msg.manifest_owner = action.owner;
+    msg.items.push_back(raw_record);
+    std::string wire;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts())
+            peers.push_back(pk);
+    }
+    std::string lerr;
+    m_store->listFollowers(self, peers, lerr);
+    m_store->listFollowing(self, peers, lerr);
+    peers.push_back(action.owner);
+    peers.push_back(self);
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
+            !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::setChannelPushSubscription(
+    const std::string &tag, bool enabled, const std::string &recipient_pk_hex)
+{
+    if (!m_store || !m_sync || !m_cb.send_catalog)
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon))
+        return;
+    CatalogSyncMessage msg;
+    msg.type = enabled ? CatalogSyncType::WantChannelPush
+                       : CatalogSyncType::CancelChannelPush;
+    msg.channel_tag = canon;
+    std::string wire, error;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::vector<std::string> peers;
+    if (isHex(recipient_pk_hex, 64)) {
+        peers.push_back(lower(recipient_pk_hex));
+    } else {
+        if (m_cb.list_contacts) {
+            for (const std::string &pk : m_cb.list_contacts())
+                peers.push_back(pk);
+        }
+        if (isHex(m_identity.identity_pk, 64)) {
+            std::string lerr;
+            const std::string self = lower(m_identity.identity_pk);
+            m_store->listFollowers(self, peers, lerr);
+            m_store->listFollowing(self, peers, lerr);
+        }
+    }
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : peers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || !sent.insert(peer).second)
+            continue;
+        m_cb.send_catalog(peer, wire);
+    }
+}
+
+void CatalogClient::broadcastChannelUpdate(const std::string &tag,
+                                           const std::string &raw_entry,
+                                           const std::string &exclude_pk_hex)
+{
+    if (!m_store || !m_cb.send_catalog || raw_entry.empty())
+        return;
+    const std::string canon = hashtags::canonicalize(tag);
+    if (!hashtags::isValidCanonical(canon))
+        return;
+    std::vector<std::string> subscribers;
+    std::string error;
+    if (!m_store->listChannelPushSubscribers(canon, subscribers, error) ||
+        subscribers.empty())
+        return;
+    CatalogSyncMessage msg;
+    msg.type = CatalogSyncType::ChannelUpdate;
+    msg.channel_tag = canon;
+    msg.items.push_back(raw_entry);
+    std::string wire;
+    if (!encodeCatalogSyncMessage(msg, wire, error))
+        return;
+    std::set<std::string> sent;
+    for (const std::string &raw_peer : subscribers) {
+        const std::string peer = lower(raw_peer);
+        if (!isHex(peer, 64) || peer == lower(exclude_pk_hex) ||
             !sent.insert(peer).second)
             continue;
         m_cb.send_catalog(peer, wire);

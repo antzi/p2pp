@@ -27,7 +27,7 @@ extern "C" {
 }
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.5.0"
+#define PEERIA_VERSION "0.6.0"
 #endif
 
 namespace {

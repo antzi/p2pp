@@ -59,6 +59,14 @@ Dialog {
         return String(post.hashtags[0]);
     }
 
+    function moderationLabel(action) {
+        if (action === "hide_comment") return "Hidden comment";
+        if (action === "unhide_comment") return "Restored comment";
+        if (action === "ban_author") return "Banned author from post";
+        if (action === "unban_author") return "Unbanned author";
+        return String(action || "");
+    }
+
     function policyLabel(name) {
         if (name === "followers") return "Followers";
         if (name === "following") return "Following";
@@ -356,6 +364,145 @@ Dialog {
                             }
                         }
 
+                        ColumnLayout {
+                            visible: !!(root.post && root.post.selfPost)
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Text {
+                                text: "Moderation"
+                                color: theme.text
+                                font.pixelSize: 13
+                                font.weight: Font.DemiBold
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Discoverable in channels"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                }
+                                Toggle {
+                                    checked: !!(root.post && root.post.discoverable)
+                                    accessibleName: "Post discoverable in hashtag channels"
+                                    onToggled: function(value) {
+                                        if (!root.post || value === !!root.post.discoverable)
+                                            return;
+                                        app.setPostDiscoverable(root.postId, value);
+                                    }
+                                }
+                                AppButton {
+                                    text: "Retract post"
+                                    variant: "danger"
+                                    small: true
+                                    accessibleName: "Retract this post"
+                                    onClicked: {
+                                        app.retractPost(root.postId);
+                                        root.close();
+                                    }
+                                }
+                            }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                AppTextField {
+                                    id: moderatorField
+                                    Layout.fillWidth: true
+                                    placeholderText: "Delegate moderator public key (64 hex)"
+                                    accessibleName: "Moderator public key to delegate"
+                                }
+                                AppButton {
+                                    text: "Delegate 7d"
+                                    iconName: "plus"
+                                    variant: "secondary"
+                                    small: true
+                                    enabled: moderatorField.text.trim().length === 64
+                                    accessibleName: "Delegate moderator for this post"
+                                    onClicked: {
+                                        app.delegatePostModerator(root.postId,
+                                                                  moderatorField.text.trim());
+                                        moderatorField.text = "";
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: (root.post && root.post.moderationGrants) || []
+                                delegate: RowLayout {
+                                    visible: modelData.active === true
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: "Moderator " +
+                                              String(modelData.moderator || "").substring(0, 8) +
+                                              "… · " +
+                                              (Number(modelData.expiresAt || 0) > 0
+                                                  ? "until " +
+                                                    new Date(Number(modelData.expiresAt) * 1000)
+                                                        .toLocaleDateString()
+                                                  : "no expiry")
+                                        color: theme.textMuted
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
+                                    AppButton {
+                                        text: "Revoke"
+                                        variant: "ghost"
+                                        small: true
+                                        accessibleName: "Revoke delegated moderator"
+                                        onClicked: {
+                                            app.revokePostModerator(root.postId,
+                                                                    String(modelData.id));
+                                            Qt.callLater(root.reload);
+                                        }
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: (root.post && root.post.moderationActions) || []
+                                delegate: RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.moderationLabel(modelData.action) +
+                                              " · " + String(modelData.actor || "").substring(0, 8) +
+                                              "…"
+                                        color: theme.textMuted
+                                        font.pixelSize: 11
+                                        elide: Text.ElideRight
+                                    }
+                                    AppButton {
+                                        visible: modelData.action === "hide_comment"
+                                        text: "Restore comment"
+                                        variant: "ghost"
+                                        small: true
+                                        accessibleName: "Restore hidden comment"
+                                        onClicked: {
+                                            app.moderateComment(root.postId,
+                                                                String(modelData.activityId), false);
+                                            Qt.callLater(root.reload);
+                                        }
+                                    }
+                                    AppButton {
+                                        visible: modelData.action === "ban_author"
+                                        text: "Unban author"
+                                        variant: "ghost"
+                                        small: true
+                                        accessibleName: "Unban comment author from post"
+                                        onClicked: {
+                                            app.banPostCommentAuthor(root.postId,
+                                                                     String(modelData.targetAuthor),
+                                                                     false);
+                                            Qt.callLater(root.reload);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
@@ -431,6 +578,30 @@ Dialog {
                                             color: modelData.fromContact ? theme.accent : theme.textMuted
                                             font.pixelSize: 9
                                         }
+                                        AppButton {
+                                            visible: !!(root.post && root.post.selfPost)
+                                            text: "Hide"
+                                            variant: "ghost"
+                                            small: true
+                                            accessibleName: "Hide comment"
+                                            onClicked: {
+                                                app.moderateComment(root.postId,
+                                                                    modelData.id, true);
+                                                Qt.callLater(root.reload);
+                                            }
+                                        }
+                                        AppButton {
+                                            visible: !!(root.post && root.post.selfPost) && !modelData.self
+                                            text: "Ban"
+                                            variant: "ghost"
+                                            small: true
+                                            accessibleName: "Ban comment author from this post"
+                                            onClicked: {
+                                                app.banPostCommentAuthor(root.postId,
+                                                                         modelData.authorPk, true);
+                                                Qt.callLater(root.reload);
+                                            }
+                                        }
                                     }
                                     LinkifiedText {
                                         Layout.fillWidth: true
@@ -482,6 +653,18 @@ Dialog {
                     }
                 }
             }
+        }
+    }
+
+    Connections {
+        target: app
+        function onModerationChanged() {
+            if (root.opened)
+                root.reload();
+        }
+        function onPostOverlaysChanged() {
+            if (root.opened)
+                root.reload();
         }
     }
 

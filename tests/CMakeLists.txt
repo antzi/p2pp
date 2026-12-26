@@ -15,6 +15,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_peer_policies_api
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_policies_api.py)
     set_tests_properties(test_peer_policies_api PROPERTIES TIMEOUT 30)
+    add_test(NAME test_moderation_api
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_moderation_api.py)
+    set_tests_properties(test_moderation_api PROPERTIES TIMEOUT 30)
     add_test(NAME test_vps_hardening
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_vps_hardening.py)
     set_tests_properties(test_vps_hardening PROPERTIES TIMEOUT 30)
@@ -86,6 +89,26 @@ add_test(NAME test_peer_policies COMMAND test_peer_policies)
 add_executable(test_directional_feed test_directional_feed.cpp)
 target_link_libraries(test_directional_feed PRIVATE peeria_catalog sodium)
 add_test(NAME test_directional_feed COMMAND test_directional_feed)
+
+add_executable(test_moderation test_moderation.cpp)
+target_link_libraries(test_moderation PRIVATE peeria_catalog sodium)
+add_test(NAME test_moderation COMMAND test_moderation)
+
+add_executable(test_post_overlay test_post_overlay.cpp)
+target_link_libraries(test_post_overlay PRIVATE peeria_catalog sodium)
+add_test(NAME test_post_overlay COMMAND test_post_overlay)
+
+add_executable(test_channel_manifest test_channel_manifest.cpp)
+target_link_libraries(test_channel_manifest PRIVATE peeria_catalog sodium)
+add_test(NAME test_channel_manifest COMMAND test_channel_manifest)
+
+add_executable(test_channel_block test_channel_block.cpp)
+target_link_libraries(test_channel_block PRIVATE peeria_catalog sodium)
+add_test(NAME test_channel_block COMMAND test_channel_block)
+
+add_executable(test_channel_push test_channel_push.cpp)
+target_link_libraries(test_channel_push PRIVATE peeria_catalog sodium)
+add_test(NAME test_channel_push COMMAND test_channel_push)
 
 add_executable(test_catalog_sync test_catalog_sync.cpp)
 target_link_libraries(test_catalog_sync PRIVATE peeria_catalog sodium)
@@ -162,6 +185,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_peer_policies_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_peer_policies_api_p2ppd PROPERTIES TIMEOUT 180)
+            add_test(NAME test_moderation_api_p2ppd
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_moderation_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_moderation_api_p2ppd PROPERTIES TIMEOUT 120)
             add_test(NAME test_identity_migration
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_identity_migration.py
                         $<TARGET_FILE:p2ppd>)

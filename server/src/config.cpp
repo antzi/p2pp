@@ -151,6 +151,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseInt(value, cfg.cache_quota_mb)) { error = "invalid cache_quota_mb"; return false; }
     } else if (key == "dht_assist") {
         if (!parseBool(value, cfg.dht_assist)) { error = "invalid dht_assist"; return false; }
+    } else if (key == "socks_proxy") {
+        cfg.socks_proxy = value;
     } else if (key == "parent_tunnel") {
         cfg.parent_tunnel = value;
     } else if (key == "link_previews") {
@@ -313,6 +315,9 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (!envInt("PEERIA_CACHE_QUOTA_MB", cfg.cache_quota_mb, error)) return false;
     if (!envBool("PEERIA_DHT_ASSIST", cfg.dht_assist, error)) return false;
     if (!envBool("PEERIA_LINK_PREVIEWS", cfg.link_previews, error)) return false;
+    if (const char *v = std::getenv("PEERIA_SOCKS_PROXY")) {
+        cfg.socks_proxy = v;
+    }
     if (const char *v = std::getenv("PEERIA_PARENT_TUNNEL")) {
         cfg.parent_tunnel = v;
     }
@@ -581,6 +586,11 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             if (missing || !parseInt(value, cfg.cache_quota_mb)) { error = "invalid --cache-quota-mb"; return false; }
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "socks-proxy", value, missing)) {
+            if (missing) { error = "--socks-proxy requires a value"; return false; }
+            cfg.socks_proxy = value;
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "parent-tunnel", value, missing)) {
             if (missing) { error = "--parent-tunnel requires a value"; return false; }
             cfg.parent_tunnel = value;
@@ -658,6 +668,7 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.public_host.empty()) { error = "public host must not be empty"; return false; }
     if (cfg.mirror_quota_mb < 0) { error = "mirror quota must not be negative"; return false; }
     if (cfg.cache_quota_mb < 0) { error = "cache quota must not be negative"; return false; }
+    if (cfg.socks_proxy.size() >= 256) { error = "socks_proxy is too long"; return false; }
     if (cfg.parent_tunnel.size() >= 256) { error = "parent_tunnel is too long"; return false; }
     if (!cfg.parent_tunnel.empty()) {
         const size_t colon = cfg.parent_tunnel.rfind(':');
@@ -728,6 +739,7 @@ void printServerUsage(const char *prog)
         "  --unix-socket PATH      Also serve the HTTP API on a Unix-domain socket (mode 0600)\n"
         "  --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)\n"
         "  --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)\n"
+        "  --socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches\n"
         "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
         "  --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)\n"
         "  --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)\n"
@@ -745,7 +757,7 @@ void printServerUsage(const char *prog)
         "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
-        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_PARENT_TUNNEL,\n"
+        "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_SOCKS_PROXY, PEERIA_PARENT_TUNNEL,\n"
         "PEERIA_LINK_PREVIEWS, PEERIA_WORKER_PROVIDER, PEERIA_WORKER_PROVISIONER_ENV_FILE,\n"
         "PEERIA_WORKER_DAILY_PROVISION_LIMIT, PEERIA_WORKER_PRIMARY_HOST).\n",
         prog);

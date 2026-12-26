@@ -13,9 +13,13 @@
 #include "qr_share.h"
 #include "hashtags.h"
 #include "peer_policy.h"
+#include "moderation.h"
+#include "post_update.h"
+#include "channel_manifest.h"
+#include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.5.0"
+#define PEERIA_VERSION "0.6.0"
 #endif
 
 #include <QClipboard>
@@ -40,6 +44,7 @@
 #include <QImage>
 #include <QMetaObject>
 #include <QNetworkAccessManager>
+#include <QNetworkProxy>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QNetworkRequest>
@@ -889,12 +894,12 @@ AppController::AppController(QObject *parent)
     loadContactShares();
     loadContactDirectories();
     loadPersistedState();
+    loadAppPreferences();
     loadChannelSubscriptions();
     loadChannelCache();
     loadPeerPolicy();
     loadFollowStates();
     loadLinkPreviewSettings();
-    loadAppPreferences();
     const bool hasOnboardingMarker =
         QFile::exists(m_dataDir + QStringLiteral("/onboarding.json"));
     const bool hasExistingIdentity =
@@ -2042,12 +2047,75 @@ void AppController::applyOwnSyncState(const QByteArray &json)
                      o.value(QStringLiteral("include_in_main_feed")).toBool(false));
             m.insert(QStringLiteral("muted"),
                      o.value(QStringLiteral("muted")).toBool(false));
+            qint64 existingSeen = 0;
+            qint64 existingAdded = 0;
+            qint64 existingSync = 0;
+            bool existingPush = false;
+            QVariantMap existingSources;
+            for (const QVariant &ov : m_channelSubscriptions) {
+                const QVariantMap om = ov.toMap();
+                if (om.value(QStringLiteral("tag")).toString() ==
+                    m.value(QStringLiteral("tag")).toString()) {
+                    existingSeen = om.value(QStringLiteral("lastSeen")).toLongLong();
+                    existingAdded = om.value(QStringLiteral("addedAt")).toLongLong();
+                    existingSync = om.value(QStringLiteral("lastSyncAt")).toLongLong();
+                    existingPush = om.value(QStringLiteral("push")).toBool();
+                    existingSources = om.value(QStringLiteral("sources")).toMap();
+                    break;
+                }
+            }
+            m.insert(QStringLiteral("push"),
+                     o.contains(QStringLiteral("push"))
+                         ? o.value(QStringLiteral("push")).toBool(false)
+                         : existingPush);
+            m.insert(QStringLiteral("addedAt"),
+                     o.contains(QStringLiteral("added_at"))
+                         ? static_cast<qint64>(o.value(QStringLiteral("added_at")).toDouble(0))
+                         : existingAdded);
+            m.insert(QStringLiteral("lastSeen"),
+                     o.contains(QStringLiteral("last_seen"))
+                         ? static_cast<qint64>(o.value(QStringLiteral("last_seen")).toDouble(0))
+                         : existingSeen);
+            m.insert(QStringLiteral("cacheLimit"),
+                     qBound(10, o.value(QStringLiteral("cache_limit")).toInt(m_channelCacheLimit), 2000));
+            m.insert(QStringLiteral("lastSyncAt"),
+                     o.contains(QStringLiteral("last_sync_at"))
+                         ? static_cast<qint64>(o.value(QStringLiteral("last_sync_at")).toDouble(0))
+                         : existingSync);
+            m.insert(QStringLiteral("sources"),
+                     o.contains(QStringLiteral("sources"))
+                         ? o.value(QStringLiteral("sources")).toObject().toVariantMap()
+                         : existingSources);
             updatedSubs.append(m);
         }
         if (updatedSubs != m_channelSubscriptions) {
             m_channelSubscriptions = updatedSubs;
             saveChannelSubscriptions();
             emit channelSubscriptionsChanged();
+        }
+    }
+    if (state.hasChannelBlocks) {
+        QStringList rawBlocks;
+        for (const QJsonValue &v : state.channelBlocks) {
+            if (v.isString() && !v.toString().isEmpty())
+                rawBlocks.append(v.toString());
+        }
+        if (!rawBlocks.isEmpty() && m_core && m_core->isCatalogReady()) {
+            m_core->postCatalogAction([this, rawBlocks](
+                                          p2pp_daemon_t *,
+                                          cat::CatalogClient &catalog) {
+                const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+                bool changed = false;
+                for (const QString &raw : rawBlocks) {
+                    std::string err;
+                    (void)catalog.store().applyChannelBlockEnvelope(
+                        raw.toStdString(), now, changed, nullptr, err);
+                }
+                QMetaObject::invokeMethod(this, [this]() {
+                    refreshFeed();
+                    refreshChannels();
+                }, Qt::QueuedConnection);
+            });
         }
     }
     if (state.hasFollowRecords) {
@@ -2190,6 +2258,8 @@ void AppController::sendOwnStateSyncNow()
     state.hasChannels = true;
     state.followRecords = followRecordsSyncArray();
     state.hasFollowRecords = true;
+    state.channelBlocks = QJsonArray::fromStringList(m_channelBlockRecords);
+    state.hasChannelBlocks = true;
     const QByteArray json = OwnDeviceSyncCodec::serializeState(state);
     const QByteArray digest =
         QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex();
@@ -2324,7 +2394,8 @@ void AppController::refreshFeed()
                 std::string cerr;
                 if (!catalog.store().entriesByHashtag(
                         tag.toStdString(), true, 80, cat::FeedCursor(),
-                        channelEntries, channelNext, more, cerr))
+                        channelEntries, channelNext, more, cerr,
+                        catalog.identity().identity_pk))
                     continue;
                 for (const cat::FeedEntry &e : channelEntries) {
                     if (seenIds.contains(e.id))
@@ -2361,7 +2432,7 @@ void AppController::refreshFeed()
                 std::string cerr;
                 if (!catalog.store().entriesByHashtag(
                         tag.toStdString(), true, 80, cat::FeedCursor(), chan,
-                        cnext, cmore, cerr))
+                        cnext, cmore, cerr, catalog.identity().identity_pk))
                     continue;
                 for (const cat::FeedEntry &e : chan) {
                     const QString id = QString::fromStdString(e.id);
@@ -2604,6 +2675,8 @@ void AppController::refreshFeed()
         };
 
         QHash<QString, QVariantList> commentsByPost;
+        QHash<QString, QVariantList> moderationActionsByPost;
+        QHash<QString, QVariantList> moderationGrantsByPost;
         QHash<QString, QVariantMap> retentionByPost;
         QHash<QString, QString> postAuthors;
         QHash<QString, QStringList> postMediaCollections;
@@ -2654,6 +2727,62 @@ void AppController::refreshFeed()
                 continue;
             if (records.empty())
                 catalog.requestPostActivity(postKey.toStdString());
+            catalog.requestModeration(postKey.toStdString());
+            {
+                std::vector<peeria::moderation::ModerationAction> actions;
+                std::string merr;
+                if (catalog.store().listModerationActionsForPost(
+                        postKey.toStdString(), 100, actions, merr)) {
+                    QVariantList actionList;
+                    for (const peeria::moderation::ModerationAction &a : actions) {
+                        QVariantMap am;
+                        am.insert(QStringLiteral("id"), QString::fromStdString(a.id));
+                        am.insert(QStringLiteral("action"), QString::fromStdString(a.action));
+                        am.insert(QStringLiteral("author"), QString::fromStdString(a.author));
+                        am.insert(QStringLiteral("actor"), QString::fromStdString(a.actor));
+                        am.insert(QStringLiteral("postId"), QString::fromStdString(a.post_id));
+                        am.insert(QStringLiteral("activityId"),
+                                  QString::fromStdString(a.activity_id));
+                        am.insert(QStringLiteral("targetAuthor"),
+                                  QString::fromStdString(a.target_author));
+                        am.insert(QStringLiteral("timestamp"),
+                                  static_cast<qint64>(a.issued_at));
+                        actionList.append(am);
+                    }
+                    moderationActionsByPost.insert(postKey, actionList);
+                }
+                std::vector<cat::CatalogStore::ModerationGrantStatus> grants;
+                if (catalog.store().listModerationGrantsForPost(
+                        postKey.toStdString(), grants, merr)) {
+                    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
+                    QVariantList grantList;
+                    for (const auto &gs : grants) {
+                        QVariantMap gm;
+                        gm.insert(QStringLiteral("id"),
+                                  QString::fromStdString(gs.grant.id));
+                        gm.insert(QStringLiteral("delegator"),
+                                  QString::fromStdString(gs.grant.delegator));
+                        gm.insert(QStringLiteral("moderator"),
+                                  QString::fromStdString(gs.grant.moderator));
+                        gm.insert(QStringLiteral("scope"),
+                                  QString::fromStdString(gs.grant.scope));
+                        gm.insert(QStringLiteral("postId"),
+                                  QString::fromStdString(gs.grant.post_id));
+                        gm.insert(QStringLiteral("issuedAt"),
+                                  static_cast<qint64>(gs.grant.issued_at));
+                        gm.insert(QStringLiteral("expiresAt"),
+                                  static_cast<qint64>(gs.grant.expires_at));
+                        gm.insert(QStringLiteral("revoked"), gs.revoked);
+                        const bool expired = gs.grant.expires_at > 0 &&
+                            static_cast<qint64>(gs.grant.expires_at) <= nowSecs;
+                        gm.insert(QStringLiteral("expired"), expired);
+                        gm.insert(QStringLiteral("active"),
+                                  !gs.revoked && !expired);
+                        grantList.append(gm);
+                    }
+                    moderationGrantsByPost.insert(postKey, grantList);
+                }
+            }
             cat::RetentionPostSignals rsig;
             rsig.author_relation = relationFor(postAuthors.value(postKey));
             rsig.share_relation = shareRelations.value(
@@ -3012,6 +3141,17 @@ void AppController::refreshFeed()
             std::string pmeta_err;
             if (!e.extra.empty())
                 cat::parsePostMetadataExtra(e.extra, pmeta, pmeta_err);
+            {
+                cat::PostMetadata effective;
+                bool retracted = false;
+                if (catalog.store().effectivePostMetadata(e.id, effective,
+                                                           retracted,
+                                                           pmeta_err)) {
+                    if (retracted)
+                        continue;
+                    pmeta = effective;
+                }
+            }
             QVariantList postTags;
             if (!pmeta.hashtags.empty()) {
                 for (const std::string &tag : pmeta.hashtags)
@@ -3026,6 +3166,8 @@ void AppController::refreshFeed()
                       QString::fromStdString(peeria::peer::audiencePolicyName(
                           pmeta.has_comment_policy ? pmeta.comment_policy
                                                    : peeria::peer::defaultCommentPolicy())));
+            st.insert(QStringLiteral("discoverable"),
+                      pmeta.has_discoverable && pmeta.discoverable);
             const auto rc = reactionCounts.constFind(post.id);
             int reacted = 0;
             QVariantMap rmap;
@@ -3320,10 +3462,68 @@ void AppController::refreshFeed()
                 discoveredContactNames.insert(pk, pname);
         }
 
+        QVariantList channelBlockList;
+        QStringList channelBlockRawList;
+        if (catalog.identityReady()) {
+            std::vector<cat::StoredChannelBlock> blocks;
+            std::string berr;
+            if (catalog.store().listChannelBlocks(catalog.identity().identity_pk,
+                                                  256, blocks, berr)) {
+                for (const cat::StoredChannelBlock &sb : blocks) {
+                    QVariantMap bm;
+                    bm.insert(QStringLiteral("owner"),
+                              QString::fromStdString(sb.record.owner));
+                    bm.insert(QStringLiteral("action"),
+                              QString::fromStdString(sb.record.action));
+                    bm.insert(QStringLiteral("targetType"),
+                              QString::fromStdString(sb.record.target_type));
+                    bm.insert(QStringLiteral("target"),
+                              QString::fromStdString(sb.record.target));
+                    bm.insert(QStringLiteral("seq"),
+                              static_cast<qint64>(sb.record.seq));
+                    bm.insert(QStringLiteral("issuedAt"),
+                              static_cast<qint64>(sb.record.issued_at));
+                    channelBlockList.append(bm);
+                    channelBlockRawList.append(QString::fromStdString(sb.raw));
+                }
+            }
+        }
+        QVariantList moderationAuditList;
+        {
+            std::vector<cat::ModerationAuditEntry> auditEntries;
+            std::string aerr;
+            if (catalog.store().listModerationAudit(80, "", "", "", "",
+                                                    auditEntries, aerr)) {
+                for (const cat::ModerationAuditEntry &e : auditEntries) {
+                    QVariantMap em;
+                    em.insert(QStringLiteral("kind"),
+                              QString::fromStdString(e.kind));
+                    em.insert(QStringLiteral("action"),
+                              QString::fromStdString(e.action));
+                    em.insert(QStringLiteral("actor"),
+                              QString::fromStdString(e.actor));
+                    em.insert(QStringLiteral("postId"),
+                              QString::fromStdString(e.post_id));
+                    em.insert(QStringLiteral("activityId"),
+                              QString::fromStdString(e.activity_id));
+                    em.insert(QStringLiteral("targetAuthor"),
+                              QString::fromStdString(e.target_author));
+                    em.insert(QStringLiteral("channelTag"),
+                              QString::fromStdString(e.channel_tag));
+                    em.insert(QStringLiteral("timestamp"),
+                              static_cast<qint64>(e.issued_at));
+                    em.insert(QStringLiteral("seq"),
+                              static_cast<qint64>(e.seq));
+                    moderationAuditList.append(em);
+                }
+            }
+        }
         QMetaObject::invokeMethod(this,
             [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
              catalogCollections, contactShares, directoriesToApply,
-             discoveredContactNames, profileNames]() mutable {
+             discoveredContactNames, profileNames, moderationActionsByPost,
+             moderationGrantsByPost, moderationAuditList, channelBlockList,
+             channelBlockRawList]() mutable {
                 m_feedPending = false;
                 for (const auto &pair : directoriesToApply)
                     applyContactDirectorySnapshot(pair.first, pair.second);
@@ -3339,6 +3539,18 @@ void AppController::refreshFeed()
                 m_sharedMedia = sharedMedia;
                 emit sharedMediaChanged();
                 m_messageMediaInfo = chatMediaInfo;
+                m_moderationActionsByPost = moderationActionsByPost;
+                m_moderationGrantsByPost = moderationGrantsByPost;
+                if (m_moderationAudit != moderationAuditList) {
+                    m_moderationAudit = moderationAuditList;
+                    emit moderationAuditChanged();
+                }
+                if (m_channelBlocks != channelBlockList ||
+                    m_channelBlockRecords != channelBlockRawList) {
+                    m_channelBlocks = channelBlockList;
+                    m_channelBlockRecords = channelBlockRawList;
+                    emit channelBlocksChanged();
+                }
                 m_sharedContactSubjects.clear();
                 for (const ContactShareEntry &entry : contactShares)
                     m_sharedContactSubjects.insert(entry.subjectPk);
@@ -3514,6 +3726,8 @@ void AppController::loadAppPreferences()
 {
     m_expertMode = false;
     m_identityAnchor = QStringLiteral("devices");
+    m_channelCacheLimit = 100;
+    m_channelRelayProxy.clear();
     QFile f(m_dataDir + QStringLiteral("/app_preferences.json"));
     if (f.open(QIODevice::ReadOnly)) {
         QJsonParseError err;
@@ -3531,6 +3745,13 @@ void AppController::loadAppPreferences()
             if (obj.contains(QStringLiteral("search_messages_enabled")))
                 m_searchMessagesEnabled =
                     obj.value(QStringLiteral("search_messages_enabled")).toBool(false);
+            if (obj.contains(QStringLiteral("channel_cache_limit"))) {
+                const int lim = obj.value(QStringLiteral("channel_cache_limit")).toInt(100);
+                m_channelCacheLimit = qBound(10, lim, 2000);
+            }
+            if (obj.contains(QStringLiteral("channel_relay_proxy")))
+                m_channelRelayProxy =
+                    obj.value(QStringLiteral("channel_relay_proxy")).toString().trimmed();
             const QString savedAnchor =
                 obj.value(QStringLiteral("identity_anchor")).toString().trimmed().toLower();
             if (savedAnchor == QLatin1String("server"))
@@ -3553,6 +3774,8 @@ void AppController::saveAppPreferences() const
     obj.insert(QStringLiteral("icon_only_buttons"), m_iconOnlyButtons);
     obj.insert(QStringLiteral("discoverable_hashtag_posts"), m_discoverableHashtagPosts);
     obj.insert(QStringLiteral("search_messages_enabled"), m_searchMessagesEnabled);
+    obj.insert(QStringLiteral("channel_cache_limit"), m_channelCacheLimit);
+    obj.insert(QStringLiteral("channel_relay_proxy"), m_channelRelayProxy);
     obj.insert(QStringLiteral("identity_anchor"), m_identityAnchor);
     obj.insert(QStringLiteral("primary_p2p_host"), m_primaryP2pHost);
     obj.insert(QStringLiteral("primary_p2p_port"), m_primaryP2pPort);
@@ -7051,7 +7274,8 @@ void AppController::searchAll(const QString &query, const QString &scope)
             }
             if (scope == QStringLiteral("all") ||
                 scope == QStringLiteral("tags")) {
-                catalog.store().listHashtags(300, false, hashtagCounts, err);
+                catalog.store().listHashtags(300, false, hashtagCounts, err,
+                                             catalog.identity().identity_pk);
                 std::string tag_query = qs;
                 if (!tag_query.empty() && tag_query[0] == '#')
                     tag_query.erase(tag_query.begin());
@@ -7061,7 +7285,8 @@ void AppController::searchAll(const QString &query, const QString &scope)
                     cat::FeedCursor next;
                     bool more = false;
                     catalog.store().entriesByHashtag(
-                        tag_query, false, 60, cur, tagEntries, next, more, err);
+                        tag_query, false, 60, cur, tagEntries, next, more, err,
+                        catalog.identity().identity_pk);
                 }
             }
             QMetaObject::invokeMethod(this,
@@ -7299,6 +7524,12 @@ QVariantMap AppController::postDetail(const QString &postId) const
         m.insert(QStringLiteral("commentPolicy"),
                  p.stats.value(QStringLiteral("commentPolicy"),
                                QStringLiteral("anyone")));
+        m.insert(QStringLiteral("discoverable"),
+                 p.stats.value(QStringLiteral("discoverable"), false));
+        m.insert(QStringLiteral("moderationActions"),
+                 m_moderationActionsByPost.value(postId));
+        m.insert(QStringLiteral("moderationGrants"),
+                 m_moderationGrantsByPost.value(postId));
         return m;
     }
     for (const QVariant &v : m_channelCachedPosts) {
@@ -7457,11 +7688,19 @@ void AppController::applyPeerPolicySync(const QJsonObject &obj)
         if (checkHexBytes(pk, 32, nullptr) && it.value().isDouble())
             declined.insert(pk, static_cast<qint64>(it.value().toDouble(0)));
     }
+    const QSet<QString> previousBlocked = m_blockedPeers;
     m_allowConversation = allow;
     m_blockedPeers = blocked;
     m_declinedRequests = declined;
     m_peerPolicyUpdatedAt = remoteUpdated;
     savePeerPolicy();
+    QSet<QString> changedBlocked = blocked;
+    changedBlocked.unite(previousBlocked);
+    for (const QString &peer : changedBlocked) {
+        const bool isBlocked = blocked.contains(peer);
+        if (isBlocked != previousBlocked.contains(peer))
+            recordSignedUserBan(peer, isBlocked);
+    }
     ++m_policyRevision;
     emit peerPolicyChanged();
     updateUnreadTotal();
@@ -7881,6 +8120,371 @@ void AppController::setCommentPolicy(const QString &policy)
     toast(QStringLiteral("Default comment policy updated"));
 }
 
+void AppController::moderateComment(const QString &postId,
+                                     const QString &activityId, bool hide)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString aid = lowerStr(activityId.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr) || !checkHexBytes(aid, 32, nullptr)) {
+        toast(QStringLiteral("Invalid comment reference"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, aid, hide, self](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::moderation::ModerationAction action;
+        action.action = hide ? "hide_comment" : "unhide_comment";
+        action.author = self.toStdString();
+        action.actor = self.toStdString();
+        action.post_id = pid.toStdString();
+        action.activity_id = aid.toStdString();
+        action.issued_at = now;
+        action.seq = static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL;
+        action.id = peeria::moderation::computeModerationActionId(action);
+        const QByteArray payload = QByteArray::fromStdString(
+            peeria::moderation::moderationActionPayloadJson(action));
+        const QString raw = makeSignedEnvelopeJson(
+            d, QString::fromLatin1(peeria::moderation::kActionEnvelopeKind),
+            payload);
+        std::string err;
+        bool ok = !raw.isEmpty();
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyModerationRecordEnvelope(
+                raw.toStdString(), now, changed, err);
+        } else {
+            err = "failed to sign moderation action";
+        }
+        if (ok)
+            catalog.broadcastModerationRecord(pid.toStdString(), raw.toStdString());
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, hide]() {
+            if (ok) {
+                toast(hide ? QStringLiteral("Comment hidden")
+                           : QStringLiteral("Comment restored"));
+                refreshFeed();
+                emit moderationChanged();
+            } else {
+                toast(QStringLiteral("Moderation failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::banPostCommentAuthor(const QString &postId,
+                                         const QString &authorPk, bool ban)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString target = lowerStr(authorPk.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr) || !checkHexBytes(target, 32, nullptr)) {
+        toast(QStringLiteral("Invalid moderation target"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, target, ban, self](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::moderation::ModerationAction action;
+        action.action = ban ? "ban_author" : "unban_author";
+        action.author = self.toStdString();
+        action.actor = self.toStdString();
+        action.post_id = pid.toStdString();
+        action.target_author = target.toStdString();
+        action.issued_at = now;
+        action.seq = static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL;
+        action.id = peeria::moderation::computeModerationActionId(action);
+        const QByteArray payload = QByteArray::fromStdString(
+            peeria::moderation::moderationActionPayloadJson(action));
+        const QString raw = makeSignedEnvelopeJson(
+            d, QString::fromLatin1(peeria::moderation::kActionEnvelopeKind),
+            payload);
+        std::string err;
+        bool ok = !raw.isEmpty();
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyModerationRecordEnvelope(
+                raw.toStdString(), now, changed, err);
+        } else {
+            err = "failed to sign moderation action";
+        }
+        if (ok)
+            catalog.broadcastModerationRecord(pid.toStdString(), raw.toStdString());
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, ban]() {
+            if (ok) {
+                toast(ban ? QStringLiteral("Author banned from this post")
+                          : QStringLiteral("Author unbanned"));
+                refreshFeed();
+                emit moderationChanged();
+            } else {
+                toast(QStringLiteral("Moderation failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::delegatePostModerator(const QString &postId,
+                                          const QString &moderatorPk)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString moderator = lowerStr(moderatorPk.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr) || !checkHexBytes(moderator, 32, nullptr))
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, moderator, self](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::moderation::ModerationGrant grant;
+        grant.delegator = self.toStdString();
+        grant.moderator = moderator.toStdString();
+        grant.scope = "post";
+        grant.post_id = pid.toStdString();
+        grant.issued_at = now;
+        grant.expires_at = now + 7 * 86400ULL;
+        grant.seq = static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL;
+        grant.id = peeria::moderation::computeModerationGrantId(grant);
+        const QByteArray payload = QByteArray::fromStdString(
+            peeria::moderation::moderationGrantPayloadJson(grant));
+        const QString raw = makeSignedEnvelopeJson(
+            d, QString::fromLatin1(peeria::moderation::kGrantEnvelopeKind),
+            payload);
+        std::string err;
+        bool ok = !raw.isEmpty();
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyModerationRecordEnvelope(
+                raw.toStdString(), now, changed, err);
+            if (ok)
+                catalog.broadcastModerationRecord(pid.toStdString(),
+                                                   raw.toStdString());
+        } else {
+            err = "failed to sign moderation grant";
+        }
+        const QString message = QString::fromStdString(err);
+        const QString grantId = QString::fromStdString(grant.id);
+        QMetaObject::invokeMethod(this, [this, ok, message, grantId]() {
+            if (ok) {
+                toast(QStringLiteral("Delegated moderator (%1)").arg(grantId.left(12)));
+                emit moderationChanged();
+            } else
+                toast(QStringLiteral("Delegation failed: %1").arg(message));
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::revokePostModerator(const QString &postId,
+                                        const QString &grantId)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString gid = lowerStr(grantId.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr) || !checkHexBytes(gid, 32, nullptr))
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, gid, self](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::moderation::ModerationRevoke revoke;
+        revoke.grant_id = gid.toStdString();
+        revoke.delegator = self.toStdString();
+        revoke.issued_at = now;
+        revoke.seq = static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL;
+        const QByteArray payload = QByteArray::fromStdString(
+            peeria::moderation::moderationRevokePayloadJson(revoke));
+        const QString raw = makeSignedEnvelopeJson(
+            d, QString::fromLatin1(peeria::moderation::kRevokeEnvelopeKind),
+            payload);
+        std::string err;
+        bool ok = !raw.isEmpty();
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyModerationRecordEnvelope(
+                raw.toStdString(), now, changed, err);
+            if (ok)
+                catalog.broadcastModerationRecord(pid.toStdString(),
+                                                   raw.toStdString());
+        } else {
+            err = "failed to sign moderation revoke";
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message]() {
+            if (ok) {
+                toast(QStringLiteral("Moderator revoked"));
+                emit moderationChanged();
+            } else {
+                toast(QStringLiteral("Revoke failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::setPostDiscoverable(const QString &postId, bool discoverable)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr))
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, discoverable, self](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        cat::FeedEntry entry;
+        std::string err;
+        peeria::post::PostOverlayRecord existing;
+        bool has_existing = false;
+        bool ok = catalog.store().getEntryById(pid.toStdString(), entry, err);
+        if (ok && entry.author != self.toStdString()) {
+            err = "only the post author can change discoverability";
+            ok = false;
+        }
+        cat::PostMetadata effective;
+        bool retracted = false;
+        if (ok &&
+            !catalog.store().effectivePostMetadata(pid.toStdString(), effective,
+                                                   retracted, err))
+            ok = false;
+        if (ok && retracted) {
+            err = "post has been retracted";
+            ok = false;
+        }
+        if (ok &&
+            !catalog.store().getPostOverlay(pid.toStdString(), existing,
+                                            has_existing, err))
+            ok = false;
+        peeria::post::PostOverlayRecord record;
+        QString raw;
+        if (ok) {
+            record.action = "update";
+            record.post_id = pid.toStdString();
+            record.author = self.toStdString();
+            record.seq = std::max<uint64_t>(
+                static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL,
+                has_existing ? existing.seq + 1 : 1);
+            record.issued_at = now;
+            record.hashtags = effective.hashtags;
+            if (record.hashtags.empty()) {
+                for (const std::string &tag : peeria::hashtags::extractCanonical(
+                         entry.text, 32))
+                    record.hashtags.push_back(tag);
+            }
+            record.discoverable = discoverable;
+            if (discoverable && record.hashtags.empty()) {
+                err = "at least one hashtag is required for discoverable posts";
+                ok = false;
+            }
+            if (ok && effective.has_comment_policy) {
+                record.has_comment_policy = true;
+                record.comment_policy = effective.comment_policy;
+            }
+        }
+        if (ok) {
+            const QByteArray payload = QByteArray::fromStdString(
+                peeria::post::postOverlayPayloadJson(record));
+            raw = makeSignedEnvelopeJson(
+                d, QString::fromLatin1(peeria::post::kUpdateEnvelopeKind),
+                payload);
+            if (raw.isEmpty()) {
+                err = "failed to sign post update";
+                ok = false;
+            }
+        }
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyPostOverlayEnvelope(
+                raw.toStdString(), now, changed, nullptr, err);
+            if (ok)
+                catalog.broadcastPostOverlayRecord(pid.toStdString(),
+                                                   raw.toStdString());
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, discoverable]() {
+            if (ok) {
+                toast(discoverable
+                          ? QStringLiteral("Post is now discoverable in channels")
+                          : QStringLiteral("Post is no longer discoverable"));
+                emit postOverlaysChanged();
+                refreshFeed();
+            } else {
+                toast(QStringLiteral("Post update failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::retractPost(const QString &postId)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    if (!checkHexBytes(pid, 32, nullptr))
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, pid, self](p2pp_daemon_t *d,
+                                                cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        cat::FeedEntry entry;
+        std::string err;
+        bool ok = catalog.store().getEntryById(pid.toStdString(), entry, err);
+        if (ok && entry.author != self.toStdString()) {
+            err = "only the post author can retract a post";
+            ok = false;
+        }
+        peeria::post::PostOverlayRecord existing;
+        bool has_existing = false;
+        if (ok &&
+            !catalog.store().getPostOverlay(pid.toStdString(), existing,
+                                            has_existing, err))
+            ok = false;
+        peeria::post::PostOverlayRecord record;
+        QString raw;
+        if (ok) {
+            record.action = "retract";
+            record.post_id = pid.toStdString();
+            record.author = self.toStdString();
+            record.seq = std::max<uint64_t>(
+                static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL,
+                has_existing ? existing.seq + 1 : 1);
+            record.issued_at = now;
+            const QByteArray payload = QByteArray::fromStdString(
+                peeria::post::postOverlayPayloadJson(record));
+            raw = makeSignedEnvelopeJson(
+                d, QString::fromLatin1(peeria::post::kRetractEnvelopeKind),
+                payload);
+            if (raw.isEmpty()) {
+                err = "failed to sign post retraction";
+                ok = false;
+            }
+        }
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyPostOverlayEnvelope(
+                raw.toStdString(), now, changed, nullptr, err);
+            if (ok)
+                catalog.broadcastPostOverlayRecord(pid.toStdString(),
+                                                   raw.toStdString());
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message]() {
+            if (ok) {
+                toast(QStringLiteral("Post retracted"));
+                emit postOverlaysChanged();
+                refreshFeed();
+            } else {
+                toast(QStringLiteral("Retract failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void AppController::allowConversation(const QString &pkHex, bool allowed)
 {
     const QString peer = lowerStr(pkHex.trimmed());
@@ -7966,7 +8570,44 @@ void AppController::setPeerBlocked(const QString &pkHex, bool blocked)
     if (blocked && m_currentPeerPk == peer)
         selectConversation(QString());
     scheduleOwnStateSync();
+    recordSignedUserBan(peer, blocked);
     toast(blocked ? QStringLiteral("Peer blocked") : QStringLiteral("Peer unblocked"));
+}
+
+void AppController::recordSignedUserBan(const QString &peer, bool banned)
+{
+    if (!m_core || !m_core->isCatalogReady())
+        return;
+    const QString self = lowerStr(m_identityPkHex);
+    const QString target = lowerStr(peer.trimmed());
+    if (!checkHexBytes(self, 32, nullptr) ||
+        !checkHexBytes(target, 32, nullptr) || self == target)
+        return;
+    m_core->postCatalogAction([self, target, banned](
+                                  p2pp_daemon_t *d,
+                                  cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::moderation::UserBanRecord ban;
+        ban.owner = self.toStdString();
+        ban.target = target.toStdString();
+        ban.action = banned ? "ban" : "unban";
+        ban.scope = "all";
+        ban.issued_at = now;
+        ban.seq = static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL;
+        ban.id = peeria::moderation::computeUserBanId(ban);
+        const QByteArray payload = QByteArray::fromStdString(
+            peeria::moderation::userBanPayloadJson(ban));
+        const QString raw = makeSignedEnvelopeJson(
+            d, QString::fromLatin1(peeria::moderation::kUserBanEnvelopeKind),
+            payload);
+        if (raw.isEmpty())
+            return;
+        bool changed = false;
+        std::string err;
+        if (catalog.store().applyModerationRecordEnvelope(raw.toStdString(),
+                                                            now, changed, err))
+            catalog.broadcastUserBanRecord(raw.toStdString());
+    });
 }
 
 void AppController::loadChannelSubscriptions()
@@ -7985,12 +8626,26 @@ void AppController::loadChannelSubscriptions()
                 const std::string canon = peeria::hashtags::canonicalize(raw.toStdString());
                 if (!peeria::hashtags::isValidCanonical(canon))
                     continue;
+                const QJsonObject o = v.toObject();
                 QVariantMap m;
                 m.insert(QStringLiteral("tag"), QString::fromStdString(canon));
                 m.insert(QStringLiteral("includeInMainFeed"),
-                         v.toObject().value(QStringLiteral("include_in_main_feed")).toBool(false));
+                         o.value(QStringLiteral("include_in_main_feed")).toBool(false));
                 m.insert(QStringLiteral("muted"),
-                         v.toObject().value(QStringLiteral("muted")).toBool(false));
+                         o.value(QStringLiteral("muted")).toBool(false));
+                m.insert(QStringLiteral("push"),
+                         o.value(QStringLiteral("push")).toBool(false));
+                m.insert(QStringLiteral("addedAt"),
+                         static_cast<qint64>(o.value(QStringLiteral("added_at")).toDouble(0)));
+                m.insert(QStringLiteral("lastSeen"),
+                         static_cast<qint64>(o.value(QStringLiteral("last_seen")).toDouble(0)));
+                const int lim = o.value(QStringLiteral("cache_limit"))
+                                    .toInt(m_channelCacheLimit);
+                m.insert(QStringLiteral("cacheLimit"), qBound(10, lim, 2000));
+                m.insert(QStringLiteral("lastSyncAt"),
+                         static_cast<qint64>(o.value(QStringLiteral("last_sync_at")).toDouble(0)));
+                m.insert(QStringLiteral("sources"),
+                         o.value(QStringLiteral("sources")).toObject().toVariantMap());
                 m_channelSubscriptions.append(m);
             }
             for (const QJsonValue &v : root.value(QStringLiteral("relays")).toArray()) {
@@ -8015,6 +8670,17 @@ void AppController::saveChannelSubscriptions() const
         o.insert(QStringLiteral("include_in_main_feed"),
                  m.value(QStringLiteral("includeInMainFeed")).toBool());
         o.insert(QStringLiteral("muted"), m.value(QStringLiteral("muted")).toBool());
+        o.insert(QStringLiteral("push"), m.value(QStringLiteral("push")).toBool());
+        o.insert(QStringLiteral("added_at"),
+                 static_cast<double>(m.value(QStringLiteral("addedAt")).toLongLong()));
+        o.insert(QStringLiteral("last_seen"),
+                 static_cast<double>(m.value(QStringLiteral("lastSeen")).toLongLong()));
+        o.insert(QStringLiteral("cache_limit"),
+                 m.value(QStringLiteral("cacheLimit"), m_channelCacheLimit).toInt());
+        o.insert(QStringLiteral("last_sync_at"),
+                 static_cast<double>(m.value(QStringLiteral("lastSyncAt")).toLongLong()));
+        o.insert(QStringLiteral("sources"),
+                 QJsonObject::fromVariantMap(m.value(QStringLiteral("sources")).toMap()));
         arr.append(o);
     }
     QJsonArray relays;
@@ -8041,6 +8707,17 @@ QJsonArray AppController::channelSubscriptionsSyncArray() const
         o.insert(QStringLiteral("include_in_main_feed"),
                  m.value(QStringLiteral("includeInMainFeed")).toBool());
         o.insert(QStringLiteral("muted"), m.value(QStringLiteral("muted")).toBool());
+        o.insert(QStringLiteral("push"), m.value(QStringLiteral("push")).toBool());
+        o.insert(QStringLiteral("added_at"),
+                 static_cast<double>(m.value(QStringLiteral("addedAt")).toLongLong()));
+        o.insert(QStringLiteral("last_seen"),
+                 static_cast<double>(m.value(QStringLiteral("lastSeen")).toLongLong()));
+        o.insert(QStringLiteral("cache_limit"),
+                 m.value(QStringLiteral("cacheLimit"), m_channelCacheLimit).toInt());
+        o.insert(QStringLiteral("last_sync_at"),
+                 static_cast<double>(m.value(QStringLiteral("lastSyncAt")).toLongLong()));
+        o.insert(QStringLiteral("sources"),
+                 QJsonObject::fromVariantMap(m.value(QStringLiteral("sources")).toMap()));
         arr.append(o);
     }
     return arr;
@@ -8074,6 +8751,818 @@ void AppController::saveChannelCache() const
     f.write(QJsonDocument(root).toJson(QJsonDocument::Compact));
     f.close();
     f.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+}
+
+bool AppController::pruneChannelCacheForTag(const QString &tag, int limit)
+{
+    if (limit < 1)
+        return false;
+    const QString canon =
+        QString::fromStdString(peeria::hashtags::canonicalize(tag.toStdString()));
+    QVector<int> indices;
+    for (int i = 0; i < m_channelCachedPosts.size(); ++i) {
+        const QVariantMap m = m_channelCachedPosts.at(i).toMap();
+        if (m.value(QStringLiteral("hashtags")).toList().contains(canon))
+            indices.append(i);
+    }
+    if (indices.size() <= limit)
+        return false;
+    std::sort(indices.begin(), indices.end(), [&](int a, int b) {
+        const qint64 ta = m_channelCachedPosts.at(a).toMap()
+                              .value(QStringLiteral("timestamp")).toLongLong();
+        const qint64 tb = m_channelCachedPosts.at(b).toMap()
+                              .value(QStringLiteral("timestamp")).toLongLong();
+        if (ta != tb)
+            return ta < tb;
+        return a < b;
+    });
+    QSet<int> remove;
+    const int removeCount = indices.size() - limit;
+    for (int i = 0; i < removeCount; ++i)
+        remove.insert(indices.at(i));
+    QVariantList kept;
+    kept.reserve(m_channelCachedPosts.size() - remove.size());
+    for (int i = 0; i < m_channelCachedPosts.size(); ++i) {
+        if (!remove.contains(i))
+            kept.append(m_channelCachedPosts.at(i));
+    }
+    m_channelCachedPosts = kept;
+    return true;
+}
+
+void AppController::touchChannelRevision()
+{
+    ++m_channelRevision;
+    emit channelRevisionChanged();
+}
+
+int AppController::channelUnreadCount(const QString &tag) const
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return 0;
+    const QString canonQ = QString::fromStdString(canon);
+    qint64 lastSeen = 0;
+    for (const QVariant &v : m_channelSubscriptions) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("tag")).toString() == canonQ) {
+            lastSeen = m.value(QStringLiteral("lastSeen")).toLongLong();
+            break;
+        }
+    }
+    int count = 0;
+    for (const QVariant &v : m_channelCachedPosts) {
+        const QVariantMap m = v.toMap();
+        if (!m.value(QStringLiteral("hashtags")).toList().contains(canonQ))
+            continue;
+        if (m.value(QStringLiteral("timestamp")).toLongLong() > lastSeen)
+            ++count;
+    }
+    return count;
+}
+
+void AppController::markChannelSeen(const QString &tag)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return;
+    const QString canonQ = QString::fromStdString(canon);
+    qint64 newest = 0;
+    for (const QVariant &v : m_channelCachedPosts) {
+        const QVariantMap m = v.toMap();
+        if (!m.value(QStringLiteral("hashtags")).toList().contains(canonQ))
+            continue;
+        newest = qMax(newest, m.value(QStringLiteral("timestamp")).toLongLong());
+    }
+    if (newest <= 0)
+        newest = QDateTime::currentSecsSinceEpoch();
+    for (int i = 0; i < m_channelSubscriptions.size(); ++i) {
+        QVariantMap m = m_channelSubscriptions.at(i).toMap();
+        if (m.value(QStringLiteral("tag")).toString() != canonQ)
+            continue;
+        if (newest <= m.value(QStringLiteral("lastSeen")).toLongLong())
+            return;
+        m.insert(QStringLiteral("lastSeen"), newest);
+        m_channelSubscriptions[i] = m;
+        saveChannelSubscriptions();
+        touchChannelRevision();
+        return;
+    }
+}
+
+void AppController::setChannelCacheLimit(const QString &tag, int limit)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return;
+    const QString canonQ = QString::fromStdString(canon);
+    const int lim = qBound(10, limit, 2000);
+    bool changed = false;
+    for (int i = 0; i < m_channelSubscriptions.size(); ++i) {
+        QVariantMap m = m_channelSubscriptions.at(i).toMap();
+        if (m.value(QStringLiteral("tag")).toString() != canonQ)
+            continue;
+        if (m.value(QStringLiteral("cacheLimit"), m_channelCacheLimit).toInt() != lim) {
+            m.insert(QStringLiteral("cacheLimit"), lim);
+            m_channelSubscriptions[i] = m;
+            changed = true;
+        }
+        break;
+    }
+    if (!changed)
+        return;
+    saveChannelSubscriptions();
+    const bool pruned = pruneChannelCacheForTag(canonQ, lim);
+    if (pruned) {
+        saveChannelCache();
+        emit channelPostsChanged();
+    }
+    touchChannelRevision();
+    emit channelSubscriptionsChanged();
+    if (m_daemonReady && m_core && m_core->isCatalogReady()) {
+        const uint64_t nowU = static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
+        m_core->postCatalogAction([canon, lim, nowU](p2pp_daemon_t *,
+                                                      cat::CatalogClient &catalog) {
+            size_t removed = 0;
+            std::string perr;
+            catalog.store().purgeChannelEntries(canon, static_cast<size_t>(lim),
+                                                nowU, removed, perr);
+        });
+    }
+    toast(QStringLiteral("Channel cache limited to %1 posts").arg(lim));
+}
+
+void AppController::setChannelCacheLimitDefault(int limit)
+{
+    const int lim = qBound(10, limit, 2000);
+    if (lim == m_channelCacheLimit)
+        return;
+    m_channelCacheLimit = lim;
+    saveAppPreferences();
+    emit channelCacheLimitChanged();
+    toast(QStringLiteral("Default channel cache set to %1 posts").arg(lim));
+}
+
+void AppController::setChannelPush(const QString &tag, bool enabled)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        toast(QStringLiteral("Invalid hashtag"));
+        return;
+    }
+    const QString key = QString::fromStdString(canon);
+    bool changed = false;
+    bool found = false;
+    for (int i = 0; i < m_channelSubscriptions.size(); ++i) {
+        QVariantMap m = m_channelSubscriptions.at(i).toMap();
+        if (m.value(QStringLiteral("tag")).toString() != key)
+            continue;
+        found = true;
+        if (m.value(QStringLiteral("push")).toBool() == enabled)
+            break;
+        m.insert(QStringLiteral("push"), enabled);
+        m_channelSubscriptions[i] = m;
+        changed = true;
+        break;
+    }
+    if (!found || !changed)
+        return;
+    saveChannelSubscriptions();
+    scheduleOwnStateSync();
+    emit channelSubscriptionsChanged();
+    if (m_daemonReady && m_core && m_core->isCatalogReady()) {
+        const std::string canonStd = canon;
+        m_core->postCatalogAction([canonStd, enabled](p2pp_daemon_t *,
+                                                       cat::CatalogClient &catalog) {
+            catalog.setChannelPushSubscription(canonStd, enabled);
+        });
+    }
+    toast(enabled ? QStringLiteral("Push updates enabled for #%1").arg(key)
+                  : QStringLiteral("Push updates disabled for #%1").arg(key));
+}
+
+void AppController::setChannelRelayProxy(const QString &proxyText)
+{
+    const QString proxy = proxyText.trimmed();
+    if (proxy == m_channelRelayProxy)
+        return;
+    m_channelRelayProxy = proxy;
+    saveAppPreferences();
+    emit channelRelayProxyChanged();
+    if (m_channelNam) {
+        QNetworkProxy netProxy;
+        if (proxy.isEmpty()) {
+            netProxy.setType(QNetworkProxy::NoProxy);
+        } else {
+            const QString withScheme = proxy.contains(QStringLiteral("://"))
+                ? proxy : QStringLiteral("socks5://") + proxy;
+            const QUrl u(withScheme);
+            const QString scheme = u.scheme().toLower();
+            const bool http = scheme == QLatin1String("http") ||
+                              scheme == QLatin1String("https");
+            const bool socks = scheme == QLatin1String("socks5") ||
+                               scheme == QLatin1String("socks5h") ||
+                               scheme == QLatin1String("socks");
+            if (!u.host().isEmpty() && (http || socks)) {
+                int port = u.port();
+                if (port <= 0)
+                    port = http ? 8080 : 1080;
+                netProxy = QNetworkProxy(
+                    http ? QNetworkProxy::HttpProxy
+                         : QNetworkProxy::Socks5Proxy,
+                    u.host(), static_cast<quint16>(port), u.userName(),
+                    u.password());
+            } else {
+                netProxy.setType(QNetworkProxy::NoProxy);
+            }
+        }
+        m_channelNam->setProxy(netProxy);
+    }
+    toast(proxy.isEmpty()
+              ? QStringLiteral("Channel relay proxy disabled")
+              : QStringLiteral("Channel relay proxy saved"));
+}
+
+QString AppController::channelSourceStatus(const QString &tag) const
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return QString();
+    const QString canonQ = QString::fromStdString(canon);
+    int cached = 0;
+    qint64 lastSync = 0;
+    QVariantMap sources;
+    for (const QVariant &v : m_channelSubscriptions) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("tag")).toString() == canonQ) {
+            lastSync = m.value(QStringLiteral("lastSyncAt")).toLongLong();
+            sources = m.value(QStringLiteral("sources")).toMap();
+            break;
+        }
+    }
+    for (const QVariant &v : m_channelCachedPosts) {
+        if (v.toMap().value(QStringLiteral("hashtags")).toList().contains(canonQ))
+            ++cached;
+    }
+    int totalSources = 0;
+    int okSources = 0;
+    for (auto it = sources.constBegin(); it != sources.constEnd(); ++it) {
+        ++totalSources;
+        if (it.value().toMap().value(QStringLiteral("ok")).toBool())
+            ++okSources;
+    }
+    if (totalSources == 0) {
+        totalSources = m_channelRelays.size();
+        okSources = 0;
+    }
+    const QString updated = lastSync > 0
+        ? QDateTime::fromSecsSinceEpoch(lastSync).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+        : QStringLiteral("not refreshed yet");
+    if (totalSources == 0) {
+        return QStringLiteral("%1 cached · no sources configured · %2")
+            .arg(cached)
+            .arg(updated);
+    }
+    return QStringLiteral("%1 cached · %2/%3 sources ok · %4")
+        .arg(cached)
+        .arg(okSources)
+        .arg(totalSources)
+        .arg(updated);
+}
+
+void AppController::updateChannelSource(const QString &tag,
+                                        const QString &sourceKey,
+                                        const QVariantMap &fields)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon) || sourceKey.isEmpty())
+        return;
+    const QString canonQ = QString::fromStdString(canon);
+    for (int i = 0; i < m_channelSubscriptions.size(); ++i) {
+        QVariantMap m = m_channelSubscriptions.at(i).toMap();
+        if (m.value(QStringLiteral("tag")).toString() != canonQ)
+            continue;
+        QVariantMap sources = m.value(QStringLiteral("sources")).toMap();
+        QVariantMap entry = sources.value(sourceKey).toMap();
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it)
+            entry.insert(it.key(), it.value());
+        sources.insert(sourceKey, entry);
+        m.insert(QStringLiteral("sources"), sources);
+        m_channelSubscriptions[i] = m;
+        saveChannelSubscriptions();
+        touchChannelRevision();
+        emit channelSourcesChanged();
+        return;
+    }
+}
+
+QVariantList AppController::channelSourceDetails(const QString &tag) const
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return QVariantList();
+    const QString canonQ = QString::fromStdString(canon);
+    QVariantMap sources;
+    bool subscribed = false;
+    for (const QVariant &v : m_channelSubscriptions) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("tag")).toString() == canonQ) {
+            sources = m.value(QStringLiteral("sources")).toMap();
+            subscribed = true;
+            break;
+        }
+    }
+    for (const QString &relayRaw : m_channelRelays) {
+        QString base = relayRaw.trimmed();
+        const int bar = base.indexOf(QLatin1Char('|'));
+        if (bar >= 0)
+            base = base.left(bar).trimmed();
+        while (base.endsWith(QLatin1Char('/')))
+            base.chop(1);
+        if (base.isEmpty())
+            continue;
+        const QString key = QStringLiteral("relay:") + base;
+        if (!sources.contains(key)) {
+            QVariantMap placeholder;
+            placeholder.insert(QStringLiteral("kind"), QStringLiteral("relay"));
+            placeholder.insert(QStringLiteral("label"), base);
+            placeholder.insert(QStringLiteral("ok"), false);
+            placeholder.insert(QStringLiteral("status"), 0);
+            placeholder.insert(QStringLiteral("error"), QString());
+            sources.insert(key, placeholder);
+        }
+    }
+    if (subscribed && !sources.contains(QStringLiteral("peer"))) {
+        QVariantMap placeholder;
+        placeholder.insert(QStringLiteral("kind"), QStringLiteral("peer"));
+        placeholder.insert(QStringLiteral("label"), QStringLiteral("Followed/friend peers"));
+        placeholder.insert(QStringLiteral("ok"), false);
+        placeholder.insert(QStringLiteral("status"), 0);
+        placeholder.insert(QStringLiteral("error"), QString());
+        sources.insert(QStringLiteral("peer"), placeholder);
+    }
+    QStringList keys = sources.keys();
+    keys.sort();
+    QVariantList out;
+    for (const QString &key : keys) {
+        const QVariantMap src = sources.value(key).toMap();
+        const bool ok = src.value(QStringLiteral("ok")).toBool();
+        const int status = src.value(QStringLiteral("status")).toInt();
+        const QString error = src.value(QStringLiteral("error")).toString();
+        const int fetched = src.value(QStringLiteral("fetched")).toInt();
+        const int added = src.value(QStringLiteral("added")).toInt();
+        const bool more = src.value(QStringLiteral("more")).toBool();
+        const qint64 lastSync = src.value(QStringLiteral("lastSyncAt")).toLongLong();
+        const qint64 lastOk = src.value(QStringLiteral("lastOkAt")).toLongLong();
+        const qint64 cursorTs = src.value(QStringLiteral("cursorTs")).toLongLong();
+        const QString cursorId = src.value(QStringLiteral("cursorId")).toString();
+
+        QString statusText;
+        if (ok) {
+            statusText = QStringLiteral("OK");
+            if (fetched > 0) {
+                statusText += QStringLiteral(" · fetched %1, +%2 new")
+                                  .arg(fetched)
+                                  .arg(added);
+            }
+            if (more)
+                statusText += QStringLiteral(" · more available");
+        } else if (status > 0) {
+            statusText = QStringLiteral("HTTP %1").arg(status);
+            if (!error.isEmpty())
+                statusText += QStringLiteral(" · ") + error;
+        } else if (!error.isEmpty()) {
+            statusText = QStringLiteral("Error · ") + error;
+        } else {
+            statusText = QStringLiteral("Not refreshed yet");
+        }
+        QString cursorText;
+        if (cursorTs > 0) {
+            const QString when = QDateTime::fromSecsSinceEpoch(cursorTs)
+                                     .toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+            cursorText = QStringLiteral("cursor %1").arg(when);
+            if (!cursorId.isEmpty())
+                cursorText += QStringLiteral(" · #") + cursorId.left(8);
+        } else {
+            cursorText = QStringLiteral("no cursor yet");
+        }
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), key);
+        row.insert(QStringLiteral("kind"), src.value(QStringLiteral("kind"),
+                                                      QStringLiteral("source")));
+        row.insert(QStringLiteral("label"), src.value(QStringLiteral("label"), key));
+        row.insert(QStringLiteral("ok"), ok);
+        row.insert(QStringLiteral("statusText"), statusText);
+        row.insert(QStringLiteral("cursorText"), cursorText);
+        row.insert(QStringLiteral("lastSyncText"),
+                   lastSync > 0
+                       ? QDateTime::fromSecsSinceEpoch(lastSync)
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                       : QStringLiteral("never"));
+        row.insert(QStringLiteral("lastOkText"),
+                   lastOk > 0
+                       ? QDateTime::fromSecsSinceEpoch(lastOk)
+                             .toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+                       : QString());
+        out.append(row);
+    }
+    return out;
+}
+
+QVariantList AppController::channelManifests(const QString &tag) const
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return QVariantList();
+    return m_channelManifestsByTag.value(QString::fromStdString(canon));
+}
+
+void AppController::publishChannelManifest(const QString &tag,
+                                           const QString &title,
+                                           const QString &description,
+                                           const QString &rules,
+                                           const QStringList &moderators)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        toast(QStringLiteral("Invalid hashtag"));
+        return;
+    }
+    if (title.trimmed().isEmpty()) {
+        toast(QStringLiteral("Manifest title is required"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString tagQ = QString::fromStdString(canon);
+    const QString self = lowerStr(m_identityPkHex);
+    m_core->postCatalogAction([this, tagQ, self, title, description, rules,
+                               moderators](p2pp_daemon_t *d,
+                                           cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::channel::ChannelManifest manifest;
+        manifest.owner = self.toStdString();
+        manifest.tag = tagQ.toStdString();
+        manifest.title = title.toStdString();
+        manifest.description = description.toStdString();
+        manifest.rules = rules.toStdString();
+        for (const QString &rawPk : moderators) {
+            const QString pk = lowerStr(rawPk.trimmed());
+            if (checkHexBytes(pk, 32, nullptr) && pk != self)
+                manifest.moderators.push_back(pk.toStdString());
+        }
+        peeria::channel::ChannelManifest existing;
+        bool exists = false;
+        std::string err;
+        bool ok = catalog.store().getChannelManifest(
+            manifest.tag, manifest.owner, existing, exists, err);
+        manifest.seq = std::max<uint64_t>(
+            static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL,
+            exists ? existing.seq + 1 : 1);
+        manifest.issued_at = now;
+        std::string raw;
+        if (ok) {
+            const QByteArray payload = QByteArray::fromStdString(
+                peeria::channel::manifestPayloadJson(manifest));
+            const QString signedRaw = makeSignedEnvelopeJson(
+                d, QString::fromLatin1(peeria::channel::kManifestEnvelopeKind),
+                payload);
+            if (signedRaw.isEmpty()) {
+                err = "failed to sign channel manifest";
+                ok = false;
+            } else {
+                raw = signedRaw.toStdString();
+            }
+        }
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyChannelManifestEnvelope(
+                raw, now, changed, nullptr, err);
+            if (ok)
+                catalog.broadcastChannelManifest(raw);
+        }
+        QVariantList manifests;
+        std::vector<cat::StoredChannelManifest> listed;
+        std::string lerr;
+        if (catalog.store().listChannelManifests(manifest.tag, "", 64, listed,
+                                                 lerr)) {
+            for (const cat::StoredChannelManifest &sm : listed) {
+                QVariantMap m;
+                m.insert(QStringLiteral("tag"),
+                         QString::fromStdString(sm.manifest.tag));
+                m.insert(QStringLiteral("owner"),
+                         QString::fromStdString(sm.manifest.owner));
+                m.insert(QStringLiteral("title"),
+                         QString::fromStdString(sm.manifest.title));
+                m.insert(QStringLiteral("description"),
+                         QString::fromStdString(sm.manifest.description));
+                m.insert(QStringLiteral("rules"),
+                         QString::fromStdString(sm.manifest.rules));
+                QVariantList mods;
+                for (const std::string &pk : sm.manifest.moderators)
+                    mods.append(QString::fromStdString(pk));
+                m.insert(QStringLiteral("moderators"), mods);
+                m.insert(QStringLiteral("seq"),
+                         static_cast<qint64>(sm.manifest.seq));
+                m.insert(QStringLiteral("issuedAt"),
+                         static_cast<qint64>(sm.manifest.issued_at));
+                m.insert(QStringLiteral("raw"),
+                         QString::fromStdString(sm.raw));
+                manifests.append(m);
+            }
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this,
+            [this, ok, message, tagQ, manifests]() {
+                if (ok) {
+                    m_channelManifestsByTag.insert(tagQ, manifests);
+                    emit channelManifestsChanged();
+                    toast(QStringLiteral("Channel manifest published"));
+                } else {
+                    toast(QStringLiteral("Manifest failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
+    });
+}
+
+QVariantList AppController::channelActions(const QString &tag) const
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon))
+        return QVariantList();
+    return m_channelActionsByTag.value(QString::fromStdString(canon));
+}
+
+QVariantList AppController::moderationAudit() const
+{
+    return m_moderationAudit;
+}
+
+QVariantList AppController::channelBlocks() const
+{
+    return m_channelBlocks;
+}
+
+bool AppController::isChannelBlocked(const QString &targetType,
+                                     const QString &target) const
+{
+    const QString type = targetType.trimmed().toLower();
+    QString targetNorm;
+    if (type == QLatin1String("tag"))
+        targetNorm = QString::fromStdString(
+            peeria::hashtags::canonicalize(target.trimmed().toStdString()));
+    else
+        targetNorm = lowerStr(target.trimmed());
+    if (targetNorm.isEmpty())
+        return false;
+    for (const QVariant &v : m_channelBlocks) {
+        const QVariantMap m = v.toMap();
+        if (m.value(QStringLiteral("targetType")).toString() != type ||
+            m.value(QStringLiteral("target")).toString() != targetNorm)
+            continue;
+        return m.value(QStringLiteral("action")).toString() ==
+               QLatin1String("block");
+    }
+    return false;
+}
+
+void AppController::setChannelBlock(const QString &targetType,
+                                    const QString &target, bool blocked)
+{
+    const QString type = targetType.trimmed().toLower();
+    if (type != QLatin1String("tag") && type != QLatin1String("author")) {
+        toast(QStringLiteral("Invalid channel block target"));
+        return;
+    }
+    QString targetNorm;
+    if (type == QLatin1String("tag")) {
+        targetNorm = QString::fromStdString(
+            peeria::hashtags::canonicalize(target.trimmed().toStdString()));
+        if (!peeria::hashtags::isValidCanonical(targetNorm.toStdString())) {
+            toast(QStringLiteral("Invalid hashtag"));
+            return;
+        }
+    } else {
+        targetNorm = lowerStr(target.trimmed());
+        if (!checkHexBytes(targetNorm, 32, nullptr))
+            return;
+    }
+    const QString self = lowerStr(m_identityPkHex);
+    if (type == QLatin1String("author") && targetNorm == self)
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady() || self.isEmpty())
+        return;
+    m_core->postCatalogAction([this, self, type, targetNorm, blocked](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        peeria::channel::ChannelBlockRecord record;
+        record.owner = self.toStdString();
+        record.action = blocked ? "block" : "unblock";
+        record.target_type = type.toStdString();
+        record.target = targetNorm.toStdString();
+        record.issued_at = now;
+        peeria::channel::ChannelBlockRecord existing;
+        bool exists = false;
+        std::string err;
+        bool ok = catalog.store().getChannelBlock(
+            record.owner, record.target_type, record.target, existing, exists,
+            err);
+        record.seq = std::max<uint64_t>(
+            static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL,
+            exists ? existing.seq + 1 : 1);
+        QString raw;
+        if (ok) {
+            const QByteArray payload = QByteArray::fromStdString(
+                peeria::channel::blockPayloadJson(record));
+            raw = makeSignedEnvelopeJson(
+                d, QString::fromLatin1(peeria::channel::kBlockEnvelopeKind),
+                payload);
+            if (raw.isEmpty()) {
+                err = "failed to sign channel block";
+                ok = false;
+            }
+        }
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyChannelBlockEnvelope(
+                raw.toStdString(), now, changed, nullptr, err);
+        }
+        QVariantList blockList;
+        QStringList rawList;
+        std::vector<cat::StoredChannelBlock> blocks;
+        std::string lerr;
+        if (catalog.store().listChannelBlocks(self.toStdString(), 256, blocks,
+                                              lerr)) {
+            for (const cat::StoredChannelBlock &sb : blocks) {
+                QVariantMap bm;
+                bm.insert(QStringLiteral("owner"),
+                          QString::fromStdString(sb.record.owner));
+                bm.insert(QStringLiteral("action"),
+                          QString::fromStdString(sb.record.action));
+                bm.insert(QStringLiteral("targetType"),
+                          QString::fromStdString(sb.record.target_type));
+                bm.insert(QStringLiteral("target"),
+                          QString::fromStdString(sb.record.target));
+                bm.insert(QStringLiteral("seq"),
+                          static_cast<qint64>(sb.record.seq));
+                bm.insert(QStringLiteral("issuedAt"),
+                          static_cast<qint64>(sb.record.issued_at));
+                blockList.append(bm);
+                rawList.append(QString::fromStdString(sb.raw));
+            }
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this,
+            [this, ok, message, blockList, rawList, type, targetNorm, blocked]() {
+                if (ok) {
+                    m_channelBlocks = blockList;
+                    m_channelBlockRecords = rawList;
+                    emit channelBlocksChanged();
+                    scheduleOwnStateSync();
+                    refreshChannels();
+                    refreshFeed();
+                    toast((blocked ? QStringLiteral("Blocked ") : QStringLiteral("Unblocked ")) +
+                          (type == QLatin1String("tag")
+                               ? QStringLiteral("#") + targetNorm
+                               : targetNorm.left(10) + QStringLiteral("…")));
+                } else {
+                    toast(QStringLiteral("Channel block failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::moderateChannelPost(const QString &tag,
+                                        const QString &ownerPk,
+                                        const QString &actionName,
+                                        const QString &postId,
+                                        const QString &targetAuthor)
+{
+    const std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());
+    if (!peeria::hashtags::isValidCanonical(canon)) {
+        toast(QStringLiteral("Invalid hashtag"));
+        return;
+    }
+    const QString self = lowerStr(m_identityPkHex);
+    const QString owner = ownerPk.trimmed().isEmpty()
+        ? self : lowerStr(ownerPk.trimmed());
+    const QString action = lowerStr(actionName.trimmed());
+    if (!peeria::channel::validActionName(action.toStdString())) {
+        toast(QStringLiteral("Invalid channel action"));
+        return;
+    }
+    if (!checkHexBytes(owner, 32, nullptr))
+        return;
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString tagQ = QString::fromStdString(canon);
+    const QString post = lowerStr(postId.trimmed());
+    const QString target = lowerStr(targetAuthor.trimmed());
+    m_core->postCatalogAction([this, tagQ, self, owner, action, post, target](
+                                  p2pp_daemon_t *d, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        std::string err;
+        bool ok = true;
+        peeria::channel::ChannelManifest manifest;
+        std::string manifest_raw;
+        bool exists = false;
+        if (!catalog.store().getChannelManifest(tagQ.toStdString(),
+                                                owner.toStdString(), manifest,
+                                                exists, err) ||
+            !exists) {
+            err = "channel manifest not found for owner";
+            ok = false;
+        }
+        if (ok &&
+            !catalog.store().getChannelManifestRaw(tagQ.toStdString(),
+                                                   owner.toStdString(),
+                                                   manifest_raw, exists, err))
+            ok = false;
+        if (ok && self != owner &&
+            !peeria::channel::manifestModeratorAuthorized(manifest,
+                                                           self.toStdString())) {
+            err = "not authorized to moderate this channel";
+            ok = false;
+        }
+        if (ok && (action == QLatin1String("hide_post") ||
+                   action == QLatin1String("unhide_post"))) {
+            cat::FeedEntry entry;
+            if (!catalog.store().getEntryById(post.toStdString(), entry, err)) {
+                if (err.empty())
+                    err = "post not found";
+                ok = false;
+            }
+        }
+        peeria::channel::ChannelAction record;
+        QString raw;
+        if (ok) {
+            record.action = action.toStdString();
+            record.channel_tag = tagQ.toStdString();
+            record.owner = owner.toStdString();
+            record.actor = self.toStdString();
+            record.post_id = post.toStdString();
+            record.target_author = target.toStdString();
+            record.manifest = manifest_raw;
+            record.issued_at = now;
+            record.seq = std::max<uint64_t>(
+                static_cast<uint64_t>(QDateTime::currentMSecsSinceEpoch()) * 1000ULL,
+                1);
+            const QByteArray payload = QByteArray::fromStdString(
+                peeria::channel::actionPayloadJson(record));
+            raw = makeSignedEnvelopeJson(
+                d, QString::fromLatin1(peeria::channel::kActionEnvelopeKind),
+                payload);
+            if (raw.isEmpty()) {
+                err = "failed to sign channel action";
+                ok = false;
+            }
+        }
+        if (ok) {
+            bool changed = false;
+            ok = catalog.store().applyChannelActionEnvelope(
+                raw.toStdString(), now, changed, nullptr, err);
+            if (ok)
+                catalog.broadcastChannelAction(raw.toStdString());
+        }
+        QVariantList actions;
+        std::vector<cat::StoredChannelAction> listed;
+        std::string lerr;
+        if (catalog.store().listChannelActions(tagQ.toStdString(), "",
+                                               100, listed, lerr)) {
+            for (const cat::StoredChannelAction &sa : listed) {
+                QVariantMap am;
+                am.insert(QStringLiteral("action"),
+                          QString::fromStdString(sa.action.action));
+                am.insert(QStringLiteral("channelTag"),
+                          QString::fromStdString(sa.action.channel_tag));
+                am.insert(QStringLiteral("owner"),
+                          QString::fromStdString(sa.action.owner));
+                am.insert(QStringLiteral("actor"),
+                          QString::fromStdString(sa.action.actor));
+                am.insert(QStringLiteral("postId"),
+                          QString::fromStdString(sa.action.post_id));
+                am.insert(QStringLiteral("targetAuthor"),
+                          QString::fromStdString(sa.action.target_author));
+                am.insert(QStringLiteral("issuedAt"),
+                          static_cast<qint64>(sa.action.issued_at));
+                am.insert(QStringLiteral("seq"),
+                          static_cast<qint64>(sa.action.seq));
+                am.insert(QStringLiteral("raw"), QString::fromStdString(sa.raw));
+                actions.append(am);
+            }
+        }
+        const QString message = QString::fromStdString(err);
+        QMetaObject::invokeMethod(this,
+            [this, ok, message, tagQ, actions, action]() {
+                if (ok) {
+                    m_channelActionsByTag.insert(tagQ, actions);
+                    emit channelActionsChanged();
+                    toast(QStringLiteral("Channel action applied: ") + action);
+                } else {
+                    toast(QStringLiteral("Channel action failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
+    });
 }
 
 void AppController::setChannelRelays(const QStringList &relays)
@@ -8124,19 +9613,28 @@ void AppController::subscribeChannel(const QString &tag)
         if (v.toMap().value(QStringLiteral("tag")).toString() == key)
             return;
     }
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
     QVariantMap m;
     m.insert(QStringLiteral("tag"), key);
     m.insert(QStringLiteral("includeInMainFeed"), false);
     m.insert(QStringLiteral("muted"), false);
+    m.insert(QStringLiteral("push"), false);
+    m.insert(QStringLiteral("addedAt"), now);
+    m.insert(QStringLiteral("lastSeen"), 0);
+    m.insert(QStringLiteral("cacheLimit"), m_channelCacheLimit);
+    m.insert(QStringLiteral("lastSyncAt"), 0);
+    m.insert(QStringLiteral("sources"), QVariantMap());
     m_channelSubscriptions.append(m);
     saveChannelSubscriptions();
     emit channelSubscriptionsChanged();
+    touchChannelRevision();
     refreshChannels();
     if (m_daemonReady && m_core && m_core->isCatalogReady()) {
         const std::string canonStd = canon;
         m_core->postCatalogAction([canonStd](p2pp_daemon_t *,
                                              cat::CatalogClient &catalog) {
             catalog.requestChannel(canonStd, 0, "", 40);
+            catalog.requestChannelManifest(canonStd);
         });
     }
     toast(QStringLiteral("Subscribed to #%1").arg(key));
@@ -8167,7 +9665,19 @@ void AppController::unsubscribeChannel(const QString &tag)
             m_channelCachedPosts = kept;
             saveChannelCache();
         }
+        touchChannelRevision();
         emit channelPostsChanged();
+        if (m_daemonReady && m_core && m_core->isCatalogReady() && !canon.empty()) {
+            const uint64_t nowU = static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
+            const std::string canonStd = canon;
+            m_core->postCatalogAction([canonStd, nowU](p2pp_daemon_t *,
+                                                        cat::CatalogClient &catalog) {
+                size_t removed = 0;
+                std::string perr;
+                catalog.store().purgeChannelEntries(canonStd, 0, nowU, removed,
+                                                    perr);
+            });
+        }
         refreshFeed();
         return;
     }
@@ -8216,7 +9726,27 @@ void AppController::fetchChannelFromRelays(const QString &tag)
         return;
     if (!m_channelNam)
         m_channelNam = new QNetworkAccessManager(this);
+    if (!m_channelRelayProxy.isEmpty()) {
+        const QString withScheme = m_channelRelayProxy.contains(
+            QStringLiteral("://"))
+            ? m_channelRelayProxy
+            : QStringLiteral("socks5://") + m_channelRelayProxy;
+        const QUrl pu(withScheme);
+        const QString scheme = pu.scheme().toLower();
+        const bool http = scheme == QLatin1String("http") ||
+                          scheme == QLatin1String("https");
+        if (!pu.host().isEmpty()) {
+            const int port = pu.port() > 0 ? pu.port() : (http ? 8080 : 1080);
+            m_channelNam->setProxy(QNetworkProxy(
+                http ? QNetworkProxy::HttpProxy : QNetworkProxy::Socks5Proxy,
+                pu.host(), static_cast<quint16>(port), pu.userName(),
+                pu.password()));
+        }
+    } else {
+        m_channelNam->setProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+    }
     const QString tagQ = QString::fromStdString(canon);
+    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
     for (const QString &relayRaw : m_channelRelays) {
         QString base = relayRaw.trimmed();
         QString token;
@@ -8232,6 +9762,12 @@ void AppController::fetchChannelFromRelays(const QString &tag)
             continue;
         while (base.endsWith(QLatin1Char('/')))
             base.chop(1);
+        const QString sourceKey = QStringLiteral("relay:") + base;
+        QVariantMap initial;
+        initial.insert(QStringLiteral("kind"), QStringLiteral("relay"));
+        initial.insert(QStringLiteral("label"), base);
+        initial.insert(QStringLiteral("lastSyncAt"), nowSecs);
+        updateChannelSource(tagQ, sourceKey, initial);
         const QString encodedTag = QString::fromLatin1(QUrl::toPercentEncoding(tagQ));
         const QUrl url(base + QStringLiteral("/api/channels/") + encodedTag +
                        QStringLiteral("/posts?limit=40"));
@@ -8242,60 +9778,124 @@ void AppController::fetchChannelFromRelays(const QString &tag)
         if (!token.isEmpty())
             req.setRawHeader("X-Peeria-Token", token.toUtf8());
         QNetworkReply *reply = m_channelNam->get(req);
-        connect(reply, &QNetworkReply::finished, this, [this, reply, tagQ]() {
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, tagQ, sourceKey, base]() {
             reply->deleteLater();
+            const qint64 replyNow = QDateTime::currentSecsSinceEpoch();
             const int status = reply->attribute(
                 QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            QVariantMap update;
+            update.insert(QStringLiteral("kind"), QStringLiteral("relay"));
+            update.insert(QStringLiteral("label"), base);
+            update.insert(QStringLiteral("lastSyncAt"), replyNow);
+            update.insert(QStringLiteral("status"), status);
             if (reply->error() != QNetworkReply::NoError || status < 200 ||
-                status >= 300)
+                status >= 300) {
+                QString err = status > 0
+                    ? QStringLiteral("HTTP %1").arg(status)
+                    : reply->errorString();
+                if (err.isEmpty())
+                    err = QStringLiteral("request failed");
+                update.insert(QStringLiteral("ok"), false);
+                update.insert(QStringLiteral("error"), err);
+                update.insert(QStringLiteral("fetched"), 0);
+                update.insert(QStringLiteral("added"), 0);
+                updateChannelSource(tagQ, sourceKey, update);
                 return;
+            }
             const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
-            if (!doc.isObject())
+            if (!doc.isObject()) {
+                update.insert(QStringLiteral("ok"), false);
+                update.insert(QStringLiteral("error"),
+                              QStringLiteral("invalid relay response"));
+                updateChannelSource(tagQ, sourceKey, update);
                 return;
-            const QJsonArray entries = doc.object().value(QStringLiteral("entries")).toArray();
+            }
+            const QJsonArray entries = doc.object()
+                                           .value(QStringLiteral("entries"))
+                                           .toArray();
+            int fetched = 0;
+            int added = 0;
+            qint64 newestTs = 0;
+            QString newestId;
             for (const QJsonValue &ev : entries) {
                 if (!ev.isObject())
                     continue;
-                const QByteArray raw = QJsonDocument(ev.toObject())
+                const QJsonObject eo = ev.toObject();
+                const QByteArray raw = QJsonDocument(eo)
                                            .toJson(QJsonDocument::Compact);
-                ingestRelayChannelEntry(raw, tagQ);
+                const qint64 ts = static_cast<qint64>(
+                    eo.value(QStringLiteral("ts")).toDouble(0));
+                const QString id = eo.value(QStringLiteral("id")).toString();
+                if (ingestRelayChannelEntry(raw, tagQ))
+                    ++added;
+                ++fetched;
+                if (ts > newestTs ||
+                    (ts == newestTs && !id.isEmpty() && id > newestId)) {
+                    newestTs = ts;
+                    newestId = id;
+                }
             }
+            update.insert(QStringLiteral("ok"), true);
+            update.insert(QStringLiteral("error"), QString());
+            update.insert(QStringLiteral("fetched"), fetched);
+            update.insert(QStringLiteral("added"), added);
+            update.insert(QStringLiteral("lastOkAt"), replyNow);
+            if (newestTs > 0) {
+                update.insert(QStringLiteral("cursorTs"), newestTs);
+                update.insert(QStringLiteral("cursorId"), newestId);
+            }
+            const QJsonValue nv = doc.object().value(QStringLiteral("next"));
+            if (nv.isObject()) {
+                const QJsonObject no = nv.toObject();
+                update.insert(QStringLiteral("nextCursorTs"),
+                              static_cast<qint64>(
+                                  no.value(QStringLiteral("ts")).toDouble(0)));
+                update.insert(QStringLiteral("nextCursorId"),
+                              no.value(QStringLiteral("id")).toString());
+            } else {
+                update.insert(QStringLiteral("nextCursorTs"), 0);
+                update.insert(QStringLiteral("nextCursorId"), QString());
+            }
+            update.insert(QStringLiteral("more"),
+                          doc.object().value(QStringLiteral("more")).toBool(false));
+            updateChannelSource(tagQ, sourceKey, update);
         });
     }
 }
 
-void AppController::ingestRelayChannelEntry(const QByteArray &rawEntryJson,
+bool AppController::ingestRelayChannelEntry(const QByteArray &rawEntryJson,
                                             const QString &sourceTag)
 {
     cat::FeedEntry entry;
     std::string err;
     if (!cat::parseFeedEntryJson(rawEntryJson.toStdString(), entry, err))
-        return;
+        return false;
     const uint64_t now = static_cast<uint64_t>(QDateTime::currentSecsSinceEpoch());
     if (!cat::verifyFeedEntry(entry, now, 300, err))
-        return;
+        return false;
     if (!(entry.kind == "post" || entry.kind == "repost" || entry.kind.empty()))
-        return;
+        return false;
     cat::PostMetadata meta;
     if (!entry.extra.empty() && !cat::parsePostMetadataExtra(entry.extra, meta, err))
-        return;
+        return false;
     if (!meta.has_discoverable || !meta.discoverable || meta.hashtags.empty())
-        return;
+        return false;
     const std::string sourceCanon =
         peeria::hashtags::canonicalize(sourceTag.toStdString());
     if (!sourceCanon.empty()) {
         if (!peeria::hashtags::isValidCanonical(sourceCanon) ||
             std::find(meta.hashtags.begin(), meta.hashtags.end(), sourceCanon) ==
                 meta.hashtags.end())
-            return;
+            return false;
     }
     const QString id = QString::fromStdString(entry.id);
     const QString author = lowerStr(QString::fromStdString(entry.author));
     if (isPeerBlocked(author))
-        return;
+        return false;
     for (const QVariant &v : m_channelCachedPosts) {
         if (v.toMap().value(QStringLiteral("id")).toString() == id)
-            return;
+            return false;
     }
     QVariantMap m;
     m.insert(QStringLiteral("id"), id);
@@ -8319,9 +9919,22 @@ void AppController::ingestRelayChannelEntry(const QByteArray &rawEntryJson,
         tags.append(QString::fromStdString(tag));
     m.insert(QStringLiteral("hashtags"), tags);
     m_channelCachedPosts.append(m);
+    QHash<QString, int> purgeLimits;
+    bool pruned = false;
+    for (const QVariant &sv : m_channelSubscriptions) {
+        const QVariantMap sm = sv.toMap();
+        const QString subTag = sm.value(QStringLiteral("tag")).toString();
+        if (!m.value(QStringLiteral("hashtags")).toList().contains(subTag))
+            continue;
+        const int lim = sm.value(QStringLiteral("cacheLimit"), m_channelCacheLimit).toInt();
+        purgeLimits.insert(subTag, lim);
+        if (pruneChannelCacheForTag(subTag, lim))
+            pruned = true;
+    }
     while (m_channelCachedPosts.size() > 500)
         m_channelCachedPosts.removeFirst();
     saveChannelCache();
+    touchChannelRevision();
     emit channelPostsChanged();
     bool includeInMain = false;
     for (const QVariant &sv : m_channelSubscriptions) {
@@ -8335,18 +9948,30 @@ void AppController::ingestRelayChannelEntry(const QByteArray &rawEntryJson,
     if (m_core && m_core->isCatalogReady()) {
         const std::string rawStd = rawEntryJson.toStdString();
         const uint64_t nowU = now;
-        m_core->postCatalogAction([this, entry, rawStd, nowU, includeInMain](
+        m_core->postCatalogAction([this, entry, rawStd, nowU, includeInMain,
+                                   purgeLimits](
                                       p2pp_daemon_t *, cat::CatalogClient &catalog) {
             bool inserted = false;
             std::string aerr;
             if (catalog.store().addChannelEntry(entry, rawStd, "relay", true,
-                                                nowU, inserted, aerr) &&
-                inserted && includeInMain) {
-                QMetaObject::invokeMethod(this, [this]() { refreshFeed(); },
-                                          Qt::QueuedConnection);
+                                                nowU, inserted, aerr)) {
+                for (auto it = purgeLimits.constBegin();
+                     it != purgeLimits.constEnd(); ++it) {
+                    size_t removed = 0;
+                    std::string perr;
+                    catalog.store().purgeChannelEntries(
+                        it.key().toStdString(), static_cast<size_t>(it.value()),
+                        nowU, removed, perr);
+                }
+                if (inserted && includeInMain) {
+                    QMetaObject::invokeMethod(this, [this]() { refreshFeed(); },
+                                              Qt::QueuedConnection);
+                }
             }
         });
     }
+    Q_UNUSED(pruned);
+    return true;
 }
 
 void AppController::refreshChannels()
@@ -8354,31 +9979,139 @@ void AppController::refreshChannels()
     if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
         return;
     QStringList tags;
-    for (const QVariant &v : m_channelSubscriptions) {
-        const QVariantMap m = v.toMap();
+    const qint64 nowSecs = QDateTime::currentSecsSinceEpoch();
+    bool syncUpdated = false;
+    for (int i = 0; i < m_channelSubscriptions.size(); ++i) {
+        QVariantMap m = m_channelSubscriptions.at(i).toMap();
         if (m.value(QStringLiteral("muted")).toBool())
             continue;
-        tags.append(m.value(QStringLiteral("tag")).toString());
+        const QString tag = m.value(QStringLiteral("tag")).toString();
+        tags.append(tag);
+        m.insert(QStringLiteral("lastSyncAt"), nowSecs);
+        m_channelSubscriptions[i] = m;
+        syncUpdated = true;
     }
-    for (const QString &tag : tags)
+    if (syncUpdated) {
+        saveChannelSubscriptions();
+        touchChannelRevision();
+    }
+    for (const QString &tag : tags) {
+        QVariantMap peerInit;
+        peerInit.insert(QStringLiteral("kind"), QStringLiteral("peer"));
+        peerInit.insert(QStringLiteral("label"),
+                        QStringLiteral("Followed/friend peers"));
+        peerInit.insert(QStringLiteral("lastSyncAt"), nowSecs);
+        updateChannelSource(tag, QStringLiteral("peer"), peerInit);
         fetchChannelFromRelays(tag);
+    }
     if (tags.isEmpty())
         return;
-    m_core->postCatalogAction([this, tags](p2pp_daemon_t *,
-                                           cat::CatalogClient &catalog) {
+    m_core->postCatalogAction([this, tags, nowSecs](p2pp_daemon_t *,
+                                                     cat::CatalogClient &catalog) {
         QStringList raws;
         QStringList rawTags;
+        QHash<QString, QVariantMap> peerUpdates;
+        QHash<QString, QVariantList> manifestUpdates;
+        QHash<QString, QVariantList> actionUpdates;
+        QHash<QString, bool> pushEnabledByTag;
+        for (const QVariant &sv : m_channelSubscriptions) {
+            const QVariantMap sm = sv.toMap();
+            if (sm.value(QStringLiteral("push")).toBool())
+                pushEnabledByTag.insert(
+                    sm.value(QStringLiteral("tag")).toString(), true);
+        }
         for (const QString &tag : tags) {
             const std::string tagStd = tag.toStdString();
+            if (pushEnabledByTag.value(tag))
+                catalog.setChannelPushSubscription(tagStd, true);
             catalog.requestChannel(tagStd, 0, "", 40);
+            catalog.requestChannelManifest(tagStd);
+            catalog.requestChannelActions(tagStd);
+            std::vector<cat::StoredChannelAction> actions;
+            std::string aerr;
+            QVariantList alist;
+            if (catalog.store().listChannelActions(tagStd, "", 100, actions,
+                                                   aerr)) {
+                for (const cat::StoredChannelAction &sa : actions) {
+                    QVariantMap am;
+                    am.insert(QStringLiteral("action"),
+                              QString::fromStdString(sa.action.action));
+                    am.insert(QStringLiteral("channelTag"),
+                              QString::fromStdString(sa.action.channel_tag));
+                    am.insert(QStringLiteral("owner"),
+                              QString::fromStdString(sa.action.owner));
+                    am.insert(QStringLiteral("actor"),
+                              QString::fromStdString(sa.action.actor));
+                    am.insert(QStringLiteral("postId"),
+                              QString::fromStdString(sa.action.post_id));
+                    am.insert(QStringLiteral("targetAuthor"),
+                              QString::fromStdString(sa.action.target_author));
+                    am.insert(QStringLiteral("issuedAt"),
+                              static_cast<qint64>(sa.action.issued_at));
+                    am.insert(QStringLiteral("seq"),
+                              static_cast<qint64>(sa.action.seq));
+                    am.insert(QStringLiteral("raw"),
+                              QString::fromStdString(sa.raw));
+                    alist.append(am);
+                }
+            }
+            actionUpdates.insert(tag, alist);
+            std::vector<cat::StoredChannelManifest> manifests;
+            std::string merr;
+            QVariantList mlist;
+            if (catalog.store().listChannelManifests(tagStd, "", 64, manifests,
+                                                     merr)) {
+                for (const cat::StoredChannelManifest &sm : manifests) {
+                    QVariantMap mm;
+                    mm.insert(QStringLiteral("tag"),
+                              QString::fromStdString(sm.manifest.tag));
+                    mm.insert(QStringLiteral("owner"),
+                              QString::fromStdString(sm.manifest.owner));
+                    mm.insert(QStringLiteral("title"),
+                              QString::fromStdString(sm.manifest.title));
+                    mm.insert(QStringLiteral("description"),
+                              QString::fromStdString(sm.manifest.description));
+                    mm.insert(QStringLiteral("rules"),
+                              QString::fromStdString(sm.manifest.rules));
+                    QVariantList mods;
+                    for (const std::string &pk : sm.manifest.moderators)
+                        mods.append(QString::fromStdString(pk));
+                    mm.insert(QStringLiteral("moderators"), mods);
+                    mm.insert(QStringLiteral("seq"),
+                              static_cast<qint64>(sm.manifest.seq));
+                    mm.insert(QStringLiteral("issuedAt"),
+                              static_cast<qint64>(sm.manifest.issued_at));
+                    mm.insert(QStringLiteral("raw"),
+                              QString::fromStdString(sm.raw));
+                    mlist.append(mm);
+                }
+            }
+            manifestUpdates.insert(tag, mlist);
             std::vector<cat::FeedEntry> entries;
             cat::FeedCursor next;
             bool more = false;
             std::string err;
             if (!catalog.store().entriesByHashtag(tagStd, true, 60,
                                                   cat::FeedCursor(), entries,
-                                                  next, more, err))
+                                                  next, more, err,
+                                                  catalog.identity().identity_pk))
                 continue;
+            QVariantMap up;
+            up.insert(QStringLiteral("ok"), true);
+            up.insert(QStringLiteral("status"), 0);
+            up.insert(QStringLiteral("error"), QString());
+            up.insert(QStringLiteral("lastSyncAt"), nowSecs);
+            up.insert(QStringLiteral("lastOkAt"), nowSecs);
+            up.insert(QStringLiteral("fetched"), static_cast<int>(entries.size()));
+            up.insert(QStringLiteral("more"), more);
+            if (next.valid) {
+                up.insert(QStringLiteral("nextCursorTs"),
+                          static_cast<qint64>(next.ts));
+                up.insert(QStringLiteral("nextCursorId"),
+                          QString::fromStdString(next.id));
+            }
+            qint64 newestTs = 0;
+            QString newestId;
             for (const cat::FeedEntry &entry : entries) {
                 std::string raw;
                 std::string rerr;
@@ -8386,13 +10119,51 @@ void AppController::refreshChannels()
                     raws.append(QString::fromStdString(raw).trimmed());
                     rawTags.append(tag);
                 }
+                if (static_cast<qint64>(entry.ts) > newestTs ||
+                    (static_cast<qint64>(entry.ts) == newestTs &&
+                     !newestId.isEmpty() &&
+                     QString::fromStdString(entry.id) > newestId)) {
+                    newestTs = static_cast<qint64>(entry.ts);
+                    newestId = QString::fromStdString(entry.id);
+                }
             }
+            if (newestTs > 0) {
+                up.insert(QStringLiteral("cursorTs"), newestTs);
+                up.insert(QStringLiteral("cursorId"), newestId);
+            }
+            peerUpdates.insert(tag, up);
         }
-        if (raws.isEmpty())
+        if (raws.isEmpty() && peerUpdates.isEmpty() &&
+            manifestUpdates.isEmpty() && actionUpdates.isEmpty())
             return;
-        QMetaObject::invokeMethod(this, [this, raws, rawTags]() {
+        QMetaObject::invokeMethod(this, [this, raws, rawTags, peerUpdates,
+                                          manifestUpdates, actionUpdates]() {
             for (int i = 0; i < raws.size() && i < rawTags.size(); ++i)
                 ingestRelayChannelEntry(raws.at(i).toUtf8(), rawTags.at(i));
+            for (auto it = peerUpdates.constBegin();
+                 it != peerUpdates.constEnd(); ++it)
+                updateChannelSource(it.key(), QStringLiteral("peer"),
+                                    it.value());
+            bool manifestsChanged = false;
+            for (auto it = manifestUpdates.constBegin();
+                 it != manifestUpdates.constEnd(); ++it) {
+                if (m_channelManifestsByTag.value(it.key()) != it.value()) {
+                    m_channelManifestsByTag.insert(it.key(), it.value());
+                    manifestsChanged = true;
+                }
+            }
+            if (manifestsChanged)
+                emit channelManifestsChanged();
+            bool actionsChanged = false;
+            for (auto it = actionUpdates.constBegin();
+                 it != actionUpdates.constEnd(); ++it) {
+                if (m_channelActionsByTag.value(it.key()) != it.value()) {
+                    m_channelActionsByTag.insert(it.key(), it.value());
+                    actionsChanged = true;
+                }
+            }
+            if (actionsChanged)
+                emit channelActionsChanged();
         }, Qt::QueuedConnection);
     });
 }
@@ -8406,6 +10177,26 @@ QVariantList AppController::channelPosts(const QString &tag, int limit) const
     if (!peeria::hashtags::isValidCanonical(canon))
         return out;
     const QString canonQ = QString::fromStdString(canon);
+    if (isChannelBlocked(QStringLiteral("tag"), canonQ))
+        return out;
+    QHash<QString, QString> latestPostAction;
+    QHash<QString, QString> latestAuthorAction;
+    for (const QVariant &av : m_channelActionsByTag.value(canonQ)) {
+        const QVariantMap am = av.toMap();
+        const QString action = am.value(QStringLiteral("action")).toString();
+        const QString postId = am.value(QStringLiteral("postId")).toString();
+        const QString target = am.value(QStringLiteral("targetAuthor")).toString();
+        if (!postId.isEmpty() &&
+            (action == QLatin1String("hide_post") ||
+             action == QLatin1String("unhide_post")) &&
+            !latestPostAction.contains(postId))
+            latestPostAction.insert(postId, action);
+        if (!target.isEmpty() &&
+            (action == QLatin1String("ban_author") ||
+             action == QLatin1String("unban_author")) &&
+            !latestAuthorAction.contains(target))
+            latestAuthorAction.insert(target, action);
+    }
     QSet<QString> seen;
     auto addMap = [&](const QVariantMap &m) {
         if (out.size() >= limit)
@@ -8414,7 +10205,12 @@ QVariantList AppController::channelPosts(const QString &tag, int limit) const
         if (id.isEmpty() || seen.contains(id))
             return;
         const QString author = lowerStr(m.value(QStringLiteral("authorPk")).toString());
-        if (isPeerBlocked(author))
+        if (isPeerBlocked(author) ||
+            isChannelBlocked(QStringLiteral("author"), author))
+            return;
+        if (latestPostAction.value(id) == QLatin1String("hide_post"))
+            return;
+        if (latestAuthorAction.value(author) == QLatin1String("ban_author"))
             return;
         seen.insert(id);
         out.append(m);
@@ -8493,6 +10289,8 @@ QVariantList AppController::localHashtags(int limit) const
     for (const QString &tag : tags) {
         if (out.size() >= limit)
             break;
+        if (isChannelBlocked(QStringLiteral("tag"), tag))
+            continue;
         QVariantMap m;
         m.insert(QStringLiteral("tag"), tag);
         m.insert(QStringLiteral("count"), counts.value(tag));

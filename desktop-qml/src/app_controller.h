@@ -70,6 +70,9 @@ class AppController : public QObject {
     Q_PROPERTY(QVariantList blockedPeerList READ blockedPeerList NOTIFY peerPolicyChanged)
     Q_PROPERTY(bool currentPeerIsRequest READ currentPeerIsRequest NOTIFY currentPeerChanged)
     Q_PROPERTY(int policyRevision READ policyRevision NOTIFY peerPolicyChanged)
+    Q_PROPERTY(int channelCacheLimit READ channelCacheLimit NOTIFY channelCacheLimitChanged)
+    Q_PROPERTY(QString channelRelayProxy READ channelRelayProxy NOTIFY channelRelayProxyChanged)
+    Q_PROPERTY(int channelRevision READ channelRevision NOTIFY channelRevisionChanged)
     Q_PROPERTY(QString identityAnchor READ identityAnchor NOTIFY identityAnchorChanged)
     Q_PROPERTY(bool anchorMigrationBusy READ anchorMigrationBusy NOTIFY anchorMigrationChanged)
     Q_PROPERTY(QString anchorMigrationStatus READ anchorMigrationStatus NOTIFY anchorMigrationChanged)
@@ -144,6 +147,9 @@ public:
     QVariantList blockedPeerList() const;
     bool currentPeerIsRequest() const;
     int policyRevision() const { return m_policyRevision; }
+    int channelCacheLimit() const { return m_channelCacheLimit; }
+    QString channelRelayProxy() const { return m_channelRelayProxy; }
+    int channelRevision() const { return m_channelRevision; }
     QString identityAnchor() const { return m_identityAnchor; }
     bool anchorMigrationBusy() const { return m_anchorMigrationBusy; }
     QString anchorMigrationStatus() const { return m_anchorMigrationStatus; }
@@ -222,9 +228,41 @@ public:
     Q_INVOKABLE void setChannelRelays(const QStringList &relays);
     Q_INVOKABLE void setChannelMuted(const QString &tag, bool muted);
     Q_INVOKABLE void refreshChannels();
+    Q_INVOKABLE int channelUnreadCount(const QString &tag) const;
+    Q_INVOKABLE void markChannelSeen(const QString &tag);
+    Q_INVOKABLE void setChannelCacheLimit(const QString &tag, int limit);
+    Q_INVOKABLE void setChannelPush(const QString &tag, bool enabled);
+    Q_INVOKABLE void setChannelRelayProxy(const QString &proxyText);
+    Q_INVOKABLE void setChannelCacheLimitDefault(int limit);
+    Q_INVOKABLE QString channelSourceStatus(const QString &tag) const;
+    Q_INVOKABLE QVariantList channelSourceDetails(const QString &tag) const;
+    Q_INVOKABLE QVariantList channelManifests(const QString &tag) const;
+    Q_INVOKABLE void publishChannelManifest(const QString &tag,
+                                            const QString &title,
+                                            const QString &description,
+                                            const QString &rules,
+                                            const QStringList &moderators);
+    Q_INVOKABLE QVariantList channelActions(const QString &tag) const;
+    Q_INVOKABLE void moderateChannelPost(const QString &tag,
+                                         const QString &owner,
+                                         const QString &action,
+                                         const QString &postId,
+                                         const QString &targetAuthor);
+    Q_INVOKABLE QVariantList moderationAudit() const;
+    Q_INVOKABLE QVariantList channelBlocks() const;
+    Q_INVOKABLE bool isChannelBlocked(const QString &targetType,
+                                      const QString &target) const;
+    Q_INVOKABLE void setChannelBlock(const QString &targetType,
+                                     const QString &target, bool blocked);
     Q_INVOKABLE void setMessagePolicy(const QString &policy);
     Q_INVOKABLE void setCommentPolicy(const QString &policy);
     Q_INVOKABLE void allowConversation(const QString &pkHex, bool allowed);
+    Q_INVOKABLE void moderateComment(const QString &postId, const QString &activityId, bool hide);
+    Q_INVOKABLE void banPostCommentAuthor(const QString &postId, const QString &authorPk, bool ban);
+    Q_INVOKABLE void delegatePostModerator(const QString &postId, const QString &moderatorPk);
+    Q_INVOKABLE void revokePostModerator(const QString &postId, const QString &grantId);
+    Q_INVOKABLE void setPostDiscoverable(const QString &postId, bool discoverable);
+    Q_INVOKABLE void retractPost(const QString &postId);
     Q_INVOKABLE void acceptConversationRequest(const QString &pkHex);
     Q_INVOKABLE void declineConversationRequest(const QString &pkHex);
     Q_INVOKABLE void setPeerBlocked(const QString &pkHex, bool blocked);
@@ -347,7 +385,17 @@ signals:
     void channelSubscriptionsChanged();
     void channelRelaysChanged();
     void channelPostsChanged();
+    void channelRevisionChanged();
+    void channelSourcesChanged();
+    void channelManifestsChanged();
+    void channelActionsChanged();
+    void moderationAuditChanged();
+    void channelBlocksChanged();
+    void channelCacheLimitChanged();
+    void channelRelayProxyChanged();
     void peerPolicyChanged();
+    void moderationChanged();
+    void postOverlaysChanged();
     void identityAnchorChanged();
     void anchorMigrationChanged();
     void onboardingChanged();
@@ -435,8 +483,13 @@ private:
     void saveChannelSubscriptions() const;
     void loadChannelCache();
     void saveChannelCache() const;
+    void recordSignedUserBan(const QString &peer, bool banned);
+    bool pruneChannelCacheForTag(const QString &tag, int limit);
+    void touchChannelRevision();
+    void updateChannelSource(const QString &tag, const QString &sourceKey,
+                             const QVariantMap &fields);
     void fetchChannelFromRelays(const QString &tag);
-    void ingestRelayChannelEntry(const QByteArray &rawEntryJson,
+    bool ingestRelayChannelEntry(const QByteArray &rawEntryJson,
                                  const QString &sourceTag);
     void loadPeerPolicy();
     void savePeerPolicy() const;
@@ -511,6 +564,9 @@ private:
     QVariantList m_channelSubscriptions;
     QStringList m_channelRelays;
     QVariantList m_channelCachedPosts;
+    int m_channelCacheLimit = 100;
+    QString m_channelRelayProxy;
+    int m_channelRevision = 0;
     QNetworkAccessManager *m_channelNam = nullptr;
     QString m_messagePolicy = QStringLiteral("following");
     QString m_commentPolicy = QStringLiteral("anyone");
@@ -588,6 +644,13 @@ private:
     QHash<QString, QString> m_contactNames;
     QStringList m_contactOrder;
     QHash<QString, QString> m_peerProfileNames;
+    QHash<QString, QVariantList> m_moderationActionsByPost;
+    QHash<QString, QVariantList> m_moderationGrantsByPost;
+    QHash<QString, QVariantList> m_channelManifestsByTag;
+    QHash<QString, QVariantList> m_channelActionsByTag;
+    QVariantList m_moderationAudit;
+    QVariantList m_channelBlocks;
+    QStringList m_channelBlockRecords;
     QVector<StoredMessage> m_messages;
     QHash<QString, int> m_unread;
     QHash<QString, QVariantMap> m_messageMediaInfo;

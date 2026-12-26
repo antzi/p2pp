@@ -14,6 +14,7 @@ Item {
     property bool dirty: false
     readonly property var policyNames: ["Anyone", "Nobody", "Followers", "Following", "Followers + Following", "Friends"]
     readonly property var policyValues: ["anyone", "nobody", "followers", "following", "followers+following", "friends"]
+    readonly property var channelCacheValues: [50, 100, 200, 500]
     readonly property var policyDescriptions: [
         "Anyone can start a direct conversation or comment.",
         "No one is automatically allowed; message requests still arrive unless blocked.",
@@ -23,6 +24,7 @@ Item {
         "Mutual contacts only."
     ]
     property var storage: ({})
+    property var moderationAuditItems: []
     property string logText: ""
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
                                            Qt.platform.os === "ios"
@@ -49,6 +51,11 @@ Item {
     function policyIndex(name) {
         var idx = root.policyValues.indexOf(String(name || ""));
         return idx < 0 ? 0 : idx;
+    }
+
+    function channelCacheIndex(value) {
+        var idx = root.channelCacheValues.indexOf(Number(value || 100));
+        return idx < 0 ? 1 : idx;
     }
 
     function shortRetentionId(id) {
@@ -97,6 +104,7 @@ Item {
     Component.onCompleted: {
         loadFromApp();
         refreshDiagnostics();
+        moderationAuditItems = app.moderationAudit();
     }
 
     PageHeader {
@@ -676,6 +684,118 @@ Item {
                                         app.setChannelRelays(out);
                                     }
                                 }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: relayProxyField
+                            Layout.fillWidth: true
+                            text: app.channelRelayProxy
+                            placeholderText: "Relay proxy (optional: socks5h://127.0.0.1:9050 or http://host:port)"
+                            accessibleName: "Channel relay HTTP or SOCKS5 proxy"
+                        }
+                        AppButton {
+                            text: "Save proxy"
+                            small: true
+                            accessibleName: "Save channel relay proxy"
+                            onClicked: app.setChannelRelayProxy(relayProxyField.text)
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Default channel cache retention (posts per channel)"
+                            color: theme.text
+                            font.pixelSize: 13
+                        }
+                        ComboBox {
+                            Layout.preferredWidth: 130
+                            model: ["50 posts", "100 posts", "200 posts", "500 posts"]
+                            currentIndex: root.channelCacheIndex(app.channelCacheLimit)
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Default channel cache retention"
+                            onActivated: function(index) {
+                                app.setChannelCacheLimitDefault(root.channelCacheValues[index]);
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: auditCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: auditCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: root.narrow ? 16 : 22
+                    spacing: 8
+
+                    Text {
+                        text: "Moderation audit"
+                        color: theme.text
+                        font.pixelSize: 16
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Recent signed moderation actions, delegation grants/revocations, user-level bans/blocks and channel moderation/manifests."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    Text {
+                        visible: root.moderationAuditItems.length === 0
+                        text: "No moderation records yet."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                    }
+                    Repeater {
+                        model: root.moderationAuditItems
+                        delegate: RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Text {
+                                text: String(modelData.kind || "") + " · " +
+                                      String(modelData.action || "")
+                                color: theme.text
+                                font.pixelSize: 11
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: String(modelData.actor || "").substring(0, 8) + "…" +
+                                      (String(modelData.channelTag || "").length > 0
+                                          ? " #" + modelData.channelTag : "") +
+                                      (String(modelData.postId || "").length > 0
+                                          ? " post " + String(modelData.postId).substring(0, 8) + "…" : "") +
+                                      (String(modelData.targetAuthor || "").length > 0
+                                          ? " target " + String(modelData.targetAuthor).substring(0, 8) + "…" : "")
+                                color: theme.textMuted
+                                font.pixelSize: 10
+                                elide: Text.ElideMiddle
+                            }
+                            Text {
+                                text: Number(modelData.timestamp || 0) > 0
+                                      ? Qt.formatDateTime(new Date(Number(modelData.timestamp) * 1000),
+                                                          "yyyy-MM-dd HH:mm")
+                                      : ""
+                                color: theme.textMuted
+                                font.pixelSize: 10
                             }
                         }
                     }
@@ -1539,6 +1659,9 @@ Item {
         }
         function onFolderPickFailed(error) {
             app.showToast(error);
+        }
+        function onModerationAuditChanged() {
+            root.moderationAuditItems = app.moderationAudit();
         }
     }
 
