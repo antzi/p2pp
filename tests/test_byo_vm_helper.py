@@ -693,6 +693,7 @@ def main() -> int:
           "application/vnd.github+json" in server_api and
           "draft: true" in read(".github/workflows/release.yml") and
           "gh release edit" in read(".github/workflows/release.yml") and
+          "--draft=false --repo \"$GITHUB_REPOSITORY\"" in read(".github/workflows/release.yml") and
           "source_url" in app_cpp and "source_url" in server_api and
           "/api/version/check" in server_api and "/api/version" in server_api and
           "version-check-status" in server_web and "check-updates" in server_web and
