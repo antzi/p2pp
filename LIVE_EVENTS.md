@@ -1,6 +1,6 @@
 # Peeria Live Events
 
-Status: implemented baseline in **0.8.0** for desktop and Android broadcast/viewing, with Peeria Node live discovery, background seeding/relaying, replay auto-seeding and seeding-limit APIs. Node ingest/recording and Node Web UI playback remain follow-up milestones. Chunk AEAD encryption/key wrapping is deliberately deferred to a later phase after cross-device benchmarks.
+Status: implemented baseline in **0.8.0** for desktop and Android broadcast/viewing, with Peeria Node live discovery, background seeding/relaying, replay auto-seeding and seeding-limit APIs; post-0.8.0 follow-up adds headless Node chunk ingest/recording/replay finalization and Node Web UI live/replay playback. Chunk AEAD encryption/key wrapping is deliberately deferred to a later phase after cross-device benchmarks; hardware/MediaCodec-native fragmented Android encoders remain a follow-up.
 
 ## Goals and accepted decisions
 
@@ -112,8 +112,10 @@ Live signaling frames use the catalog transport with a `peeria-live-v1\n` prefix
   - `PEERIA_LIVE_TEST_MEDIA` file-backed encoder for deterministic tests.
 - Captured bytes are split into ≤ 64 KiB pieces, signed/hash-chained by `CatalogClient::publishLiveChunk`, stored locally and relayed to interested peers/own devices.
 - Ending a broadcast stops capture, assembles the chunk payloads into `replay.webm`, publishes it as a normal signed catalog collection, publishes an `ended` live-state entry carrying the replay reference, flushes/broadcasts the state and announces it on the live wire.
+- Peeria Node can act as a headless broadcaster/recorder for an external encoder: `POST /api/live/events` creates the signed announcement/state, `POST /api/live/events/<id>/chunks` accepts raw ≤ 64 KiB WebM chunk bytes (optionally `?final=1`) and signs/hash-chains/relays them, and `POST /api/live/events/<id>/end` assembles and publishes the signed replay collection. No camera/microphone capture is attempted on headless servers.
 - The initial announcement post's effective state/metadata exposes the replay collection; desktop adds it to the post media/gallery so no duplicate post is required.
 - Local live playback uses `LocalMediaStreamServer`'s `/live/<token>/<event_id>` endpoint, which serves stored chunks as a chunked HTTP stream and waits for more chunks until the event ends/cancels or times out.
+- Node Web UI adds a **Live** tab that lists synced events with lifecycle/audience status, plays active streams through `GET /api/live/events/<id>/stream`, plays completed replays through the signed replay collection file route, and exposes global live-seeding limits in Settings.
 - Author replay removal publishes a `replay_removed` tombstone with the removed collection id, purges the local catalog collection/files and live chunk directory, and broadcasts the state. Receivers (desktop linked devices and Peeria Node) purge their local collection metadata/files and live chunks on seeing the signed tombstone. Peers already holding copies cannot be forced to delete them; UI and docs state this limitation.
 
 ## Background seeding and global limits
@@ -127,9 +129,14 @@ Live signaling frames use the catalog transport with a `peeria-live-v1\n` prefix
 - Node syncs signed live announcements/state entries and chunks, exposes:
   - `GET /api/live/events` — effective live events with merged lifecycle, replay metadata, local seeded chunk count/bytes, local audience eligibility and seed settings.
   - `GET /api/live/events/<64-hex event id>` — one effective live event.
+  - `POST /api/live/events` — create a signed live announcement/state for this node's identity (`text`, `media`, `audience`, optional `scheduled_at`, `chunk_ms`, `codec`).
+  - `POST /api/live/events/<id>/chunks` — ingest raw encoded chunk bytes (`Content-Type: video/webm`/`audio/webm` or `?mime=…`, optional `?final=1`); the node signs/hash-chains/relays the chunk and records it locally.
+  - `POST /api/live/events/<id>/start|end|cancel|replay/remove` — signed lifecycle transitions; `end` assembles `replay.webm` and publishes the signed replay collection, while `replay/remove` publishes a tombstone and purges local/mirrored copies.
+  - `GET /api/live/events/<id>/stream` — chunked WebM live/ended playback endpoint (audience enforced against the node's identity; `HEAD` supported).
   - `GET /api/live/seed-settings` / `POST /api/live/seed-settings` — read/update global seeding limits.
 - Node participates in live chunk relaying/background seeding, purges replay collections/chunks on signed tombstones, and automatically fetches permitted replay collections (`processPendingLiveReplays`).
-- **Deferred to follow-up milestones:** Node ingest/recording (no camera/microphone capture on headless servers), full Node Web UI live playback UI, and hardware/MediaCodec-native fragmented encoders on Android. Desktop/Android capture currently relies on the `LiveEncoder`/Qt recorder path with the `PEERIA_LIVE_ENCODER` override for platform pipelines.
+- The embedded Node Web UI **Live** tab renders synced events and plays active streams or signed replay collections in `<video>`/`<audio>`, including replay-removal and audience/denial messaging; Settings exposes the global live seeding/relay/storage limits. Node ingest/recording is HTTP-driven (external encoder bytes rather than server camera/microphone capture).
+- **Deferred to follow-up milestones:** hardware/MediaCodec-native fragmented encoders on Android. Desktop/Android capture currently relies on the `LiveEncoder`/Qt recorder path with the `PEERIA_LIVE_ENCODER` override for platform pipelines.
 
 ## Deferred encryption phase and benchmarks
 
@@ -146,7 +153,7 @@ Only enable encrypted chunks by default after latency/CPU/battery overhead is ac
 - `tests/test_live_events.cpp` — config/extra parse/merge, signed state lifecycle/validation/tombstone, audience proofs/revocation, chunk signing/hash-chain/tamper rejection, wire round-trip, chunk store assembly/purge, catalog store live_state indexing.
 - `tests/test_live_network.cpp` — two `CatalogClient` peers: signed announcement/state sync over feed, background Join/want/chunk swarm relay, hash chain, restricted audience denial, replay collection fetch, signed tombstone purge.
 - `tests/test_live_encoder.cpp` — test-file and configured-command encoder chunk emission/reassembly.
-- `tests/test_live_events_api.py` — Node live event endpoints, seeding settings persistence/validation.
+- `tests/test_live_events_api.py` — Node live event discovery, seeding settings, HTTP chunk ingest/recording, stream endpoint, replay finalization/purge, scheduled start/cancel lifecycle, and embedded Web UI live-page checks.
 - `scripts/benchmark-live-encryption.py` / `LIVE_ENCRYPTION_BENCHMARKS.md` — pre-enablement XChaCha20-Poly1305 chunk benchmark harness and recorded desktop/VPS baselines.
 
 ## Encryption benchmark harness

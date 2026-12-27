@@ -288,7 +288,11 @@ is explicitly enabled for a trusted local relay.
 | POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post; exchanged only within the post swarm, never in author feeds |
 | GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments and `live_state` overlay entries excluded from the main feed; retracted posts excluded) with cursor pagination and author feed heads |
 | GET | `/api/live/events` | — | Effective live events (announcement post + merged signed live-state/replay/tombstone metadata, local seeded chunk count/bytes, local audience eligibility) and global live seeding settings |
+| POST | `/api/live/events` | `{"text":"…","media":"video"\|"audio","audience":"anyone","scheduled_at":0,"chunk_ms":2000,"codec":"…"}` | Create a signed live announcement/state for this node's identity (headless ingest/recording); schedules when `scheduled_at` is in the future |
 | GET | `/api/live/events/<id>` | — | One effective live event by 64-hex announcement post id |
+| GET / HEAD | `/api/live/events/<id>/stream` | — | Chunked WebM playback stream of locally seeded live/ended chunks; enforces audience for the node identity; waits for new chunks on live events |
+| POST | `/api/live/events/<id>/chunks` | raw chunk bytes (`Content-Type: video/webm` or `audio/webm`; optional `?final=1`, `?mime=…`) | Sign, hash-chain, store and relay the next ≤ 64 KiB live chunk (author/node identity only) |
+| POST | `/api/live/events/<id>/start` / `end` / `cancel` / `replay/remove` | `{}` | Signed lifecycle transitions: start scheduled event, finalize `replay.webm` into a signed replay collection, cancel and purge chunks, or publish replay-removal tombstone and purge local copies |
 | GET | `/api/live/seed-settings` | — | Global live background-seeding limits (`enabled`, `background_seeding`, `max_storage_mb`, `max_events`, `max_chunks_per_relay`) |
 | POST | `/api/live/seed-settings` | partial settings JSON | Update/persist global live background-seeding limits in `<data_dir>/live_seed.json` |
 | GET | `/api/catalog/posts/overlay` | `?post_id=<64 hex>` | Effective hashtags/discoverability/comment policy plus signed update/retraction overlay and retracted status |
@@ -493,19 +497,43 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   -d '{"link_previews":false}' http://127.0.0.1:8787/api/settings
 ```
 
-### Live events background seeding and relaying (0.8.0)
+### Live events background seeding, ingest/recording and playback (0.8.0 + follow-up)
 
-Peeria Node participates in live events as a headless seeder/relayer: it syncs
-signed live announcement posts and `live_state` feed entries, verifies and
-relays signed hash-chained live chunks for events it is allowed to seed, and
-auto-fetches permitted replay catalog collections (`processPendingLiveReplays`).
-Seeding eligibility follows contact content auto-sharing / `backup_all` plus the
-global limits from `live_seed.json` **and is never disabled by a per-event
-broadcaster listener switch**. Signed replay-removal tombstones purge local
-collection/chunk copies. Node ingest/recording and Web UI live playback are
-follow-up milestones; see [../LIVE_EVENTS.md](../LIVE_EVENTS.md). Live media is
-signed/access-controlled initially; AEAD chunk encryption is deferred until
-cross-device benchmarks validate performance.
+Peeria Node participates in live events as a headless seeder/relayer and
+recorder: it syncs signed live announcement posts and `live_state` feed entries,
+verifies and relays signed hash-chained live chunks for events it is allowed to
+seed, and auto-fetches permitted replay catalog collections
+(`processPendingLiveReplays`). Seeding eligibility follows contact content
+auto-sharing / `backup_all` plus the global limits from `live_seed.json` **and
+is never disabled by a per-event broadcaster listener switch**. Signed
+replay-removal tombstones purge local collection/chunk copies.
+
+The node can also host a live broadcast from an external encoder without any
+camera/microphone capture on the server: `POST /api/live/events` creates the
+signed announcement, `POST /api/live/events/<id>/chunks` accepts raw encoded
+chunk bytes (≤ 64 KiB; `?final=1` marks the last chunk), and
+`POST /api/live/events/<id>/end` assembles `replay.webm` and publishes a signed
+replay collection. `GET /api/live/events/<id>/stream` serves a chunked WebM
+playback stream, and the embedded Web UI **Live** tab plays active streams and
+signed replays with a status/audience card and exposes the live seeding limits
+in Settings. Example external ingest flow:
+
+```sh
+# Create an event (returns event.id)
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"Live from my encoder","media":"video","audience":"anyone"}' \
+  http://127.0.0.1:8787/api/live/events
+# Push encoded chunks in order, then finalize
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: video/webm' \
+  --data-binary @chunk-0001.webm \
+  http://127.0.0.1:8787/api/live/events/$EVENT/chunks
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" \
+  http://127.0.0.1:8787/api/live/events/$EVENT/end
+```
+
+See [../LIVE_EVENTS.md](../LIVE_EVENTS.md). Live media is signed/access-controlled
+initially; AEAD chunk encryption is deferred until cross-device benchmarks
+validate performance.
 
 ### Child-node deployment controller (parent-app API)
 

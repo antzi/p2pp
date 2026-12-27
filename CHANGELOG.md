@@ -11,6 +11,29 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## Unreleased
+
+- **Live events Node ingest/recording & Web UI playback (post-0.8.0 follow-up):**
+  - Peeria Node can host a live broadcast from an external encoder without
+    server camera/microphone capture: `POST /api/live/events` creates the signed
+    announcement/state, `POST /api/live/events/<id>/chunks` accepts raw encoded
+    chunk bytes (≤ 64 KiB, optional `?final=1`) and signs/hash-chains/relays
+    them, and `POST /api/live/events/<id>/start|end|cancel|replay/remove` drives
+    signed lifecycle transitions. `end` assembles `replay.webm` and publishes a
+    signed replay collection; `replay/remove` publishes the tombstone and purges
+    local/mirrored copies.
+  - `GET /api/live/events/<id>/stream` (and `HEAD`) serves a chunked WebM
+    playback stream of stored chunks, waiting for new chunks while live and
+    closing on ended/cancelled state; audience access is enforced against the
+    node identity.
+  - The embedded Node Web UI adds a **Live** tab with lifecycle/audience cards,
+    active stream and signed replay `<video>`/`<audio>` playback,
+    replay-removal/denied-audience messaging, and Settings live
+    seeding/relay/storage limits. Also removed a stale undefined
+    `hideGalleryTooltip` scroll listener that aborted Web UI script startup.
+  - `test_live_events_api.py` covers Node ingest/recording/streaming/finalization/
+    purge, scheduled start/cancel states, and embedded Web UI live checks.
+
 ## 0.8.0 — 2026-12-27
 
 - **Live events (video/audio broadcasts, scheduled starts, replay on the announcement post):**

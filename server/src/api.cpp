@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <set>
 #include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <mutex>
 #include <vector>
@@ -56,6 +58,37 @@ HttpResponse jsonResponse(int status, const std::string &body)
 HttpResponse jsonError(int status, const std::string &message)
 {
     return jsonResponse(status, "{\"ok\":false,\"error\":" + quote(message) + "}\n");
+}
+
+int liveActionErrorStatus(const std::string &error)
+{
+    if (error.find("catalog store unavailable") != std::string::npos ||
+        error.find("certificate is not ready") != std::string::npos ||
+        error.find("daemon signing unavailable") != std::string::npos)
+        return 503;
+    if (error.find("exceeds 64 KiB") != std::string::npos)
+        return 413;
+    if (error.rfind("live event audience", 0) == 0 ||
+        error.find("audience denied") != std::string::npos)
+        return 403;
+    if (error.find("not found") != std::string::npos ||
+        error.find("not a live announcement") != std::string::npos ||
+        error.find("no replay") != std::string::npos ||
+        error.find("already removed") != std::string::npos ||
+        error.find("no recorded chunks") != std::string::npos ||
+        error.find("no local chunks") != std::string::npos ||
+        error.find("removed by the author") != std::string::npos)
+        return 404;
+    if (error.find("already ended") != std::string::npos ||
+        error.find("not scheduled") != std::string::npos ||
+        error.find("not in live state") != std::string::npos ||
+        error.find("not live") != std::string::npos ||
+        error.find("not playable") != std::string::npos ||
+        error.find("has not started") != std::string::npos)
+        return 409;
+    if (error.find("was cancelled") != std::string::npos)
+        return 410;
+    return 400;
 }
 
 std::string trimVersionText(const std::string &raw)
@@ -1266,13 +1299,200 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err.empty() ? "live events unavailable" : err);
         return jsonResponse(200, response);
     }
-    if (path.rfind("/api/live/events/", 0) == 0 && method == "GET") {
-        const std::string id = lower(path.substr(std::string("/api/live/events/").size()));
+    if (path == "/api/live/events" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot create live events");
         std::string response, err;
-        if (!node.liveEventJson(id, response, err))
-            return jsonError(err == "event is not a live announcement" ? 404 : 400,
-                             err);
+        if (!node.createLiveEvent(req.body, response, err))
+            return jsonError(liveActionErrorStatus(err), err);
+        node.addActivity("live", "Live event created");
         return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/live/events/", 0) == 0) {
+        const std::string live_prefix = "/api/live/events/";
+        const std::string rest = path.substr(live_prefix.size());
+        auto id_for_suffix = [&](const std::string &suffix,
+                                 std::string &id_out) -> bool {
+            if (rest.size() <= suffix.size() ||
+                rest.compare(rest.size() - suffix.size(), suffix.size(),
+                             suffix) != 0)
+                return false;
+            id_out = lower(rest.substr(0, rest.size() - suffix.size()));
+            return true;
+        };
+        std::string id;
+        if (id_for_suffix("/stream", id) &&
+            (method == "GET" || method == "HEAD")) {
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string mime, state, err;
+            if (!node.liveEventStreamInfo(id, mime, state, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            HttpResponse resp;
+            resp.contentType = mime;
+            resp.headers.emplace_back("Content-Security-Policy",
+                                      "default-src 'none'; sandbox");
+            resp.headers.emplace_back("X-Accel-Buffering", "no");
+            if (method == "HEAD")
+                return resp;
+            resp.headers.emplace_back("Transfer-Encoding", "chunked");
+            resp.stream = [&node, id](const HttpResponse::StreamWriter &writer) {
+                auto write_chunk = [&](const std::string &payload) -> bool {
+                    if (payload.empty())
+                        return true;
+                    std::ostringstream sz;
+                    sz << std::hex << payload.size() << "\r\n";
+                    const std::string head = sz.str();
+                    if (!writer(head.data(), head.size()))
+                        return false;
+                    if (!writer(payload.data(), payload.size()))
+                        return false;
+                    return writer("\r\n", 2);
+                };
+                auto write_done = [&]() {
+                    static const char done[] = "0\r\n\r\n";
+                    writer(done, sizeof(done) - 1);
+                };
+                uint64_t seq = 1;
+                auto last_data = std::chrono::steady_clock::now();
+                auto terminal_since = last_data;
+                bool terminal = false;
+                while (node.isRunning()) {
+                    std::string payload;
+                    bool final_chunk = false;
+                    if (node.liveStreamChunk(id, seq, payload, final_chunk)) {
+                        if (!write_chunk(payload))
+                            return;
+                        ++seq;
+                        last_data = std::chrono::steady_clock::now();
+                        terminal = false;
+                        if (final_chunk) {
+                            write_done();
+                            return;
+                        }
+                        continue;
+                    }
+                    const std::string stream_state = node.liveStreamState(id);
+                    if (stream_state == "replay_removed") {
+                        write_done();
+                        return;
+                    }
+                    const bool is_terminal = stream_state == "ended" ||
+                                             stream_state == "cancelled";
+                    if (is_terminal) {
+                        if (!terminal) {
+                            terminal = true;
+                            terminal_since = std::chrono::steady_clock::now();
+                        } else if (std::chrono::steady_clock::now() -
+                                       terminal_since >
+                                   std::chrono::milliseconds(1500)) {
+                            write_done();
+                            return;
+                        }
+                    } else {
+                        terminal = false;
+                    }
+                    if (std::chrono::steady_clock::now() - last_data >
+                        std::chrono::seconds(180)) {
+                        write_done();
+                        return;
+                    }
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(150));
+                }
+                write_done();
+            };
+            return resp;
+        }
+        if (id_for_suffix("/chunks", id) && method == "POST") {
+            if (cfg.companion_enabled)
+                return jsonError(403,
+                                 "companion mode cannot ingest live chunks");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string mime;
+            auto mit = req.query.find("mime");
+            if (mit != req.query.end())
+                mime = lower(mit->second);
+            if (mime.empty()) {
+                auto hit = req.headers.find("content-type");
+                if (hit != req.headers.end()) {
+                    std::string ct = hit->second;
+                    const size_t semi = ct.find(';');
+                    if (semi != std::string::npos)
+                        ct = ct.substr(0, semi);
+                    while (!ct.empty() &&
+                           (ct.front() == ' ' || ct.front() == '\t'))
+                        ct.erase(ct.begin());
+                    while (!ct.empty() &&
+                           (ct.back() == ' ' || ct.back() == '\t'))
+                        ct.pop_back();
+                    ct = lower(ct);
+                    if (!ct.empty() && ct != "application/octet-stream")
+                        mime = ct;
+                }
+            }
+            bool final_chunk = false;
+            auto fit = req.query.find("final");
+            if (fit != req.query.end()) {
+                const std::string &f = fit->second;
+                final_chunk = (f == "1" || f == "true" || f == "yes");
+            }
+            std::string response, err;
+            if (!node.ingestLiveChunk(id, req.body, mime, final_chunk,
+                                      response, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            return jsonResponse(200, response);
+        }
+        if (id_for_suffix("/start", id) && method == "POST") {
+            if (cfg.companion_enabled)
+                return jsonError(403, "companion mode cannot start live events");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string response, err;
+            if (!node.startLiveEvent(id, response, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            return jsonResponse(200, response);
+        }
+        if (id_for_suffix("/end", id) && method == "POST") {
+            if (cfg.companion_enabled)
+                return jsonError(403, "companion mode cannot end live events");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string response, err;
+            if (!node.endLiveEvent(id, response, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            return jsonResponse(200, response);
+        }
+        if (id_for_suffix("/cancel", id) && method == "POST") {
+            if (cfg.companion_enabled)
+                return jsonError(403, "companion mode cannot cancel live events");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string response, err;
+            if (!node.cancelLiveEvent(id, response, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            return jsonResponse(200, response);
+        }
+        if (id_for_suffix("/replay/remove", id) && method == "POST") {
+            if (cfg.companion_enabled)
+                return jsonError(403,
+                                 "companion mode cannot remove live replays");
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "live event id must be 64 hex");
+            std::string response, err;
+            if (!node.removeLiveReplay(id, response, err))
+                return jsonError(liveActionErrorStatus(err), err);
+            return jsonResponse(200, response);
+        }
+        if (method == "GET") {
+            const std::string event_id = lower(rest);
+            std::string response, err;
+            if (!node.liveEventJson(event_id, response, err))
+                return jsonError(
+                    err == "event is not a live announcement" ? 404 : 400, err);
+            return jsonResponse(200, response);
+        }
     }
     if (path == "/api/live/seed-settings" && method == "GET") {
         return jsonResponse(

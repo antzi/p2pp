@@ -146,6 +146,13 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .pill.waiting, .pill.amber { background: #3a2e12; color: var(--amber); border-color: #5b481d; }
 .pill.complete, .pill.accent { background: var(--accent-soft); color: var(--accent); border-color: #1e5e59; }
 .pill.error, .pill.red { background: #3a1d1f; color: var(--red); border-color: #5b2a2e; }
+.pill.live { background: #3a1530; color: #ff9cc0; border-color: #7a2c4b; }
+.live-card { border-left: 3px solid var(--border); }
+.live-card.live-now { border-left-color: #e2557a; }
+.live-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 12px; margin-top: 8px; }
+.live-player { margin-top: 10px; }
+.live-player video { display: block; width: 100%; max-height: 480px; background: #000; border-radius: 10px; }
+.live-player audio { display: block; width: 100%; margin-top: 4px; }
 .list { display: flex; flex-direction: column; gap: 8px; }
 .item {
   display: flex; align-items: center; gap: 12px; padding: 12px; border-radius: 10px;
@@ -369,6 +376,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 <nav class="tabs" id="tabs">
   <button class="tab active" data-tab="overview">Overview</button>
   <button class="tab" data-tab="catalog">Catalog</button>
+  <button class="tab" data-tab="live">Live</button>
   <button class="tab" data-tab="search">Search</button>
   <button class="tab" data-tab="channels">Channels</button>
   <button class="tab" data-tab="transfers">Collections</button>
@@ -534,6 +542,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     <div class="feed-list" id="catalog-feed"></div>
   </section>
 
+  <section class="page" id="page-live">
+    <div class="card">
+      <div class="row-between">
+        <div>
+          <div class="card-title" style="margin-bottom:4px">Live events</div>
+          <div class="hint" style="margin:0">Signed live announcements and merged lifecycle state synced from the catalog feed. This node relays and seeds live chunks within its global live limits and can play active streams and completed replays directly in the browser.</div>
+        </div>
+        <button class="btn small" data-action="refresh-live">Refresh</button>
+      </div>
+      <div class="hint" id="live-seed-summary" style="margin-top:10px"></div>
+    </div>
+    <div class="feed-list" id="live-events-list">
+      <div class="card"><div class="hint" style="margin:0">Loading live events…</div></div>
+    </div>
+  </section>
+
   <section class="page" id="page-search">
     <div class="card">
       <div class="card-title">Search</div>
@@ -646,6 +670,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview.</div>
       <label class="check"><input type="checkbox" id="link-previews-enabled"> Load link previews automatically</label>
       <button class="btn small" data-action="save-link-previews" style="margin-top:8px">Save link preview setting</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Live broadcasts</div>
+      <div class="hint">Headless live seeding/relaying and replay storage limits. Background seeding follows contact auto-sharing and these global limits; it is never disabled per event by the broadcaster. Live chunks are signed and access-controlled; payload encryption is planned for a later phase.</div>
+      <label class="check"><input type="checkbox" id="live-seed-enabled"> Enable live seeding/relaying</label>
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="live-seed-background"> Allow background/non-watching live seeding</label>
+      <div class="form-row" style="margin-top:10px">
+        <input id="live-seed-storage" type="number" min="0" max="102400" step="1" placeholder="Max storage MB (0 = unlimited)" style="max-width:210px" aria-label="Maximum live storage in megabytes (0 unlimited)">
+        <input id="live-seed-events" type="number" min="0" max="1024" step="1" placeholder="Max events (0 = unlimited)" style="max-width:190px" aria-label="Maximum live events seeded (0 unlimited)">
+        <input id="live-seed-chunks" type="number" min="1" max="32" step="1" placeholder="Chunks per relay" style="max-width:160px" aria-label="Maximum chunks served per relay request">
+        <button class="btn primary small" data-action="save-live-seed">Save live limits</button>
+      </div>
     </div>
 
     <div class="card">
@@ -873,6 +910,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let retentionOverrideItems = [];
   let retentionLoaded = false;
   let catalogCollectionsData = null;
+  let liveEventsData = null;
+  let liveEventsRenderKey = "";
+  let liveRefreshInFlight = false;
   let selectedPeer = "";
   let activeTab = "overview";
   let refreshing = false;
@@ -1245,6 +1285,230 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     return path + (path.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(token);
   }
 
+  const LIVE_AUDIENCE_LABELS = {
+    "anyone": "Anyone",
+    "contacts": "Contacts",
+    "followers": "Followers",
+    "following": "Following",
+    "followers+following": "Followers + Following",
+    "friends": "Friends",
+    "nobody": "Nobody"
+  };
+
+  function liveAudienceLabel(name) {
+    const clean = String(name || "anyone").toLowerCase();
+    return LIVE_AUDIENCE_LABELS[clean] || clean;
+  }
+
+  function liveStreamUrl(eventId) {
+    return apiUrlWithToken("/api/live/events/" + encodeURIComponent(eventId) + "/stream");
+  }
+
+  function liveStatusBadge(live) {
+    const st = (live && live.state) || "scheduled";
+    if (st === "live") return { label: "● LIVE", cls: "live" };
+    if (st === "scheduled") return { label: "Scheduled", cls: "amber" };
+    if (st === "ended") {
+      return live && live.replay && live.replay.collection
+        ? { label: "Replay ready", cls: "seeding" }
+        : { label: "Ended", cls: "accent" };
+    }
+    if (st === "cancelled") return { label: "Cancelled", cls: "error" };
+    if (st === "replay_removed") return { label: "Replay removed", cls: "error" };
+    return { label: st, cls: "" };
+  }
+
+  function liveAuthorName(pk) {
+    const clean = String(pk || "").toLowerCase();
+    if (!clean) return "";
+    if (state && clean === String(state.identity_pk || "").toLowerCase())
+      return state.profile_name || "You";
+    const contact = state && (state.contacts || []).find(function (c) {
+      return String(c.pk || "").toLowerCase() === clean;
+    });
+    if (contact && contact.name) return contact.name;
+    const entries = (catalogFeedData && catalogFeedData.entries) || [];
+    let profileName = "";
+    entries.forEach(function (e) {
+      if (e.kind !== "profile" || String(e.author || "").toLowerCase() !== clean)
+        return;
+      let extra = {};
+      try { extra = JSON.parse(e.extra || "{}") || {}; } catch (_) { extra = {}; }
+      if (extra.name) profileName = extra.name;
+    });
+    return profileName || (clean.substring(0, 12) + "…");
+  }
+
+  function liveCountText(ev) {
+    const chunks = Number(ev && ev.chunk_count) || 0;
+    const bytes = Number(ev && ev.seeded_bytes) || 0;
+    return chunks + " chunk" + (chunks === 1 ? "" : "s") + " seeded · " + fmtSize(bytes);
+  }
+
+  function liveEventRenderKey(ev) {
+    const live = (ev && ev.live) || {};
+    const replay = live.replay || {};
+    return JSON.stringify([
+      ev && ev.id, live.state, !!live.replay_removed, live.scheduled_at || 0,
+      live.started_at || 0, live.ended_at || 0, live.media || "",
+      live.audience || "", !!ev.allowed, !!ev.self, replay.collection || "",
+      replay.path || "", ev.text || "", liveAuthorName(ev && ev.author)
+    ]);
+  }
+
+  function updateLiveCounters() {
+    const events = (liveEventsData && liveEventsData.events) || [];
+    events.forEach(function (ev) {
+      if (!ev || !ev.id) return;
+      document.querySelectorAll('[data-live-count="' + ev.id + '"]').forEach(function (node) {
+        node.textContent = liveCountText(ev);
+      });
+    });
+  }
+
+  function renderLiveEvents() {
+    const el = $("live-events-list");
+    if (!el || !liveEventsData) return;
+    const events = (liveEventsData.events || []).slice();
+    const order = { live: 0, scheduled: 1, ended: 2, cancelled: 3, replay_removed: 4 };
+    events.sort(function (a, b) {
+      const sa = (a.live && a.live.state) || "scheduled";
+      const sb = (b.live && b.live.state) || "scheduled";
+      const da = order[sa] == null ? 9 : order[sa];
+      const db = order[sb] == null ? 9 : order[sb];
+      if (da !== db) return da - db;
+      return Number(b.ts || 0) - Number(a.ts || 0);
+    });
+    const key = JSON.stringify(events.map(liveEventRenderKey));
+    if (key === liveEventsRenderKey) {
+      updateLiveCounters();
+      return;
+    }
+    liveEventsRenderKey = key;
+    if (!events.length) {
+      el.innerHTML = '<div class="card"><div class="hint" style="margin:0">No live events synced yet. Signed live announcements appear here after catalog feed sync, or create one with <code>POST /api/live/events</code>.</div></div>';
+      return;
+    }
+    el.innerHTML = events.map(function (ev) {
+      const live = ev.live || {};
+      const stateName = live.state || "scheduled";
+      const media = live.media === "audio" ? "audio" : "video";
+      const badge = liveStatusBadge(live);
+      const author = liveAuthorName(ev.author);
+      const ts = ev.ts ? new Date(Number(ev.ts) * 1000).toLocaleString() : "";
+      let when = "";
+      if (stateName === "scheduled" && Number(live.scheduled_at || 0) > 0)
+        when = "Scheduled for " + new Date(Number(live.scheduled_at) * 1000).toLocaleString();
+      else if (stateName === "live")
+        when = "Live now" + (Number(live.started_at || 0) > 0 ? " since " + new Date(Number(live.started_at) * 1000).toLocaleString() : "");
+      else if (stateName === "ended" && Number(live.ended_at || 0) > 0)
+        when = "Ended " + new Date(Number(live.ended_at) * 1000).toLocaleString();
+      else if (stateName === "cancelled")
+        when = "Broadcast cancelled";
+      else if (stateName === "replay_removed")
+        when = "Replay removed";
+      let playback = "";
+      if (!!ev.allowed === false && !ev.self) {
+        playback = '<div class="hint" style="margin-top:8px">This live event\'s audience does not include this node\'s identity, so playback is unavailable here.</div>';
+      } else if (stateName === "replay_removed") {
+        playback = '<div class="hint" style="margin-top:8px">The author removed this replay. Local, own-device and Node copies are purged; peers that already downloaded a copy cannot be forced to delete it.</div>';
+      } else if (stateName === "cancelled") {
+        playback = '<div class="hint" style="margin-top:8px">This live event was cancelled.</div>';
+      } else if (stateName === "scheduled") {
+        playback = '<div class="hint" style="margin-top:8px">Playback will become available when the broadcast starts.</div>';
+      } else if (stateName === "live") {
+        const url = liveStreamUrl(ev.id);
+        const player = media === "audio"
+          ? '<audio controls preload="none" src="' + esc(url) + '"></audio>'
+          : '<video controls preload="none" playsinline src="' + esc(url) + '"></video>';
+        playback = '<div class="live-player">' + player + '</div>' +
+          '<div class="hint" style="margin-top:6px">Live stream relayed from signed, hash-chained chunks as they arrive. Media is signed and audience-controlled initially; chunk AEAD encryption is planned for a later phase.</div>';
+      } else if (stateName === "ended") {
+        const replay = live.replay || {};
+        if (replay.collection) {
+          const url = catalogMediaUrl(replay.collection, replay.path || "replay.webm");
+          const player = media === "audio"
+            ? '<audio controls preload="metadata" src="' + esc(url) + '"></audio>'
+            : '<video controls preload="metadata" playsinline src="' + esc(url) + '"></video>';
+          playback = '<div class="live-player">' + player + '</div>' +
+            '<div class="hint" style="margin-top:6px">Signed replay collection <span class="mono">' +
+            esc(String(replay.collection).substring(0, 12)) + '…</span>' +
+            (Number(replay.size || 0) > 0 ? ' · ' + esc(fmtSize(Number(replay.size))) : '') +
+            '</div>';
+        } else if (Number(ev.chunk_count || 0) > 0) {
+          const url = liveStreamUrl(ev.id);
+          const player = media === "audio"
+            ? '<audio controls preload="metadata" src="' + esc(url) + '"></audio>'
+            : '<video controls preload="metadata" playsinline src="' + esc(url) + '"></video>';
+          playback = '<div class="live-player">' + player + '</div>' +
+            '<div class="hint" style="margin-top:6px">Recorded chunks are available on this node, but no signed replay collection is attached.</div>';
+        } else {
+          playback = '<div class="hint" style="margin-top:8px">This live event ended without a recorded replay.</div>';
+        }
+      }
+      return '<div class="card live-card' + (stateName === "live" ? ' live-now' : '') + '">' +
+        '<div class="row-between"><div class="meta"><span title="' + esc(ev.author || "") + '">' +
+        esc(author) + '</span>' + (ev.self ? ' <span class="pill accent">This node</span>' : '') +
+        ' · ' + esc(ts) + '</div><span class="pill ' + badge.cls + '">' + esc(badge.label) + '</span></div>' +
+        '<div class="post-text" style="margin-top:8px">' + linkifyText(ev.text || "") + '</div>' +
+        renderLinkPlaceholders(ev.text || "", false) +
+        '<div class="live-meta">' +
+          '<span>' + (media === "audio" ? "Audio" : "Video") + ' live</span>' +
+          '<span>Audience: ' + esc(liveAudienceLabel(live.audience)) + '</span>' +
+          (when ? '<span>' + esc(when) + '</span>' : '') +
+          '<span data-live-count="' + esc(ev.id) + '">' + esc(liveCountText(ev)) + '</span>' +
+          '<span class="mono" title="' + esc(ev.id || "") + '">' + esc(String(ev.id || "").substring(0, 12)) + '…</span>' +
+        '</div>' + playback + '</div>';
+    }).join("");
+    hydrateLinkPreviews(el);
+  }
+
+  function syncLiveSeedSettings() {
+    if (!liveEventsData) return;
+    const s = liveEventsData.seed_settings || {};
+    const setCheck = function (id, value) {
+      const el = $(id);
+      if (el && document.activeElement !== el) el.checked = !!value;
+    };
+    const setValue = function (id, value, fallback) {
+      const el = $(id);
+      if (el && document.activeElement !== el)
+        el.value = value == null ? String(fallback) : String(value);
+    };
+    setCheck("live-seed-enabled", s.enabled !== false);
+    setCheck("live-seed-background", s.background_seeding !== false);
+    setValue("live-seed-storage", s.max_storage_mb, 0);
+    setValue("live-seed-events", s.max_events, 0);
+    setValue("live-seed-chunks", s.max_chunks_per_relay, 4);
+    const summary = $("live-seed-summary");
+    if (summary) {
+      const storage = Number(s.max_storage_mb) > 0 ? fmtSize(Number(s.max_storage_mb) * 1024 * 1024) : "unlimited";
+      const events = Number(s.max_events) > 0 ? String(s.max_events) : "unlimited";
+      summary.textContent = "Seeding: " + (s.enabled !== false ? "enabled" : "disabled") +
+        " · background seeding: " + (s.background_seeding !== false ? "on" : "off") +
+        " · storage limit: " + storage + " · max events: " + events +
+        " · relay batch: " + (Number(s.max_chunks_per_relay) || 4) + " chunk(s)";
+    }
+  }
+
+  async function refreshLiveEvents() {
+    if (liveRefreshInFlight) return;
+    liveRefreshInFlight = true;
+    try {
+      liveEventsData = await apiFetch("/api/live/events");
+      renderLiveEvents();
+      syncLiveSeedSettings();
+    } catch (e) {
+      if (!liveEventsData) {
+        const el = $("live-events-list");
+        if (el) el.innerHTML = '<div class="card"><div class="hint" style="margin:0">' +
+          esc(e.message || "Live events unavailable") + '</div></div>';
+      }
+    } finally {
+      liveRefreshInFlight = false;
+    }
+  }
+
   function extractLinksJs(text) {
     const out = [];
     const seen = new Set();
@@ -1511,6 +1775,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     });
     if (name === "messages" && state) renderMessages();
     if (name === "catalog" || name === "transfers" || name === "search") refreshCatalog();
+    if (name === "live") refreshLiveEvents();
     if (name === "channels" && state) renderChannels();
     if (name === "search") {
       const q = $("web-search-query");
@@ -3111,6 +3376,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       state = data;
       renderAll();
       refreshCatalog();
+      refreshLiveEvents();
       refreshRecoveryInfo();
     } catch (e) {
       if (String(e.message) !== "unauthorized") {
@@ -3806,6 +4072,28 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(pinned ? "Collection pinned" : "Collection unpinned");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Pin failed", true); }
+    } else if (action === "refresh-live") {
+      liveEventsRenderKey = "";
+      await refreshLiveEvents();
+      showToast("Live events refreshed");
+    } else if (action === "save-live-seed") {
+      const storageRaw = (($("live-seed-storage") && $("live-seed-storage").value) || "").trim();
+      const eventsRaw = (($("live-seed-events") && $("live-seed-events").value) || "").trim();
+      const chunksRaw = (($("live-seed-chunks") && $("live-seed-chunks").value) || "").trim();
+      const storage = storageRaw === "" ? 0 : Math.max(0, Math.min(102400, Math.round(Number(storageRaw) || 0)));
+      const events = eventsRaw === "" ? 0 : Math.max(0, Math.min(1024, Math.round(Number(eventsRaw) || 0)));
+      const chunks = chunksRaw === "" ? 4 : Math.max(1, Math.min(32, Math.round(Number(chunksRaw) || 4)));
+      try {
+        await postJson("/api/live/seed-settings", {
+          enabled: !!($("live-seed-enabled") && $("live-seed-enabled").checked),
+          background_seeding: !!($("live-seed-background") && $("live-seed-background").checked),
+          max_storage_mb: storage,
+          max_events: events,
+          max_chunks_per_relay: chunks
+        });
+        showToast("Live seeding limits saved");
+        await refreshLiveEvents();
+      } catch (e) { showToast(e.message || "Save failed", true); }
     } else if (action === "open-link") {
       const url = el.getAttribute("data-url") || "";
       if (u_httpsSafe(url)) window.open(url, "_blank", "noopener,noreferrer");
@@ -4117,8 +4405,6 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (ev.key === "Escape" && !$("lightbox").classList.contains("hidden"))
       closeLightbox();
   });
-  window.addEventListener("scroll", hideGalleryTooltip, true);
-
   let eventSource = null;
   function connectEvents() {
     if (!window.EventSource) return;
@@ -4130,6 +4416,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     eventSource.addEventListener("peer", onPush);
     eventSource.addEventListener("download", onPush);
     eventSource.addEventListener("cache", onPush);
+    eventSource.addEventListener("live", function () {
+      if (!document.hidden) refreshLiveEvents();
+    });
     eventSource.onopen = onPush;
     eventSource.onerror = function () {
       if (eventSource) { try { eventSource.close(); } catch (e) {} eventSource = null; }

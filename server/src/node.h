@@ -325,6 +325,28 @@ public:
     bool setLiveSeedSettingsJson(const std::string &raw,
                                  std::string &response_json,
                                  std::string &error);
+    /* Headless Node ingest/recording: create a signed live announcement,
+       accept externally encoded chunk bytes, finalize signing/replay on end,
+       and answer Web UI live playback stream requests. */
+    bool createLiveEvent(const std::string &raw, std::string &response_json,
+                         std::string &error);
+    bool startLiveEvent(const std::string &event_id,
+                        std::string &response_json, std::string &error);
+    bool ingestLiveChunk(const std::string &event_id,
+                         const std::string &data, const std::string &mime,
+                         bool final_chunk, std::string &response_json,
+                         std::string &error);
+    bool endLiveEvent(const std::string &event_id,
+                      std::string &response_json, std::string &error);
+    bool cancelLiveEvent(const std::string &event_id,
+                         std::string &response_json, std::string &error);
+    bool removeLiveReplay(const std::string &event_id,
+                          std::string &response_json, std::string &error);
+    bool liveEventStreamInfo(const std::string &event_id, std::string &mime,
+                             std::string &state, std::string &error);
+    bool liveStreamChunk(const std::string &event_id, uint64_t seq,
+                         std::string &payload, bool &final_chunk) const;
+    std::string liveStreamState(const std::string &event_id) const;
     bool handleLiveFrame(const std::string &sender_pk_hex,
                          const std::string &raw, uint64_t now,
                          p2pp_daemon_t *daemon);
@@ -369,7 +391,8 @@ public:
     bool publishCatalogCollectionLocal(
         const std::string &title,
         const std::vector<peeria::catalog::ContentFileSource> &sources,
-        std::string &response_json, std::string &error);
+        std::string &response_json, std::string &error,
+        bool allow_internal_data_source = false);
     bool publishCatalogCollectionsFromFolder(
         const std::string &folder, bool recursive, const std::string &title,
         size_t max_files, uint64_t max_bytes, std::string &response_json,
@@ -965,6 +988,18 @@ private:
     void enqueueLiveReplayFetch(const std::string &peer_pk,
                                 const std::string &collection_id);
     void processPendingLiveReplays();
+    bool loadNodeLiveEvent(const std::string &event_id,
+                           peeria::catalog::FeedEntry &entry,
+                           peeria::live::LiveEffectiveState &state,
+                           peeria::live::LiveStateRecord &current,
+                           bool &has_current, std::string &error) const;
+    bool publishNodeLiveState(const std::string &event_id,
+                              const peeria::live::LiveStateRecord &record,
+                              std::string &response_json, std::string &error);
+    void broadcastNodeLiveAnnounce(const std::string &event_id,
+                                   const peeria::live::LiveEffectiveState &state);
+    void broadcastNodeLiveChunk(const peeria::live::LiveChunk &chunk,
+                                const peeria::live::LiveEffectiveState &state);
 
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
@@ -1175,6 +1210,8 @@ private:
     uint64_t m_live_max_storage_bytes = 512ULL * 1024ULL * 1024ULL;
     uint64_t m_live_max_events = 16;
     uint32_t m_live_max_chunks_per_relay = 4;
+    mutable std::recursive_mutex m_live_mutex;
+    std::mutex m_live_control_mutex;
     std::map<std::string, std::set<std::string>> m_live_interested;
     std::map<std::string, uint64_t> m_live_join_sent;
     std::set<std::string> m_live_denied;

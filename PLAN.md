@@ -652,9 +652,13 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   Desktop + Android broadcast/viewing UI and Peeria Node discovery, chunk
   relaying, replay auto-seeding and seeding-limit APIs are implemented
   (`test_live_events`, `test_live_network`, `test_live_encoder`,
-  `test_live_events_api`). Release `v0.8.0` published GitHub assets (Linux/Node/Android/Docker/checksums), F-Droid recipe finalized, VPS Node upgraded to 0.8.0 preserving system identity, website news updated/deployed and release announcer posted v0.8.0. Chunk AEAD encryption/key wrapping is deferred until
-  cross-device benchmarks validate performance; Node ingest/recording and Node
-  Web UI playback remain follow-up milestones. See
+  `test_live_events_api`). Follow-up implements headless Node HTTP chunk
+  ingest/recording (`POST /api/live/events`, `/chunks`, `/start|end|cancel`,
+  `/replay/remove`), chunked live playback streaming
+  (`GET /api/live/events/<id>/stream`) and the Node Web UI **Live** tab with
+  active stream/replay playback and Settings live seeding limits. Release `v0.8.0` published GitHub assets (Linux/Node/Android/Docker/checksums), F-Droid recipe finalized, VPS Node upgraded to 0.8.0 preserving system identity, website news updated/deployed and release announcer posted v0.8.0. Chunk AEAD encryption/key wrapping is deferred until
+  cross-device benchmarks validate performance; hardware/MediaCodec-native
+  fragmented Android encoders remain a follow-up. See
   [LIVE_EVENTS.md](LIVE_EVENTS.md).
 
 ### Recent Fixes / Hardening (post-phase work)

@@ -329,6 +329,7 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
                 if (record.replay_removed) {
                     if (record.replay.present)
                         purgeNodeCollection(record.replay.collection);
+                    std::lock_guard<std::recursive_mutex> live_lock(m_live_mutex);
                     std::string perr2;
                     m_live_chunks.purgeEvent(record.event_id, perr2);
                     m_live_interested.erase(record.event_id);
@@ -1230,16 +1231,19 @@ bool Node::importCatalogCollectionRaw(const std::string &raw,
 bool Node::publishCatalogCollectionLocal(
     const std::string &title,
     const std::vector<cat::ContentFileSource> &sources,
-    std::string &response_json, std::string &error)
+    std::string &response_json, std::string &error,
+    bool allow_internal_data_source)
 {
     if (!m_catalog || !m_catalog_sync) {
         error = "catalog store unavailable";
         return false;
     }
-    for (const cat::ContentFileSource &src : sources) {
-        if (isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
-            error = "source path is not allowed: " + src.path;
-            return false;
+    if (!allow_internal_data_source) {
+        for (const cat::ContentFileSource &src : sources) {
+            if (isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
+                error = "source path is not allowed: " + src.path;
+                return false;
+            }
         }
     }
     std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
