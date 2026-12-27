@@ -133,6 +133,7 @@ def main() -> int:
               f"peeria.social/{page}.html wires English i18n metadata and selector")
         check('lang="bg"' in bg and 'data-site="social"' in bg and
               f'data-page="{page}"' in bg and 'data-lang="bg"' in bg and
+              '<base href="/bg/">' in bg and
               'src="../assets/i18n.js"' in bg and "data-lang-select" in bg,
               f"peeria.social/bg/{page}.html is a Bulgarian translation with i18n metadata")
     check((social / "bg/news.html").is_file() and

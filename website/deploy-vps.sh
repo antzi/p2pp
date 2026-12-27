@@ -38,7 +38,7 @@ echo "==> Installing anonymous language preference collector"
 ssh "$HOST" 'sudo -n install -d -m 755 /usr/local/lib/peeria'
 ssh "$HOST" 'sudo -n tee /usr/local/lib/peeria/lang-pref-server.py >/dev/null' < "$ROOT/lang-pref-server.py"
 ssh "$HOST" 'sudo -n chmod 755 /usr/local/lib/peeria/lang-pref-server.py && sudo -n tee /etc/systemd/system/peeria-lang-pref.service >/dev/null' < "$ROOT/vps/peeria-lang-pref.service"
-ssh "$HOST" 'sudo -n systemctl daemon-reload && sudo -n systemctl enable peeria-lang-pref.service >/dev/null && sudo -n systemctl restart peeria-lang-pref.service && systemctl is-active --quiet peeria-lang-pref.service && curl -fsS http://127.0.0.1:8790/health >/dev/null'
+ssh "$HOST" 'sudo -n systemctl daemon-reload && sudo -n systemctl enable peeria-lang-pref.service >/dev/null && sudo -n systemctl restart peeria-lang-pref.service && systemctl is-active --quiet peeria-lang-pref.service && for i in $(seq 1 40); do curl -fsS http://127.0.0.1:8790/health >/dev/null 2>&1 && exit 0; sleep 0.25; done; echo "peeria-lang-pref health check failed" >&2; exit 1'
 
 echo "==> Installing Caddy configuration ($([ "$USE_TLS" -eq 1 ] && echo production-TLS || echo initial-HTTP))"
 ssh "$HOST" 'sudo -n tee /etc/caddy/Caddyfile >/dev/null' < "$CONFIG"
