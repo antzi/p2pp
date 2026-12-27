@@ -95,21 +95,23 @@ fi
 
 wait_for() {
     local description="$1"
-    local attempts="$2"
+    local timeout_sec="$2"
     shift 2
-    local i
-    for ((i = 0; i < attempts; i++)); do
-        if "$@" >/dev/null 2>&1; then
-            return 0
+    local start=$SECONDS
+    local next_log=$((SECONDS + 30))
+    until "$@" >/dev/null 2>&1; do
+        local elapsed=$((SECONDS - start))
+        if [ "$elapsed" -ge "$timeout_sec" ]; then
+            echo "Timed out waiting for: $description" >&2
+            echo "Timed out waiting for: $description"
+            return 1
         fi
-        if [ $((i % 20)) -eq 19 ]; then
-            echo "Still waiting for $description (attempt $((i + 1))/$attempts)..."
+        if [ "$SECONDS" -ge "$next_log" ]; then
+            echo "Still waiting for $description (${elapsed}s/${timeout_sec}s)..."
+            next_log=$((SECONDS + 30))
         fi
         sleep 1
     done
-    echo "Timed out waiting for: $description" >&2
-    echo "Timed out waiting for: $description"
-    return 1
 }
 
 echo "Installing $APK..."
@@ -137,16 +139,29 @@ daemon_started() {
     adb_cmd shell "run-as $PACKAGE grep -q 'daemon created' /data/user/0/$PACKAGE/files/peeria.log" >/dev/null 2>&1
 }
 
+APP_PID=""
+diagnostics() {
+    local status=$?
+    trap - EXIT
+    if [ "$status" -ne 0 ] && [ -n "$APP_PID" ]; then
+        echo "--- Peeria smoke diagnostics ---" >&2
+        adb_cmd logcat -d --pid="$APP_PID" 2>/dev/null | tail -120 >&2 || true
+        adb_cmd shell "run-as $PACKAGE ls /data/user/0/$PACKAGE/files" 2>/dev/null >&2 || true
+    fi
+    exit "$status"
+}
+trap diagnostics EXIT
+
 echo "Launching $ACTIVITY..."
 # Debug builds accept this intent extra and run the same device-held onboarding
 # completion path as the UI button. This keeps the smoke test reliable on
 # software-emulated (TCG) CI runners where QML UI rendering and uiautomator are
 # extremely slow, while still exercising seed encryption and daemon startup.
 launched=0
-for launch_attempt in 1 2 3 4; do
+for launch_attempt in 1 2; do
     start_out="$(adb_cmd shell am start -n "$ACTIVITY" --ez peeria_smoke_onboarding true 2>&1 || true)"
     echo "$start_out"
-    if wait_for "activity resumed" 120 activity_resumed; then
+    if wait_for "activity resumed" 240 activity_resumed; then
         launched=1
         break
     fi
@@ -156,8 +171,7 @@ if [ "$launched" != "1" ]; then
     echo "Activity did not resume after launch retries."
     exit 1
 fi
-wait_for "foreground service" 120 service_foreground
-APP_PID=""
+wait_for "foreground service" 240 service_foreground
 for attempt in $(seq 1 60); do
     APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
     [ -n "$APP_PID" ] && break
@@ -168,9 +182,9 @@ if [ -z "$APP_PID" ]; then
     echo "Could not determine app PID after launch."
     exit 1
 fi
-wait_for "onboarding completion (debug smoke hook)" 300 onboarding_file_exists onboarding.json
-wait_for "encrypted identity seed" 180 onboarding_file_exists identity.seed.enc
-wait_for "embedded daemon startup" 240 daemon_started
+wait_for "onboarding completion (debug smoke hook)" 600 onboarding_file_exists onboarding.json
+wait_for "encrypted identity seed" 300 onboarding_file_exists identity.seed.enc
+wait_for "embedded daemon startup" 300 daemon_started
 
 FILES="$(adb_cmd shell "run-as $PACKAGE ls /data/user/0/$PACKAGE/files" | tr -d '\r')"
 for required in onboarding.json device_cert.json identity.seed.enc root.seed.enc peeria.log; do

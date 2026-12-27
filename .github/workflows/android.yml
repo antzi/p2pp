@@ -94,13 +94,19 @@ jobs:
           # an explicit opt-in for software TCG emulation in that case.
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          # API 30 boots far faster under software TCG on runners without KVM
-          # while still covering the minSdk 28+ Qt Quick application path.
+          # API 30 AOSP image boots far faster under software TCG on runners
+          # without KVM while still covering the minSdk 28+ Qt Quick path.
+          # Avoid google_apis (GMS load) and the tiny software-rendered screen
+          # keeps emulator system_server responsive enough for adb commands.
           api-level: 30
-          target: google_apis
+          target: default
           arch: x86_64
-          profile: pixel_5
-          disable-animations: true
+          profile: small_phone
+          cores: 4
+          ram-size: 3072M
+          # Disabling animations issues `settings put` immediately after boot,
+          # which can fail with a broken pipe while TCG is still settling.
+          disable-animations: false
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: ANDROID_SERIAL=emulator-5554 ./scripts/test-android-emulator.sh --apk build-android-x86/android/android-build/build/outputs/apk/debug/android-build-debug.apk
