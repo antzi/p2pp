@@ -14,7 +14,8 @@
     privacy: "privacy.html",
     disclaimer: "disclaimer.html",
     news: "news.html",
-    freedom: "freedom.html"
+    freedom: "freedom.html",
+    ai_disclosure: "ai-disclosure.html"
   };
 
   var docEl = document.documentElement;

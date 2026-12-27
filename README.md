@@ -6,8 +6,6 @@ Peeria is a **free, independent, censorship‑resistant peer‑to‑peer social 
 
 The GitHub repository keeps its original working name **p2pp** for continuity; the product, user interface and documentation use the **Peeria** brand.
 
-> **AI disclosure:** **Peeria is developed using artificial intelligence (AI) tools**, including AI coding assistants for code, tests, documentation, translations, graphics and research. Human maintainers review and test AI-assisted work; AI systems are not authors or copyright holders, and no AI service is required to run Peeria. Read the full [AI_DISCLOSURE.md](AI_DISCLOSURE.md).
-
 ---
 
 ## Why Peeria
@@ -18,7 +16,7 @@ The GitHub repository keeps its original working name **p2pp** for continuity; t
 - **Resilient storage.** Published content is cached and mirrored across peers, and can be backed up on **Peeria Node** — an always‑on headless server the user runs on a VPS, NAS or Raspberry Pi. Content stays available for as long as at least one peer holds a copy, which makes it very hard to erase.
 - **Private‑ready.** Identity is already based on public/private key pairs, so stronger privacy features (such as end‑to‑end encrypted chats) can be added on top without changing the architecture — to be added according to user demand.
 
-Read the full brand identity in [BRANDING.md](BRANDING.md), the planned multi-device identity / key rotation / endorsements design in [IDENTITY.md](IDENTITY.md), the roadmap in [PLAN.md](PLAN.md), the contact/profile sharing design in [CONTACT_SHARING.md](CONTACT_SHARING.md), the peer relation/message/comment policy design in [PEER_POLICIES.md](PEER_POLICIES.md), the hashtag/search/open-channel design in [SEARCH_CHANNELS.md](SEARCH_CHANNELS.md), the queued AI-assistance design in [AI.md](AI.md), the [AI disclosure](AI_DISCLOSURE.md), [projects we use and endorse](ENDORSEMENTS.md) and versioning history in [CHANGELOG.md](CHANGELOG.md).
+Read the full brand identity in [BRANDING.md](BRANDING.md), the planned multi-device identity / key rotation / endorsements design in [IDENTITY.md](IDENTITY.md), the roadmap in [PLAN.md](PLAN.md), the contact/profile sharing design in [CONTACT_SHARING.md](CONTACT_SHARING.md), the peer relation/message/comment policy design in [PEER_POLICIES.md](PEER_POLICIES.md), the hashtag/search/open-channel design in [SEARCH_CHANNELS.md](SEARCH_CHANNELS.md), the queued AI-assistance design in [AI.md](AI.md), [projects we use and endorse and our freedom goals](ENDORSEMENTS.md) and versioning history in [CHANGELOG.md](CHANGELOG.md).
 
 ## Download prebuilt releases
 
@@ -103,6 +101,20 @@ cmake --build build -j$(nproc)
 
 Phase 6 — the **Qt 6 Quick/QML** Peeria desktop UX — now has a post-based feed (text + media, attach-existing gallery, re-shares, reactions/stats, inline image zoom/video/audio previews) and media-embedding messages in addition to People, Transfers, Profile and Settings. Phase 7 — the headless **Peeria Node** (`p2ppd` + JSON HTTP API + embedded Web UI with the same rich feed/messages + backup-all mode + Docker image) — is available for VM/container deployment and testing alongside the desktop app. Phase 7.5 now includes the headless multi-peer testbed (`tests/multi_peer/`), the **companion SSH gateway** (managed OpenSSH reverse tunnel for the parent user, signed parent pairing, no open relay; Docker image includes OpenSSH, parent helper `scripts/peeria-companion.py`), **signed parent-only post mirroring/re-sharing** (v3 Ed25519 post signatures, parent upload/unpin API, quota, no durable mirroring of other contacts’ posts) the **SSH-forwarded signed control channel + E2E encrypted offline mailbox** (heartbeat/presence, libsodium sealed envelopes, TTL/quota/dedupe/acks) and **companion hardening/operations** (multi-device parent SSH keys with fingerprints and revocation, sshd session/idle limits, Web UI device/mirror/unpin/presence/mailbox panels, `docker-compose.companion.yml` override, installer `--companion` flags and the `hardening` multi-peer scenario). **Phase 7.6 (complete, design in [IDENTITY.md](IDENTITY.md))** adds a stable person identity across desktop and mobile through a root identity plus time-limited delegated device certificates, CA-style key rotation (device certs ≤2y, root generations default 5y with overlapping dual-signed rotation chains, peer witnesses and fork detection), algorithm-tagged formats for future/post-quantum migration, encrypted recovery backup, and stable-identity cross-person endorsements (web of trust with claims, withdrawal/expiry and trust relative to your contacts). **M1, M2, M3 and M4 are implemented:** algorithm-agile device-cert/root-rotation/witness formats, encrypted backup, delegated `p2ppd`/desktop mode with v4 posts + signed event/message envelope chain proofs, legacy v3 compatibility, companion mirror v4 acceptance, one-time-code pairing + `peeria-device-pair.py`, root-signed device directory with renewal/revocation/key rotation and Web UI/desktop expiry warnings, root-key rotation with persisted rotation chain/witness acceptance/recovery backup export, companion directory/revocation/per-device sealed mailbox payloads and device-signed control v2, automatic directory/witness exchange, multi-endpoint device resolution, fan-out/dedupe/offline delivery, encrypted own-device state sync, device-signed profile updates, automatic companion directory updates/witnesses, fork warnings in the Web UI, and signed cross-person endorsements/withdrawals with graph-relative trusted-contact summaries and desktop/Web endorsement UI, plus the extended `device`/`sync`/`endorse`/`mirror`/`mailbox` multi-peer scenarios. Phase 7.7 adds SSE push events, a Unix socket API, transfer pins/cache quota controls, systemd/reverse-proxy docs; Phase 6.5 adds desktop search, onboarding, availability holders, transfer pins, delivery states, tray notifications and desktop tarball packaging. Phase 7.8 is a clean-slate network redesign for millions of peers and hundreds of posts/day: batched signed feed segments, multi-file Merkle collections with block-range swarming, bounded ephemeral transfer sessions, catalog-based companion mirroring, and auto-deployable worker pools under one identity with failure-domain-aware placement; legacy server post-descriptor/feed, companion mirror torrent paths and the legacy Qt 6 Widgets desktop app are retired — see [CATALOG.md](CATALOG.md). Phase 6 polish is complete (AppImage/Flatpak recipes, cached large-video poster thumbnails, shortcuts and accessibility), and companion node-assisted UDP/DHT reachability plus mobile parent-tunnel reuse are implemented. Phase 10/current 0.3.0 adds strict post-swarm signed activity (comments/replies/content reactions/post assessments), share reference resolution, initial auto-fetch/retention seeding hooks, application update checks, and the accepted local-first AI-assistance queue ([AI.md](AI.md)); the accepted retention/distribution model is in [RETENTION.md](RETENTION.md). Next: the tiered retention-policy engine and cross-device policy/inventory sync, Phase 8 Windows/macOS, Phase 9 Android and Phase 10 iOS, AI assistance, and remaining server at-rest/E2E encryption. See [PLAN.md](PLAN.md), [IDENTITY.md](IDENTITY.md), [AI.md](AI.md), [RETENTION.md](RETENTION.md) and [server/README.md](server/README.md).
 
+## Goals: freedom of software, freedom from censorship and platform bias
+
+Peeria's goals are **freedom of software** and **freedom from censorship and
+platform bias**: people should be free to run, study, share and improve the
+software they use, and free to communicate and share media without a central
+platform deciding what they may say, see or install. Peeria is built
+peer-to-peer on free and open standards so no company or gatekeeper sits in the
+middle. We endorse and support:
+
+- [Free Software Foundation (FSF)](https://www.fsf.org/) — defending users' freedom to run, study, share and improve software.
+- [F-Droid](https://f-droid.org/) — a community-run catalog of free and open-source Android apps.
+- [BitTorrent](https://www.bittorrent.org/) — open peer-to-peer protocol specifications.
+- **[Keep Android Open](https://keepandroidopen.org/) — take action at [keepandroidopen.org](https://keepandroidopen.org/) to defend the freedom to install, use and keep the apps you choose.**
+
 ## Projects we use and endorse
 
 Peeria is built on free and open-source software and gratefully acknowledges
@@ -119,25 +131,18 @@ details and license links in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Software freedom, open Android & posters
 
-We endorse and support software freedom and open Android:
-
-- [Free Software Foundation (FSF)](https://www.fsf.org/) — defending users' freedom to run, study, share and improve software.
-- [F-Droid](https://f-droid.org/) — a community-run catalog of free and open-source Android apps.
-- [BitTorrent](https://www.bittorrent.org/) — open peer-to-peer protocol specifications.
-- **[Keep Android Open](https://keepandroidopen.org/) — take action at [keepandroidopen.org](https://keepandroidopen.org/) to defend the freedom to install, use and keep the apps you choose.**
-
 [![Free Software Foundation poster](website/peeria.social/assets/posters/fsf-poster.svg)](https://www.fsf.org/)
 [![F-Droid poster](website/peeria.social/assets/posters/fdroid-poster.svg)](https://f-droid.org/)
 [![BitTorrent poster](website/peeria.social/assets/posters/bittorrent-poster.svg)](https://www.bittorrent.org/)
 [![Keep Android Open poster](website/peeria.social/assets/posters/keepandroidopen-poster.svg)](https://keepandroidopen.org/)
 
-Printable posters and the full disclosure are on
+Printable posters, our freedom goals and the projects we endorse are on
 [peeria.social/freedom](https://peeria.social/freedom).
 
 ## Repository
 
 - GitHub: `git@github.com:antzi/p2pp.git` (branch: `master`)
 - License: see [LICENSE](LICENSE) (GPL-3.0-or-later)
-- **AI disclosure:** Peeria is developed using AI tools; see [AI_DISCLOSURE.md](AI_DISCLOSURE.md).
-- **Endorsements:** projects we use and endorse are listed in [ENDORSEMENTS.md](ENDORSEMENTS.md).
 - **Legal disclaimer & limitation of liability:** Peeria is provided “as is”, without warranty of any kind. To the maximum extent permitted by applicable law, the developers, maintainers, and contributors accept no liability for how the Software is used, for user content, peer/node actions, data loss, or third-party services; users are solely responsible for their use and legal compliance. Read the full [DISCLAIMER.md](DISCLAIMER.md).
+- **Endorsements & freedom goals:** projects we use and endorse and Peeria's goals are in [ENDORSEMENTS.md](ENDORSEMENTS.md).
+- **AI disclosure (footnote):** Peeria is developed using artificial intelligence (AI) tools; human maintainers review and test AI-assisted work, and no AI service is required to run Peeria. Read the full [AI_DISCLOSURE.md](AI_DISCLOSURE.md).

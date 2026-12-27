@@ -44,18 +44,20 @@ recommends upgrading when the latest published version is newer.
   - Added a non-technical **News** section/page (`peeria.social/news.html` and
     Bulgarian translation, summarized on the home page) with dated entries for
     features added, releases and events such as the website launch.
-- **AI disclosure, project endorsements and software-freedom posters:**
-  - Added `AI_DISCLOSURE.md` and README/site disclosures stating clearly that
-    Peeria is developed using AI tools, with human review, no runtime AI
-    requirement and links to the full disclosure (`peeria.social/freedom.html`
-    and `/bg/freedom.html`).
-  - Added `ENDORSEMENTS.md` and a projects section endorsing Qt, OpenSSL,
-    libsodium, SQLite, miniupnpc, ZXing, Project Nayuki qrcodegen,
-    qrcode-generator, AndroidX, Gradle, CMake and Debian, with links from
-    `THIRD_PARTY_NOTICES.md`, README and both websites.
+- **AI disclosure footnote, software-freedom goals and posters:**
+  - Added `AI_DISCLOSURE.md` and kept the AI disclosure separate from the
+    freedom/endorsements content as a footnote-style notice: English/Bulgarian
+    pages at `peeria.social/ai-disclosure.html` and `/bg/ai-disclosure.html`,
+    footer links alongside the legal disclaimer, and summaries on the privacy
+    and `peeria.net` pages.
+  - Added `ENDORSEMENTS.md` and reworked the freedom pages to state Peeria's
+    goals of freedom of software, freedom from censorship and freedom from
+    platform bias, endorsing Qt, OpenSSL, libsodium, SQLite, miniupnpc, ZXing,
+    Project Nayuki qrcodegen, qrcode-generator, AndroidX, Gradle, CMake and
+    Debian, with links from `THIRD_PARTY_NOTICES.md`, README and both websites.
   - Added English/Bulgarian posters and links for FSF.org, F-Droid.org,
     bittorrent.org and a call to action for https://keepandroidopen.org/ on
-    `peeria.social/freedom`, both home pages, `peeria.net` and the repo README.
+    the freedom pages, both home pages, `peeria.net` and the repo README.
 
 ## 0.7.1 — 2026-12-27
 

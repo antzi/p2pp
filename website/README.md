@@ -30,7 +30,7 @@ and Settings dialogs, and the Peeria Node Web UI About card.
 
 Both sites are bilingual: English is served at `/`, Bulgarian at `/bg/`
 (`index`, `download`, `contact`, `compare`, `docs`, `privacy`, `disclaimer`,
-`news` on `peeria.social`; `index` on `peeria.net`). `assets/i18n.js` on every
+`news`, `freedom`, `ai-disclosure` on `peeria.social`; `index` on `peeria.net`). `assets/i18n.js` on every
 page:
 
 - chooses Bulgarian automatically when the browser language list prefers
@@ -64,19 +64,25 @@ No IP address, cookie, user agent, page path or visitor identifier is stored
 or logged. Aggregate transparent stats are available at
 `https://peeria.social/api/lang/stats` (and `https://peeria.net/api/lang/stats`).
 
-## AI disclosure, endorsements and posters
+## AI disclosure footnote
 
 `AI_DISCLOSURE.md` in the repository discloses that Peeria is developed using
-artificial intelligence (AI) tools. Both sites show an AI disclosure notice
-(home page, `peeria.net`) and link the full disclosure on
-`peeria.social/freedom.html` (Bulgarian `/bg/freedom.html`).
+artificial intelligence (AI) tools. It is kept separate from the freedom and
+endorsements content and presented as a footnote like the legal disclaimer:
+the full English/Bulgarian pages are at `peeria.social/ai-disclosure.html` and
+`/bg/ai-disclosure.html`, linked from every site page footer alongside the
+legal disclaimer and summarized on the privacy page and `peeria.net`.
 
-The same page lists and links the free and open-source projects used in
-development (Qt, OpenSSL, libsodium, SQLite, miniupnpc, ZXing, qrcodegen,
+## Free software, freedom goals, endorsements and posters
+
+`peeria.social/freedom.html` (Bulgarian `/bg/freedom.html`) states Peeria's
+goals: freedom of software, freedom from censorship and freedom from platform
+bias. It lists and links the free and open-source projects used in development
+(Qt, OpenSSL, libsodium, SQLite, miniupnpc, ZXing, qrcodegen,
 qrcode-generator, AndroidX, Gradle, CMake, Debian) and publishes posters/links
 for FSF.org, F-Droid.org, bittorrent.org and a call to action for
 https://keepandroidopen.org/. Poster SVGs (English and Bulgarian) live in
-`assets/posters/` on both sites and are also summarized on the home pages and
+`assets/posters/` on both sites and are summarized on the home pages and
 `peeria.net`.
 
 ## F-Droid comparison page

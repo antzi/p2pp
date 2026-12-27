@@ -1,4 +1,11 @@
-# Projects we use and endorse
+# Peeria goals, projects we use and endorse
+
+Peeria's goals are **freedom of software** and **freedom from censorship and
+platform bias**: people should be free to run, study, share and improve the
+software they use, and free to communicate and share media without a central
+platform deciding what they may say, see or install. Peeria is built
+peer-to-peer on free and open standards so no company or gatekeeper sits in the
+middle.
 
 Peeria is built on the work of free and open-source software projects and the
 people who maintain them. We gratefully acknowledge these projects and endorse
@@ -36,4 +43,4 @@ Printable/shareable posters are published on the website:
 - [F-Droid poster](https://peeria.social/assets/posters/fdroid-poster.svg)
 - [BitTorrent poster](https://peeria.social/assets/posters/bittorrent-poster.svg)
 - [Keep Android Open poster](https://peeria.social/assets/posters/keepandroidopen-poster.svg)
-- [Free software, AI disclosure and posters page](https://peeria.social/freedom)
+- [Free software, freedom goals and posters page](https://peeria.social/freedom)
