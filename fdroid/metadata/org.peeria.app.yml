@@ -14,7 +14,7 @@ Repo: https://github.com/antzi/p2pp.git
 Builds:
   - versionName: 0.7.1
     versionCode: 7001
-    commit: REPLACE_WITH_V0_7_1_COMMIT_SHA
+    commit: 3434d4510b5c132277eed797a17b9b9161f56796
     timeout: 14400
     sudo:
       - apt-get update
