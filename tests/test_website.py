@@ -124,7 +124,7 @@ def main() -> int:
 
     # Multilingual sites, news and anonymous language-preference collection.
     for page in ["index", "download", "contact", "compare", "docs", "privacy",
-                 "disclaimer", "news"]:
+                 "disclaimer", "news", "freedom"]:
         en = read(f"website/peeria.social/{page}.html")
         bg = read(f"website/peeria.social/bg/{page}.html")
         check('data-site="social"' in en and f'data-page="{page}"' in en and

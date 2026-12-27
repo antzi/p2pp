@@ -64,6 +64,21 @@ No IP address, cookie, user agent, page path or visitor identifier is stored
 or logged. Aggregate transparent stats are available at
 `https://peeria.social/api/lang/stats` (and `https://peeria.net/api/lang/stats`).
 
+## AI disclosure, endorsements and posters
+
+`AI_DISCLOSURE.md` in the repository discloses that Peeria is developed using
+artificial intelligence (AI) tools. Both sites show an AI disclosure notice
+(home page, `peeria.net`) and link the full disclosure on
+`peeria.social/freedom.html` (Bulgarian `/bg/freedom.html`).
+
+The same page lists and links the free and open-source projects used in
+development (Qt, OpenSSL, libsodium, SQLite, miniupnpc, ZXing, qrcodegen,
+qrcode-generator, AndroidX, Gradle, CMake, Debian) and publishes posters/links
+for FSF.org, F-Droid.org, bittorrent.org and a call to action for
+https://keepandroidopen.org/. Poster SVGs (English and Bulgarian) live in
+`assets/posters/` on both sites and are also summarized on the home pages and
+`peeria.net`.
+
 ## F-Droid comparison page
 
 `peeria.social/compare.html` (served at `/compare`) publishes the F-Droid Social

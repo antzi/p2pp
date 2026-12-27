@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800" role="img" aria-label="PEER-TO-PEER BY DESIGN">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1720"/>
+      <stop offset="1" stop-color="#0b1016"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="800" rx="34" fill="url(#bg)"/>
+  <rect x="18" y="18" width="604" height="764" rx="24" fill="none" stroke="#58a6ff" stroke-opacity=".35" stroke-width="2"/>
+  <g fill="#58a6ff" stroke="#58a6ff" stroke-width="6"><circle cx="450" cy="150" r="18"/><circle cx="560" cy="110" r="14"/><circle cx="570" cy="220" r="14"/><circle cx="500" cy="190" r="16"/><path d="M468 145l24 32M520 175l38-56M515 198l42 18" fill="none" opacity=".8"/></g>
+  <rect x="56" y="86" width="436" height="42" rx="21" fill="#58a6ff" fill-opacity=".14" stroke="#58a6ff" stroke-opacity=".5"/>
+  <text x="78" y="115" font-size="17" font-weight="700" letter-spacing="2" fill="#58a6ff">PEER-TO-PEER BY DESIGN</text>
+  <text x="56" y="316" font-size="44" font-weight="800" fill="#e6edf3" letter-spacing="-0.5">The protocol behind</text><text x="56" y="374" font-size="44" font-weight="800" fill="#58a6ff" letter-spacing="-0.5">peer-to-peer sharing</text>
+  <text x="56" y="468" font-size="24" fill="#aebdca">BitTorrent — peer discovery, content</text><text x="56" y="504" font-size="24" fill="#aebdca">exchange and resilient distribution.</text>
+  <rect x="56" y="668" width="528" height="66" rx="16" fill="#58a6ff" fill-opacity=".12" stroke="#58a6ff" stroke-opacity=".45"/>
+  <text x="80" y="710" font-size="24" font-weight="700" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">bittorrent.org →</text>
+  <text x="56" y="764" font-size="15" fill="#7f91a3">Peeria · free software · open web</text>
+</svg>

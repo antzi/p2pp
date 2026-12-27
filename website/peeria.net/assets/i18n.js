@@ -13,7 +13,8 @@
     docs: "docs.html",
     privacy: "privacy.html",
     disclaimer: "disclaimer.html",
-    news: "news.html"
+    news: "news.html",
+    freedom: "freedom.html"
   };
 
   var docEl = document.documentElement;

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="800" viewBox="0 0 640 800" role="img" aria-label="СВОБОДА НА СОФТУЕРА">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1720"/>
+      <stop offset="1" stop-color="#0b1016"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="800" rx="34" fill="url(#bg)"/>
+  <rect x="18" y="18" width="604" height="764" rx="24" fill="none" stroke="#f0b429" stroke-opacity=".35" stroke-width="2"/>
+  <circle cx="500" cy="160" r="74" fill="none" stroke="#f0b429" stroke-width="10" opacity=".85"/><path d="M500 120v80M460 160h80M474 134l52 52M526 134l-52 52" stroke="#f0b429" stroke-width="8" stroke-linecap="round" opacity=".85"/>
+  <rect x="56" y="86" width="382" height="42" rx="21" fill="#f0b429" fill-opacity=".14" stroke="#f0b429" stroke-opacity=".5"/>
+  <text x="78" y="115" font-size="17" font-weight="700" letter-spacing="2" fill="#f0b429">СВОБОДА НА СОФТУЕРА</text>
+  <text x="56" y="316" font-size="44" font-weight="800" fill="#e6edf3" letter-spacing="-0.5">Защитете свободата</text><text x="56" y="374" font-size="44" font-weight="800" fill="#f0b429" letter-spacing="-0.5">да изчислявате</text>
+  <text x="56" y="468" font-size="24" fill="#aebdca">Фондация за свободен софтуер —</text><text x="56" y="504" font-size="24" fill="#aebdca">защитава свободата на потребителите да</text><text x="56" y="540" font-size="24" fill="#aebdca">стартират, изучават, споделят и</text><text x="56" y="576" font-size="24" fill="#aebdca">подобряват софтуер.</text>
+  <rect x="56" y="668" width="528" height="66" rx="16" fill="#f0b429" fill-opacity=".12" stroke="#f0b429" stroke-opacity=".45"/>
+  <text x="80" y="710" font-size="24" font-weight="700" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">fsf.org →</text>
+  <text x="56" y="764" font-size="15" fill="#7f91a3">Peeria · free software · open web</text>
+</svg>

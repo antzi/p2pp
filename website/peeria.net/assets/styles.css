@@ -202,3 +202,26 @@ button.btn { cursor: pointer; font-family: inherit; }
 .news-item ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
 .news-item li { margin-bottom: 6px; }
 .news-card h3 { margin-top: 2px; }
+
+/* Freedom, AI disclosure, endorsements and posters */
+.freedom-panel { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; color: var(--muted); font-size: 14px; }
+.freedom-panel p { margin: 0 0 12px; }
+.freedom-panel ul { padding-left: 20px; margin: 0 0 14px; }
+.freedom-panel li { margin-bottom: 8px; }
+.freedom-panel strong { color: var(--text); }
+.project-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.project-card { display: flex; flex-direction: column; gap: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 15px; color: var(--muted); font-size: 13px; transition: border-color .15s ease, transform .15s ease; }
+.project-card:hover { border-color: var(--accent); color: var(--muted); text-decoration: none; transform: translateY(-1px); }
+.project-card strong { color: var(--text); font-size: 15px; }
+.poster-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 18px; align-items: start; }
+.poster-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 14px; }
+.poster-card.keep-open { border-color: rgba(240, 180, 41, .55); background: linear-gradient(180deg, rgba(240,180,41,.07), var(--surface)); }
+.poster-card img { display: block; width: 100%; height: auto; border-radius: 11px; border: 1px solid var(--border); margin-bottom: 12px; }
+.poster-card h3 { font-size: 16px; margin: 0 0 6px; }
+.poster-card p { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.poster-card .actions { gap: 8px; }
+.poster-card .btn { font-size: 12px; padding: 8px 11px; }
+@media (max-width: 1000px) { .poster-grid { grid-template-columns: repeat(2, 1fr); } .project-grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 600px) { .poster-grid, .project-grid { grid-template-columns: 1fr; } }
+.btn.cta { border-color: rgba(240, 180, 41, .65); color: #f0b429; }
+.btn.cta:hover { background: rgba(240, 180, 41, .12); border-color: #f0b429; }
