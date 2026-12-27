@@ -11,6 +11,9 @@ Dialog {
     property string commentDraft: ""
     property bool contactAdded: false
     readonly property var mediaItems: (root.post && root.post.media) ? root.post.media : []
+    readonly property var liveInfo: (root.post && root.post.stats && root.post.stats.live)
+                                    ? root.post.stats.live : ({})
+    readonly property bool hasLive: !!(liveInfo && liveInfo.eventId)
     readonly property int mediaColumns: {
         if (mediaItems.length <= 1) return 1;
         return root.width < 480 ? 2 : 3;
@@ -80,12 +83,51 @@ Dialog {
     }
 
     function policyLabel(name) {
+        if (name === "contacts") return "Contacts";
         if (name === "followers") return "Followers";
         if (name === "following") return "Following";
         if (name === "followers+following") return "Followers + Following";
         if (name === "friends") return "Friends";
         if (name === "nobody") return "Nobody";
         return "Anyone";
+    }
+
+    function liveStatusLabel(live) {
+        if (!live || !live.eventId)
+            return "";
+        if (live.state === "live") return "LIVE now";
+        if (live.state === "scheduled")
+            return Number(live.scheduledAt || 0) > 0 ? "Scheduled live" : "Live ready";
+        if (live.state === "ended")
+            return (live.replay && live.replay.collection)
+                    ? "Live ended · replay available" : "Live ended";
+        if (live.state === "replay_removed") return "Live ended · replay removed";
+        if (live.state === "cancelled") return "Live cancelled";
+        return "Live";
+    }
+
+    function liveMediaObject() {
+        if (!root.hasLive)
+            return ({});
+        var live = root.liveInfo;
+        return {
+            collection: "",
+            infohash: live.eventId,
+            path: live.eventId,
+            name: live.media === "audio" ? "Live audio stream" : "Live video stream",
+            kind: live.media === "audio" ? "audio" : "video",
+            streamUrl: live.streamUrl || "",
+            available: false,
+            progress: 0
+        };
+    }
+
+    Connections {
+        target: app
+        function onLiveChanged() {
+            if (root.opened)
+                root.reload();
+        }
     }
 
     function statCount(name) {
@@ -288,6 +330,117 @@ Dialog {
                             delegate: LinkPreviewCard {
                                 Layout.fillWidth: true
                                 link: modelData
+                            }
+                        }
+
+                        Rectangle {
+                            visible: root.hasLive
+                            Layout.fillWidth: true
+                            implicitHeight: detailLiveCol.implicitHeight + 22
+                            radius: 11
+                            color: root.liveInfo.isLive ? "#2A1530" : theme.surfaceAlt
+                            border.width: 1
+                            border.color: root.liveInfo.isLive ? "#E2557A" : theme.border
+                            ColumnLayout {
+                                id: detailLiveCol
+                                anchors.left: parent.left
+                                anchors.right: parent.right
+                                anchors.top: parent.top
+                                anchors.margins: 11
+                                spacing: 8
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 8
+                                    Text {
+                                        Layout.fillWidth: true
+                                        text: root.liveStatusLabel(root.liveInfo) +
+                                              " · " + (root.liveInfo.media === "audio" ? "Audio" : "Video") +
+                                              " · Audience: " +
+                                              root.policyLabel(root.liveInfo.audience)
+                                        color: theme.text
+                                        font.pixelSize: 13
+                                        font.weight: Font.DemiBold
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                Text {
+                                    visible: !root.liveInfo.allowed && !root.liveInfo.self
+                                    Layout.fillWidth: true
+                                    text: root.liveInfo.denied
+                                          ? "Access to this live event was denied for your audience relation."
+                                          : "This live event's audience does not include you."
+                                    color: theme.amber
+                                    font.pixelSize: 11
+                                    wrapMode: Text.Wrap
+                                }
+                                Flow {
+                                    Layout.fillWidth: true
+                                    spacing: 6
+                                    AppButton {
+                                        visible: root.liveInfo.self && root.liveInfo.isScheduled
+                                        text: "Start now"
+                                        iconName: "play"
+                                        variant: "primary"
+                                        small: true
+                                        onClicked: app.beginScheduledLive(root.postId)
+                                    }
+                                    AppButton {
+                                        visible: root.liveInfo.self &&
+                                                 (root.liveInfo.isScheduled || root.liveInfo.isLive)
+                                        text: root.liveInfo.isLive ? "End live" : "Cancel"
+                                        variant: "ghost"
+                                        small: true
+                                        onClicked: {
+                                            if (root.liveInfo.isLive)
+                                                app.endLiveBroadcast();
+                                            else
+                                                app.cancelLiveBroadcast(root.postId);
+                                        }
+                                    }
+                                    AppButton {
+                                        visible: root.liveInfo.isLive &&
+                                                 !root.liveInfo.self &&
+                                                 root.liveInfo.allowed
+                                        text: "Join live swarm"
+                                        iconName: "play"
+                                        variant: "primary"
+                                        small: true
+                                        onClicked: app.joinLiveEvent(root.postId)
+                                    }
+                                    AppButton {
+                                        visible: root.liveInfo.isLive &&
+                                                 !root.liveInfo.self &&
+                                                 root.liveInfo.allowed
+                                        text: "Leave"
+                                        variant: "ghost"
+                                        small: true
+                                        onClicked: app.leaveLiveEvent(root.postId)
+                                    }
+                                    AppButton {
+                                        visible: root.liveInfo.self &&
+                                                 root.liveInfo.replay &&
+                                                 root.liveInfo.replay.collection &&
+                                                 root.liveInfo.replay.collection.length > 0 &&
+                                                 !root.liveInfo.replayRemoved
+                                        text: "Remove replay"
+                                        variant: "ghost"
+                                        small: true
+                                        onClicked: app.removeLiveReplay(root.postId)
+                                    }
+                                    InfoTip {
+                                        text: "Live viewing joins the signed chunk swarm and relays chunks while you watch. Background seeding can continue under the live seeding limits and contact auto-sharing permissions. Signed access control applies initially; encrypted chunks are deferred. Replay removal signs a tombstone and purges local, linked-device and server copies; peers already holding copies cannot be forced to delete them."
+                                    }
+                                }
+                                MediaView {
+                                    visible: root.liveInfo.isLive &&
+                                             root.liveInfo.allowed &&
+                                             !!root.liveInfo.streamUrl
+                                    Layout.fillWidth: true
+                                    Layout.preferredHeight: root.liveInfo.media === "audio"
+                                                            ? 58 : 230
+                                    media: root.liveMediaObject()
+                                    senderPk: root.authorPk()
+                                }
                             }
                         }
 

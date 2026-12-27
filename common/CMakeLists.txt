@@ -24,6 +24,7 @@ add_library(peeria_catalog STATIC
     link_preview.cpp
     qr_payload.cpp
     post_share.cpp
+    live_events.cpp
 )
 
 target_include_directories(peeria_catalog

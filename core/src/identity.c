@@ -338,7 +338,7 @@ int p2pp_device_cert_make_primary(p2pp_device_cert_t *cert,
              (name && name[0]) ? name : "Primary device");
     snprintf(cert->kind, sizeof(cert->kind), "%s", "primary");
     snprintf(cert->capabilities, sizeof(cert->capabilities), "%s",
-             "control,endorse,message,post,profile,react,sync");
+             "control,endorse,message,post,profile,react,sync,live");
     cert->issued_at = now;
     cert->expires_at = now + P2PP_DEVICE_CERT_DEFAULT_LIFETIME;
     uint8_t serial[16];

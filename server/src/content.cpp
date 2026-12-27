@@ -645,6 +645,7 @@ void Node::contentMaintenanceLoop()
         }
         scanAutoShareFolder();
         processPendingMessageMediaFetches();
+        processPendingLiveReplays();
         if (m_profile_republish_pending.exchange(false)) {
             std::string entry_id;
             std::string profile_error;

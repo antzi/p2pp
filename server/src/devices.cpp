@@ -128,7 +128,7 @@ std::string certCapabilities(const std::string &token)
     if (p2pp_device_cert_from_token(token.c_str(), &cert) == 0 &&
         cert.capabilities[0])
         return cert.capabilities;
-    return "control,endorse,message,post,profile,react,sync";
+    return "control,endorse,message,post,profile,react,sync,live";
 }
 
 std::string jsonStringArray(const std::vector<std::string> &items)
@@ -622,7 +622,7 @@ bool Node::devicePairApprove(const std::string &request_id,
             return;
         if (p2pp_daemon_sign_device_cert(
                 d, device_pk, rit->name.c_str(), rit->kind.c_str(),
-                "control,endorse,message,post,profile,react,sync", now,
+                "control,endorse,message,post,profile,react,sync,live", now,
                 now + kDeviceCertDefaultLifetime, cert_token,
                 sizeof(cert_token)) == 0)
             signed_ok = true;

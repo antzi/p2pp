@@ -101,6 +101,4 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            ANDROID_SERIAL=emulator-5554 ./scripts/test-android-emulator.sh \
-              --apk build-android-x86/android/android-build/build/outputs/apk/debug/android-build-debug.apk
+          script: ANDROID_SERIAL=emulator-5554 ./scripts/test-android-emulator.sh --apk build-android-x86/android/android-build/build/outputs/apk/debug/android-build-debug.apk

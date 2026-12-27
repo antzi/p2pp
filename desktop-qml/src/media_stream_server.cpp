@@ -3,6 +3,7 @@
 #include "catalog_client.h"
 #include "collection.h"
 #include "link_preview.h"
+#include "live_events.h"
 
 #include <QRandomGenerator>
 #include <QUrl>
@@ -173,6 +174,22 @@ QString LocalMediaStreamServer::urlFor(const QString &collection,
         .arg(collection.toLower(), encoded);
 }
 
+QString LocalMediaStreamServer::liveUrl(const QString &eventId,
+                                        const QString &media) const
+{
+    if (m_port <= 0 || eventId.size() != 64)
+        return QString();
+    const QString mime = media.compare(QLatin1String("audio"),
+                                       Qt::CaseInsensitive) == 0
+                             ? QStringLiteral("audio/webm")
+                             : QStringLiteral("video/webm");
+    return QStringLiteral("http://127.0.0.1:%1/live/%2/%3?mime=%4")
+        .arg(m_port)
+        .arg(QString::fromStdString(m_token))
+        .arg(eventId.toLower(),
+             QString::fromLatin1(QUrl::toPercentEncoding(mime)));
+}
+
 void LocalMediaStreamServer::notifyCatalogChanged()
 {
     m_waitCv.notify_all();
@@ -302,6 +319,104 @@ void LocalMediaStreamServer::handleClient(int fd)
             value = value.substr(p);
             if (key == "range") rangeHeader = value;
         }
+    }
+    const std::string live_prefix = "/live/" + m_token + "/";
+    if (target.rfind(live_prefix, 0) == 0) {
+        std::string base = target.substr(live_prefix.size());
+        std::string query;
+        const size_t qpos = base.find('?');
+        if (qpos != std::string::npos) {
+            query = base.substr(qpos + 1);
+            base = base.substr(0, qpos);
+        }
+        const std::string event_id = base;
+        if (!peeria::catalog::isHex(event_id, 64)) {
+            sendSimple(fd, 400, "Bad Request", "invalid live event id\n");
+            return;
+        }
+        std::string mime = "video/webm";
+        size_t qp = 0;
+        while (qp <= query.size()) {
+            const size_t amp = query.find('&', qp);
+            std::string pair = amp == std::string::npos
+                                   ? query.substr(qp)
+                                   : query.substr(qp, amp - qp);
+            const size_t eq = pair.find('=');
+            if (eq != std::string::npos &&
+                pair.substr(0, eq) == "mime") {
+                const std::string decoded = peeria::links::percentDecode(
+                    pair.substr(eq + 1));
+                if (peeria::live::liveMimeAllowed(decoded))
+                    mime = decoded;
+            }
+            if (amp == std::string::npos)
+                break;
+            qp = amp + 1;
+        }
+        std::ostringstream headers;
+        headers << "HTTP/1.1 200 OK\r\n"
+                << "Content-Type: " << mime << "\r\n"
+                << "Transfer-Encoding: chunked\r\n"
+                << "X-Content-Type-Options: nosniff\r\n"
+                << "Content-Security-Policy: default-src 'none'; sandbox\r\n"
+                << "Cache-Control: no-store\r\n"
+                << "Connection: close\r\n\r\n";
+        const std::string head = headers.str();
+        if (!sendAll(fd, head.data(), head.size()))
+            return;
+        if (method == "HEAD")
+            return;
+        peeria::live::LiveChunkStore chunks(m_dataDir);
+        uint64_t seq = 1;
+        auto last_data = std::chrono::steady_clock::now();
+        while (!m_stop.load()) {
+            std::string payload, lerr;
+            if (chunks.readChunkPayload(event_id, seq, payload, lerr)) {
+                std::ostringstream frame;
+                frame << std::hex << payload.size() << "\r\n";
+                const std::string frame_head = frame.str();
+                if (!sendAll(fd, frame_head.data(), frame_head.size()) ||
+                    !sendAll(fd, payload.data(), payload.size()) ||
+                    !sendAll(fd, "\r\n", 2))
+                    return;
+                peeria::live::LiveChunk meta;
+                bool final_chunk = false;
+                if (chunks.readChunk(event_id, seq, meta, lerr))
+                    final_chunk = meta.final;
+                ++seq;
+                last_data = std::chrono::steady_clock::now();
+                if (final_chunk) {
+                    static const char done[] = "0\r\n\r\n";
+                    sendAll(fd, done, sizeof(done) - 1);
+                    return;
+                }
+                continue;
+            }
+            bool ended = false;
+            if (m_core && seq > 1) {
+                m_core->callCatalogSync([&](p2pp_daemon_t *,
+                                            peeria::catalog::CatalogClient &catalog) {
+                    peeria::live::LiveEffectiveState state;
+                    std::string serr;
+                    if (catalog.getLiveEffectiveState(event_id, state, serr) &&
+                        state.configured &&
+                        (state.state == "ended" ||
+                         state.state == "cancelled" ||
+                         state.state == "replay_removed"))
+                        ended = true;
+                });
+            }
+            if (ended || std::chrono::steady_clock::now() - last_data >
+                             std::chrono::seconds(180)) {
+                static const char done[] = "0\r\n\r\n";
+                sendAll(fd, done, sizeof(done) - 1);
+                return;
+            }
+            std::unique_lock<std::mutex> lock(m_waitMutex);
+            m_waitCv.wait_for(lock, std::chrono::milliseconds(200),
+                              [&]() { return m_stop.load(); });
+        }
+        return;
     }
     const std::string prefix = "/stream/" + m_token + "/";
     if (target.rfind(prefix, 0) != 0) {

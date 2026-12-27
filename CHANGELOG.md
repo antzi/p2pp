@@ -11,8 +11,43 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
-## Unreleased
+## 0.8.0 — 2026-12-27
 
+- **Live events (video/audio broadcasts, scheduled starts, replay on the announcement post):**
+  - Desktop/Android users can start a live video or audio broadcast, optionally
+    scheduled for a future local start time, and choose an audience (default
+    **Anyone**, or opt-in Contacts, Followers, Following, Followers + Following,
+    Friends, Nobody).
+  - Each event is a signed announcement post; lifecycle transitions
+    (`scheduled` → `live` → `ended`/replay or `cancelled`) are signed
+    `live_state` feed entries merged by sequence into the same announcement
+    post, so it remains the event/replay surface without duplicate replay posts.
+  - Live media uses a flexible `LiveEncoder` abstraction (configured command /
+    ffmpeg fragmented WebM VP8/VP9+Opus / Qt Multimedia recorder fallback /
+    deterministic test media source), bounded signed and hash-chained chunks,
+    signed follow-proof audience enforcement, a viewer/background-seeding
+    swarm with Have/Want/Chunk relaying, live-edge streaming via the local media
+    stream server, and recording finalization into a signed catalog replay
+    collection.
+  - Replay removal publishes a signed tombstone and purges local, linked-device
+    and Peeria Node copies; peers that already downloaded a copy cannot be
+    forced to delete it (documented and shown in UI).
+  - Background/non-watching seeding is allowed for eligible own/contact/replay
+    content, controlled by contact content auto-sharing / Node `backup_all` and
+    global storage/event/relay chunk limits (desktop Settings → Live broadcasts,
+    Node `GET/POST /api/live/seed-settings`); there is no per-event broadcaster
+    listener disable switch. Device certificates include the `live` capability.
+  - Peeria Node gains live event discovery (`GET /api/live/events`,
+    `/api/live/events/<id>`), live chunk relaying/background seeding, replay
+    auto-seeding, and tombstone purge. Node ingest/recording and Node Web UI
+    live playback remain follow-up milestones. Chunk AEAD encryption/key
+    wrapping is deferred until cross-device benchmarks (Android/low-end,
+    desktop, VPS) validate performance. See [LIVE_EVENTS.md](LIVE_EVENTS.md).
+  - Android adds camera/microphone live capture permissions and foreground
+    service types; desktop/Android composer, feed post cards, post detail live
+    player/controls and Settings live seeding limits are wired.
+  - New tests: `test_live_events`, `test_live_network`, `test_live_encoder`,
+    `test_live_events_api`.
 - **Security hardening (pen-test follow-up):**
   - Peeria Node now requires a non-empty API token for non-loopback HTTP binds
     (including Docker Compose and worker provisioners), validates the `Host`
@@ -34,7 +69,14 @@ recommends upgrading when the latest published version is newer.
     identity claims, authenticated chat sender binding, signed-envelope
     enforcement for outbox messages, torrent metadata filename sanitization,
     piece hash verification before disk writes, and bounded piece requests.
-  - Android disables app data backup (`allowBackup=false`).
+  - Android disables app data backup (`allowBackup=false`). Endorsement tokens
+    carried inside signed message envelopes are handled after envelope
+    verification; loopback Host/Origin checks parse strict 127/8 literals;
+    outbox signed-envelope gating requires JSON-object envelope shape.
+- **CI fixes:** `test_website` resolves repository files from its script root
+  (works from CTest's build working directory); `test_desktop_sync` skips
+  blocking UPnP/update checks in headless CI; Android CI opts into TCG emulator
+  emulation with an extended boot timeout and a single-line smoke invocation.
 - **Compact feed previews and detailed post media gallery:**
   - Feed post text is now clamped to a short excerpt (with a **Read more**
     action) and each post shows at most one preview: attached media wins over

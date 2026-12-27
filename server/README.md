@@ -286,7 +286,11 @@ is explicitly enabled for a trusted local relay.
 | GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
 | GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply activity records for a post, oldest-first |
 | POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post; exchanged only within the post swarm, never in author feeds |
-| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments excluded from the main feed; retracted posts excluded) with cursor pagination and author feed heads |
+| GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments and `live_state` overlay entries excluded from the main feed; retracted posts excluded) with cursor pagination and author feed heads |
+| GET | `/api/live/events` | — | Effective live events (announcement post + merged signed live-state/replay/tombstone metadata, local seeded chunk count/bytes, local audience eligibility) and global live seeding settings |
+| GET | `/api/live/events/<id>` | — | One effective live event by 64-hex announcement post id |
+| GET | `/api/live/seed-settings` | — | Global live background-seeding limits (`enabled`, `background_seeding`, `max_storage_mb`, `max_events`, `max_chunks_per_relay`) |
+| POST | `/api/live/seed-settings` | partial settings JSON | Update/persist global live background-seeding limits in `<data_dir>/live_seed.json` |
 | GET | `/api/catalog/posts/overlay` | `?post_id=<64 hex>` | Effective hashtags/discoverability/comment policy plus signed update/retraction overlay and retracted status |
 | GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
 | GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
@@ -488,6 +492,20 @@ curl -s -X POST -H 'Content-Type: application/json' \
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
   -d '{"link_previews":false}' http://127.0.0.1:8787/api/settings
 ```
+
+### Live events background seeding and relaying (0.8.0)
+
+Peeria Node participates in live events as a headless seeder/relayer: it syncs
+signed live announcement posts and `live_state` feed entries, verifies and
+relays signed hash-chained live chunks for events it is allowed to seed, and
+auto-fetches permitted replay catalog collections (`processPendingLiveReplays`).
+Seeding eligibility follows contact content auto-sharing / `backup_all` plus the
+global limits from `live_seed.json` **and is never disabled by a per-event
+broadcaster listener switch**. Signed replay-removal tombstones purge local
+collection/chunk copies. Node ingest/recording and Web UI live playback are
+follow-up milestones; see [../LIVE_EVENTS.md](../LIVE_EVENTS.md). Live media is
+signed/access-controlled initially; AEAD chunk encryption is deferred until
+cross-device benchmarks validate performance.
 
 ### Child-node deployment controller (parent-app API)
 

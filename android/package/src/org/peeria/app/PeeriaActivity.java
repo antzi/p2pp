@@ -1,5 +1,6 @@
 package org.peeria.app;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
@@ -46,6 +47,7 @@ public class PeeriaActivity extends QtActivity {
     private static final int REQUEST_CAPTURE_PHOTO = 4302;
     private static final int REQUEST_PICK_FOLDER = 4303;
     private static final int REQUEST_SCAN_QR = 4304;
+    private static final int REQUEST_LIVE_PERMISSIONS = 4305;
     private static final String AUTO_SHARE_PREFS = "peeria_autoshare";
     private static final String KEY_TREE_URI = "tree_uri";
     private static final String KEY_TREE_PATH = "tree_path";
@@ -254,6 +256,27 @@ public class PeeriaActivity extends QtActivity {
     }
 
     /** Called from C++ through JNI to pick a folder tree and import a snapshot. */
+    /** Request camera and microphone access for live broadcast capture. */
+    public static boolean ensureLivePermissions(Activity activity) {
+        if (activity == null)
+            return false;
+        final String[] required = new String[]{
+                Manifest.permission.CAMERA,
+                Manifest.permission.RECORD_AUDIO
+        };
+        final ArrayList<String> missing = new ArrayList<>();
+        for (String permission : required) {
+            if (activity.checkSelfPermission(permission) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED)
+                missing.add(permission);
+        }
+        if (missing.isEmpty())
+            return true;
+        activity.requestPermissions(missing.toArray(new String[0]),
+                REQUEST_LIVE_PERMISSIONS);
+        return false;
+    }
+
     public static void pickFolderTree(Activity activity) {
         if (activity == null)
             return;

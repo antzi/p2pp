@@ -350,7 +350,7 @@ def main() -> int:
           "usesCleartextTraffic" in android_manifest and
           "FOREGROUND_SERVICE" in android_manifest and
           "FOREGROUND_SERVICE_DATA_SYNC" in android_manifest and
-          "foregroundServiceType=\"dataSync\"" in android_manifest and
+          "foregroundServiceType=\"dataSync|camera|microphone\"" in android_manifest and
           "PeeriaBackgroundService" in android_manifest and
           "startForeground" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
           "FOREGROUND_SERVICE_TYPE_DATA_SYNC" in read("android/package/src/org/peeria/app/PeeriaBackgroundService.java") and
@@ -709,8 +709,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.7.1" and
-          "VERSION 0.7.1" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.8.0" and
+          "VERSION 0.8.0" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and

@@ -22,6 +22,7 @@ add_executable(peeria_desktop
     src/byo_vm_client.cpp
     src/own_device_sync.cpp
     src/qr_share.cpp
+    src/live_encoder.cpp
 )
 
 target_compile_definitions(peeria_desktop PRIVATE

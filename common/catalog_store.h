@@ -3,6 +3,7 @@
 
 #include "collection.h"
 #include "feed.h"
+#include "live_events.h"
 #include "post_activity.h"
 #include "moderation.h"
 #include "post_update.h"
@@ -271,6 +272,22 @@ public:
                          std::string &error) const;
     bool effectivePostMetadata(const std::string &post_id, PostMetadata &out,
                                bool &retracted, std::string &error) const;
+
+    /* Live event state records derived from signed `live_state` feed entries.
+       The table stores the highest-seq record accepted per event id. */
+    bool getLiveStateRecord(const std::string &event_id,
+                            live::LiveStateRecord &out, bool &found,
+                            std::string &error) const;
+    bool liveAudienceAllows(const std::string &author,
+                            const live::LiveAudience &audience,
+                            const std::string &viewer,
+                            bool viewer_is_contact,
+                            const std::vector<std::string> &proof_envelopes,
+                            uint64_t now, std::string &error) const;
+
+    /* Remove all catalog database rows for a collection (used by signed live
+       replay tombstones and local replay removal). */
+    bool purgeCollection(const std::string &id, std::string &error);
 
     /* Owner-signed curated/owned channel manifests. */
     bool applyChannelManifestEnvelope(const std::string &raw_envelope,

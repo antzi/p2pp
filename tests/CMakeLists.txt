@@ -62,6 +62,14 @@ add_executable(test_post_share test_post_share.cpp)
 target_link_libraries(test_post_share PRIVATE peeria_catalog)
 add_test(NAME test_post_share COMMAND test_post_share)
 
+add_executable(test_live_events test_live_events.cpp)
+target_link_libraries(test_live_events PRIVATE peeria_catalog)
+add_test(NAME test_live_events COMMAND test_live_events)
+
+add_executable(test_live_network test_live_network.cpp)
+target_link_libraries(test_live_network PRIVATE peeria_catalog sodium)
+add_test(NAME test_live_network COMMAND test_live_network)
+
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
 add_test(NAME test_bencode COMMAND test_bencode)
@@ -186,6 +194,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_security_hardening.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_security_hardening PROPERTIES TIMEOUT 120)
+            add_test(NAME test_live_events_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_live_events_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_live_events_api PROPERTIES TIMEOUT 90)
             add_test(NAME test_worker_controller_api
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_worker_controller_api.py
                         $<TARGET_FILE:p2ppd>)
@@ -408,6 +420,25 @@ if(P2PP_QML_UI AND NOT P2PP_NO_DESKTOP)
                 Qt6::Core Qt6::Gui Qt6::Multimedia)
             add_test(NAME test_video_poster COMMAND test_video_poster)
             set_tests_properties(test_video_poster PROPERTIES
+                TIMEOUT 60
+                ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+            add_executable(test_live_encoder
+                test_live_encoder.cpp
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src/live_encoder.cpp
+            )
+            set_target_properties(test_live_encoder PROPERTIES
+                AUTOMOC ON
+                CXX_STANDARD 17
+                CXX_STANDARD_REQUIRED ON
+            )
+            target_include_directories(test_live_encoder PRIVATE
+                ${CMAKE_CURRENT_SOURCE_DIR}/../desktop-qml/src
+            )
+            target_link_libraries(test_live_encoder PRIVATE
+                Qt6::Core Qt6::Multimedia peeria_catalog)
+            add_test(NAME test_live_encoder COMMAND test_live_encoder)
+            set_tests_properties(test_live_encoder PROPERTIES
                 TIMEOUT 60
                 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
         endif()

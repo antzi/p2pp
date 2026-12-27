@@ -325,6 +325,46 @@ bool CoreThread::initCatalog(p2pp_daemon_t *d)
     cb.on_block = [this](const std::string &, uint64_t) {
         notifyCatalogChanged();
     };
+    cb.is_contact = [d](const std::string &pk_hex) {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(pk_hex, pk, 32))
+            return false;
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+            return false;
+        for (int i = 0; i < count; ++i) {
+            if (std::memcmp(contacts[i].pk, pk, 32) == 0)
+                return true;
+        }
+        return false;
+    };
+    cb.allow_live_seeding = [d](const std::string &, const std::string &author) {
+        uint8_t pk[32];
+        if (!peeria::catalog::fromHex(author, pk, 32))
+            return false;
+        p2pp_contact_t contacts[128];
+        int count = 0;
+        if (p2pp_daemon_list_contacts(d, contacts, 128, &count) != 0)
+            return false;
+        for (int i = 0; i < count; ++i) {
+            if (std::memcmp(contacts[i].pk, pk, 32) == 0)
+                return contacts[i].auto_download != 0;
+        }
+        return false;
+    };
+    cb.on_live_chunk = [this](const std::string &event_id, uint64_t) {
+        const QString id = QString::fromStdString(event_id);
+        QMetaObject::invokeMethod(this, [this, id]() { emit liveChanged(id); },
+                                  Qt::QueuedConnection);
+    };
+    cb.on_live_state = [this](const std::string &event_id,
+                              const std::string &) {
+        const QString id = QString::fromStdString(event_id);
+        QMetaObject::invokeMethod(
+            this, [this, id]() { emit liveStateChanged(id); },
+            Qt::QueuedConnection);
+    };
     catalog->setCallbacks(std::move(cb));
     m_catalog = std::move(catalog);
     m_catalogReady.store(true);

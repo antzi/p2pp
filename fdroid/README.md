@@ -10,17 +10,17 @@ This directory contains the upstream-side preparation for releasing Peeria
    APK from `peeria.social` for users who want F-Droid-style updates before
    main-repository inclusion (or while waiting for the active-development rule).
 
-## Current status (0.7.1)
+## Current status (0.8.0)
 
 Prepared in this repository:
 
 - `fastlane/metadata/android/en-US/` — F-Droid/Play store listing text,
-  changelog for versionCode `7001`, 512×512 icon and 1024×500 feature graphic.
+  changelog for versionCode `8000`, 512×512 icon and 1024×500 feature graphic.
   F-Droid reads this from the latest release tag automatically.
 - `android/version.properties` — single `VERSION_NAME` / `VERSION_CODE` pair
   used by `scripts/build-android.sh` and by F-Droid update checks.
 - `fdroid/metadata/org.peeria.app.yml` — draft `fdroiddata` recipe for
-  `0.7.1` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
+  `0.8.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
   source via `srclibs`, NDK 28.2, F-Droid flavor).
 - `fdroid/srclibs/Qt6.yml` — Qt supermodule srclib definition for fdroiddata
   (`https://github.com/qt/qt5.git`, tag `v6.10.2`). OpenSSL uses the existing
@@ -147,7 +147,7 @@ with `fdroidserver`:
 ```sh
 fdroid init
 # configure repo/keystore (keep the repo signing key secret/backed up)
-cp dist/peeria-0.7.1-android-arm64.apk repo/
+cp dist/peeria-0.8.0-android-arm64.apk repo/
 fdroid update --create-metadata
 # deploy repo/ + index files to https://peeria.social/fdroid/repo/
 ```

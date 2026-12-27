@@ -24,6 +24,7 @@ public:
     bool isRunning() const { return m_listenFd >= 0; }
     QString baseUrl() const;
     QString urlFor(const QString &collection, const QString &path) const;
+    QString liveUrl(const QString &eventId, const QString &media = QStringLiteral("video")) const;
     void notifyCatalogChanged();
 
 private:

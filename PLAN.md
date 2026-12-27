@@ -623,6 +623,40 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 **Privacy (demand‑driven, later)**
 - Identity builds on Ed25519 keys; Phase 7.6 adds delegated per-device keys (with X25519 encryption keys), encrypted own-device sync and algorithm agility ([IDENTITY.md](IDENTITY.md)). Optional future features: end‑to‑end encrypted 1:1 chats (X25519/Ed25519 with libsodium), encrypted storage on backup nodes, metadata minimization. Hooks reserved; implemented when users ask for it.
 
+### PR #1 review, CI repairs and live events (0.8.0, 2026-12-27)
+
+- **PR #1 review and merge:** reviewed the pen-test hardening branch against
+  current master (legal/site/i18n, compact feed/media gallery, security and
+  multi-device behavior), verified the diff with the local test suite, resolved
+  no merge conflicts, and merged PR #1 as `01a8cda` (`security/harden-pentest-fixes`).
+- **CI fixes:** `test_website` now checks the service file through `ROOT` so it
+  passes from CTest's build-directory working directory; `test_desktop_sync`
+  launches the desktop process with `PEERIA_SKIP_UPNP=1` and
+  `PEERIA_DISABLE_UPDATE_CHECK=1` so offline CI runners do not block on SSDP;
+  Android CI opts into TCG software emulation (`ANDROID_I_WANT_MY_TCG=yes`) and
+  a 900s boot timeout for the emulator 37+ runner behavior.
+- **PR follow-up hardening fixes:** endorsement tokens carried in signed message
+  payloads are detected after envelope verification on Node and desktop
+  (restores mailbox/companion relay tests); loopback Host/Origin validation
+  parses 127/8 literals rather than accepting any `127.*` DNS name; outbox
+  signed-envelope gating requires JSON-object shape matching the app verifiers.
+- **Live events (implemented in 0.8.0):** signed announcement post (default
+  audience Anyone with optional audience limits), optional scheduled start,
+  local recording + signed live-state feed updates (the announcement post
+  remains the event/replay surface), flexible `LiveEncoder` abstraction,
+  signed/hash-chained bounded chunks relayed through the catalog transport with
+  viewer/swarm seeding, background seeding controlled by contact content
+  auto-sharing + global resource limits (no per-event broadcaster kill switch),
+  finalization into a signed catalog replay collection, signed replay
+  tombstone + local/own-device/Node purge, and the `live` device capability.
+  Desktop + Android broadcast/viewing UI and Peeria Node discovery, chunk
+  relaying, replay auto-seeding and seeding-limit APIs are implemented
+  (`test_live_events`, `test_live_network`, `test_live_encoder`,
+  `test_live_events_api`). Chunk AEAD encryption/key wrapping is deferred until
+  cross-device benchmarks validate performance; Node ingest/recording and Node
+  Web UI playback remain follow-up milestones. See
+  [LIVE_EVENTS.md](LIVE_EVENTS.md).
+
 ### Recent Fixes / Hardening (post-phase work)
 - **Action queue / shutdown crash**: fixed daemon action ring buffer to wrap both indices modulo `MAX_ACTIONS` under a mutex (`test_actions`); `CoreThread::stopAndWait()` waits for the worker thread before destruction, `p2pp_daemon_stop()` wakes the event loop through the action pipe, and UPnP unmap performs a short reachability precheck so an unreachable router cannot make `QThread` destruction abort the desktop app.
 - **BEP-9 metadata serving**: served in the standard wire format (dict followed by the raw metadata piece); an earlier inline `data` key broke downloads.

@@ -19,6 +19,18 @@ Item {
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     property bool composerOpen: false
+    property bool liveMode: false
+    property string liveMediaKind: "video"
+    property string liveAudience: "anyone"
+    property string liveScheduleText: ""
+    readonly property var liveAudienceLabels: [
+        "Anyone", "Contacts", "Followers", "Following",
+        "Followers + Following", "Friends", "Nobody"
+    ]
+    readonly property var liveAudienceValues: [
+        "anyone", "contacts", "followers", "following",
+        "followers+following", "friends", "nobody"
+    ]
     property bool postDiscoverable: false
     property string postCommentPolicy: "account"
     readonly property var commentPolicyLabels: [
@@ -45,6 +57,10 @@ Item {
         if (composerOpen) {
             postDiscoverable = app.discoverableHashtagPosts;
             postCommentPolicy = "account";
+            liveMode = false;
+            liveMediaKind = "video";
+            liveAudience = "anyone";
+            liveScheduleText = "";
         }
     }
     onAttachPanelOpenChanged: {
@@ -296,7 +312,50 @@ Item {
             root.addLocalAttachment(paths[i], (names || [])[i] || "");
     }
 
+    function liveStatusLabel(live) {
+        if (!live || !live.eventId)
+            return "";
+        if (live.state === "live")
+            return "LIVE now";
+        if (live.state === "scheduled")
+            return Number(live.scheduledAt || 0) > 0 ? "Scheduled live" : "Live ready";
+        if (live.state === "ended")
+            return (live.replay && live.replay.collection)
+                    ? "Live ended · replay available" : "Live ended";
+        if (live.state === "replay_removed")
+            return "Live ended · replay removed";
+        if (live.state === "cancelled")
+            return "Live cancelled";
+        return "Live";
+    }
+
+    function liveAudienceLabel(name) {
+        if (name === "contacts") return "Contacts";
+        if (name === "followers") return "Followers";
+        if (name === "following") return "Following";
+        if (name === "followers+following") return "Followers + Following";
+        if (name === "friends") return "Friends";
+        if (name === "nobody") return "Nobody";
+        return "Anyone";
+    }
+
     function submitPost() {
+        if (root.liveMode) {
+            var scheduledTs = 0;
+            var sched = root.liveScheduleText.trim();
+            if (sched.length > 0) {
+                var parsed = new Date(sched);
+                if (isNaN(parsed.getTime())) {
+                    app.showToast("Use a valid date/time such as 2026-12-27 20:00 for scheduled live");
+                    return;
+                }
+                scheduledTs = Math.floor(parsed.getTime() / 1000);
+            }
+            app.startLiveBroadcast(postText.text, root.liveMediaKind,
+                                   root.liveAudience, scheduledTs);
+            root.composerOpen = false;
+            return;
+        }
         var mediaIhs = [];
         for (var i = 0; i < pendingAttachMedia.length; i++)
             mediaIhs.push(pendingAttachMedia[i].infohash);
@@ -355,15 +414,25 @@ Item {
                 Layout.fillWidth: true
                 spacing: 6
                 Text {
-                    text: root.repostTarget !== null ? "Share a post" : "New post"
+                    text: root.liveMode ? "Go live" :
+                          (root.repostTarget !== null ? "Share a post" : "New post")
                     color: theme.text
                     font.pixelSize: 15
                     font.weight: Font.DemiBold
                 }
                 InfoTip {
-                    text: "Text, images, videos and audio become one post. Media files are shared as signed catalog collections so contacts can fetch, preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment."
+                    text: "Text, images, videos and audio become one post. Media files are shared as signed catalog collections so contacts can fetch, preview, zoom and play them right in their feed. Attach existing shared media or posts, or share a post with your own comment. Live broadcasts create a signed announcement post with an optional start time, relay signed hash-chained chunks, and publish a replay on the same post."
                 }
                 Item { Layout.fillWidth: true }
+                AppButton {
+                    text: root.liveMode ? "Back to post" : "Go live"
+                    iconName: "play"
+                    variant: root.liveMode ? "primary" : "ghost"
+                    small: true
+                    keepText: true
+                    accessibleName: root.liveMode ? "Switch back to normal post" : "Create live broadcast"
+                    onClicked: root.liveMode = !root.liveMode
+                }
                 AppButton {
                     iconName: "close"
                     variant: "ghost"
@@ -443,6 +512,85 @@ Item {
                 }
                 InfoTip {
                     text: "Signed into this post. Restricted audiences require verifiable follower/following/friend records; the post author can always comment. People outside the audience can still repost the post with their own comment."
+                }
+            }
+
+            Rectangle {
+                visible: root.liveMode
+                Layout.fillWidth: true
+                implicitHeight: liveCol.implicitHeight + 20
+                radius: 12
+                color: theme.surfaceAlt
+                border.width: 1
+                border.color: theme.border
+                ColumnLayout {
+                    id: liveCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 10
+                    spacing: 8
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            text: "Media"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        ComboBox {
+                            id: liveMediaCombo
+                            Layout.preferredWidth: 140
+                            model: ["Video", "Audio"]
+                            currentIndex: root.liveMediaKind === "audio" ? 1 : 0
+                            Accessible.name: "Live media type"
+                            onActivated: function(index) {
+                                root.liveMediaKind = index === 1 ? "audio" : "video";
+                            }
+                        }
+                        Text {
+                            text: "Audience"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        ComboBox {
+                            id: liveAudienceCombo
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: 240
+                            model: root.liveAudienceLabels
+                            currentIndex: Math.max(0, root.liveAudienceValues.indexOf(root.liveAudience))
+                            Accessible.name: "Live broadcast audience"
+                            onActivated: function(index) {
+                                root.liveAudience = root.liveAudienceValues[index];
+                            }
+                        }
+                        InfoTip {
+                            text: "Default audience is Anyone. You can opt into Contacts, Followers, Following, Followers + Following, Friends or Nobody. Audience limits are signed into the live announcement and enforced with signed follow proofs initially; chunk encryption is planned for a later phase."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            text: "Start time"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            id: liveScheduleField
+                            Layout.fillWidth: true
+                            placeholderText: "Now (or e.g. 2026-12-27 20:00 local)"
+                            text: root.liveScheduleText
+                            onTextChanged: {
+                                if (root.liveScheduleText !== text)
+                                    root.liveScheduleText = text;
+                            }
+                            Accessible.name: "Optional scheduled live start time"
+                        }
+                        InfoTip {
+                            text: "Leave empty to start immediately. Set a local date/time to publish a scheduled live announcement; you can start it automatically or with Start now. Recording is replicated to your linked devices and servers; background seeding is allowed within contact auto-sharing permissions and the global live seeding limits in Settings."
+                        }
+                    }
                 }
             }
 
@@ -1241,6 +1389,8 @@ Item {
                 readonly property var feedEmbedded: embeddedPosts.length > 0
                                                     ? [embeddedPosts[0]] : []
                 readonly property var postStats: model.stats || ({})
+                readonly property var liveInfo: postStats.live || ({})
+                readonly property bool hasLive: !!(liveInfo && liveInfo.eventId)
                 readonly property var postComments: model.comments || []
                 readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
                 readonly property bool reshared: !!postStats.resharedByMe
@@ -1477,6 +1627,144 @@ Item {
                         small: true
                         accessibleName: "Read the full post"
                         onClicked: root.openPost(postCard.postId)
+                    }
+
+                    Rectangle {
+                        visible: postCard.hasLive
+                        Layout.fillWidth: true
+                        implicitHeight: liveCardCol.implicitHeight + 20
+                        radius: 11
+                        color: postCard.liveInfo.isLive ? "#2A1530" : theme.surfaceAlt
+                        border.width: 1
+                        border.color: postCard.liveInfo.isLive ? "#E2557A" : theme.border
+                        ColumnLayout {
+                            id: liveCardCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 7
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Rectangle {
+                                    width: liveBadgeTxt.implicitWidth + 14
+                                    height: 20
+                                    radius: 10
+                                    color: postCard.liveInfo.isLive ? "#E2557A" : theme.accentSoft
+                                    Text {
+                                        id: liveBadgeTxt
+                                        anchors.centerIn: parent
+                                        text: postCard.liveInfo.isLive ? "● LIVE"
+                                              : (root.liveStatusLabel(postCard.liveInfo).indexOf("Scheduled") === 0
+                                                 ? "SCHEDULED" : "LIVE EVENT")
+                                        color: postCard.liveInfo.isLive ? "#FFFFFF" : theme.accent
+                                        font.pixelSize: 10
+                                        font.weight: Font.Bold
+                                    }
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.liveStatusLabel(postCard.liveInfo)
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: (postCard.liveInfo.media === "audio" ? "Audio" : "Video") +
+                                      " · Audience: " +
+                                      root.liveAudienceLabel(postCard.liveInfo.audience) +
+                                      (Number(postCard.liveInfo.scheduledAt || 0) > 0 &&
+                                       postCard.liveInfo.isScheduled
+                                       ? " · Starts " + Qt.formatDateTime(
+                                             new Date(Number(postCard.liveInfo.scheduledAt) * 1000),
+                                             "yyyy-MM-dd HH:mm")
+                                       : "") +
+                                      (postCard.liveInfo.self &&
+                                       app.liveBroadcastActive &&
+                                       app.liveBroadcastEventId === postCard.postId
+                                       ? " · Broadcasting locally" : "")
+                                color: theme.textMuted
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                visible: !postCard.liveInfo.allowed && !postCard.liveInfo.self
+                                Layout.fillWidth: true
+                                text: postCard.liveInfo.denied
+                                      ? "Access to this live event was denied for your audience relation."
+                                      : "This live event's audience does not include you."
+                                color: theme.amber
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                AppButton {
+                                    visible: postCard.liveInfo.self && postCard.liveInfo.isScheduled
+                                    text: "Start now"
+                                    iconName: "play"
+                                    variant: "primary"
+                                    small: true
+                                    onClicked: app.beginScheduledLive(postCard.postId)
+                                }
+                                AppButton {
+                                    visible: postCard.liveInfo.self &&
+                                             (postCard.liveInfo.isScheduled || postCard.liveInfo.isLive)
+                                    text: postCard.liveInfo.isLive ? "End live" : "Cancel"
+                                    variant: "ghost"
+                                    small: true
+                                    onClicked: {
+                                        if (postCard.liveInfo.isLive)
+                                            app.endLiveBroadcast();
+                                        else
+                                            app.cancelLiveBroadcast(postCard.postId);
+                                    }
+                                }
+                                AppButton {
+                                    visible: postCard.liveInfo.isLive &&
+                                             !postCard.liveInfo.self &&
+                                             postCard.liveInfo.allowed
+                                    text: "Join live"
+                                    iconName: "play"
+                                    variant: "primary"
+                                    small: true
+                                    onClicked: {
+                                        app.joinLiveEvent(postCard.postId);
+                                        root.openPost(postCard.postId);
+                                    }
+                                }
+                                AppButton {
+                                    visible: postCard.liveInfo.isEnded &&
+                                             postCard.liveInfo.replay &&
+                                             postCard.liveInfo.replay.collection &&
+                                             postCard.liveInfo.replay.collection.length > 0
+                                    text: "Open replay"
+                                    iconName: "play"
+                                    variant: "secondary"
+                                    small: true
+                                    onClicked: root.openPost(postCard.postId)
+                                }
+                                AppButton {
+                                    visible: postCard.liveInfo.self &&
+                                             postCard.liveInfo.replay &&
+                                             postCard.liveInfo.replay.collection &&
+                                             postCard.liveInfo.replay.collection.length > 0 &&
+                                             !postCard.liveInfo.replayRemoved
+                                    text: "Remove replay"
+                                    variant: "ghost"
+                                    small: true
+                                    onClicked: app.removeLiveReplay(postCard.postId)
+                                }
+                                InfoTip {
+                                    text: "Live announcement and state updates are signed feed entries. Live media is relayed as signed, hash-chained chunks; encryption is deferred until cross-device benchmarks. Background seeding is allowed on own/linked devices and servers within contact auto-sharing permissions and global limits; there is no per-event listener disable switch. Removing a replay signs a tombstone and purges local/linked-device/Node copies, but peers who already downloaded a copy cannot be forced to delete it."
+                                }
+                            }
+                        }
                     }
 
                     /* Feed summary shows at most one preview: attached media

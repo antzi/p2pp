@@ -21,7 +21,7 @@ produced before submitting (see the checklist below).
   SDK platform 36 and build-tools 36.0.0.
 - `versionName` follows the repository `VERSION` / CMake project version;
   `versionCode` defaults to 1 and must be incremented for each upload via
-  `PEERIA_ANDROID_VERSION_CODE` (0.7.1 uses 7001; `android/version.properties` holds the same values for F-Droid update checks).
+  `PEERIA_ANDROID_VERSION_CODE` (0.8.0 uses 8000; `android/version.properties` holds the same values for F-Droid update checks).
 
 ## Files
 

@@ -27,6 +27,7 @@ class VideoLinkResolver;
 class LocalMediaStreamServer;
 class WorkerControllerClient;
 class ByoVmClient;
+class LiveEncoder;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -95,6 +96,11 @@ class AppController : public QObject {
     Q_PROPERTY(QString retentionStatus READ retentionStatus NOTIFY retentionSettingsChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
+    Q_PROPERTY(bool liveBroadcastActive READ liveBroadcastActive NOTIFY liveChanged)
+    Q_PROPERTY(QString liveBroadcastEventId READ liveBroadcastEventId NOTIFY liveChanged)
+    Q_PROPERTY(bool liveBackgroundSeeding READ liveBackgroundSeeding NOTIFY liveSettingsChanged)
+    Q_PROPERTY(int liveSeedMaxStorageMb READ liveSeedMaxStorageMb NOTIFY liveSettingsChanged)
+    Q_PROPERTY(int liveSeedMaxEvents READ liveSeedMaxEvents NOTIFY liveSettingsChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -180,6 +186,11 @@ public:
     QString retentionStatus() const { return m_retentionStatus; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
+    bool liveBroadcastActive() const { return m_liveBroadcastActive; }
+    QString liveBroadcastEventId() const { return m_liveBroadcastEventId; }
+    bool liveBackgroundSeeding() const { return m_liveBackgroundSeeding; }
+    int liveSeedMaxStorageMb() const { return m_liveSeedMaxStorageMb; }
+    int liveSeedMaxEvents() const { return m_liveSeedMaxEvents; }
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
@@ -343,6 +354,21 @@ public:
     Q_INVOKABLE bool savePostShareCardTo(const QString &postId,
                                          const QString &targetUrl);
     Q_INVOKABLE void sharePostCard(const QString &postId);
+    Q_INVOKABLE void startLiveBroadcast(const QString &text,
+                                        const QString &mediaKind,
+                                        const QString &audience,
+                                        qint64 scheduledAt = 0);
+    Q_INVOKABLE void beginScheduledLive(const QString &eventId);
+    Q_INVOKABLE void cancelLiveBroadcast(const QString &eventId);
+    Q_INVOKABLE void endLiveBroadcast();
+    Q_INVOKABLE void joinLiveEvent(const QString &eventId);
+    Q_INVOKABLE void leaveLiveEvent(const QString &eventId);
+    Q_INVOKABLE void removeLiveReplay(const QString &eventId);
+    Q_INVOKABLE QString liveStreamUrl(const QString &eventId,
+                                      const QString &media = QStringLiteral("video")) const;
+    Q_INVOKABLE QVariantMap liveEventInfo(const QString &eventId) const;
+    Q_INVOKABLE void setLiveBackgroundSeeding(bool enabled, int maxStorageMb,
+                                              int maxEvents);
     Q_INVOKABLE void scanQrCode(const QString &purpose);
     Q_INVOKABLE void pairFromQrPayload(const QString &payload,
                                        const QString &deviceName);
@@ -417,6 +443,8 @@ signals:
     void primaryLinkStatusChanged();
     void versionCheckChanged();
     void retentionSettingsChanged();
+    void liveChanged();
+    void liveSettingsChanged();
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -554,6 +582,17 @@ private:
                                        const QByteArray &rawJson);
     void toast(const QString &message) { emit toastRequested(message); }
     static QString cleanDisplayName(const QString &pkHex, const QString &name);
+    void startLiveCaptureFor(const QString &eventId, const QString &mediaKind);
+    void stopLiveCapture();
+    void onLiveEncoderChunk(const QByteArray &data);
+    void onLiveEncoderError(const QString &message);
+    void loadLiveSeedSettings();
+    void saveLiveSeedSettings() const;
+    QVariantMap liveEffectiveMap(const QString &eventId, const QString &media,
+                                 const QString &state, qint64 scheduledAt,
+                                 qint64 startedAt, qint64 endedAt,
+                                 bool replayRemoved,
+                                 const QVariantMap &replay, bool self) const;
 
     TorrentModel *m_torrents = nullptr;
     ContactModel *m_contacts = nullptr;
@@ -707,6 +746,19 @@ private:
     int m_unreadTotal = 0;
     bool m_daemonReady = false;
     bool m_feedPending = false;
+    LiveEncoder *m_liveEncoder = nullptr;
+    QTimer *m_liveScheduleTimer = nullptr;
+    QString m_liveBroadcastEventId;
+    QString m_liveBroadcastMedia = QStringLiteral("video");
+    QString m_liveBroadcastAudience = QStringLiteral("anyone");
+    qint64 m_liveBroadcastStartedAt = 0;
+    qint64 m_liveBroadcastScheduledAt = 0;
+    bool m_liveBroadcastActive = false;
+    bool m_liveCaptureStopping = false;
+    bool m_liveBackgroundSeeding = true;
+    int m_liveSeedMaxStorageMb = 512;
+    int m_liveSeedMaxEvents = 16;
+    QHash<QString, QVariantMap> m_liveEvents;
 };
 
 #endif

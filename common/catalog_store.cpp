@@ -4,6 +4,7 @@
 #include "json.h"
 #include "moderation.h"
 #include "post_update.h"
+#include "live_events.h"
 #include "channel_manifest.h"
 #include "channel_block.h"
 
@@ -778,6 +779,14 @@ bool CatalogStore::initSchema()
         "  has_comment_policy INTEGER NOT NULL DEFAULT 0,"
         "  comment_policy TEXT NOT NULL DEFAULT '',"
         "  reason TEXT NOT NULL DEFAULT '',"
+        "  raw TEXT NOT NULL,"
+        "  received_at INTEGER NOT NULL);"
+        "CREATE TABLE IF NOT EXISTS live_states ("
+        "  event_id TEXT PRIMARY KEY,"
+        "  author TEXT NOT NULL,"
+        "  seq INTEGER NOT NULL,"
+        "  state TEXT NOT NULL,"
+        "  issued_at INTEGER NOT NULL,"
         "  raw TEXT NOT NULL,"
         "  received_at INTEGER NOT NULL);"
         "CREATE TABLE IF NOT EXISTS channel_manifests ("
@@ -2812,6 +2821,128 @@ bool CatalogStore::effectivePostMetadata(const std::string &post_id_in,
                                               nullptr, error);
 }
 
+bool CatalogStore::getLiveStateRecord(const std::string &event_id_in,
+                                      live::LiveStateRecord &out, bool &found,
+                                      std::string &error) const
+{
+    error.clear();
+    out = live::LiveStateRecord();
+    found = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string event_id = event_id_in;
+    std::transform(event_id.begin(), event_id.end(), event_id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(event_id, 64)) {
+        error = "live event id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db, "SELECT raw FROM live_states WHERE event_id = ? LIMIT 1;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, event_id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_DONE)
+        return true;
+    if (rc != SQLITE_ROW) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    const std::string raw = colText(sel.stmt, 0);
+    bool present = false;
+    if (!live::parseLiveStateExtra(raw, out, present, error))
+        return false;
+    if (!present) {
+        error = "stored live_state record is invalid";
+        return false;
+    }
+    found = true;
+    return true;
+}
+
+bool CatalogStore::liveAudienceAllows(
+    const std::string &author, const live::LiveAudience &audience,
+    const std::string &viewer, bool viewer_is_contact,
+    const std::vector<std::string> &proof_envelopes, uint64_t now,
+    std::string &error) const
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return live::liveAudienceAllows(audience, author, viewer, viewer_is_contact,
+                                    proof_envelopes, now, lookupFollowStateCb,
+                                    m_db, error);
+}
+
+bool CatalogStore::purgeCollection(const std::string &id_in,
+                                   std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string id = id_in;
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (!isHex(id, 64)) {
+        error = "collection id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (!exec("BEGIN IMMEDIATE;", error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    const char *tables[] = {
+        "collection_have_blocks", "collection_sources",
+        "collection_block_hashes", "collection_files",
+        "collection_pins", "collections_fts",
+    };
+    for (const char *table : tables) {
+        const bool fts = std::strcmp(table, "collections_fts") == 0;
+        const std::string sql = std::string("DELETE FROM ") + table +
+            (fts ? " WHERE collection_id = ?;" : " WHERE collection_id = ?;");
+        Stmt del;
+        if (!prepare(m_db, sql.c_str(), del, error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        bindText(del.stmt, 1, id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            exec("ROLLBACK;", error);
+            return false;
+        }
+    }
+    {
+        Stmt del;
+        if (!prepare(m_db, "DELETE FROM collections WHERE id = ?;", del,
+                     error)) {
+            exec("ROLLBACK;", error);
+            return false;
+        }
+        bindText(del.stmt, 1, id);
+        if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            exec("ROLLBACK;", error);
+            return false;
+        }
+    }
+    if (!exec("COMMIT;", error)) {
+        exec("ROLLBACK;", error);
+        return false;
+    }
+    return true;
+}
+
 bool CatalogStore::applyChannelManifestEnvelope(
     const std::string &raw_envelope, uint64_t now, bool &changed,
     peeria::channel::ChannelManifest *parsed, std::string &error)
@@ -4728,6 +4859,57 @@ bool CatalogStore::indexEntryLocked(const FeedEntry &entry,
                                     const std::string &raw,
                                     std::string &error)
 {
+    if (entry.kind == "live_state") {
+        live::LiveStateRecord record;
+        bool present = false;
+        if (!live::parseLiveStateExtra(entry.extra, record, present, error))
+            return false;
+        if (!present) {
+            error = "live_state entry is missing live_state metadata";
+            return false;
+        }
+        if (record.author != entry.author) {
+            error = "live_state author does not match feed entry author";
+            return false;
+        }
+        Stmt sel;
+        if (!prepare(m_db,
+                     "SELECT seq FROM live_states WHERE event_id = ? LIMIT 1;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, record.event_id);
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW && colInt64(sel.stmt, 0) >= record.seq)
+            return true;
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        Stmt ins;
+        if (!prepare(m_db,
+                     "INSERT INTO live_states(event_id, author, seq, state, "
+                     "issued_at, raw, received_at) VALUES(?, ?, ?, ?, ?, ?, ?) "
+                     "ON CONFLICT(event_id) DO UPDATE SET "
+                     "author=excluded.author, seq=excluded.seq, "
+                     "state=excluded.state, issued_at=excluded.issued_at, "
+                     "raw=excluded.raw, received_at=excluded.received_at;",
+                     ins, error))
+            return false;
+        bindText(ins.stmt, 1, record.event_id);
+        bindText(ins.stmt, 2, record.author);
+        sqlite3_bind_int64(ins.stmt, 3, static_cast<sqlite3_int64>(record.seq));
+        bindText(ins.stmt, 4, record.state);
+        sqlite3_bind_int64(ins.stmt, 5,
+                           static_cast<sqlite3_int64>(record.issued_at));
+        bindText(ins.stmt, 6, entry.extra);
+        sqlite3_bind_int64(ins.stmt, 7,
+                           static_cast<sqlite3_int64>(std::time(nullptr)));
+        if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        return true;
+    }
     if (!(entry.kind == "post" || entry.kind == "repost" ||
           entry.kind.empty()))
         return true;

@@ -27,7 +27,7 @@ extern "C" {
 }
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.7.1"
+#define PEERIA_VERSION "0.8.0"
 #endif
 
 namespace {
@@ -166,6 +166,8 @@ bool Node::start(std::string &error)
     loadChannelSubscriptions();
     loadContactAutoDownloadPrefs();
     loadRetentionSettings();
+    m_live_chunks = peeria::live::LiveChunkStore(m_cfg.data_dir);
+    loadLiveSeedSettings();
     loadDirectContactShares();
     {
         bool lp_enabled = m_cfg.link_previews;

@@ -2,6 +2,7 @@
 #include "hashtags.h"
 #include "collection.h"
 #include "json.h"
+#include "live_events.h"
 
 #include <algorithm>
 #include <cctype>
@@ -17,6 +18,8 @@ const char *feedEntryCapability(const std::string &kind)
         return "react";
     if (kind == "profile")
         return "profile";
+    if (kind == "live_state")
+        return "live";
     if (kind == "comment")
         return "post";
     return "post";
@@ -435,6 +438,30 @@ bool prepareFeedEntry(FeedEntry &entry, std::string &signing_bytes,
         PostMetadata meta;
         if (!entry.extra.empty() && !parsePostMetadataExtra(entry.extra, meta, error))
             return false;
+        live::LiveConfig live_cfg;
+        bool live_present = false;
+        if (!live::parseLiveConfigExtra(entry.extra, live_cfg, live_present,
+                                        error))
+            return false;
+    }
+    if (entry.kind == "live_state") {
+        if (!entry.text.empty() || !entry.media.empty() ||
+            !entry.repost_of.empty()) {
+            error = "live_state entry cannot carry text or media";
+            return false;
+        }
+        live::LiveStateRecord record;
+        bool present = false;
+        if (!live::parseLiveStateExtra(entry.extra, record, present, error))
+            return false;
+        if (!present) {
+            error = "live_state entry is missing live_state metadata";
+            return false;
+        }
+        if (record.author != lowerText(entry.author)) {
+            error = "live_state author must match feed entry author";
+            return false;
+        }
     }
     entry.id = computeFeedEntryId(entry);
     const std::string payload = feedEntryPayload(entry);
@@ -591,6 +618,32 @@ bool verifyFeedEntry(const FeedEntry &entry, uint64_t now,
         ContactShareInfo info;
         if (!parseContactShareExtra(entry.extra, info, error))
             return false;
+    }
+    if (entry.kind == "post" || entry.kind == "repost" || entry.kind.empty()) {
+        live::LiveConfig live_cfg;
+        bool live_present = false;
+        if (!live::parseLiveConfigExtra(entry.extra, live_cfg, live_present,
+                                        error))
+            return false;
+    }
+    if (entry.kind == "live_state") {
+        if (!entry.text.empty() || !entry.media.empty() ||
+            !entry.repost_of.empty()) {
+            error = "live_state entry cannot carry text or media";
+            return false;
+        }
+        live::LiveStateRecord record;
+        bool present = false;
+        if (!live::parseLiveStateExtra(entry.extra, record, present, error))
+            return false;
+        if (!present) {
+            error = "live_state entry is missing live_state metadata";
+            return false;
+        }
+        if (record.author != lowerText(entry.author)) {
+            error = "live_state author must match feed entry author";
+            return false;
+        }
     }
     if (entry.id != computeFeedEntryId(entry)) {
         error = "feed entry id mismatch";

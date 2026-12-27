@@ -2435,7 +2435,7 @@ static int daemon_build_device_cert(p2pp_daemon_t *d,
              (kind && kind[0]) ? kind : "desktop");
     snprintf(cert->capabilities, sizeof(cert->capabilities), "%s",
              (capabilities && capabilities[0]) ? capabilities
-                 : "control,endorse,message,post,profile,react,sync");
+                 : "control,endorse,message,post,profile,react,sync,live");
     cert->issued_at = issued_at;
     cert->expires_at = expires_at;
     uint8_t serial[16];
@@ -2458,17 +2458,18 @@ static int daemon_ensure_primary_cert(p2pp_daemon_t *d, const char *name,
             if (p2pp_device_cert_from_token(token, &cert) == 0 &&
                 p2pp_device_cert_verify(&cert, now, 0, NULL) &&
                 memcmp(cert.root_pk, d->root_pk, 32) == 0 &&
-                memcmp(cert.device_pk, d->device_pk, 32) == 0) {
+                memcmp(cert.device_pk, d->device_pk, 32) == 0 &&
+                p2pp_device_cert_has_capability(&cert, "live")) {
                 d->device_cert = cert;
                 daemon_copy_cert_token(d, token);
                 return 0;
             }
-            P2PP_WARN("primary device_cert.json is missing/invalid/expired; regenerating certificate");
+            P2PP_WARN("primary device_cert.json is missing/invalid/expired or lacks live capability; regenerating certificate");
         }
     }
     p2pp_device_cert_t cert;
     if (daemon_build_device_cert(d, d->device_pk, name, "primary",
-                                 "control,endorse,message,post,profile,react,sync",
+                                 "control,endorse,message,post,profile,react,sync,live",
                                  now,
                                  now + P2PP_DEVICE_CERT_DEFAULT_LIFETIME,
                                  &cert) != 0) {

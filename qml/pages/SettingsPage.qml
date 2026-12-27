@@ -13,6 +13,8 @@ Item {
     property string draftFolder: ""
     property bool draftRecursive: false
     property bool dirty: false
+    property string liveStorageDraft: "512"
+    property string liveEventsDraft: "16"
     readonly property var policyNames: ["Anyone", "Nobody", "Followers", "Following", "Followers + Following", "Friends"]
     readonly property var policyValues: ["anyone", "nobody", "followers", "following", "followers+following", "friends"]
     readonly property var channelCacheValues: [50, 100, 200, 500]
@@ -100,6 +102,8 @@ Item {
         draftRecursive = app.autoShareRecursive;
         folderField.text = draftFolder;
         dirty = false;
+        liveStorageDraft = String(app.liveSeedMaxStorageMb);
+        liveEventsDraft = String(app.liveSeedMaxEvents);
     }
 
     Component.onCompleted: {
@@ -1221,6 +1225,104 @@ Item {
                             color: theme.text
                             font.pixelSize: 13
                             wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: liveSeedCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: liveSeedCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: root.narrow ? 16 : 22
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "Live broadcasts"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Live broadcasts create a signed announcement post with an optional start time, relay signed hash-chained chunks, and publish a replay on the same post. Audience limits are signed initially; chunk encryption is planned for a later phase. Background seeding (including non-watching and headless server seeding) is allowed under contact content auto-sharing permissions and the global storage/event limits below; there is no per-event broadcaster listener disable switch. Removing a replay signs a tombstone and purges local, linked-device and server copies, but peers already holding a copy cannot be forced to delete it."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.liveBackgroundSeeding
+                            accessibleName: "Allow live background seeding"
+                            onToggled: function(value) {
+                                app.setLiveBackgroundSeeding(
+                                    value,
+                                    parseInt(root.liveStorageDraft || "512"),
+                                    parseInt(root.liveEventsDraft || "16"));
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Allow background/non-watching live seeding (own events, eligible contact shares and replays)"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Text {
+                            text: "Max live storage (MB)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.preferredWidth: 90
+                            text: root.liveStorageDraft
+                            onTextChanged: {
+                                if (root.liveStorageDraft !== text)
+                                    root.liveStorageDraft = text;
+                            }
+                            Accessible.name: "Maximum live storage in megabytes (0 unlimited)"
+                        }
+                        Text {
+                            text: "Max live events"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.preferredWidth: 70
+                            text: root.liveEventsDraft
+                            onTextChanged: {
+                                if (root.liveEventsDraft !== text)
+                                    root.liveEventsDraft = text;
+                            }
+                            Accessible.name: "Maximum live events seeded (0 unlimited)"
+                        }
+                        AppButton {
+                            text: "Save live limits"
+                            iconName: "settings"
+                            small: true
+                            onClicked: app.setLiveBackgroundSeeding(
+                                           app.liveBackgroundSeeding,
+                                           parseInt(root.liveStorageDraft || "512"),
+                                           parseInt(root.liveEventsDraft || "16"))
                         }
                     }
                 }

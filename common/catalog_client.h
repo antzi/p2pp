@@ -7,6 +7,7 @@
 #include "collection_content.h"
 #include "content_sync.h"
 #include "feed.h"
+#include "live_events.h"
 #include "retention.h"
 
 #include <cstdint>
@@ -43,6 +44,22 @@ struct CatalogClientCallbacks {
                        const std::string &host, uint16_t port)> connect_contact;
     /* Optional notification when a verified content block was persisted. */
     std::function<void(const std::string &collection, uint64_t block)> on_block;
+    /* Live events: contact relation check and background-seeding permission
+       (tied to contact content auto-sharing settings by the host app). */
+    std::function<bool(const std::string &pk_hex)> is_contact;
+    std::function<bool(const std::string &event_id,
+                       const std::string &author)> allow_live_seeding;
+    std::function<void(const std::string &event_id, uint64_t seq)> on_live_chunk;
+    std::function<void(const std::string &event_id,
+                       const std::string &state)> on_live_state;
+};
+
+struct LiveSeedSettings {
+    bool enabled = true;
+    bool background_seeding = true;
+    uint64_t max_storage_bytes = 512ULL * 1024ULL * 1024ULL;
+    uint64_t max_events = 16;
+    uint32_t max_chunks_per_relay = 4;
 };
 
 struct CatalogIdentity {
@@ -227,6 +244,36 @@ public:
                               std::string &local_path, std::string &mime,
                               uint64_t &size, bool &complete,
                               std::string &error) const;
+    /* Live events (signed announcement post + live_state feed overlay +
+       signed/hash-chained live chunks relayed over the catalog transport). */
+    void setLiveSeedSettings(const LiveSeedSettings &settings);
+    LiveSeedSettings liveSeedSettings() const { return m_live_seed_settings; }
+    bool publishLiveAnnouncement(const std::string &text,
+                                 const live::LiveConfig &config,
+                                 FeedEntry &out_entry, std::string &error);
+    bool publishLiveState(const std::string &event_id,
+                          const live::LiveStateRecord &record,
+                          FeedEntry &out_entry, std::string &error);
+    bool getLiveEffectiveState(const std::string &event_id,
+                               live::LiveEffectiveState &out,
+                               std::string &error) const;
+    bool publishLiveChunk(const std::string &event_id,
+                          const std::string &data, const std::string &mime,
+                          bool final_chunk, live::LiveChunk &out_chunk,
+                          std::string &error);
+    void announceLiveEvent(const std::string &event_id,
+                           const live::LiveEffectiveState &state);
+    void requestLiveJoin(const std::string &event_id, const std::string &author,
+                         const std::vector<std::string> &proof_envelopes = {});
+    void stopLiveWatching(const std::string &event_id);
+    void handleLiveMessage(const std::string &sender_pk_hex,
+                           const std::string &raw, uint64_t now);
+    bool isLiveEventDenied(const std::string &event_id) const;
+    bool liveEventAllowedForLocalViewer(const std::string &event_id,
+                                        uint64_t now,
+                                        std::string &error) const;
+    bool purgeLocalCollection(const std::string &id, std::string &error);
+
     /* Run timeout/retry maintenance for pending block requests. */
     void runMaintenance(uint64_t now);
 
@@ -279,6 +326,23 @@ private:
                                const std::string &exclude_pk_hex = "");
     void retryContentBlock(const std::string &key,
                            const std::string &failed_provider, uint64_t now);
+    bool liveContactKnown(const std::string &pk_hex) const;
+    std::vector<std::string> liveProofsFor(const std::string &viewer,
+                                           const std::string &author) const;
+    bool liveViewerAllowed(const std::string &event_id,
+                           const live::LiveEffectiveState &state,
+                           const std::string &viewer,
+                           const std::vector<std::string> &provided_proofs,
+                           uint64_t now, std::string &error) const;
+    bool liveSeedingAllowed(const std::string &event_id,
+                            const std::string &author) const;
+    bool liveStorageAvailable(const std::string &event_id,
+                              size_t incoming_bytes) const;
+    void sendLiveWire(const std::string &recipient,
+                      const live::LiveWireMessage &message);
+    void sendLiveChunkTo(const std::string &recipient,
+                         const live::LiveChunk &chunk,
+                         const std::string &media);
 
     std::string m_data_dir;
     std::unique_ptr<CatalogStore> m_store;
@@ -298,6 +362,12 @@ private:
     std::map<std::string, uint64_t> m_channel_manifest_requested;
     mutable std::mutex m_retention_mutex;
     RetentionSettings m_retention_settings;
+    LiveSeedSettings m_live_seed_settings;
+    live::LiveChunkStore m_live_chunks;
+    std::set<std::string> m_live_watching;
+    std::set<std::string> m_live_denied;
+    std::map<std::string, std::set<std::string>> m_live_interested;
+    std::map<std::string, uint64_t> m_live_join_sent;
 };
 
 } // namespace catalog

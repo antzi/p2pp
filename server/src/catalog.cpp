@@ -15,6 +15,7 @@
 #include "post_activity.h"
 #include "hashtags.h"
 #include "peer_policy.h"
+#include "live_events.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -190,6 +191,11 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
     if (!parsePkHex(sender_pk_hex, sender_pk))
         return;
     const std::string sender = lower(sender_pk_hex);
+    if (peeria::live::isLiveWireFrame(raw)) {
+        handleLiveFrame(sender, raw,
+                        static_cast<uint64_t>(std::time(nullptr)), m_daemon);
+        return;
+    }
     cat::CatalogSyncMessage incoming;
     std::string error;
     if (!cat::decodeCatalogSyncMessage(raw, incoming, error)) {
@@ -313,6 +319,31 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
         }
     }
     for (const cat::FeedEntry &entry : imported_entries) {
+        if (entry.kind == "live_state") {
+            peeria::live::LiveStateRecord record;
+            bool present = false;
+            std::string perr;
+            if (peeria::live::parseLiveStateExtra(entry.extra, record,
+                                                  present, perr) &&
+                present) {
+                if (record.replay_removed) {
+                    if (record.replay.present)
+                        purgeNodeCollection(record.replay.collection);
+                    std::string perr2;
+                    m_live_chunks.purgeEvent(record.event_id, perr2);
+                    m_live_interested.erase(record.event_id);
+                } else if (record.state == "ended" && record.replay.present &&
+                           (lower(entry.author) == lower(identityPkHex()) ||
+                            contactAutoDownload(entry.author))) {
+                    enqueueLiveReplayFetch(sender, record.replay.collection);
+                }
+                publishStreamEvent(
+                    "live", "{\"type\":\"live_state\",\"event_id\":" +
+                                quote(record.event_id) + ",\"state\":" +
+                                quote(record.state) + "}");
+            }
+            continue;
+        }
         if (entry.kind == "profile") {
             std::string profile_name;
             if (cat::parseProfileEntryName(entry.extra, profile_name, error)) {
@@ -1446,7 +1477,7 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     bool first = true;
     for (const cat::FeedEntry &e : entries) {
         if (e.kind == "comment" || e.kind == "reaction" ||
-            e.kind == "assessment")
+            e.kind == "assessment" || e.kind == "live_state")
             continue;
         if (!first) out << ",";
         first = false;

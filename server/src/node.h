@@ -316,6 +316,18 @@ public:
                             size_t limit, std::string &response_json,
                             std::string &error);
     std::string retentionSettingsJson() const;
+    /* Live events: signed announcement/state feed entries, background chunk
+       seeding/relaying, and replay collection metadata. */
+    std::string liveEventsJson(std::string &error);
+    bool liveEventJson(const std::string &event_id, std::string &response_json,
+                       std::string &error);
+    std::string liveSeedSettingsJson() const;
+    bool setLiveSeedSettingsJson(const std::string &raw,
+                                 std::string &response_json,
+                                 std::string &error);
+    bool handleLiveFrame(const std::string &sender_pk_hex,
+                         const std::string &raw, uint64_t now,
+                         p2pp_daemon_t *daemon);
     bool applyRetentionPolicyRequest(const std::string &raw,
                                      std::string &response_json,
                                      std::string &error);
@@ -929,6 +941,31 @@ private:
                                  std::string &error);
     void pushCompanionDirectoryLocked();
 
+    bool nodeLiveContact(const std::string &pk_hex) const;
+    std::vector<std::string> nodeLiveProofsFor(const std::string &viewer,
+                                               const std::string &author) const;
+    bool nodeLiveViewerAllowed(const std::string &event_id,
+                               const peeria::live::LiveEffectiveState &state,
+                               const std::string &viewer,
+                               const std::vector<std::string> &proofs,
+                               uint64_t now, std::string &error) const;
+    bool nodeLiveSeedingAllowed(const std::string &event_id,
+                                const std::string &author) const;
+    bool nodeLiveStorageAvailable(const std::string &event_id,
+                                  size_t incoming_bytes) const;
+    void sendNodeLiveFrame(const std::string &recipient,
+                           const peeria::live::LiveWireMessage &message,
+                           p2pp_daemon_t *daemon);
+    void sendNodeLiveChunk(const std::string &recipient,
+                           const peeria::live::LiveChunk &chunk,
+                           const std::string &media, p2pp_daemon_t *daemon);
+    void loadLiveSeedSettings();
+    void saveLiveSeedSettings() const;
+    void purgeNodeCollection(const std::string &id);
+    void enqueueLiveReplayFetch(const std::string &peer_pk,
+                                const std::string &collection_id);
+    void processPendingLiveReplays();
+
     ServerConfig m_cfg;
     p2pp_daemon_t *m_daemon = nullptr;
     std::thread m_thread;
@@ -1132,6 +1169,22 @@ private:
     std::condition_variable m_block_wait_cv;
     std::unique_ptr<peeria::catalog::CatalogStore> m_catalog;
     std::unique_ptr<peeria::catalog::CatalogSyncSession> m_catalog_sync;
+    peeria::live::LiveChunkStore m_live_chunks;
+    bool m_live_seed_enabled = true;
+    bool m_live_background_seeding = true;
+    uint64_t m_live_max_storage_bytes = 512ULL * 1024ULL * 1024ULL;
+    uint64_t m_live_max_events = 16;
+    uint32_t m_live_max_chunks_per_relay = 4;
+    std::map<std::string, std::set<std::string>> m_live_interested;
+    std::map<std::string, uint64_t> m_live_join_sent;
+    std::set<std::string> m_live_denied;
+    struct PendingLiveReplay {
+        std::string peer_pk;
+        std::string collection;
+        int attempts = 0;
+    };
+    std::mutex m_live_replay_mutex;
+    std::vector<PendingLiveReplay> m_pending_live_replays;
     struct PendingContentBlock {
         std::string collection;
         uint64_t block = 0;

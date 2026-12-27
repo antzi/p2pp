@@ -58,8 +58,69 @@ bool CatalogClient::open(std::string &error)
         return false;
     }
     m_sync = std::make_unique<CatalogSyncSession>(*m_store);
+    m_live_chunks = live::LiveChunkStore(m_data_dir);
     loadRetentionSettings();
+    {
+        std::ifstream f(m_data_dir + "/live_seed.json");
+        if (f) {
+            std::ostringstream buf;
+            buf << f.rdbuf();
+            json::Value root;
+            if (json::parse(buf.str(), root) && root.isObject()) {
+                if (root.has("enabled"))
+                    m_live_seed_settings.enabled = root.getBool("enabled", true);
+                if (root.has("background_seeding"))
+                    m_live_seed_settings.background_seeding =
+                        root.getBool("background_seeding", true);
+                if (root.has("max_storage_mb")) {
+                    const long long mb = root.getInt("max_storage_mb", 512);
+                    m_live_seed_settings.max_storage_bytes =
+                        mb <= 0 ? 0
+                                : static_cast<uint64_t>(mb) * 1024ULL * 1024ULL;
+                }
+                if (root.has("max_events")) {
+                    const long long ev = root.getInt("max_events", 16);
+                    m_live_seed_settings.max_events =
+                        ev <= 0 ? 0 : static_cast<uint64_t>(ev);
+                }
+                if (root.has("max_chunks_per_relay")) {
+                    const long long m = root.getInt("max_chunks_per_relay", 4);
+                    m_live_seed_settings.max_chunks_per_relay =
+                        static_cast<uint32_t>(
+                            std::max<long long>(1, std::min<long long>(32, m)));
+                }
+            }
+        }
+    }
     return true;
+}
+
+void CatalogClient::setLiveSeedSettings(const LiveSeedSettings &settings)
+{
+    m_live_seed_settings = settings;
+    if (m_live_seed_settings.max_chunks_per_relay == 0)
+        m_live_seed_settings.max_chunks_per_relay = 1;
+    if (m_live_seed_settings.max_chunks_per_relay > 32)
+        m_live_seed_settings.max_chunks_per_relay = 32;
+    if (m_data_dir.empty())
+        return;
+    const uint64_t max_mb =
+        m_live_seed_settings.max_storage_bytes == 0
+            ? 0
+            : (m_live_seed_settings.max_storage_bytes + 1024ULL * 1024ULL - 1) /
+                  (1024ULL * 1024ULL);
+    std::ostringstream out;
+    out << "{\"enabled\":" << (m_live_seed_settings.enabled ? "true" : "false")
+        << ",\"background_seeding\":"
+        << (m_live_seed_settings.background_seeding ? "true" : "false")
+        << ",\"max_storage_mb\":" << max_mb
+        << ",\"max_events\":" << m_live_seed_settings.max_events
+        << ",\"max_chunks_per_relay\":"
+        << m_live_seed_settings.max_chunks_per_relay << "}\n";
+    std::ofstream f(m_data_dir + "/live_seed.json",
+                    std::ios::binary | std::ios::trunc);
+    if (f)
+        f << out.str();
 }
 
 void CatalogClient::loadRetentionSettings()
@@ -450,6 +511,10 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
     if (!m_store || !m_sync || !isHex(sender_pk_hex, 64) || raw.empty())
         return;
     const std::string sender = lower(sender_pk_hex);
+    if (live::isLiveWireFrame(raw)) {
+        handleLiveMessage(sender, raw, now);
+        return;
+    }
     CatalogSyncMessage incoming;
     std::string error;
     if (!decodeCatalogSyncMessage(raw, incoming, error))
@@ -551,6 +616,28 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
             m_store->recordPostActivityPeer(incoming.post_id, sender, now, err);
     }
     for (const FeedEntry &entry : imported_entries) {
+        if (entry.kind == "live_state") {
+            live::LiveStateRecord record;
+            bool present = false;
+            std::string perr;
+            if (live::parseLiveStateExtra(entry.extra, record, present, perr) &&
+                present) {
+                if (record.replay_removed) {
+                    if (record.replay.present) {
+                        std::string purge_err;
+                        (void)purgeLocalCollection(record.replay.collection,
+                                                   purge_err);
+                    }
+                    std::string purge_err;
+                    (void)m_live_chunks.purgeEvent(record.event_id, purge_err);
+                    m_live_interested.erase(record.event_id);
+                    m_live_watching.erase(record.event_id);
+                }
+                if (m_cb.on_live_state)
+                    m_cb.on_live_state(record.event_id, record.state);
+            }
+            continue;
+        }
         if (!(entry.kind == "post" || entry.kind == "repost" ||
               entry.kind.empty()))
             continue;
@@ -562,6 +649,21 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
         if (isHex(entry.author, 64) && identityReady() &&
             lower(entry.author) != lower(m_identity.identity_pk))
             requestUserBans(entry.author);
+        live::LiveConfig live_cfg;
+        bool live_present = false;
+        std::string lerr;
+        if (live::parseLiveConfigExtra(entry.extra, live_cfg, live_present,
+                                       lerr) &&
+            live_present) {
+            std::string self = identityReady() ? lower(m_identity.identity_pk)
+                                               : std::string();
+            if (self != lower(entry.author) &&
+                liveSeedingAllowed(entry.id, entry.author) &&
+                m_live_seed_settings.background_seeding &&
+                !m_live_denied.count(entry.id)) {
+                requestLiveJoin(entry.id, entry.author);
+            }
+        }
     }
     for (const PostActivity &activity : imported_activity) {
         requestModeration(activity.post_id, sender);
@@ -2429,6 +2531,789 @@ CatalogContentStatus CatalogClient::contentStatus() const
     status.blocks_served = m_blocks_served;
     status.retries = m_retries;
     return status;
+}
+
+bool CatalogClient::liveContactKnown(const std::string &pk_hex) const
+{
+    const std::string pk = lower(pk_hex);
+    if (!isHex(pk, 64))
+        return false;
+    if (m_cb.is_contact)
+        return m_cb.is_contact(pk);
+    if (m_cb.list_contacts) {
+        for (const std::string &item : m_cb.list_contacts()) {
+            if (lower(item) == pk)
+                return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> CatalogClient::liveProofsFor(
+    const std::string &viewer, const std::string &author) const
+{
+    std::vector<std::string> proofs;
+    if (!m_store)
+        return proofs;
+    const std::string v = lower(viewer);
+    const std::string a = lower(author);
+    auto add = [&](const std::string &follower, const std::string &followee) {
+        peer::FollowRecord rec;
+        bool found = false;
+        std::string err;
+        if (!m_store->getFollowRecord(follower, followee, rec, found, err) ||
+            !found || rec.action != "follow")
+            return;
+        std::string raw;
+        bool raw_found = false;
+        if (m_store->getFollowRecordRaw(follower, followee, raw, raw_found,
+                                        err) &&
+            raw_found && !raw.empty() && proofs.size() < live::kMaxReplayProofs)
+            proofs.push_back(raw);
+    };
+    if (isHex(v, 64) && isHex(a, 64) && v != a) {
+        add(v, a);
+        add(a, v);
+    }
+    return proofs;
+}
+
+bool CatalogClient::liveViewerAllowed(
+    const std::string &event_id, const live::LiveEffectiveState &state,
+    const std::string &viewer, const std::vector<std::string> &provided_proofs,
+    uint64_t now, std::string &error) const
+{
+    error.clear();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    FeedEntry entry;
+    if (!m_store->getEntryById(event_id, entry, error))
+        return false;
+    const std::string author = lower(entry.author);
+    const std::string v = lower(viewer);
+    if (v == author)
+        return true;
+    std::vector<std::string> proofs = provided_proofs;
+    if (proofs.empty())
+        proofs = liveProofsFor(v, author);
+    return m_store->liveAudienceAllows(author, state.config.audience, v,
+                                       liveContactKnown(v), proofs, now, error);
+}
+
+bool CatalogClient::liveSeedingAllowed(const std::string &event_id,
+                                       const std::string &author) const
+{
+    if (!m_live_seed_settings.enabled)
+        return false;
+    const std::string self =
+        identityReady() ? lower(m_identity.identity_pk) : std::string();
+    if (lower(author) == self)
+        return true;
+    if (m_cb.allow_live_seeding)
+        return m_cb.allow_live_seeding(lower(event_id), lower(author));
+    return liveContactKnown(author);
+}
+
+bool CatalogClient::liveStorageAvailable(const std::string &event_id,
+                                         size_t incoming_bytes) const
+{
+    if (m_data_dir.empty())
+        return false;
+    const std::filesystem::path root =
+        std::filesystem::path(m_data_dir) / "live";
+    std::error_code ec;
+    if (!std::filesystem::is_directory(root, ec))
+        return true;
+    uint64_t events = 0;
+    uint64_t bytes = 0;
+    bool this_exists = false;
+    for (const auto &entry : std::filesystem::directory_iterator(root, ec)) {
+        if (ec)
+            break;
+        if (!entry.is_directory(ec))
+            continue;
+        const std::string name = entry.path().filename().string();
+        if (lower(name) == lower(event_id))
+            this_exists = true;
+        ++events;
+        for (const auto &file : std::filesystem::directory_iterator(
+                 entry.path(), ec)) {
+            if (ec)
+                break;
+            if (file.is_regular_file(ec))
+                bytes += file.file_size(ec);
+        }
+    }
+    if (m_live_seed_settings.max_events > 0 && !this_exists &&
+        events >= m_live_seed_settings.max_events)
+        return false;
+    if (m_live_seed_settings.max_storage_bytes > 0 &&
+        bytes + incoming_bytes > m_live_seed_settings.max_storage_bytes)
+        return false;
+    return true;
+}
+
+bool CatalogClient::publishLiveAnnouncement(const std::string &text,
+                                            const live::LiveConfig &config,
+                                            FeedEntry &out_entry,
+                                            std::string &error)
+{
+    error.clear();
+    std::string extra = live::buildLiveConfigExtra("", config, error);
+    if (extra.empty())
+        return false;
+    return publishEntry("post", text, {}, "", extra, out_entry, error);
+}
+
+bool CatalogClient::publishLiveState(const std::string &event_id_in,
+                                     const live::LiveStateRecord &record,
+                                     FeedEntry &out_entry, std::string &error)
+{
+    error.clear();
+    if (!m_store || !identityReady()) {
+        error = "catalog client identity is not ready";
+        return false;
+    }
+    const std::string event_id = lower(event_id_in);
+    if (!isHex(event_id, 64)) {
+        error = "live event id must be 64 hex";
+        return false;
+    }
+    FeedEntry announcement;
+    if (!m_store->getEntryById(event_id, announcement, error))
+        return false;
+    if (lower(announcement.author) != lower(m_identity.identity_pk)) {
+        error = "only the event author can publish live state";
+        return false;
+    }
+    live::LiveConfig config;
+    bool configured = false;
+    if (!live::parseLiveConfigExtra(announcement.extra, config, configured,
+                                    error))
+        return false;
+    if (!configured) {
+        error = "event is not a live announcement";
+        return false;
+    }
+    live::LiveStateRecord current;
+    bool found = false;
+    if (!m_store->getLiveStateRecord(event_id, current, found, error))
+        return false;
+    live::LiveStateRecord next = record;
+    next.version = 1;
+    next.event_id = event_id;
+    next.author = lower(m_identity.identity_pk);
+    const uint64_t highest = found ? current.seq : 0;
+    next.seq = std::max<uint64_t>(next.seq, highest + 1);
+    if (next.seq == 0)
+        next.seq = 1;
+    if (next.issued_at == 0)
+        next.issued_at = static_cast<uint64_t>(std::time(nullptr));
+    if (next.media.empty())
+        next.media = config.media;
+    if (!next.has_audience) {
+        next.audience = config.audience;
+        next.has_audience = true;
+    }
+    if (!live::validateLiveStateRecord(next, error))
+        return false;
+    const std::string extra = live::buildLiveStateExtra(next);
+    return publishEntry("live_state", "", {}, "", extra, out_entry, error);
+}
+
+bool CatalogClient::getLiveEffectiveState(const std::string &event_id_in,
+                                          live::LiveEffectiveState &out,
+                                          std::string &error) const
+{
+    error.clear();
+    out = live::LiveEffectiveState();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string event_id = lower(event_id_in);
+    if (!isHex(event_id, 64)) {
+        error = "live event id must be 64 hex";
+        return false;
+    }
+    FeedEntry entry;
+    if (!m_store->getEntryById(event_id, entry, error))
+        return false;
+    live::LiveConfig config;
+    bool configured = false;
+    if (!live::parseLiveConfigExtra(entry.extra, config, configured, error))
+        return false;
+    if (!configured)
+        return true;
+    live::LiveStateRecord record;
+    bool found = false;
+    if (!m_store->getLiveStateRecord(event_id, record, found, error))
+        return false;
+    std::vector<live::LiveStateRecord> records;
+    if (found)
+        records.push_back(record);
+    out = live::mergeLiveState(event_id, entry.author, config, records);
+    return true;
+}
+
+bool CatalogClient::publishLiveChunk(const std::string &event_id_in,
+                                     const std::string &data,
+                                     const std::string &mime_in,
+                                     bool final_chunk,
+                                     live::LiveChunk &out_chunk,
+                                     std::string &error)
+{
+    error.clear();
+    if (!m_store || !identityReady()) {
+        error = "catalog client identity is not ready";
+        return false;
+    }
+    if (m_data_dir.empty()) {
+        error = "live chunk storage is not configured";
+        return false;
+    }
+    const std::string event_id = lower(event_id_in);
+    live::LiveEffectiveState state;
+    if (!getLiveEffectiveState(event_id, state, error))
+        return false;
+    if (!state.configured) {
+        error = "event is not a live announcement";
+        return false;
+    }
+    FeedEntry announcement;
+    if (!m_store->getEntryById(event_id, announcement, error))
+        return false;
+    if (lower(announcement.author) != lower(m_identity.identity_pk)) {
+        error = "only the event author can publish live chunks";
+        return false;
+    }
+    if (state.state != "live") {
+        error = "live event is not in live state";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    live::LiveChunk chunk;
+    chunk.version = 1;
+    chunk.event_id = event_id;
+    chunk.author = lower(m_identity.identity_pk);
+    chunk.seq = m_live_chunks.chunkCount(event_id) + 1;
+    chunk.ts = now;
+    if (chunk.seq == 1) {
+        chunk.prev_hash = std::string(64, '0');
+    } else {
+        live::LiveChunk prev;
+        if (!m_live_chunks.readChunk(event_id, chunk.seq - 1, prev, error))
+            return false;
+        chunk.prev_hash = prev.hash;
+    }
+    chunk.final = final_chunk;
+    chunk.mime = mime_in.empty() ? live::liveMimeForMedia(state.config.media)
+                                 : mime_in;
+    chunk.data = data;
+    chunk.auth = authFields();
+    std::string signing_bytes;
+    if (!live::prepareLiveChunk(chunk, signing_bytes, error))
+        return false;
+    std::string sig_hex;
+    if (!signWithCallbacks(signing_bytes, sig_hex)) {
+        error = "daemon signing unavailable";
+        return false;
+    }
+    chunk.auth.sig = sig_hex;
+    if (!m_live_chunks.writeChunk(chunk, error))
+        return false;
+    out_chunk = chunk;
+    if (m_cb.on_live_chunk)
+        m_cb.on_live_chunk(event_id, chunk.seq);
+    std::set<std::string> targets;
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts())
+            if (isHex(lower(pk), 64))
+                targets.insert(lower(pk));
+    }
+    if (auto it = m_live_interested.find(event_id);
+        it != m_live_interested.end())
+        targets.insert(it->second.begin(), it->second.end());
+    targets.insert(lower(m_identity.identity_pk));
+    for (const std::string &target : targets) {
+        if (target == lower(m_identity.identity_pk)) {
+            sendLiveChunkTo(target, chunk, state.config.media);
+            continue;
+        }
+        std::string aerr;
+        if (liveViewerAllowed(event_id, state, target, {}, now, aerr))
+            sendLiveChunkTo(target, chunk, state.config.media);
+    }
+    return true;
+}
+
+void CatalogClient::sendLiveWire(const std::string &recipient,
+                                 const live::LiveWireMessage &message)
+{
+    if (!m_cb.send_catalog || !isHex(lower(recipient), 64))
+        return;
+    std::string wire;
+    std::string err;
+    if (live::encodeLiveWireMessage(message, wire, err))
+        m_cb.send_catalog(lower(recipient), wire);
+}
+
+void CatalogClient::sendLiveChunkTo(const std::string &recipient,
+                                    const live::LiveChunk &chunk,
+                                    const std::string &media)
+{
+    live::LiveWireMessage wire;
+    wire.type = live::LiveWireType::Chunk;
+    wire.event_id = chunk.event_id;
+    wire.author = chunk.author;
+    wire.media = media;
+    wire.has_chunk = true;
+    wire.chunk = chunk;
+    sendLiveWire(recipient, wire);
+}
+
+void CatalogClient::announceLiveEvent(const std::string &event_id_in,
+                                      const live::LiveEffectiveState &state)
+{
+    if (!m_store || !identityReady() || !state.configured)
+        return;
+    const std::string event_id = lower(event_id_in);
+    FeedEntry entry;
+    std::string err;
+    if (!m_store->getEntryById(event_id, entry, err))
+        return;
+    const std::string author = lower(entry.author);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    live::LiveWireMessage message;
+    message.type = live::LiveWireType::Announce;
+    message.event_id = event_id;
+    message.author = author;
+    message.media = state.config.media;
+    message.audience = state.config.audience.name;
+    message.scheduled_at = state.scheduled_at;
+    message.seq = state.state_seq;
+    message.ts = now;
+    message.live = state.state == "live";
+    message.active = state.state == "live" || state.state == "scheduled";
+    message.replay_removed = state.replay_removed;
+    if (state.replay.present) {
+        message.has_replay = true;
+        message.replay = state.replay;
+    }
+    std::set<std::string> targets;
+    targets.insert(lower(m_identity.identity_pk));
+    if (m_cb.list_contacts) {
+        for (const std::string &pk : m_cb.list_contacts())
+            if (isHex(lower(pk), 64))
+                targets.insert(lower(pk));
+    }
+    if (isHex(lower(m_identity.identity_pk), 64)) {
+        std::vector<std::string> followers;
+        std::string ferr;
+        if (m_store->listFollowers(lower(m_identity.identity_pk), followers,
+                                   ferr)) {
+            for (const std::string &pk : followers)
+                if (isHex(lower(pk), 64))
+                    targets.insert(lower(pk));
+        }
+    }
+    for (const std::string &target : targets) {
+        if (target != author) {
+            std::string aerr;
+            if (!liveViewerAllowed(event_id, state, target, {}, now, aerr))
+                continue;
+        }
+        sendLiveWire(target, message);
+    }
+}
+
+void CatalogClient::requestLiveJoin(const std::string &event_id_in,
+                                    const std::string &author_in,
+                                    const std::vector<std::string> &proofs)
+{
+    const std::string event_id = lower(event_id_in);
+    const std::string author = lower(author_in);
+    if (!isHex(event_id, 64) || !isHex(author, 64) || !identityReady())
+        return;
+    m_live_watching.insert(event_id);
+    m_live_denied.erase(event_id);
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    m_live_join_sent[event_id] = now;
+    if (author == lower(m_identity.identity_pk))
+        return;
+    live::LiveWireMessage message;
+    message.type = live::LiveWireType::Join;
+    message.event_id = event_id;
+    message.author = author;
+    message.from_seq = m_live_chunks.chunkCount(event_id) + 1;
+    message.max_chunks = 4;
+    message.active = true;
+    message.proof_envelopes = proofs.empty()
+                                  ? liveProofsFor(lower(m_identity.identity_pk),
+                                                  author)
+                                  : proofs;
+    sendLiveWire(author, message);
+}
+
+void CatalogClient::stopLiveWatching(const std::string &event_id_in)
+{
+    const std::string event_id = lower(event_id_in);
+    m_live_watching.erase(event_id);
+    if (!m_store || !isHex(event_id, 64))
+        return;
+    FeedEntry entry;
+    std::string err;
+    if (!m_store->getEntryById(event_id, entry, err))
+        return;
+    live::LiveWireMessage message;
+    message.type = live::LiveWireType::Stop;
+    message.event_id = event_id;
+    message.author = lower(entry.author);
+    message.active = false;
+    sendLiveWire(lower(entry.author), message);
+}
+
+bool CatalogClient::isLiveEventDenied(const std::string &event_id) const
+{
+    return m_live_denied.count(lower(event_id)) > 0;
+}
+
+bool CatalogClient::liveEventAllowedForLocalViewer(const std::string &event_id,
+                                                   uint64_t now,
+                                                   std::string &error) const
+{
+    error.clear();
+    if (!identityReady()) {
+        error = "identity is not ready";
+        return false;
+    }
+    if (isLiveEventDenied(event_id)) {
+        error = "live event audience denied access";
+        return false;
+    }
+    live::LiveEffectiveState state;
+    if (!getLiveEffectiveState(event_id, state, error))
+        return false;
+    if (!state.configured) {
+        error = "event is not a live announcement";
+        return false;
+    }
+    return liveViewerAllowed(event_id, state, lower(m_identity.identity_pk),
+                             {}, now, error);
+}
+
+bool CatalogClient::purgeLocalCollection(const std::string &id_in,
+                                         std::string &error)
+{
+    error.clear();
+    const std::string id = lower(id_in);
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    if (!m_store->purgeCollection(id, error))
+        return false;
+    if (!m_data_dir.empty()) {
+        std::error_code ec;
+        std::filesystem::remove_all(
+            std::filesystem::path(m_data_dir) / "collections" / id, ec);
+        if (ec && ec != std::errc::no_such_file_or_directory) {
+            error = "cannot remove local replay files: " + ec.message();
+            return false;
+        }
+    }
+    for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {
+        if (it->second.collection == id)
+            it = m_pending_blocks.erase(it);
+        else
+            ++it;
+    }
+    m_content_providers.erase(id);
+    return true;
+}
+
+void CatalogClient::handleLiveMessage(const std::string &sender_pk_hex,
+                                      const std::string &raw, uint64_t now)
+{
+    if (!m_store)
+        return;
+    const std::string sender = lower(sender_pk_hex);
+    live::LiveWireMessage message;
+    std::string error;
+    if (!live::decodeLiveWireMessage(raw, message, error))
+        return;
+    const std::string event_id = lower(message.event_id);
+    if (!isHex(event_id, 64))
+        return;
+    auto load_event = [&](FeedEntry &entry, live::LiveEffectiveState &state) {
+        if (!m_store->getEntryById(event_id, entry, error))
+            return false;
+        live::LiveConfig config;
+        bool configured = false;
+        if (!live::parseLiveConfigExtra(entry.extra, config, configured,
+                                        error))
+            return false;
+        if (!configured)
+            return false;
+        live::LiveStateRecord current;
+        bool found = false;
+        if (!m_store->getLiveStateRecord(event_id, current, found, error))
+            return false;
+        std::vector<live::LiveStateRecord> records;
+        if (found)
+            records.push_back(current);
+        state = live::mergeLiveState(event_id, entry.author, config, records);
+        return true;
+    };
+    if (message.type == live::LiveWireType::Announce) {
+        const std::string author = message.author.empty() ? sender
+                                                           : lower(message.author);
+        FeedEntry entry;
+        live::LiveEffectiveState state;
+        if (!load_event(entry, state)) {
+            requestEntryFrom(author, event_id);
+            return;
+        }
+        if (lower(entry.author) != author)
+            return;
+        if (message.replay_removed)
+            return;
+        if (sender != author)
+            m_live_interested[event_id].insert(sender);
+        const std::string self = lower(m_identity.identity_pk);
+        if (author == self || m_live_watching.count(event_id) > 0)
+            return;
+        const bool allowed = liveViewerAllowed(event_id, state, self, {}, now,
+                                               error);
+        if (!allowed)
+            return;
+        if (!m_live_seed_settings.background_seeding &&
+            !m_live_watching.count(event_id))
+            return;
+        if (!liveSeedingAllowed(event_id, author))
+            return;
+        auto it = m_live_join_sent.find(event_id);
+        if (it != m_live_join_sent.end() && it->second + 5 > now)
+            return;
+        if (state.state == "live" || state.state == "scheduled") {
+            const std::string target =
+                sender == author ? author : sender;
+            live::LiveWireMessage join;
+            join.type = live::LiveWireType::Join;
+            join.event_id = event_id;
+            join.author = author;
+            join.from_seq = m_live_chunks.chunkCount(event_id) + 1;
+            join.max_chunks = 4;
+            join.active = true;
+            join.proof_envelopes = liveProofsFor(self, author);
+            m_live_join_sent[event_id] = now;
+            sendLiveWire(target, join);
+        }
+        return;
+    }
+    if (message.type == live::LiveWireType::Join) {
+        FeedEntry entry;
+        live::LiveEffectiveState state;
+        if (!load_event(entry, state)) {
+            requestEntryFrom(sender, event_id);
+            return;
+        }
+        std::string aerr;
+        if (!liveViewerAllowed(event_id, state, sender,
+                               message.proof_envelopes, now, aerr)) {
+            live::LiveWireMessage deny;
+            deny.type = live::LiveWireType::Deny;
+            deny.event_id = event_id;
+            deny.author = lower(entry.author);
+            deny.reason = aerr.empty() ? "audience denied" : aerr;
+            sendLiveWire(sender, deny);
+            return;
+        }
+        m_live_denied.erase(event_id);
+        m_live_interested[event_id].insert(sender);
+        std::string lerr;
+        const std::vector<uint64_t> seqs =
+            m_live_chunks.listChunkSeqs(event_id, lerr);
+        live::LiveWireMessage have;
+        have.type = live::LiveWireType::Have;
+        have.event_id = event_id;
+        have.author = lower(entry.author);
+        have.media = state.config.media;
+        have.seq = state.state_seq;
+        have.active = state.state == "live";
+        for (uint64_t seq : seqs) {
+            if (have.have_ranges.empty() ||
+                seq != have.have_ranges.back().second + 1)
+                have.have_ranges.emplace_back(seq, seq);
+            else
+                have.have_ranges.back().second = seq;
+        }
+        sendLiveWire(sender, have);
+        return;
+    }
+    if (message.type == live::LiveWireType::Have) {
+        FeedEntry entry;
+        live::LiveEffectiveState state;
+        if (!load_event(entry, state))
+            return;
+        const std::string self = lower(m_identity.identity_pk);
+        if (!m_live_watching.count(event_id) &&
+            !m_live_seed_settings.background_seeding)
+            return;
+        const uint64_t next = m_live_chunks.chunkCount(event_id) + 1;
+        bool wanted = false;
+        for (const auto &range : message.have_ranges) {
+            if (next >= range.first && next <= range.second) {
+                wanted = true;
+                break;
+            }
+        }
+        if (!wanted)
+            return;
+        if (sender != lower(entry.author)) {
+            if (!liveViewerAllowed(event_id, state, self, {}, now, error))
+                return;
+            m_live_interested[event_id].insert(sender);
+        }
+        live::LiveWireMessage want;
+        want.type = live::LiveWireType::Want;
+        want.event_id = event_id;
+        want.author = lower(entry.author);
+        want.from_seq = next;
+        want.max_chunks = 4;
+        want.proof_envelopes = liveProofsFor(self, lower(entry.author));
+        sendLiveWire(sender, want);
+        return;
+    }
+    if (message.type == live::LiveWireType::Want) {
+        FeedEntry entry;
+        live::LiveEffectiveState state;
+        if (!load_event(entry, state)) {
+            requestEntryFrom(sender, event_id);
+            return;
+        }
+        std::string aerr;
+        if (sender != lower(entry.author) &&
+            !liveViewerAllowed(event_id, state, sender,
+                               message.proof_envelopes, now, aerr)) {
+            live::LiveWireMessage deny;
+            deny.type = live::LiveWireType::Deny;
+            deny.event_id = event_id;
+            deny.author = lower(entry.author);
+            deny.reason = aerr.empty() ? "audience denied" : aerr;
+            sendLiveWire(sender, deny);
+            return;
+        }
+        m_live_interested[event_id].insert(sender);
+        uint64_t start = message.from_seq == 0 ? 1 : message.from_seq;
+        uint32_t max_chunks = message.max_chunks == 0
+                                  ? m_live_seed_settings.max_chunks_per_relay
+                                  : message.max_chunks;
+        max_chunks = std::max<uint32_t>(
+            1, std::min<uint32_t>(
+                   max_chunks,
+                   std::max<uint32_t>(1,
+                                      m_live_seed_settings.max_chunks_per_relay)));
+        uint32_t sent = 0;
+        while (sent < max_chunks) {
+            std::string lerr;
+            const std::vector<uint64_t> seqs =
+                m_live_chunks.listChunkSeqs(event_id, lerr);
+            if (std::find(seqs.begin(), seqs.end(), start) == seqs.end())
+                break;
+            live::LiveChunk chunk;
+            if (!m_live_chunks.readChunk(event_id, start, chunk, error))
+                break;
+            sendLiveChunkTo(sender, chunk, state.config.media);
+            ++start;
+            ++sent;
+        }
+        return;
+    }
+    if (message.type == live::LiveWireType::Chunk) {
+        if (!message.has_chunk)
+            return;
+        const live::LiveChunk &chunk = message.chunk;
+        if (lower(chunk.event_id) != event_id)
+            return;
+        FeedEntry entry;
+        live::LiveEffectiveState state;
+        if (!load_event(entry, state)) {
+            requestEntryFrom(sender, event_id);
+            return;
+        }
+        if (lower(entry.author) != lower(chunk.author))
+            return;
+        if (!live::verifyLiveChunk(chunk, now, 300, error))
+            return;
+        const std::string self = lower(m_identity.identity_pk);
+        if (lower(entry.author) != self) {
+            if (!m_live_watching.count(event_id) &&
+                !liveSeedingAllowed(event_id, entry.author))
+                return;
+            if (!liveViewerAllowed(event_id, state, self, {}, now, error))
+                return;
+        }
+        if (!liveStorageAvailable(event_id, chunk.data.size()))
+            return;
+        const uint64_t expected = m_live_chunks.chunkCount(event_id) + 1;
+        if (chunk.seq > expected) {
+            live::LiveWireMessage want;
+            want.type = live::LiveWireType::Want;
+            want.event_id = event_id;
+            want.author = lower(entry.author);
+            want.from_seq = expected;
+            want.max_chunks = 4;
+            want.proof_envelopes = liveProofsFor(self, lower(entry.author));
+            sendLiveWire(sender, want);
+            return;
+        }
+        if (chunk.seq < expected)
+            return;
+        std::string prev_hash = std::string(64, '0');
+        if (expected > 1) {
+            live::LiveChunk prev;
+            if (!m_live_chunks.readChunk(event_id, expected - 1, prev, error))
+                return;
+            prev_hash = prev.hash;
+        }
+        if (lower(chunk.prev_hash) != lower(prev_hash))
+            return;
+        if (!m_live_chunks.writeChunk(chunk, error))
+            return;
+        m_live_interested[event_id].insert(sender);
+        if (m_cb.on_live_chunk)
+            m_cb.on_live_chunk(event_id, chunk.seq);
+        if (chunk.final || m_cb.on_live_state) {
+            if (m_cb.on_live_state && chunk.final)
+                m_cb.on_live_state(event_id, "final_chunk");
+        }
+        auto it = m_live_interested.find(event_id);
+        if (it != m_live_interested.end()) {
+            const auto peers = it->second;
+            for (const std::string &peer : peers) {
+                if (peer == sender || peer == lower(entry.author) ||
+                    peer == self)
+                    continue;
+                sendLiveChunkTo(peer, chunk, state.config.media);
+            }
+        }
+        return;
+    }
+    if (message.type == live::LiveWireType::Deny) {
+        m_live_denied.insert(event_id);
+        m_live_watching.erase(event_id);
+        if (m_cb.on_live_state)
+            m_cb.on_live_state(event_id, "denied");
+        return;
+    }
+    if (message.type == live::LiveWireType::Stop) {
+        for (auto &kv : m_live_interested)
+            kv.second.erase(sender);
+        return;
+    }
 }
 
 } // namespace catalog

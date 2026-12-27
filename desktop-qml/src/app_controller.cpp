@@ -16,11 +16,13 @@
 #include "peer_policy.h"
 #include "moderation.h"
 #include "post_update.h"
+#include "live_events.h"
+#include "live_encoder.h"
 #include "channel_manifest.h"
 #include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.7.1"
+#define PEERIA_VERSION "0.8.0"
 #endif
 
 #include <QClipboard>
@@ -76,6 +78,7 @@ extern "C" {
 namespace {
 
 namespace cat = peeria::catalog;
+namespace live = peeria::live;
 
 struct ParsedMessage {
     QString text;
@@ -880,9 +883,19 @@ AppController::AppController(QObject *parent)
     connect(m_core, &CoreThread::errorOccurred, this, &AppController::onErrorOccurred);
     connect(m_core, &CoreThread::catalogChanged, this, &AppController::refreshFeed,
             Qt::QueuedConnection);
+    connect(m_core, &CoreThread::liveChanged, this,
+            [this](const QString &) { emit liveChanged(); },
+            Qt::QueuedConnection);
+    connect(m_core, &CoreThread::liveStateChanged, this, [this](const QString &) {
+        emit liveChanged();
+        refreshFeed();
+    }, Qt::QueuedConnection);
     m_mediaStreamServer = new LocalMediaStreamServer(m_core, m_dataDir, this);
     connect(m_core, &CoreThread::catalogChanged, m_mediaStreamServer,
             &LocalMediaStreamServer::notifyCatalogChanged, Qt::QueuedConnection);
+    connect(m_core, &CoreThread::liveChanged, m_mediaStreamServer,
+            [this](const QString &) { m_mediaStreamServer->notifyCatalogChanged(); },
+            Qt::QueuedConnection);
 
     m_feedTimer = new QTimer(this);
     m_feedTimer->setInterval(2000);
@@ -892,6 +905,15 @@ AppController::AppController(QObject *parent)
     m_catalogTimer->setInterval(1000);
     connect(m_catalogTimer, &QTimer::timeout, this, &AppController::catalogTick);
 
+    m_liveScheduleTimer = new QTimer(this);
+    m_liveScheduleTimer->setSingleShot(true);
+    connect(m_liveScheduleTimer, &QTimer::timeout, this, [this]() {
+        const QString id = m_liveBroadcastEventId;
+        if (!id.isEmpty() && !m_liveBroadcastActive)
+            beginScheduledLive(id);
+    });
+
+    loadLiveSeedSettings();
     loadAutoShare();
     loadEndorsements();
     loadContactShares();
@@ -952,6 +974,9 @@ AppController::~AppController()
     }
     if (m_syncDebounceTimer)
         m_syncDebounceTimer->stop();
+    if (m_liveScheduleTimer)
+        m_liveScheduleTimer->stop();
+    stopLiveCapture();
     if (m_feedTimer)
         m_feedTimer->stop();
     if (m_catalogTimer)
@@ -3359,6 +3384,7 @@ void AppController::refreshFeed()
 
         QVector<FeedPost> posts;
         QHash<QString, QVariantMap> postMapsById;
+        QHash<QString, QVariantMap> liveEventsCache;
         QVector<QPair<QString, FeedPost>> built;
         for (const cat::FeedEntry &e : entries) {
             if (!(e.kind == "post" || e.kind == "repost" || e.kind.empty()))
@@ -3383,6 +3409,125 @@ void AppController::refreshFeed()
                     QString::fromStdString(m.name), m.size,
                     QString::fromStdString(m.mime),
                     QString::fromStdString(m.kind), true, true));
+            }
+            QVariantMap liveMap;
+            {
+                live::LiveConfig live_cfg;
+                bool live_present = false;
+                std::string lerr;
+                if (live::parseLiveConfigExtra(e.extra, live_cfg, live_present,
+                                               lerr) &&
+                    live_present) {
+                    live::LiveEffectiveState leff;
+                    if (catalog.getLiveEffectiveState(e.id, leff, lerr) &&
+                        leff.configured) {
+                        QVariantMap replayMap;
+                        if (leff.replay.present) {
+                            cat::CatalogCollectionStatus lst;
+                            std::string serr;
+                            if (!catalog.collectionStatus(
+                                    leff.replay.collection, lst, serr) ||
+                                !lst.blocks_known) {
+                                catalog.requestCollection(
+                                    post.authorPk.toStdString(),
+                                    leff.replay.collection);
+                            }
+                            bool replay_exists = false;
+                            for (const QVariant &mv : post.media) {
+                                const QVariantMap mm = mv.toMap();
+                                if (mm.value(QStringLiteral("collection")).toString() ==
+                                        QString::fromStdString(
+                                            leff.replay.collection) &&
+                                    mm.value(QStringLiteral("path")).toString() ==
+                                        QString::fromStdString(leff.replay.path)) {
+                                    replay_exists = true;
+                                    break;
+                                }
+                            }
+                            if (!replay_exists) {
+                                post.media.append(resolveMedia(
+                                    QString::fromStdString(
+                                        leff.replay.collection),
+                                    QString::fromStdString(leff.replay.path),
+                                    QString::fromStdString(leff.replay.name),
+                                    leff.replay.size,
+                                    QString::fromStdString(leff.replay.mime),
+                                    QString::fromStdString(leff.replay.kind),
+                                    true, true));
+                            }
+                            replayMap.insert(QStringLiteral("collection"),
+                                             QString::fromStdString(
+                                                 leff.replay.collection));
+                            replayMap.insert(QStringLiteral("path"),
+                                             QString::fromStdString(
+                                                 leff.replay.path));
+                            replayMap.insert(QStringLiteral("name"),
+                                             QString::fromStdString(
+                                                 leff.replay.name));
+                            replayMap.insert(
+                                QStringLiteral("size"),
+                                QVariant::fromValue<qulonglong>(
+                                    leff.replay.size));
+                            replayMap.insert(QStringLiteral("mime"),
+                                             QString::fromStdString(
+                                                 leff.replay.mime));
+                            replayMap.insert(QStringLiteral("kind"),
+                                             QString::fromStdString(
+                                                 leff.replay.kind));
+                            replayMap.insert(
+                                QStringLiteral("durationMs"),
+                                QVariant::fromValue<qulonglong>(
+                                    leff.replay.duration_ms));
+                            replayMap.insert(
+                                QStringLiteral("chunkCount"),
+                                QVariant::fromValue<qulonglong>(
+                                    leff.replay.chunk_count));
+                            replayMap.insert(
+                                QStringLiteral("finalChunkHash"),
+                                QString::fromStdString(
+                                    leff.replay.final_chunk_hash));
+                        }
+                        std::string aerr;
+                        const bool allowed =
+                            catalog.liveEventAllowedForLocalViewer(
+                                e.id, now, aerr);
+                        liveMap = liveEffectiveMap(
+                            post.id,
+                            QString::fromStdString(leff.config.media),
+                            QString::fromStdString(leff.state),
+                            static_cast<qint64>(leff.scheduled_at),
+                            static_cast<qint64>(leff.started_at),
+                            static_cast<qint64>(leff.ended_at),
+                            leff.replay_removed, replayMap, post.self);
+                        liveMap.insert(QStringLiteral("audience"),
+                                       QString::fromStdString(
+                                           leff.config.audience.name));
+                        liveMap.insert(QStringLiteral("allowed"), allowed);
+                        liveMap.insert(
+                            QStringLiteral("denied"),
+                            catalog.isLiveEventDenied(e.id));
+                        liveMap.insert(
+                            QStringLiteral("streamUrl"),
+                            m_mediaStreamServer
+                                ? m_mediaStreamServer->liveUrl(
+                                      post.id, QString::fromStdString(
+                                                   leff.config.media))
+                                : QString());
+                        liveMap.insert(QStringLiteral("author"), post.authorPk);
+                        liveMap.insert(QStringLiteral("chunkCount"),
+                                       QVariant::fromValue<qulonglong>(
+                                           leff.chunk_count));
+                        liveMap.insert(QStringLiteral("chunkMs"),
+                                       static_cast<int>(leff.config.chunk_ms));
+                        liveMap.insert(QStringLiteral("codec"),
+                                       QString::fromStdString(
+                                           leff.config.codec));
+                        liveMap.insert(QStringLiteral("encryption"),
+                                       QString::fromStdString(
+                                           leff.config.encryption));
+                        liveEventsCache.insert(post.id, liveMap);
+                    }
+                }
             }
             QVariantMap st;
             cat::PostMetadata pmeta;
@@ -3459,6 +3604,8 @@ void AppController::refreshFeed()
             st.insert(QStringLiteral("retention"),
                       retentionByPost.value(post.id));
             st.insert(QStringLiteral("resharedByMe"), myReshares.contains(post.id));
+            if (!liveMap.isEmpty())
+                st.insert(QStringLiteral("live"), liveMap);
             post.stats = st;
             post.comments = commentsByPost.value(post.id);
             built.append({post.id, post});
@@ -3787,8 +3934,12 @@ void AppController::refreshFeed()
              directoriesToApply, discoveredContactNames, profileNames,
              moderationActionsByPost, moderationGrantsByPost,
              moderationAuditList, channelBlockList,
-             channelBlockRawList]() mutable {
+             channelBlockRawList, liveEventsCache]() mutable {
                 m_feedPending = false;
+                if (m_liveEvents != liveEventsCache) {
+                    m_liveEvents = liveEventsCache;
+                    emit liveChanged();
+                }
                 for (const auto &pair : directoriesToApply)
                     applyContactDirectorySnapshot(pair.first, pair.second);
                 for (ContactShareEntry &entry : contactShares) {
@@ -10769,4 +10920,691 @@ void AppController::copyText(const QString &text)
         cb->setText(text);
         toast(QStringLiteral("Copied to clipboard"));
     }
+}
+
+void AppController::loadLiveSeedSettings()
+{
+    QFile f(m_dataDir + QStringLiteral("/live_seed.json"));
+    if (f.open(QIODevice::ReadOnly)) {
+        QJsonParseError err;
+        const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
+        if (err.error == QJsonParseError::NoError && doc.isObject()) {
+            const QJsonObject o = doc.object();
+            m_liveBackgroundSeeding = o.value(QStringLiteral("enabled")).toBool(true) &&
+                o.value(QStringLiteral("background_seeding")).toBool(true);
+            m_liveSeedMaxStorageMb = qBound(
+                0, o.value(QStringLiteral("max_storage_mb")).toInt(512), 102400);
+            m_liveSeedMaxEvents = qBound(
+                0, o.value(QStringLiteral("max_events")).toInt(16), 1024);
+        }
+    }
+}
+
+void AppController::saveLiveSeedSettings() const
+{
+    QJsonObject o;
+    o.insert(QStringLiteral("enabled"), m_liveBackgroundSeeding);
+    o.insert(QStringLiteral("background_seeding"), m_liveBackgroundSeeding);
+    o.insert(QStringLiteral("max_storage_mb"), m_liveSeedMaxStorageMb);
+    o.insert(QStringLiteral("max_events"), m_liveSeedMaxEvents);
+    o.insert(QStringLiteral("max_chunks_per_relay"), 4);
+    QDir().mkpath(m_dataDir);
+    QFile f(m_dataDir + QStringLiteral("/live_seed.json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        f.write(QJsonDocument(o).toJson(QJsonDocument::Compact));
+        f.write("\n");
+    }
+}
+
+void AppController::setLiveBackgroundSeeding(bool enabled, int maxStorageMb,
+                                             int maxEvents)
+{
+    m_liveBackgroundSeeding = enabled;
+    m_liveSeedMaxStorageMb = qBound(0, maxStorageMb, 102400);
+    m_liveSeedMaxEvents = qBound(0, maxEvents, 1024);
+    saveLiveSeedSettings();
+    emit liveSettingsChanged();
+    if (m_core && m_core->isCatalogReady()) {
+        cat::LiveSeedSettings settings;
+        settings.enabled = enabled;
+        settings.background_seeding = enabled;
+        settings.max_storage_bytes =
+            static_cast<uint64_t>(m_liveSeedMaxStorageMb) * 1024ULL * 1024ULL;
+        settings.max_events = static_cast<uint64_t>(m_liveSeedMaxEvents);
+        settings.max_chunks_per_relay = 4;
+        m_core->postCatalogAction([settings](p2pp_daemon_t *,
+                                             cat::CatalogClient &catalog) {
+            catalog.setLiveSeedSettings(settings);
+        });
+    }
+    toast(enabled ? QStringLiteral("Live background seeding enabled")
+                  : QStringLiteral("Live background seeding disabled"));
+}
+
+QVariantMap AppController::liveEffectiveMap(
+    const QString &eventId, const QString &media, const QString &state,
+    qint64 scheduledAt, qint64 startedAt, qint64 endedAt, bool replayRemoved,
+    const QVariantMap &replay, bool self) const
+{
+    QVariantMap m;
+    m.insert(QStringLiteral("eventId"), eventId);
+    m.insert(QStringLiteral("media"), media);
+    m.insert(QStringLiteral("state"), state);
+    m.insert(QStringLiteral("scheduledAt"), scheduledAt);
+    m.insert(QStringLiteral("startedAt"), startedAt);
+    m.insert(QStringLiteral("endedAt"), endedAt);
+    m.insert(QStringLiteral("replayRemoved"), replayRemoved);
+    m.insert(QStringLiteral("replay"), replay);
+    m.insert(QStringLiteral("self"), self);
+    m.insert(QStringLiteral("canManage"), self);
+    m.insert(QStringLiteral("isLive"), state == QLatin1String("live"));
+    m.insert(QStringLiteral("isScheduled"), state == QLatin1String("scheduled"));
+    m.insert(QStringLiteral("isEnded"), state == QLatin1String("ended") ||
+                                       state == QLatin1String("replay_removed"));
+    return m;
+}
+
+QString AppController::liveStreamUrl(const QString &eventId,
+                                     const QString &media) const
+{
+    if (!m_mediaStreamServer)
+        return QString();
+    return m_mediaStreamServer->liveUrl(lowerStr(eventId), media);
+}
+
+QVariantMap AppController::liveEventInfo(const QString &eventId) const
+{
+    return m_liveEvents.value(lowerStr(eventId));
+}
+
+void AppController::startLiveBroadcast(const QString &text,
+                                       const QString &mediaKind,
+                                       const QString &audience,
+                                       qint64 scheduledAt)
+{
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    if (!m_liveBroadcastEventId.isEmpty() || m_liveBroadcastActive) {
+        toast(QStringLiteral("End or cancel the current live broadcast first"));
+        return;
+    }
+    QString body = text.trimmed();
+    if (body.isEmpty())
+        body = QStringLiteral("Live broadcast");
+    const QString media = lowerStr(mediaKind);
+    if (media != QLatin1String("video") && media != QLatin1String("audio")) {
+        toast(QStringLiteral("Live media must be video or audio"));
+        return;
+    }
+    peeria::live::LiveAudience parsed_audience;
+    std::string aerr;
+    if (!peeria::live::parseLiveAudienceName(
+            audience.trimmed().toLower().toStdString(), parsed_audience,
+            aerr)) {
+        toast(QStringLiteral("Invalid live audience"));
+        return;
+    }
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    qint64 scheduled = scheduledAt > now + 2 ? scheduledAt : 0;
+    const QString audienceName =
+        QString::fromStdString(parsed_audience.name);
+    m_core->postCatalogAction(
+        [this, body, media, audienceName, scheduled, now](
+            p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            peeria::live::LiveConfig cfg;
+            cfg.media = media.toStdString();
+            cfg.audience.name = audienceName.toStdString();
+            cfg.scheduled_at = scheduled > 0
+                                   ? static_cast<uint64_t>(scheduled) : 0;
+            cfg.chunk_ms = peeria::live::kDefaultLiveChunkMs;
+            cfg.codec = media == QLatin1String("audio")
+                            ? "webm-opus" : "webm-vp8-opus";
+            cfg.encryption = "none";
+            std::string err;
+            cat::FeedEntry announce;
+            bool ok = catalog.publishLiveAnnouncement(
+                body.toStdString(), cfg, announce, err);
+            std::string eventId;
+            const std::string state = scheduled > 0 ? "scheduled" : "live";
+            if (ok) {
+                eventId = announce.id;
+                peeria::live::LiveStateRecord state_rec;
+                state_rec.event_id = eventId;
+                state_rec.author = catalog.identity().identity_pk;
+                state_rec.state = state;
+                state_rec.seq = 1;
+                state_rec.issued_at = static_cast<uint64_t>(now);
+                state_rec.scheduled_at = cfg.scheduled_at;
+                state_rec.started_at = state == "live"
+                                           ? static_cast<uint64_t>(now) : 0;
+                state_rec.media = cfg.media;
+                state_rec.audience = cfg.audience;
+                state_rec.has_audience = true;
+                cat::FeedEntry state_entry;
+                ok = catalog.publishLiveState(eventId, state_rec, state_entry,
+                                              err);
+            }
+            if (ok)
+                ok = catalog.flushPending(static_cast<uint64_t>(now), err);
+            if (ok) {
+                peeria::live::LiveEffectiveState eff;
+                if (catalog.getLiveEffectiveState(eventId, eff, err))
+                    catalog.announceLiveEvent(eventId, eff);
+            }
+            const QString message = QString::fromStdString(err);
+            const QString id = QString::fromStdString(eventId);
+            QMetaObject::invokeMethod(
+                this,
+                [this, ok, message, id, media, audienceName, scheduled,
+                 state, now]() {
+                    if (!ok) {
+                        toast(QStringLiteral("Could not start live broadcast: %1")
+                                  .arg(message));
+                        m_liveBroadcastEventId.clear();
+                        m_liveBroadcastActive = false;
+                        emit liveChanged();
+                        return;
+                    }
+                    m_liveBroadcastEventId = id;
+                    m_liveBroadcastMedia = media;
+                    m_liveBroadcastAudience = audienceName;
+                    m_liveBroadcastScheduledAt = scheduled;
+                    m_liveBroadcastStartedAt = state == "live" ? now : 0;
+                    if (state == "live") {
+                        startLiveCaptureFor(id, media);
+                    } else {
+                        m_liveBroadcastActive = false;
+                        if (m_liveScheduleTimer) {
+                            const qint64 delay =
+                                qMax<qint64>(0, (scheduled - now) * 1000);
+                            m_liveScheduleTimer->start(
+                                static_cast<int>(qMin<qint64>(delay, 2147480000LL)));
+                        }
+                        toast(QStringLiteral("Live event scheduled"));
+                    }
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::beginScheduledLive(const QString &eventId)
+{
+    const QString id = lowerStr(eventId.trimmed());
+    if (id.size() != 64 || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("Live event is not ready"));
+        return;
+    }
+    if (m_liveBroadcastActive) {
+        toast(QStringLiteral("A live broadcast is already active"));
+        return;
+    }
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    m_core->postCatalogAction(
+        [this, id, now](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            std::string err;
+            peeria::live::LiveEffectiveState eff;
+            bool ok = catalog.getLiveEffectiveState(id.toStdString(), eff, err);
+            if (ok && !eff.configured) {
+                err = "event is not a live announcement";
+                ok = false;
+            }
+            if (ok && (eff.state == "ended" || eff.state == "cancelled" ||
+                       eff.state == "replay_removed")) {
+                err = "live event has already ended";
+                ok = false;
+            }
+            if (ok) {
+                cat::FeedEntry announcement;
+                ok = catalog.store().getEntryById(id.toStdString(),
+                                                  announcement, err);
+                if (ok && lowerStr(QString::fromStdString(
+                                       announcement.author)) !=
+                                lowerStr(m_identityPkHex)) {
+                    err = "only the event author can start this live event";
+                    ok = false;
+                }
+            }
+            if (ok) {
+                peeria::live::LiveStateRecord rec;
+                rec.event_id = id.toStdString();
+                rec.author = catalog.identity().identity_pk;
+                rec.state = "live";
+                rec.issued_at = static_cast<uint64_t>(now);
+                rec.started_at = static_cast<uint64_t>(now);
+                rec.media = eff.config.media;
+                rec.audience = eff.config.audience;
+                rec.has_audience = true;
+                cat::FeedEntry state_entry;
+                ok = catalog.publishLiveState(id.toStdString(), rec,
+                                              state_entry, err);
+            }
+            if (ok)
+                ok = catalog.flushPending(static_cast<uint64_t>(now), err);
+            if (ok) {
+                peeria::live::LiveEffectiveState updated;
+                if (catalog.getLiveEffectiveState(id.toStdString(), updated,
+                                                   err))
+                    catalog.announceLiveEvent(id.toStdString(), updated);
+            }
+            const QString media = QString::fromStdString(eff.config.media);
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(
+                this, [this, ok, message, id, media, now]() {
+                    if (!ok) {
+                        toast(QStringLiteral("Could not start scheduled live: %1")
+                                  .arg(message));
+                        return;
+                    }
+                    m_liveBroadcastEventId = id;
+                    m_liveBroadcastMedia = media;
+                    m_liveBroadcastStartedAt = now;
+                    if (m_liveScheduleTimer)
+                        m_liveScheduleTimer->stop();
+                    startLiveCaptureFor(id, media);
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::startLiveCaptureFor(const QString &eventId,
+                                        const QString &mediaKind)
+{
+    stopLiveCapture();
+    m_liveCaptureStopping = false;
+    m_liveBroadcastEventId = eventId;
+    m_liveBroadcastMedia = mediaKind;
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Live capture requires the Android activity"));
+        cancelLiveBroadcast(eventId);
+        return;
+    }
+    auto androidContext = QNativeInterface::QAndroidApplication::context();
+    const bool livePermissions = QJniObject::callStaticMethod<jboolean>(
+        "org/peeria/app/PeeriaActivity",
+        "ensureLivePermissions",
+        "(Landroid/app/Activity;)Z",
+        androidContext);
+    if (!livePermissions) {
+        toast(QStringLiteral("Allow camera and microphone permissions, then start the live broadcast again"));
+        cancelLiveBroadcast(eventId);
+        return;
+    }
+#endif
+    QString error;
+    LiveEncoder *encoder = createLiveEncoder(m_dataDir, this, error);
+    if (!encoder) {
+        toast(QStringLiteral("Live capture failed: %1").arg(error));
+        cancelLiveBroadcast(eventId);
+        return;
+    }
+    if (!encoder->start(mediaKind, error)) {
+        delete encoder;
+        toast(QStringLiteral("Live capture failed: %1").arg(error));
+        cancelLiveBroadcast(eventId);
+        return;
+    }
+    m_liveEncoder = encoder;
+    connect(m_liveEncoder, &LiveEncoder::chunkReady, this,
+            &AppController::onLiveEncoderChunk);
+    connect(m_liveEncoder, &LiveEncoder::errorOccurred, this,
+            &AppController::onLiveEncoderError);
+    m_liveBroadcastActive = true;
+    toast(mediaKind == QLatin1String("audio")
+              ? QStringLiteral("Live audio broadcast started")
+              : QStringLiteral("Live video broadcast started"));
+    emit liveChanged();
+}
+
+void AppController::stopLiveCapture()
+{
+    if (!m_liveEncoder)
+        return;
+    m_liveEncoder->disconnect(this);
+    m_liveEncoder->stop();
+    m_liveEncoder->deleteLater();
+    m_liveEncoder = nullptr;
+}
+
+void AppController::onLiveEncoderChunk(const QByteArray &data)
+{
+    if (m_liveCaptureStopping || m_liveBroadcastEventId.isEmpty() ||
+        data.isEmpty() || !m_core || !m_core->isCatalogReady())
+        return;
+    const QString eventId = m_liveBroadcastEventId;
+    const size_t maxChunk = peeria::live::kMaxLiveChunkBytes;
+    size_t offset = 0;
+    while (offset < static_cast<size_t>(data.size())) {
+        const size_t n = qMin<size_t>(
+            maxChunk, static_cast<size_t>(data.size()) - offset);
+        const std::string piece(data.constData() + offset, n);
+        offset += n;
+        m_core->postCatalogAction(
+            [this, eventId, piece](p2pp_daemon_t *,
+                                   cat::CatalogClient &catalog) {
+                peeria::live::LiveChunk chunk;
+                std::string err;
+                if (!catalog.publishLiveChunk(eventId.toStdString(), piece,
+                                              "", false, chunk, err)) {
+                    const QString message = QString::fromStdString(err);
+                    QMetaObject::invokeMethod(this, [this, message]() {
+                        toast(QStringLiteral("Live chunk failed: %1").arg(message));
+                    }, Qt::QueuedConnection);
+                }
+            });
+    }
+}
+
+void AppController::onLiveEncoderError(const QString &message)
+{
+    toast(QStringLiteral("Live capture error: %1").arg(message));
+    if (m_liveBroadcastActive)
+        endLiveBroadcast();
+}
+
+void AppController::endLiveBroadcast()
+{
+    if (m_liveBroadcastEventId.isEmpty())
+        return;
+    const QString eventId = m_liveBroadcastEventId;
+    const QString media = m_liveBroadcastMedia;
+    const qint64 startedAt = m_liveBroadcastStartedAt;
+    const QString dataDir = m_dataDir;
+    m_liveCaptureStopping = true;
+    stopLiveCapture();
+    m_liveBroadcastActive = false;
+    if (m_liveScheduleTimer)
+        m_liveScheduleTimer->stop();
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    m_core->postCatalogAction(
+        [this, eventId, media, startedAt, now, dataDir](
+            p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            const std::string eid = eventId.toStdString();
+            std::string err;
+            peeria::live::LiveChunkStore chunks(dataDir.toStdString());
+            uint64_t chunk_count = chunks.chunkCount(eid);
+            peeria::live::LiveStateRecord rec;
+            rec.event_id = eid;
+            rec.author = catalog.identity().identity_pk;
+            rec.state = "ended";
+            rec.issued_at = static_cast<uint64_t>(now);
+            rec.started_at = static_cast<uint64_t>(startedAt > 0 ? startedAt : now);
+            rec.ended_at = static_cast<uint64_t>(now);
+            rec.media = media.toStdString();
+            rec.chunk_count = chunk_count;
+            if (chunk_count > 0) {
+                peeria::live::LiveChunk last;
+                if (chunks.readChunk(eid, chunk_count, last, err))
+                    rec.final_chunk_hash = last.hash;
+                const QString replay_name = QStringLiteral("replay.webm");
+                const QString replay_path = QDir(dataDir).filePath(
+                    QStringLiteral("live/%1/%2").arg(eventId, replay_name));
+                uint64_t total = 0;
+                if (chunks.assembleFile(eid, replay_path.toStdString(), total,
+                                        err) && total > 0) {
+                    cat::ContentFileSource src;
+                    src.path = replay_name.toStdString();
+                    src.source_path = replay_path.toStdString();
+                    src.mime = media == QLatin1String("audio")
+                                   ? "audio/webm" : "video/webm";
+                    src.kind = media.toStdString();
+                    cat::CollectionManifest manifest;
+                    std::string perr;
+                    if (catalog.publishLocalCollection(
+                            "Live replay " + eventId.left(12).toStdString(),
+                            {src}, static_cast<uint64_t>(now), manifest, perr)) {
+                        rec.replay.present = true;
+                        rec.replay.collection = manifest.id;
+                        rec.replay.path = replay_name.toStdString();
+                        rec.replay.name = replay_name.toStdString();
+                        rec.replay.size = total;
+                        rec.replay.mime = src.mime;
+                        rec.replay.kind = src.kind;
+                        rec.replay.duration_ms =
+                            (rec.ended_at >= rec.started_at)
+                                ? (rec.ended_at - rec.started_at) * 1000ULL : 0;
+                        rec.replay.chunk_count = chunk_count;
+                        rec.replay.final_chunk_hash = rec.final_chunk_hash;
+                    }
+                }
+            }
+            cat::FeedEntry state_entry;
+            bool ok = catalog.publishLiveState(eid, rec, state_entry, err);
+            if (ok)
+                ok = catalog.flushPending(static_cast<uint64_t>(now), err);
+            if (ok) {
+                peeria::live::LiveEffectiveState eff;
+                if (catalog.getLiveEffectiveState(eid, eff, err))
+                    catalog.announceLiveEvent(eid, eff);
+            }
+            const bool has_replay = rec.replay.present;
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(
+                this, [this, ok, message, eventId, has_replay]() {
+                    if (ok) {
+                        toast(has_replay
+                                  ? QStringLiteral("Live broadcast ended; replay published")
+                                  : QStringLiteral("Live broadcast ended"));
+                    } else {
+                        toast(QStringLiteral("Could not finalize live broadcast: %1")
+                                  .arg(message));
+                    }
+                    if (m_liveBroadcastEventId == eventId) {
+                        m_liveBroadcastEventId.clear();
+                        m_liveBroadcastStartedAt = 0;
+                        m_liveBroadcastScheduledAt = 0;
+                    }
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::cancelLiveBroadcast(const QString &eventId)
+{
+    const QString id = lowerStr(eventId.trimmed());
+    if (id.size() != 64)
+        return;
+    const bool is_current = m_liveBroadcastEventId == id;
+    if (is_current) {
+        m_liveCaptureStopping = true;
+        stopLiveCapture();
+        m_liveBroadcastActive = false;
+        if (m_liveScheduleTimer)
+            m_liveScheduleTimer->stop();
+    }
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const QString dataDir = m_dataDir;
+    m_core->postCatalogAction(
+        [this, id, now, dataDir, is_current](
+            p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            std::string err;
+            bool ok = true;
+            peeria::live::LiveEffectiveState eff;
+            if (catalog.getLiveEffectiveState(id.toStdString(), eff, err) &&
+                eff.configured && eff.state != "ended" &&
+                eff.state != "cancelled" && eff.state != "replay_removed") {
+                peeria::live::LiveStateRecord rec;
+                rec.event_id = id.toStdString();
+                rec.author = catalog.identity().identity_pk;
+                rec.state = "cancelled";
+                rec.issued_at = static_cast<uint64_t>(now);
+                rec.started_at = eff.started_at;
+                rec.ended_at = static_cast<uint64_t>(now);
+                rec.media = eff.config.media;
+                rec.audience = eff.config.audience;
+                rec.has_audience = true;
+                rec.reason = "cancelled";
+                cat::FeedEntry state_entry;
+                ok = catalog.publishLiveState(id.toStdString(), rec,
+                                              state_entry, err);
+                if (ok)
+                    ok = catalog.flushPending(static_cast<uint64_t>(now), err);
+                if (ok) {
+                    peeria::live::LiveEffectiveState updated;
+                    if (catalog.getLiveEffectiveState(id.toStdString(), updated,
+                                                       err))
+                        catalog.announceLiveEvent(id.toStdString(), updated);
+                }
+            }
+            std::string purge_err;
+            peeria::live::LiveChunkStore chunks(dataDir.toStdString());
+            chunks.purgeEvent(id.toStdString(), purge_err);
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(
+                this, [this, id, ok, message, is_current]() {
+                    if (!ok)
+                        toast(QStringLiteral("Could not cancel live event: %1")
+                                  .arg(message));
+                    else
+                        toast(QStringLiteral("Live event cancelled"));
+                    if (is_current && m_liveBroadcastEventId == id) {
+                        m_liveBroadcastEventId.clear();
+                        m_liveBroadcastStartedAt = 0;
+                        m_liveBroadcastScheduledAt = 0;
+                    }
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::joinLiveEvent(const QString &eventId)
+{
+    const QString id = lowerStr(eventId.trimmed());
+    if (id.size() != 64 || !m_core || !m_core->isCatalogReady())
+        return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    m_core->postCatalogAction(
+        [this, id, now](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            std::string err;
+            peeria::live::LiveEffectiveState eff;
+            bool ok = catalog.getLiveEffectiveState(id.toStdString(), eff, err);
+            if (ok && !eff.configured) {
+                err = "event is not a live announcement";
+                ok = false;
+            }
+            if (ok && !catalog.liveEventAllowedForLocalViewer(
+                           id.toStdString(), static_cast<uint64_t>(now), err))
+                ok = false;
+            if (ok) {
+                cat::FeedEntry entry;
+                ok = catalog.store().getEntryById(id.toStdString(), entry, err);
+                if (ok)
+                    catalog.requestLiveJoin(id.toStdString(),
+                                            lowerStr(QString::fromStdString(
+                                                entry.author)).toStdString());
+            }
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(
+                this, [this, ok, message]() {
+                    if (ok)
+                        toast(QStringLiteral("Joining live event"));
+                    else
+                        toast(QStringLiteral("Cannot join live event: %1")
+                                  .arg(message));
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::leaveLiveEvent(const QString &eventId)
+{
+    const QString id = lowerStr(eventId.trimmed());
+    if (id.size() != 64 || !m_core || !m_core->isCatalogReady())
+        return;
+    m_core->postCatalogAction(
+        [this, id](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            catalog.stopLiveWatching(id.toStdString());
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Left live event"));
+                emit liveChanged();
+                refreshFeed();
+            }, Qt::QueuedConnection);
+        });
+}
+
+void AppController::removeLiveReplay(const QString &eventId)
+{
+    const QString id = lowerStr(eventId.trimmed());
+    if (id.size() != 64 || !m_core || !m_core->isCatalogReady())
+        return;
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    const QString dataDir = m_dataDir;
+    m_core->postCatalogAction(
+        [this, id, now, dataDir](p2pp_daemon_t *,
+                                 cat::CatalogClient &catalog) {
+            std::string err;
+            peeria::live::LiveEffectiveState eff;
+            bool ok = catalog.getLiveEffectiveState(id.toStdString(), eff, err);
+            if (ok && !eff.configured) {
+                err = "event is not a live announcement";
+                ok = false;
+            }
+            if (ok) {
+                cat::FeedEntry entry;
+                ok = catalog.store().getEntryById(id.toStdString(), entry, err);
+                if (ok && lowerStr(QString::fromStdString(entry.author)) !=
+                              lowerStr(m_identityPkHex)) {
+                    err = "only the event author can remove the replay";
+                    ok = false;
+                }
+            }
+            if (ok && (eff.replay_removed || !eff.replay.present)) {
+                err = "live event has no replay to remove";
+                ok = false;
+            }
+            peeria::live::LiveReplayRef removed_replay = eff.replay;
+            if (ok) {
+                peeria::live::LiveStateRecord rec;
+                rec.event_id = id.toStdString();
+                rec.author = catalog.identity().identity_pk;
+                rec.state = "replay_removed";
+                rec.issued_at = static_cast<uint64_t>(now);
+                rec.started_at = eff.started_at;
+                rec.ended_at = eff.ended_at;
+                rec.media = eff.config.media;
+                rec.audience = eff.config.audience;
+                rec.has_audience = true;
+                rec.replay_removed = true;
+                rec.replay = removed_replay;
+                rec.chunk_count = eff.chunk_count;
+                rec.final_chunk_hash = eff.final_chunk_hash;
+                rec.reason = "replay_removed";
+                cat::FeedEntry state_entry;
+                ok = catalog.publishLiveState(id.toStdString(), rec,
+                                              state_entry, err);
+                if (ok)
+                    ok = catalog.flushPending(static_cast<uint64_t>(now), err);
+                if (ok) {
+                    peeria::live::LiveEffectiveState updated;
+                    if (catalog.getLiveEffectiveState(id.toStdString(), updated,
+                                                       err))
+                        catalog.announceLiveEvent(id.toStdString(), updated);
+                    std::string purge_err;
+                    catalog.purgeLocalCollection(rec.replay.collection,
+                                                 purge_err);
+                    peeria::live::LiveChunkStore chunks(dataDir.toStdString());
+                    chunks.purgeEvent(id.toStdString(), purge_err);
+                }
+            }
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(
+                this, [this, ok, message]() {
+                    if (ok) {
+                        toast(QStringLiteral(
+                            "Replay removed from this device, your linked devices and servers. Peers who already downloaded a copy cannot be forced to delete it."));
+                    } else {
+                        toast(QStringLiteral("Could not remove replay: %1")
+                                  .arg(message));
+                    }
+                    emit liveChanged();
+                    refreshFeed();
+                }, Qt::QueuedConnection);
+        });
 }

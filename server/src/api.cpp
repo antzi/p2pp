@@ -28,7 +28,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.7.1"
+#define PEERIA_VERSION "0.8.0"
 #endif
 
 namespace {
@@ -1258,6 +1258,33 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonResponse(200, "{\"ok\":true,\"presence\":" +
                                  node.companionPresenceJson() +
                                  ",\"mailbox\":" + node.mailboxStatusJson() + "}\n");
+    }
+    if (path == "/api/live/events" && method == "GET") {
+        std::string err;
+        const std::string response = node.liveEventsJson(err);
+        if (response.empty())
+            return jsonError(400, err.empty() ? "live events unavailable" : err);
+        return jsonResponse(200, response);
+    }
+    if (path.rfind("/api/live/events/", 0) == 0 && method == "GET") {
+        const std::string id = lower(path.substr(std::string("/api/live/events/").size()));
+        std::string response, err;
+        if (!node.liveEventJson(id, response, err))
+            return jsonError(err == "event is not a live announcement" ? 404 : 400,
+                             err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/live/seed-settings" && method == "GET") {
+        return jsonResponse(
+            200, "{\"ok\":true,\"seed_settings\":" +
+                     node.liveSeedSettingsJson() + "}\n");
+    }
+    if (path == "/api/live/seed-settings" && method == "POST") {
+        std::string response, err;
+        if (!node.setLiveSeedSettingsJson(req.body, response, err))
+            return jsonError(400, err);
+        node.addActivity("settings", "Live background seeding settings updated");
+        return jsonResponse(200, response);
     }
     if (path == "/api/events" && method == "GET") {
         HttpResponse resp;

@@ -63,6 +63,8 @@ public:
 
 signals:
     void catalogChanged();
+    void liveChanged(const QString &eventId);
+    void liveStateChanged(const QString &eventId);
     void peerConnected(const QString &peerId);
     void peerDisconnected(const QString &peerId);
     void messageReceived(const QByteArray &senderPk, const QString &msg);
