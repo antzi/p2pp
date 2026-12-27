@@ -60,9 +60,22 @@ def main() -> int:
               "Legal disclaimer" in text,
               f"peeria.social/{page} links the legal disclaimer")
     privacy = read("website/peeria.social/privacy.html")
-    check("Legal disclaimer" in privacy and "accept no liability" in privacy and
-          "disclaimer.html" in privacy,
-          "security/privacy page includes a legal disclaimer notice")
+    privacy_main = privacy.split("<main>", 1)[1].split("</main>", 1)[0]
+    privacy_footer = privacy.split("<footer", 1)[1]
+    check("Legal disclaimer" not in privacy_main and
+          "accept no liability" not in privacy_main and
+          'href="disclaimer.html"' in privacy_footer and
+          "Legal disclaimer" in privacy_footer,
+          "security/privacy page omits the redundant legal notice and links it from the footer only")
+    for page in list((ROOT / "website/peeria.social").glob("*.html")) + \
+                list((ROOT / "website/peeria.social/bg").glob("*.html")) + \
+                [ROOT / "website/peeria.net/index.html",
+                 ROOT / "website/peeria.net/bg/index.html"]:
+        text = page.read_text(encoding="utf-8")
+        header = text.split("<header", 1)[1].split("</header>", 1)[0]
+        footer = text.split("<footer", 1)[1]
+        check("disclaimer.html" not in header and "disclaimer.html" in footer,
+              f"{page.relative_to(ROOT)} keeps legal link in footer footnote, not top navigation")
     net = read("website/peeria.net/index.html")
     check("https://peeria.social/disclaimer.html" in net and
           "Legal disclaimer" in net and "accept no liability" in net,

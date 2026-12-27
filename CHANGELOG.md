@@ -49,14 +49,17 @@ recommends upgrading when the latest published version is newer.
     text previews, unavailable-media download action, and image zoom/pan.
 - **Legal disclaimer and F-Droid category research:**
   - Added a legal disclaimer and limitation of liability (`DISCLAIMER.md`) and
-    surfaced it in the README, the `peeria.social` legal page and site
-    navigation/footers, the `peeria.net` portal, the desktop/Android Settings
-    and first-run onboarding dialogs, and the Peeria Node Web UI.
+    surfaced it in the README, the `peeria.social` legal page and site footers,
+    the `peeria.net` portal, the desktop/Android Settings and first-run
+    onboarding dialogs, and the Peeria Node Web UI. The top navigation and
+    security & privacy page no longer duplicate the legal/AI notices; footer
+    links are the footnote entry points.
   - Added `fdroid/SOCIAL_NETWORK_COMPARISON.md`: comparison of Peeria with all
     50 apps in the F-Droid Social Network category as of 2026-12-27.
-  - Published the comparison on `peeria.social/compare.html` with the stated
-    research snapshot date (2026-12-27), source/methodology notes and links
-    from site navigation, docs, the footer and `peeria.net`.
+  - Published the comparison as the only dated news post in the non-technical
+    news section with the stated research snapshot date (2026-12-27),
+    source/methodology notes and a link to the repository document; removed
+    the separate Compare page and all Compare navigation/footer/portal links.
   - Made both websites multilingual (English + Bulgarian) with browser-language
     preference detection, manual language selector, `?lang=` override and `/bg/`
     pages for all `peeria.social` pages plus `peeria.net`. Added a lightweight
@@ -70,8 +73,9 @@ recommends upgrading when the latest published version is newer.
   - Added `AI_DISCLOSURE.md` and kept the AI disclosure separate from the
     freedom/endorsements content as a footnote-style notice: English/Bulgarian
     pages at `peeria.social/ai-disclosure.html` and `/bg/ai-disclosure.html`,
-    footer links alongside the legal disclaimer, and summaries on the privacy
-    and `peeria.net` pages.
+    footer links alongside the legal disclaimer, and a summary on `peeria.net`.
+    The site header puts the GitHub button next to the Peeria brand and the
+    language selector at the top right.
   - Added `ENDORSEMENTS.md` and reworked the freedom pages to state Peeria's
     goals of freedom of software, freedom from censorship and freedom from
     platform bias, endorsing Qt, OpenSSL, libsodium, SQLite, miniupnpc, ZXing,

@@ -14,10 +14,12 @@
 <body>
 <header class="site-header">
   <div class="wrap nav">
-    <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
-    <nav class="nav-links" aria-label="Основна навигация">
-      <a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правно</a><label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
-    </nav>
+    <div class="brand-cluster">
+      <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
+      <a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </div>
+    <nav class="nav-links" aria-label="Основна навигация"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a></nav>
+    <label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label>
   </div>
 </header>
 <main>
@@ -76,7 +78,6 @@ docker run -d --name peeria-node -p 8787:8787 -p 6881:6881/tcp -p 6881:6881/udp 
           <li><a href="https://github.com/antzi/p2pp/blob/master/IDENTITY.md">Дизайн за идентичност, устройства и възстановяване</a></li>
           <li><a href="https://github.com/antzi/p2pp/blob/master/PEER_POLICIES.md">Политики за връстници</a></li>
           <li><a href="https://github.com/antzi/p2pp/blob/master/SEARCH_CHANNELS.md">Търсене и отворени хаштаг канали</a></li>
-          <li><a href="compare.html">Peeria в сравнение с приложенията в Social Network на F-Droid (преглед 2026-12-27)</a></li>
           <li><a href="freedom.html">Нашите цели, проекти, които използваме и подкрепяме, и плакати</a></li>
           <li><a href="https://github.com/antzi/p2pp/blob/master/server/README.md">Peeria Node API и Web UI</a></li>
         </ul>
@@ -87,7 +88,7 @@ docker run -d --name peeria-node -p 8787:8787 -p 6881:6881/tcp -p 6881:6881/udp 
 <footer class="site-footer">
   <div class="wrap footer-grid">
     <div><a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</p></div>
-    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение с F-Droid</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="freedom.html">Свободен софтуер и свобода</a><a href="ai-disclosure.html">AI декларация</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="freedom.html">Свободен софтуер и свобода</a><a href="ai-disclosure.html">AI декларация</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
   </div>
 </footer>
 

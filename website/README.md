@@ -22,16 +22,16 @@ on `download.html`.
 
 `peeria.social/disclaimer.html` (served at `/disclaimer`) contains the full
 legal disclaimer and limitation of liability, linked from every site page
-navigation/footer and summarized on the privacy page and `peeria.net`. The same
-text lives in repository `DISCLAIMER.md`, the desktop/Android app onboarding
-and Settings dialogs, and the Peeria Node Web UI About card.
+footer (not the top navigation) and summarized on `peeria.net`. The same text
+lives in repository `DISCLAIMER.md`, the desktop/Android app onboarding and
+Settings dialogs, and the Peeria Node Web UI About card.
 
 ## Languages, news and anonymous language preferences
 
 Both sites are bilingual: English is served at `/`, Bulgarian at `/bg/`
-(`index`, `download`, `contact`, `compare`, `docs`, `privacy`, `disclaimer`,
-`news`, `freedom`, `ai-disclosure` on `peeria.social`; `index` on `peeria.net`). `assets/i18n.js` on every
-page:
+(`index`, `download`, `contact`, `docs`, `privacy`, `disclaimer`, `news`,
+`freedom`, `ai-disclosure` on `peeria.social`; `index` on `peeria.net`).
+`assets/i18n.js` on every page:
 
 - chooses Bulgarian automatically when the browser language list prefers
   `bg`, otherwise English (unsupported browser languages fall back to English
@@ -71,7 +71,9 @@ artificial intelligence (AI) tools. It is kept separate from the freedom and
 endorsements content and presented as a footnote like the legal disclaimer:
 the full English/Bulgarian pages are at `peeria.social/ai-disclosure.html` and
 `/bg/ai-disclosure.html`, linked from every site page footer alongside the
-legal disclaimer and summarized on the privacy page and `peeria.net`.
+legal disclaimer and summarized on `peeria.net`. It is not duplicated in the
+security & privacy page. The site header places the GitHub button next to the
+brand and the language selector at the top right.
 
 ## Free software, freedom goals, endorsements and posters
 
@@ -85,13 +87,14 @@ https://keepandroidopen.org/. Poster SVGs (English and Bulgarian) live in
 `assets/posters/` on both sites and are summarized on the home pages and
 `peeria.net`.
 
-## F-Droid comparison page
+## F-Droid comparison news post
 
-`peeria.social/compare.html` (served at `/compare`) publishes the F-Droid Social
-Network comparison with a stated research snapshot date (`2026-12-27`), sourced
-from the F-Droid category/index and the repository document
-`fdroid/SOCIAL_NETWORK_COMPARISON.md`. It lists all 50 category packages plus
-Peeria and is linked from the site navigation/footer, docs and `peeria.net`.
+The F-Droid Social Network comparison is published only as a dated news post on
+`peeria.social/news.html` (and `/bg/news.html`) with the stated research
+snapshot date (`2026-12-27`), summarizing Peeria against all 50 category apps
+and linking to the repository document
+`fdroid/SOCIAL_NETWORK_COMPARISON.md`. There is no separate comparison page or
+navigation/footer item.
 
 ## Official Peeria contact card
 

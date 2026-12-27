@@ -105,17 +105,19 @@ def main() -> int:
     check('data-site="social"' in ai_en and 'data-page="ai_disclosure"' in ai_en and
           'data-lang="en"' in ai_en and
           "Peeria is developed using artificial intelligence (AI) tools" in ai_en and
+          "This page is a footnote to the project documentation" not in ai_en and
           "Human oversight" in ai_en and "No AI service is required" in ai_en and
           "AI_DISCLOSURE.md" in ai_en and "ai-disclosure.html" in ai_en and
           "disclaimer.html" in ai_en and "freedom.html" in ai_en,
-          "English AI disclosure page exists as a standalone footnote page")
+          "English AI disclosure page exists as a standalone footnote page without meta commentary")
     check('<base href="/bg/">' in ai_bg and 'lang="bg"' in ai_bg and
           'data-page="ai_disclosure"' in ai_bg and
           "инструменти за изкуствен интелект (AI)" in ai_bg and
+          "Тази страница е бележка под линия" not in ai_bg and
           "Човешки преглед" in ai_bg and "Не е необходима AI услуга" in ai_bg and
           "AI_DISCLOSURE.md" in ai_bg and "ai-disclosure.html" in ai_bg and
           "disclaimer.html" in ai_bg and "freedom.html" in ai_bg,
-          "Bulgarian AI disclosure page exists as a standalone footnote page")
+          "Bulgarian AI disclosure page exists as a standalone footnote page without meta commentary")
 
     # Footer links on all social pages and net pages.
     for section, suffix, lang in [
@@ -139,14 +141,17 @@ def main() -> int:
               label in main_content(rel) and url in main_content(rel),
               f"{rel} has an AI disclosure footnote and footer link")
 
-    # Privacy pages summarize AI disclosure separately from legal disclaimer.
+    # Privacy pages omit redundant legal/AI notices; footer footnotes remain.
     for rel, marker, legal_marker, link in [
         ("website/peeria.social/privacy.html", "AI disclosure", "Legal disclaimer", "ai-disclosure.html"),
         ("website/peeria.social/bg/privacy.html", "AI декларация", "Правен отказ", "ai-disclosure.html"),
     ]:
+        page = read(rel)
         main = main_content(rel)
-        check(marker in main and legal_marker in main and 'href="' + link + '"' in main,
-              f"{rel} has a separate AI disclosure footnote next to the legal disclaimer")
+        footer = page.split("<footer", 1)[1]
+        check(marker not in main and legal_marker not in main and
+              'href="' + link + '"' in footer,
+              f"{rel} omits legal/AI notices from the page and keeps the AI disclosure footer footnote")
 
     # Freedom pages: no AI mentions in main, goals and endorsements present.
     for rel, suffix, asset_prefix, goal_terms, footer_label in [
@@ -232,8 +237,10 @@ def main() -> int:
     check("AI disclosure footnote" in website_readme and
           "kept separate from the freedom and endorsements content" in norm(website_readme) and
           "freedom from censorship and freedom from platform bias" in norm(website_readme) and
-          "peeria.social/ai-disclosure.html" in website_readme,
-          "website README documents the separate AI disclosure footnote and freedom goals")
+          "peeria.social/ai-disclosure.html" in website_readme and
+          "not duplicated in the security & privacy page" in norm(website_readme) and
+          "no separate comparison page" in norm(website_readme),
+          "website README documents the separate AI disclosure footnote, freedom goals and news-only comparison")
 
     print("test_ai_disclosure: all checks passed")
     return 0

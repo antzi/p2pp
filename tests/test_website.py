@@ -68,20 +68,20 @@ def main() -> int:
           "Peeria Node" in read("website/peeria.social/docs.html"),
           "quick-start docs cover desktop, Android and Peeria Node")
 
-    compare = read("website/peeria.social/compare.html")
-    check("<time datetime=\"2026-12-27\">2026-12-27</time>" in compare and
-          "Research snapshot: <strong>" in compare and
-          "Peeria compared with F-Droid Social Network apps" in compare,
-          "comparison page is published with the stated 2026-12-27 snapshot date")
-    check(compare.count("https://f-droid.org/en/packages/") == 50 and
-          "**Peeria**" not in compare and "compare-peeria" in compare and
-          ">Peeria</a>" in compare,
-          "comparison page includes Peeria and all 50 F-Droid Social Network apps")
-    check('href="compare.html"' in read("website/peeria.social/index.html") and
-          'href="compare.html"' in read("website/peeria.social/docs.html") and
-          "compare.html" in read("website/peeria.social/docs.html") and
-          "https://peeria.social/compare.html" in read("website/peeria.net/index.html"),
-          "comparison page is linked from the site navigation/footer, docs and peeria.net")
+    analysis_link = ("https://github.com/antzi/p2pp/blob/master/"
+                     "fdroid/SOCIAL_NETWORK_COMPARISON.md")
+    news_en = read("website/peeria.social/news.html")
+    news_bg = read("website/peeria.social/bg/news.html")
+    check(not (social / "compare.html").exists() and
+          not (social / "bg/compare.html").exists() and
+          "compare.html" not in all_site and
+          "Peeria compared with F-Droid Social Network apps" in news_en and
+          "research snapshot 2026-12-27" in news_en and
+          "all 50 social apps" in news_en and analysis_link in news_en and
+          "Peeria в сравнение с приложенията в Social Network на F-Droid" in news_bg and
+          "изследователски преглед 2026-12-27" in news_bg and
+          "всички 50 социални приложения" in news_bg and analysis_link in news_bg,
+          "F-Droid comparison is published only as a dated post in the news section")
 
     system_id = "aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681"
     contact_uri = "peeria://contact/v1/" + system_id
@@ -123,7 +123,7 @@ def main() -> int:
               f"peeria.social/{page} links the official contact card")
 
     # Multilingual sites, news and anonymous language-preference collection.
-    for page in ["index", "download", "contact", "compare", "docs", "privacy",
+    for page in ["index", "download", "contact", "docs", "privacy",
                  "disclaimer", "news", "freedom"]:
         en = read(f"website/peeria.social/{page}.html")
         bg = read(f"website/peeria.social/bg/{page}.html")
@@ -173,6 +173,24 @@ def main() -> int:
           "no IP addresses" in read("website/lang-pref-server.py"),
           "anonymous language preference collector stores aggregate counts only")
 
+    header_pages = (list(social.glob("*.html")) +
+                    list((social / "bg").glob("*.html")) +
+                    [net / "index.html", net / "bg/index.html"])
+    for page in header_pages:
+        text = page.read_text(encoding="utf-8")
+        header = text.split("<header", 1)[1].split("</header>", 1)[0]
+        nav = header.split('<nav class="nav-links"', 1)[1].split("</nav>", 1)[0]
+        lang_pos = header.find('class="lang-picker"')
+        check('class="brand-cluster"' in header and
+              'class="github"' in header and
+              header.find('class="brand-cluster"') < header.find('class="github"') <
+              header.find('<nav class="nav-links"') and
+              "lang-picker" not in nav and
+              "github" not in nav.lower() and
+              "disclaimer.html" not in nav and
+              "compare.html" not in nav and
+              lang_pos > header.find("</nav>"),
+              f"{page.relative_to(ROOT)} header puts GitHub next to Peeria and the language selector top right")
     caddy_http = read("website/vps/Caddyfile.http")
     caddy_tls = read("website/vps/Caddyfile")
     check("/api/lang/*" in caddy_http and

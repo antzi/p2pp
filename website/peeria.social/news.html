@@ -13,10 +13,12 @@
 <body>
 <header class="site-header">
   <div class="wrap nav">
-    <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
-    <nav class="nav-links" aria-label="Main navigation">
-      <a href="index.html">Home</a><a href="news.html" aria-current="page">News</a><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="compare.html">Compare</a><a href="docs.html">Docs</a><a href="privacy.html">Security &amp; privacy</a><a href="disclaimer.html">Legal</a><label class="lang-picker"><select data-lang-select aria-label="Language / Език"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
-    </nav>
+    <div class="brand-cluster">
+      <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
+      <a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </div>
+    <nav class="nav-links" aria-label="Main navigation"><a href="index.html">Home</a><a href="news.html" aria-current="page">News</a><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="docs.html">Docs</a><a href="privacy.html">Security &amp; privacy</a></nav>
+    <label class="lang-picker"><select data-lang-select aria-label="Language / Език"><option value="en">English</option><option value="bg">Български</option></select></label>
   </div>
 </header>
 <main>
@@ -50,10 +52,18 @@
       </article>
       <article class="news-item">
         <time datetime="2026-12-27">2026-12-27</time>
-        <h2>Openness, safety and comparisons</h2>
+        <h2>Peeria compared with F-Droid Social Network apps</h2>
+        <ul>
+          <li>We published a dated comparison (research snapshot 2026-12-27) of Peeria against all 50 social apps listed in the F-Droid Social Network category.</li>
+          <li>The comparison looks at accounts, federation, end-to-end encryption, openness and other differences in plain language.</li>
+          <li>The full research notes are published in the project repository: <a href="https://github.com/antzi/p2pp/blob/master/fdroid/SOCIAL_NETWORK_COMPARISON.md">F-Droid Social Network comparison</a>.</li>
+        </ul>
+      </article>
+      <article class="news-item">
+        <time datetime="2026-12-27">2026-12-27</time>
+        <h2>Openness and safety</h2>
         <ul>
           <li>A legal disclaimer explains that Peeria is provided “as is”, without warranty, and that users are responsible for how they use the app and for the content they share.</li>
-          <li>A comparison page shows Peeria next to all 50 social apps listed in the F-Droid Social Network category, with a clear research date.</li>
           <li>The public websites now use encrypted HTTPS connections.</li>
         </ul>
       </article>
@@ -111,7 +121,7 @@
 <footer class="site-footer">
   <div class="wrap footer-grid">
     <div><a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Your people. Your media. Your network — nobody else's.</p></div>
-    <div class="footer-links"><a href="index.html">Home</a><a href="news.html">News</a><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="compare.html">Compare F-Droid</a><a href="docs.html">Docs</a><a href="privacy.html">Security &amp; privacy</a><a href="freedom.html">Free software &amp; freedom</a><a href="ai-disclosure.html">AI disclosure</a><a href="disclaimer.html">Legal disclaimer</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+    <div class="footer-links"><a href="index.html">Home</a><a href="news.html">News</a><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="docs.html">Docs</a><a href="privacy.html">Security &amp; privacy</a><a href="freedom.html">Free software &amp; freedom</a><a href="ai-disclosure.html">AI disclosure</a><a href="disclaimer.html">Legal disclaimer</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
   </div>
 </footer>
 </body>

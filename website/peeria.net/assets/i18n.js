@@ -9,7 +9,6 @@
     index: "index.html",
     download: "download.html",
     contact: "contact.html",
-    compare: "compare.html",
     docs: "docs.html",
     privacy: "privacy.html",
     disclaimer: "disclaimer.html",
