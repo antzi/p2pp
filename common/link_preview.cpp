@@ -204,11 +204,12 @@ std::string lowerHost(const std::string &host)
 {
     std::string h = lower(host);
     if (h.rfind("www.", 0) == 0) h = h.substr(4);
+    if (h.rfind("mobile.", 0) == 0 && h.size() > 7) h = h.substr(7);
     if (h.rfind("m.", 0) == 0 && h.size() > 2) h = h.substr(2);
     return h;
 }
 
-void setPlatform(LinkPreviewData &out, const LinkPlatform &p)
+void applyPlatformImpl(LinkPreviewData &out, const LinkPlatform &p)
 {
     if (out.platform.empty()) {
         out.platform = p.id;
@@ -217,8 +218,13 @@ void setPlatform(LinkPreviewData &out, const LinkPlatform &p)
         out.embed_url = p.embed_url;
         out.direct_media = p.direct_media;
     }
-    if (!p.media_kind.empty() && (out.media_kind.empty() || out.media_kind == "page"))
+    out.social = out.social || p.social;
+    if (p.social) {
+        out.media_kind = "page";
+    } else if (!p.media_kind.empty() &&
+               (out.media_kind.empty() || out.media_kind == "page")) {
         out.media_kind = p.media_kind;
+    }
 }
 
 std::string resolveAgainstBase(const UrlParts &base, const std::string &base_url,
@@ -761,6 +767,119 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
         return finish("twitch", "Twitch", normalizeUrlForCache(url), "", "", "",
                       "https://player.twitch.tv/?video=" + id + "&parent=localhost", "video");
     }
+    auto validNumericId = [](const std::string &id, size_t min_len, size_t max_len) {
+        if (id.size() < min_len || id.size() > max_len) return false;
+        return std::all_of(id.begin(), id.end(), [](char c) {
+            return std::isdigit(static_cast<unsigned char>(c)) != 0;
+        });
+    };
+    if (host == "x.com" || host == "twitter.com") {
+        std::string user, id;
+        for (size_t i = 0; i + 1 < segs.size(); ++i) {
+            if (segs[i] != "status" || !validNumericId(segs[i + 1], 1, 30))
+                continue;
+            id = segs[i + 1];
+            if (i >= 2 && segs[i - 2] == "i" && segs[i - 1] == "web")
+                user = "i";
+            else if (i >= 1 && segs[i - 1] != "i")
+                user = segs[i - 1];
+            else if (i >= 1)
+                user = "i";
+            break;
+        }
+        if (id.empty()) return false;
+        const std::string canonical = "https://x.com/" +
+            (user.empty() ? "i" : user) + "/status/" + id;
+        out.video_id = id;
+        out.social = true;
+        const bool ok = finish("x", "X", canonical, "", "", "", "", "page");
+        out.oembed_url = "https://publish.x.com/oembed?url=" +
+            percentEncode(canonical) + "&omit_script=1&dnt=true&theme=dark";
+        return ok;
+    }
+    if (host == "vm.tiktok.com" || host == "vt.tiktok.com") {
+        out.video_id = "short";
+        const bool ok = finish("tiktok", "TikTok", normalizeUrlForCache(url),
+                               "", "", "", "", "page");
+        out.resolve_redirect = true;
+        out.social = true;
+        return ok;
+    }
+    if (host == "tiktok.com") {
+        std::string user, id;
+        for (size_t i = 0; i + 1 < segs.size(); ++i) {
+            if (segs[i] == "video" && validNumericId(segs[i + 1], 8, 25)) {
+                id = segs[i + 1];
+                if (i >= 1 && !segs[i - 1].empty() && segs[i - 1][0] == '@')
+                    user = segs[i - 1];
+                break;
+            }
+        }
+        if (id.empty() && !segs.empty() && segs[0] == "t" &&
+            segs.size() >= 2 && validNumericId(segs[1], 8, 25))
+            id = segs[1];
+        if (id.empty()) return false;
+        const std::string canonical = "https://www.tiktok.com/" +
+            (user.empty() ? std::string("video/") : user + "/video/") + id;
+        out.video_id = id;
+        out.social = true;
+        const bool ok = finish("tiktok", "TikTok", canonical, "", "", "",
+                               "https://www.tiktok.com/player/v1/" + id +
+                                   "?music_info=1&description=1", "page");
+        out.oembed_url = "https://www.tiktok.com/oembed?url=" +
+            percentEncode(canonical);
+        return ok;
+    }
+    if (host == "instagram.com") {
+        if (segs.size() >= 2 &&
+            (segs[0] == "p" || segs[0] == "reel" || segs[0] == "reels" || segs[0] == "tv") &&
+            validVideoId(segs[1], 4, 80)) {
+            const std::string kind = segs[0] == "reels" ? "reel" : segs[0];
+            const std::string canonical = "https://www.instagram.com/" +
+                kind + "/" + segs[1] + "/";
+            out.video_id = segs[1];
+            out.social = true;
+            const bool ok = finish("instagram", "Instagram", canonical,
+                                   "", "", "", "", "page");
+            out.oembed_url = "https://graph.facebook.com/v27.0/instagram_oembed?url=" +
+                percentEncode(canonical) + "&omitscript=true";
+            return ok;
+        }
+        return false;
+    }
+    if (host == "fb.watch") {
+        if (p.path.empty() || p.path == "/") return false;
+        out.video_id = segs.empty() ? "short" : segs.front();
+        const bool ok = finish("facebook", "Facebook", normalizeUrlForCache(url),
+                               "", "", "", "", "page");
+        out.resolve_redirect = true;
+        out.social = true;
+        return ok;
+    }
+    if (host == "facebook.com") {
+        const std::string canonical = normalizeUrlForCache(url);
+        bool is_video = false;
+        bool is_post = false;
+        for (const std::string &seg : segs) {
+            if (seg == "videos" || seg == "video" || seg == "watch" || seg == "reel")
+                is_video = true;
+            if (seg == "posts" || seg == "permalink.php" || seg == "story.php" ||
+                seg == "photo.php" || seg == "share")
+                is_post = true;
+        }
+        if (p.path.rfind("/permalink.php", 0) == 0 ||
+            p.path.rfind("/story.php", 0) == 0 ||
+            p.path.rfind("/photo.php", 0) == 0)
+            is_post = true;
+        const std::string endpoint = is_video ? "oembed_video"
+            : (is_post ? "oembed_post" : "oembed_page");
+        out.video_id = !segs.empty() ? segs.back() : std::string();
+        out.social = true;
+        const bool ok = finish("facebook", "Facebook", canonical, "", "", "", "", "page");
+        out.oembed_url = "https://graph.facebook.com/v27.0/" + endpoint +
+            "?url=" + percentEncode(canonical);
+        return ok;
+    }
     /* PeerTube-style paths (/w/<id> or /videos/watch/<id>), excluding known
        hosts above. */
     if (!segs.empty()) {
@@ -803,6 +922,12 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
     return false;
 }
 
+void applyPlatform(LinkPreviewData &out, const LinkPlatform &platform)
+{
+    applyPlatformImpl(out, platform);
+    if (platform.social) out.media_kind = "page";
+}
+
 std::string resolveUrl(const std::string &base, const std::string &ref)
 {
     UrlParts parts;
@@ -824,6 +949,19 @@ bool parseOEmbedJson(const std::string &url, const std::string &json,
     out.description = limitString(root.getString("description", ""), 600);
     out.site_name = limitString(root.getString("provider_name",
                                                root.getString("site_name", "")), 120);
+    out.author_name = limitString(root.getString("author_name", ""), 120);
+    out.author_url = root.getString("author_url", "");
+    out.provider_url = root.getString("provider_url", "");
+    out.oembed_type = root.getString("type", "");
+    out.cache_age = root.getInt("cache_age", 0);
+    if (out.cache_age == 0) {
+        const std::string age_text = root.getString("cache_age", "");
+        if (!age_text.empty() && age_text.size() <= 18 &&
+            std::all_of(age_text.begin(), age_text.end(), [](char c) {
+                return std::isdigit(static_cast<unsigned char>(c)) != 0;
+            }))
+            out.cache_age = std::atoll(age_text.c_str());
+    }
     out.image_url = root.getString("thumbnail_url",
                                    root.getString("thumbnailUrl", ""));
     if (out.image_url.empty() && root.get("thumbnail_url")) {
@@ -831,19 +969,50 @@ bool parseOEmbedJson(const std::string &url, const std::string &json,
         if (tv && tv->isString()) out.image_url = tv->string;
     }
     const std::string type = lower(root.getString("type", ""));
+    const std::string html = root.getString("html", "");
+    if (out.description.empty() && !html.empty()) {
+        /* Extract a safe plain-text summary (for example X's blockquote <p>),
+           never storing or executing the provider HTML. */
+        const std::string lhtml = lower(html);
+        size_t pstart = lhtml.find("<p");
+        if (pstart != std::string::npos) {
+            size_t ptag = lhtml.find('>', pstart);
+            size_t pend = ptag == std::string::npos ? std::string::npos
+                                                     : lhtml.find("</p", ptag);
+            if (ptag != std::string::npos && pend != std::string::npos &&
+                pend > ptag + 1) {
+                std::string extracted = stripTags(
+                    html.substr(ptag + 1, pend - ptag - 1));
+                std::string collapsed;
+                bool prev_space = false;
+                for (char c : extracted) {
+                    const bool space = std::isspace(static_cast<unsigned char>(c)) != 0;
+                    if (space && prev_space) continue;
+                    collapsed.push_back(space ? ' ' : c);
+                    prev_space = space;
+                }
+                out.description = limitString(trim(collapsed), 600);
+            }
+        }
+    }
     if (type == "video" || !root.getString("video_url", "").empty() ||
         !root.getString("provider_url", "").empty())
         out.media_kind = "video";
     else if (out.media_kind.empty())
         out.media_kind = "page";
-    if (root.getString("author_name", "").size() > 0 && out.site_name.empty())
-        out.site_name = root.getString("author_name", "");
+    if (!out.author_name.empty() && out.site_name.empty())
+        out.site_name = out.author_name;
     LinkPlatform platform;
     if (detectVideoPlatform(url, platform)) {
-        setPlatform(out, platform);
-        if (out.title.empty()) out.title = platform.label;
+        applyPlatformImpl(out, platform);
+        if (out.social) out.media_kind = "page";
+        if (out.title.empty()) {
+            out.title = out.social && !out.author_name.empty()
+                ? out.author_name : platform.label;
+        }
     }
-    return !out.title.empty() || !out.image_url.empty() || !out.site_name.empty();
+    return !out.title.empty() || !out.description.empty() ||
+           !out.image_url.empty() || !out.site_name.empty();
 }
 
 bool parsePeerTubeJson(const std::string &url, const std::string &json,
@@ -863,7 +1032,7 @@ bool parsePeerTubeJson(const std::string &url, const std::string &json,
     if (!thumb.empty()) out.image_url = resolveUrl(url, thumb);
     out.media_kind = "video";
     LinkPlatform platform;
-    if (detectVideoPlatform(url, platform)) setPlatform(out, platform);
+    if (detectVideoPlatform(url, platform)) applyPlatformImpl(out, platform);
     if (!root.getString("account_name", "").empty()) out.site_name = root.getString("account_name", "");
     return !out.title.empty() || !out.image_url.empty();
 }
@@ -959,7 +1128,12 @@ bool parseHtmlPreview(const std::string &url, const std::string &html,
         out.media_kind = "video";
     LinkPlatform platform;
     if (detectVideoPlatform(url, platform)) {
-        setPlatform(out, platform);
+        applyPlatformImpl(out, platform);
+        if (out.social) {
+            out.media_kind = "page";
+            if (out.title.empty() && !platform.label.empty())
+                out.title = platform.label;
+        }
         if (out.image_url.empty() && !platform.thumbnail_url.empty())
             out.image_url = platform.thumbnail_url;
         if (platform.media_kind == "video" ||

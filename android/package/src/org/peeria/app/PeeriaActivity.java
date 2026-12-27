@@ -559,6 +559,43 @@ public class PeeriaActivity extends QtActivity {
         });
     }
 
+    /** Called from C++ to share a Peeria post card PNG plus portable text. */
+    public static void sharePost(Activity activity, String path, String title,
+                                 String text) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                Intent send = new Intent(Intent.ACTION_SEND);
+                final String cleanTitle = title == null ? "Share Peeria post" : title;
+                if (path != null && !path.isEmpty()) {
+                    File file = new File(path);
+                    if (!file.exists() || file.length() == 0)
+                        throw new IOException("Post card image not found");
+                    Uri uri = FileProvider.getUriForFile(activity,
+                            activity.getPackageName() + ".qtprovider", file);
+                    send.setType("image/png");
+                    send.putExtra(Intent.EXTRA_STREAM, uri);
+                    send.setClipData(ClipData.newRawUri(cleanTitle, uri));
+                    send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } else {
+                    send.setType("text/plain");
+                }
+                if (text != null && !text.isEmpty())
+                    send.putExtra(Intent.EXTRA_TEXT, text);
+                send.putExtra(Intent.EXTRA_TITLE, cleanTitle);
+                send.putExtra(Intent.EXTRA_SUBJECT, cleanTitle);
+                Intent chooser = Intent.createChooser(send, cleanTitle);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivity(chooser);
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not share post", exc);
+                Toast.makeText(activity, "Could not share post",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     /** Called from C++ to share a generated PNG (for example a contact card). */
     public static void shareImage(Activity activity, String path, String title) {
         if (activity == null)
@@ -607,6 +644,7 @@ public class PeeriaActivity extends QtActivity {
         if (payload == null || payload.isEmpty())
             return;
         if (!payload.startsWith("peeria://contact/") &&
+                !payload.startsWith("peeria://post/") &&
                 !payload.startsWith("peeria-pair:"))
             return;
         Log.i("PeeriaActivity", "Received QR deep link (" +

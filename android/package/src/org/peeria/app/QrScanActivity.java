@@ -485,7 +485,11 @@ public class QrScanActivity extends Activity {
         if (viewWidth == 0 || viewHeight == 0)
             return;
         int displayDegrees = currentDisplayDegrees();
-        int rotation = (displayDegrees - sensorOrientation + 360) % 360;
+        // Sensor orientation is the clockwise rotation needed to make the
+        // camera buffer upright in the device's natural orientation. Using
+        // (sensor - display) keeps the live preview upright on portrait
+        // phones; reversing this order rotates the preview 180 degrees.
+        int rotation = (sensorOrientation - displayDegrees + 360) % 360;
         Matrix matrix = new Matrix();
         RectF viewRect = new RectF(0, 0, viewWidth, viewHeight);
         RectF bufferRect = new RectF(0, 0, previewHeight, previewWidth);
@@ -522,7 +526,7 @@ public class QrScanActivity extends Activity {
             if (luma == null)
                 return;
             int displayDegrees = currentDisplayDegrees();
-            int preferred = (displayDegrees - sensorOrientation + 360) % 360;
+            int preferred = (sensorOrientation - displayDegrees + 360) % 360;
             // QR finder patterns are rotationally symmetric, but trying all
             // four right-angle rotations removes any sensor/HAL orientation
             // ambiguity (and makes scanning work even when the phone is held

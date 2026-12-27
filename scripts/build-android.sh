@@ -6,14 +6,14 @@
 #     and the matching desktop Qt host tools for QT_HOST_PATH. Qt 6.10's
 #     prebuilt Android libraries are 16 KB page-size compatible (Play requirement).
 #   - Android SDK with platform 36, build-tools 36.0.0 and NDK 28.2+ (r28c+).
-#   - JDK 17 (Gradle 8.11.1 + Android Gradle Plugin 8.10.1; supports API 36).
+#   - JDK 17+ (Gradle 8.11.1 + Android Gradle Plugin 8.10.1; supports API 36).
 #   - Network access on first build so the Gradle wrapper can fetch Gradle
 #     8.11.1 and AGP 8.10.1 (subsequent builds use the Gradle cache).
 #
 # Environment overrides:
 #   PEERIA_QT_ANDROID   Qt Android kit dir (e.g. .../6.10.2/android_arm64_v8a)
 #   PEERIA_QT_HOST      matching desktop host Qt (default: sibling gcc_64)
-#   PEERIA_JAVA_HOME    JDK 17 home
+#   PEERIA_JAVA_HOME    JDK 17+ home (tested with 17)
 #   ANDROID_SDK_ROOT    Android SDK (default: ~/Android/Sdk)
 #   ANDROID_NDK_ROOT    Android NDK (default: highest dir under SDK/ndk)
 #   PEERIA_ANDROID_KEYSTORE_PATH / PEERIA_ANDROID_KEYSTORE_PASSWORD /
@@ -24,7 +24,10 @@
 #                       every Play Store upload
 #
 # Usage:
-#   scripts/build-android.sh [--build-dir DIR] [--release] [--aab] [--clean] [--help]
+#   scripts/build-android.sh [--build-dir DIR] [--release] [--aab] [--fdroid]
+#                            [--clean] [--help]
+#   --fdroid builds the F-Droid variant (opt-in link previews, no automatic
+#   GitHub update check; release APK is unsigned unless a keystore is supplied).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -32,6 +35,7 @@ BUILD_DIR="$ROOT/build-android"
 BUILD_TYPE="Debug"
 TARGET="apk"
 CLEAN=0
+FDROID=0
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -47,6 +51,7 @@ while [ "$#" -gt 0 ]; do
             ;;
         --release) BUILD_TYPE="Release"; shift ;;
         --aab) TARGET="aab"; shift ;;
+        --fdroid) FDROID=1; shift ;;
         --clean) CLEAN=1; shift ;;
         --help|-h)
             sed -n '2,30p' "$0"
@@ -150,9 +155,15 @@ if [ -z "$JAVA_HOME_USE" ] || [ ! -x "$JAVA_HOME_USE/bin/java" ]; then
 fi
 JAVA_VERSION="$("$JAVA_HOME_USE/bin/java" -version 2>&1 | awk -F'"' '/version/ {print $2; exit}')"
 JAVA_MAJOR="${JAVA_VERSION%%.*}"
-if [ "$JAVA_MAJOR" != "17" ]; then
-    echo "JDK 17 is required for the Android Gradle build; found $JAVA_VERSION at $JAVA_HOME_USE." >&2
-    echo "Set PEERIA_JAVA_HOME=/path/to/jdk-17 and retry." >&2
+case "$JAVA_MAJOR" in
+    ''|*[!0-9]*)
+        echo "Could not determine the Java major version (found '$JAVA_VERSION' at $JAVA_HOME_USE)." >&2
+        exit 1
+        ;;
+esac
+if [ "$JAVA_MAJOR" -lt 17 ]; then
+    echo "JDK 17 or newer is required for the Android Gradle build; found $JAVA_VERSION at $JAVA_HOME_USE." >&2
+    echo "Set PEERIA_JAVA_HOME=/path/to/jdk-17-or-newer and retry." >&2
     exit 1
 fi
 export JAVA_HOME="$JAVA_HOME_USE"
@@ -190,16 +201,25 @@ else
 fi
 echo "Build      : $BUILD_DIR ($BUILD_TYPE, $ABI, $TARGET)"
 echo "Signing    : $SIGNING_STATUS"
+echo "Variant    : $([ "$FDROID" = "1" ] && echo "F-Droid (PEERIA_FDROID=ON)" || echo "standard")"
 
 CMAKE_EXTRA_ARGS=()
-if [ -n "${PEERIA_ANDROID_VERSION_CODE:-}" ]; then
-    case "$PEERIA_ANDROID_VERSION_CODE" in
-        ''|*[!0-9]*)
-            echo "PEERIA_ANDROID_VERSION_CODE must be a positive integer" >&2
+VERSION_CODE="${PEERIA_ANDROID_VERSION_CODE:-}"
+if [ -z "$VERSION_CODE" ] && [ -f "$ROOT/android/version.properties" ]; then
+    VERSION_CODE="$(sed -n 's/^VERSION_CODE=\([0-9][0-9]*\)$/\1/p' \
+        "$ROOT/android/version.properties" | head -1)"
+fi
+if [ -n "$VERSION_CODE" ]; then
+    case "$VERSION_CODE" in
+        ''|0|*[!0-9]*|0*)
+            echo "PEERIA_ANDROID_VERSION_CODE must be a positive integer without leading zeroes" >&2
             exit 2
             ;;
     esac
-    CMAKE_EXTRA_ARGS+=("-DPEERIA_ANDROID_VERSION_CODE=$PEERIA_ANDROID_VERSION_CODE")
+    CMAKE_EXTRA_ARGS+=("-DPEERIA_ANDROID_VERSION_CODE=$VERSION_CODE")
+fi
+if [ "$FDROID" = "1" ]; then
+    CMAKE_EXTRA_ARGS+=("-DPEERIA_FDROID=ON")
 fi
 
 "$QT_ANDROID/bin/qt-cmake" -S "$ROOT" -B "$BUILD_DIR" \

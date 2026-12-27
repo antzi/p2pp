@@ -19,10 +19,12 @@ Rectangle {
     readonly property string errorText: (link && link.error) ? link.error : ""
     readonly property string platform: (link && link.platform) ? link.platform : ""
     readonly property string platformLabel: (link && link.platformLabel) ? link.platformLabel : ""
+    readonly property string authorName: (link && link.authorName) ? link.authorName : ""
     readonly property string mediaKind: (link && link.mediaKind) ? link.mediaKind : "page"
     readonly property bool directMedia: !!(link && link.directMedia)
-    readonly property bool isVideo: mediaKind === "video" ||
-                                      (platform.length > 0 && platform !== "direct")
+    readonly property bool social: !!(link && link.social)
+    readonly property bool isVideo: !social && (mediaKind === "video" ||
+                                      (platform.length > 0 && platform !== "direct"))
     readonly property bool isAudio: mediaKind === "audio"
     readonly property bool hasImage: imageFileUrl.length > 0
 
@@ -104,7 +106,9 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
-                text: root.siteName.length > 0 ? root.siteName : root.host
+                text: (root.siteName.length > 0 ? root.siteName : root.host) +
+                      (root.authorName.length > 0 && root.authorName !== root.title
+                       ? " · " + root.authorName : "")
                 color: theme.textMuted
                 font.pixelSize: 11
                 elide: Text.ElideRight

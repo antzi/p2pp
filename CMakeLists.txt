@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(p2pp VERSION 0.6.2 LANGUAGES C CXX)
+project(p2pp VERSION 0.7.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -11,6 +11,7 @@ include(cmake/dependencies.cmake)
 option(P2PP_NO_DESKTOP "Build only the core daemon library (no Qt6 GUI)" OFF)
 option(P2PP_QML_UI "Build the Peeria Qt Quick/QML desktop application" ON)
 option(P2PP_SERVER "Build the Peeria Node headless server (p2ppd)" ON)
+option(PEERIA_FDROID "Build the F-Droid variant (opt-in link previews, no automatic update check)" OFF)
 
 add_subdirectory(core)
 add_subdirectory(common)

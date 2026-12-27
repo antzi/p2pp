@@ -23,6 +23,7 @@ add_library(peeria_catalog STATIC
     content_sync.cpp
     link_preview.cpp
     qr_payload.cpp
+    post_share.cpp
 )
 
 target_include_directories(peeria_catalog

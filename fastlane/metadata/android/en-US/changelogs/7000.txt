@@ -1,0 +1,1 @@
+Social link previews (X, TikTok, Instagram, Facebook) and Share-To cards/deep links with download links; public peeria.social and peeria.net websites; official Peeria system-identity contact card with signed release announcements; contact-only default feeds with local search; Android QR scanner orientation fix; F-Droid build preparation.

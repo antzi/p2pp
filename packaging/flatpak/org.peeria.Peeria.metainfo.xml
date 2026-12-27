@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-12-27">
+        <description>
+            <p>Social link previews and Share-To release: official oEmbed metadata cards for X/Twitter, TikTok, Instagram and Facebook without automatic third-party embeds; portable Share-To text, card PNGs and peeria://post deep links with download links, cached-preview-only media and restricted-post blocking; contact-only default feed visibility with local search for cached non-contact posts; public peeria.social and peeria.net websites with the official Peeria system-identity contact card; Android QR scanner orientation fix; VPS system identity release announcer; F-Droid build variant and release metadata preparation.</p>
+        </description>
+    </release>
     <release version="0.6.2" date="2026-12-27">
         <description>
             <p>Bugfix release: update checks now use the latest published GitHub Release so a newly tagged build is not advertised before its downloadable assets exist; the release workflow publishes only after all assets upload. Fixed Android Settings/Channels overlap by clipping SwipeView pages and making narrow-screen channel and settings controls wrap safely.</p>

@@ -124,6 +124,9 @@ public:
     explicit CatalogSyncSession(CatalogStore &store) : m_store(store) {}
 
     bool makeHello(CatalogSyncMessage &out, std::string &error) const;
+    /* Advertise only our own feed head instead of every feed cached locally. */
+    bool makeHelloFor(const std::string &author, CatalogSyncMessage &out,
+                      std::string &error) const;
     static CatalogSyncMessage makeHeadUpdate(const FeedHead &head);
 
     bool handleMessage(const CatalogSyncMessage &in, uint64_t now,

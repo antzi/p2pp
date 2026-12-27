@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -388,8 +389,57 @@ def main() -> int:
     check("00-peeria-hardening.conf" in standalone and
           "PermitRootLogin no" in standalone and
           "PasswordAuthentication no" in standalone and
-          "AllowUsers" in standalone,
-          "standalone existing-VPS hardening script writes sshd drop-in")
+          "AllowUsers" in standalone and
+          "--inherit-authorized-keys" in standalone and
+          "--inherit-authorized-keys /root/.ssh/authorized_keys" in installer,
+          "standalone existing-VPS hardening script writes sshd drop-in and preserves root keys")
+
+    # Exercise the real authorized_keys merge helpers (without touching system
+    # state) with existing deploy-user keys, root-only operator keys with SSH
+    # options, duplicates, comments and the new Peeria key.
+    key_with_options = 'from="203.0.113.0/24",restrict ' + KEY_A
+    root_with_options = 'command="/usr/bin/true" ' + KEY_B
+    peeria_key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl peeria-byo-vm"
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td)
+        target_home = tmp / "home" / "deploy" / ".ssh"
+        root_home = tmp / "root" / ".ssh"
+        target_home.mkdir(parents=True)
+        root_home.mkdir(parents=True)
+        target_file = target_home / "authorized_keys"
+        root_file = root_home / "authorized_keys"
+        new_key_file = tmp / "peeria.pub"
+        missing_inherit = tmp / "missing-authorized_keys"
+        empty_inherit = tmp / "empty-authorized_keys"
+        empty_inherit.write_text("", encoding="utf-8")
+        out_file = tmp / "merged-authorized_keys"
+        target_file.write_text(
+            "# existing deploy comment\n" + key_with_options + "\n"
+            + KEY_A + "\n", encoding="utf-8")
+        root_file.write_text(
+            "# existing root comment\n" + root_with_options + "\n"
+            + key_with_options + "\n", encoding="utf-8")
+        new_key_file.write_text(KEY_A + "\n" + peeria_key + "\n",
+                                encoding="utf-8")
+        bash = f"""
+set -euo pipefail
+source {shlex.quote(str(SCRIPTS / 'harden-peeria-vps.sh'))}
+INHERIT_AUTH_FILES=({shlex.quote(str(root_file))} {shlex.quote(str(missing_inherit))} {shlex.quote(str(empty_inherit))})
+SSH_KEY_FILES=({shlex.quote(str(new_key_file))})
+merge_authorized_keys {shlex.quote(str(out_file))} {shlex.quote(str(target_file))}
+"""
+        merged = subprocess.run(["bash", "-c", bash], capture_output=True,
+                                text=True)
+        lines = out_file.read_text(encoding="utf-8").splitlines() if out_file.exists() else []
+        check(merged.returncode == 0 and lines == [
+                  key_with_options, KEY_A, root_with_options, peeria_key],
+              "authorized_keys merge preserves existing deploy/root keys and options plus Peeria key")
+        check("# existing" not in out_file.read_text(encoding="utf-8"),
+              "authorized_keys merge skips comments and de-duplicates key lines")
+        check("If root only had a password" in standalone and
+              "byo_vm_ed25519" in standalone and
+              "nothing to migrate" in standalone,
+              "hardening output explains deploy user + generated key for password-only root logins")
 
     print("test_vps_hardening: all checks passed")
     return 0

@@ -27,6 +27,8 @@ struct LinkPlatform {
     std::string api_url;
     std::string embed_url;
     bool direct_media = false;
+    bool social = false;      /* social-network post/page card (not direct media) */
+    bool resolve_redirect = false; /* short link must be safely resolved first */
     std::string media_kind;  /* video | audio | page */
 };
 
@@ -46,7 +48,13 @@ struct LinkPreviewData {
     std::string platform_label;
     std::string video_id;
     std::string embed_url;
+    std::string author_name;
+    std::string author_url;
+    std::string provider_url;
+    std::string oembed_type;
+    long long cache_age = 0;
     bool direct_media = false;
+    bool social = false;
 };
 
 /* Extract http(s) links from arbitrary UTF-8 text. */
@@ -75,8 +83,9 @@ std::string percentDecode(const std::string &text);
 std::string escapeHtml(const std::string &text);
 std::string linkifyHtml(const std::string &text);
 
-/* Detect known video platforms / direct media URLs. */
+/* Detect known video/social platforms / direct media URLs. */
 bool detectVideoPlatform(const std::string &url, LinkPlatform &out);
+void applyPlatform(LinkPreviewData &out, const LinkPlatform &platform);
 
 /* Parse oEmbed/PeerTube JSON and OpenGraph/Twitter/<title> HTML metadata. */
 bool parseOEmbedJson(const std::string &url, const std::string &json,

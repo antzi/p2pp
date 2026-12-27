@@ -27,6 +27,15 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_byo_vm_helper
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_byo_vm_helper.py)
     set_tests_properties(test_byo_vm_helper PROPERTIES TIMEOUT 180)
+    add_test(NAME test_website
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_website.py)
+    set_tests_properties(test_website PROPERTIES TIMEOUT 30)
+    add_test(NAME test_release_announcer
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_release_announcer.py)
+    set_tests_properties(test_release_announcer PROPERTIES TIMEOUT 60)
+    add_test(NAME test_fdroid
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_fdroid.py)
+    set_tests_properties(test_fdroid PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)
@@ -36,6 +45,10 @@ add_test(NAME test_link_preview COMMAND test_link_preview)
 add_executable(test_qr_payload test_qr_payload.cpp)
 target_link_libraries(test_qr_payload PRIVATE peeria_catalog)
 add_test(NAME test_qr_payload COMMAND test_qr_payload)
+
+add_executable(test_post_share test_post_share.cpp)
+target_link_libraries(test_post_share PRIVATE peeria_catalog)
+add_test(NAME test_post_share COMMAND test_post_share)
 
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
@@ -209,6 +222,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_contact_sharing.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_contact_sharing PROPERTIES TIMEOUT 180)
+            add_test(NAME test_feed_visibility
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_feed_visibility.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_feed_visibility PROPERTIES TIMEOUT 180)
             add_test(NAME test_retention_api
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_api.py
                         $<TARGET_FILE:p2ppd>)

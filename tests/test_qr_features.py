@@ -20,17 +20,17 @@ def read(rel: str) -> str:
 
 
 def main() -> int:
-    check(read("VERSION").strip() == "0.6.2" and
-          "VERSION 0.6.2" in read("CMakeLists.txt") and
-          '#define PEERIA_VERSION "0.6.2"' in read("desktop-qml/src/main.cpp") and
-          '#define PEERIA_VERSION "0.6.2"' in read("android/src/main.cpp") and
-          '#define PEERIA_VERSION "0.6.2"' in read("server/src/api.cpp") and
-          '#define PEERIA_VERSION "0.6.2"' in read("server/src/node.cpp") and
-          '#define PEERIA_VERSION "0.6.2"' in read("server/src/main.cpp") and
-          "0.6.2" in read("server/web/index.html") and
-          'release version="0.6.2"' in read(
+    check(read("VERSION").strip() == "0.7.0" and
+          "VERSION 0.7.0" in read("CMakeLists.txt") and
+          '#define PEERIA_VERSION "0.7.0"' in read("desktop-qml/src/main.cpp") and
+          '#define PEERIA_VERSION "0.7.0"' in read("android/src/main.cpp") and
+          '#define PEERIA_VERSION "0.7.0"' in read("server/src/api.cpp") and
+          '#define PEERIA_VERSION "0.7.0"' in read("server/src/node.cpp") and
+          '#define PEERIA_VERSION "0.7.0"' in read("server/src/main.cpp") and
+          "0.7.0" in read("server/web/index.html") and
+          'release version="0.7.0"' in read(
               "packaging/flatpak/org.peeria.Peeria.metainfo.xml"),
-          "release version 0.6.2 is wired across desktop, server, Android and Web UI")
+          "release version 0.7.0 is wired across desktop, server, Android and Web UI")
 
     check((ROOT / "third_party/qrcodegen/qrcodegen.hpp").is_file() and
           (ROOT / "third_party/qrcodegen/qrcodegen.cpp").is_file() and
@@ -86,6 +86,9 @@ def main() -> int:
           "app.shareContactCard" in profile and
           "app.scanQrCode(\"contact\")" in people and
           "app.scanQrCode(\"contact\")" in contact_dialog and
+          'peeria://contact/v1/' in contact_dialog and
+          "maximumLength: 1024" in contact_dialog and
+          "linkMatch" in contact_dialog and
           "openContactFromQr" in people and
           "onContactQrScanned" in main_qml and
           "app.scanQrCode(\"pair\")" in onboarding and
@@ -155,8 +158,8 @@ def main() -> int:
           "QrScanActivity" in read("android/README.md") and
           "CAMERA" in read("android/play-store/console-declarations.md") and
           "QR scanner" in read("android/play-store/privacy-policy.md") and
-          "## 0.6.2" in read("CHANGELOG.md"),
-          "QR contact/pairing formats, Android permissions and 0.6.2 changelog are documented")
+          "## 0.7.0" in read("CHANGELOG.md"),
+          "QR contact/pairing formats, Android permissions and 0.7.0 changelog are documented")
 
     check((ROOT / "tests/test_qr_pairing_contacts.py").is_file() and
           "test_qr_pairing_contacts" in read("tests/CMakeLists.txt") and
@@ -190,10 +193,15 @@ def main() -> int:
           "discoveredContactNames" in read("desktop-qml/src/app_controller.cpp") and
           "updatePostStats" in read("desktop-qml/src/app_controller.cpp") and
           "Theme_DeviceDefault_NoActionBar" in scanner and
+          "int rotation = (sensorOrientation - displayDegrees + 360) % 360" in scanner and
+          "int preferred = (sensorOrientation - displayDegrees + 360) % 360" in scanner and
+          "(displayDegrees - sensorOrientation" not in scanner and
           "rotations" in scanner and "scheduleCameraRetry" in scanner,
           "identity-anchor migration UI, optimistic assessments, profile-derived contact names and scanner fixes are wired")
-    check(read("VERSION").strip() == "0.6.2",
-          "release 0.6.2 version marker is ready")
+    check(read("VERSION").strip() == "0.7.0" and
+          "VERSION_NAME=0.7.0" in read("android/version.properties") and
+          "VERSION_CODE=7000" in read("android/version.properties"),
+          "release 0.7.0 version markers are ready")
 
     print("test_qr_features: all checks passed")
     return 0

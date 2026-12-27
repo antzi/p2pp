@@ -11,6 +11,7 @@
 #include "byo_vm_client.h"
 #include "qr_payload.h"
 #include "qr_share.h"
+#include "post_share.h"
 #include "hashtags.h"
 #include "peer_policy.h"
 #include "moderation.h"
@@ -19,7 +20,7 @@
 #include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.6.2"
+#define PEERIA_VERSION "0.7.0"
 #endif
 
 #include <QClipboard>
@@ -916,10 +917,15 @@ AppController::AppController(QObject *parent)
     } else {
         startCoreAfterOnboarding();
     }
+#ifdef PEERIA_FDROID
+    m_versionCheckStatus = QStringLiteral("Updates are managed by F-Droid");
+    emit versionCheckChanged();
+#else
     if (qEnvironmentVariable("PEERIA_DISABLE_UPDATE_CHECK") != QLatin1String("1")) {
         QTimer::singleShot(m_onboardingRequired ? 4000 : 1500, this,
                            &AppController::checkForUpdates);
     }
+#endif
 }
 
 AppController::~AppController()
@@ -1070,6 +1076,202 @@ void AppController::shareContactCard()
 #endif
 }
 
+static QImage loadPostSharePreview(const QVariantMap &post)
+{
+    if (!post.isEmpty()) {
+        const QVariantList links = post.value(QStringLiteral("links")).toList();
+        for (const QVariant &v : links) {
+            const QVariantMap link = v.toMap();
+            QString image = link.value(QStringLiteral("imageFileUrl")).toString();
+            if (image.isEmpty())
+                continue;
+            if (image.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+                image = QUrl(image).toLocalFile();
+            if (QFileInfo(image).isFile()) {
+                QImage img(image);
+                if (!img.isNull())
+                    return img;
+            }
+        }
+        const QVariantList media = post.value(QStringLiteral("media")).toList();
+        for (const QVariant &v : media) {
+            const QVariantMap m = v.toMap();
+            if (m.value(QStringLiteral("kind")).toString() != QLatin1String("image") ||
+                !m.value(QStringLiteral("available")).toBool())
+                continue;
+            QString path = m.value(QStringLiteral("filePath")).toString();
+            if (path.isEmpty()) {
+                const QString fileUrl = m.value(QStringLiteral("fileUrl")).toString();
+                if (fileUrl.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+                    path = QUrl(fileUrl).toLocalFile();
+            }
+            if (!path.isEmpty() && QFileInfo(path).isFile()) {
+                QImage img(path);
+                if (!img.isNull())
+                    return img;
+            }
+        }
+    }
+    return QImage();
+}
+
+static QImage buildPostShareCardImage(const QVariantMap &info,
+                                      const QVariantMap &post)
+{
+    return peeria_share::renderPostCard(
+        info.value(QStringLiteral("authorName")).toString(),
+        info.value(QStringLiteral("authorPk")).toString(),
+        info.value(QStringLiteral("text")).toString(),
+        info.value(QStringLiteral("timestampText")).toString(),
+        info.value(QStringLiteral("uri")).toString(),
+        info.value(QStringLiteral("downloadUrl")).toString(),
+        loadPostSharePreview(post));
+}
+
+QVariantMap AppController::postShareInfo(const QString &postId) const
+{
+    const QString cleanId = lowerStr(postId.trimmed());
+    QVariantMap info;
+    info.insert(QStringLiteral("postId"), cleanId);
+    info.insert(QStringLiteral("shareable"), false);
+    info.insert(QStringLiteral("downloadUrl"),
+                QString::fromLatin1(peeria::share::kPeeriaDownloadUrl));
+    if (!peeria::qr::isHex(cleanId.toStdString(), 64)) {
+        info.insert(QStringLiteral("reason"),
+                    QStringLiteral("This post cannot be shared because its ID is invalid."));
+        return info;
+    }
+    const QVariantMap post = postDetail(cleanId);
+    if (post.isEmpty() || post.value(QStringLiteral("id")).toString().isEmpty()) {
+        info.insert(QStringLiteral("reason"),
+                    QStringLiteral("This post is not available locally."));
+        return info;
+    }
+    const QString authorPk = lowerStr(post.value(QStringLiteral("authorPk")).toString());
+    const QString policy = post.value(QStringLiteral("commentPolicy"),
+                                      QStringLiteral("anyone")).toString();
+    const bool validIds = peeria::qr::isHex(authorPk.toStdString(), 64) &&
+                          peeria::qr::isHex(cleanId.toStdString(), 64);
+    const bool shareable = validIds &&
+        peeria::share::isPostExternallyShareable(policy.toStdString());
+    const QString authorName = post.value(QStringLiteral("authorName")).toString();
+    const QString text = post.value(QStringLiteral("text")).toString();
+    const qint64 ts = post.value(QStringLiteral("timestamp")).toLongLong();
+    const QString timestampText = ts > 0
+        ? QDateTime::fromSecsSinceEpoch(ts).toString(QStringLiteral("yyyy-MM-dd HH:mm"))
+        : QString();
+    info.insert(QStringLiteral("authorPk"), authorPk);
+    info.insert(QStringLiteral("authorName"), authorName);
+    info.insert(QStringLiteral("text"), text);
+    info.insert(QStringLiteral("timestamp"), ts);
+    info.insert(QStringLiteral("timestampText"), timestampText);
+    info.insert(QStringLiteral("commentPolicy"), policy);
+    info.insert(QStringLiteral("shareable"), shareable);
+    info.insert(QStringLiteral("uri"),
+                QString::fromStdString(peeria::qr::makePostUri(
+                    authorPk.toStdString(), cleanId.toStdString())));
+    info.insert(QStringLiteral("shareText"),
+                QString::fromStdString(peeria::share::buildPostShareText(
+                    authorName.toStdString(), authorPk.toStdString(),
+                    text.toStdString(), timestampText.toStdString(),
+                    cleanId.toStdString())));
+    if (!shareable) {
+        info.insert(QStringLiteral("reason"),
+                    QStringLiteral("Restricted-audience posts cannot be shared outside Peeria."));
+    }
+    return info;
+}
+
+void AppController::copyPostShareText(const QString &postId)
+{
+    const QVariantMap info = postShareInfo(postId);
+    if (!info.value(QStringLiteral("shareable")).toBool()) {
+        QString reason = info.value(QStringLiteral("reason")).toString();
+        if (reason.isEmpty())
+            reason = QStringLiteral("This post cannot be shared externally");
+        toast(reason);
+        return;
+    }
+    copyText(info.value(QStringLiteral("shareText")).toString());
+}
+
+bool AppController::savePostShareCardTo(const QString &postId,
+                                        const QString &targetUrl)
+{
+    const QVariantMap info = postShareInfo(postId);
+    if (!info.value(QStringLiteral("shareable")).toBool()) {
+        QString reason = info.value(QStringLiteral("reason")).toString();
+        if (reason.isEmpty())
+            reason = QStringLiteral("This post cannot be shared externally");
+        toast(reason);
+        return false;
+    }
+    QString target = targetUrl.trimmed();
+    if (target.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        target = QUrl(target).toLocalFile();
+    if (target.isEmpty())
+        return false;
+    if (QFileInfo(target).suffix().isEmpty())
+        target += QStringLiteral(".png");
+    const QVariantMap post = postDetail(info.value(QStringLiteral("postId")).toString());
+    const QImage card = buildPostShareCardImage(info, post);
+    if (card.isNull() || !peeria_share::saveQrSharePng(card, target)) {
+        toast(QStringLiteral("Could not create post share card"));
+        return false;
+    }
+    toast(QStringLiteral("Post card saved"));
+    return true;
+}
+
+void AppController::sharePostCard(const QString &postId)
+{
+    const QVariantMap info = postShareInfo(postId);
+    if (!info.value(QStringLiteral("shareable")).toBool()) {
+        QString reason = info.value(QStringLiteral("reason")).toString();
+        if (reason.isEmpty())
+            reason = QStringLiteral("This post cannot be shared externally");
+        toast(reason);
+        return;
+    }
+    const QString cleanId = info.value(QStringLiteral("postId")).toString();
+    const QVariantMap post = postDetail(cleanId);
+    const QImage card = buildPostShareCardImage(info, post);
+    if (card.isNull()) {
+        toast(QStringLiteral("Could not create post share card"));
+        return;
+    }
+#ifdef Q_OS_ANDROID
+    const QString path = m_dataDir + QStringLiteral("/share/peeria-post-") +
+                         cleanId + QStringLiteral(".png");
+    if (!peeria_share::saveQrSharePng(card, path)) {
+        toast(QStringLiteral("Could not create post share card"));
+        return;
+    }
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Sharing requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject pathStr = QJniObject::fromString(path);
+    QJniObject titleStr = QJniObject::fromString(QStringLiteral("Share Peeria post"));
+    QJniObject textStr = QJniObject::fromString(
+        info.value(QStringLiteral("shareText")).toString());
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity",
+        "sharePost",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        context, pathStr.object<jstring>(), titleStr.object<jstring>(),
+        textStr.object<jstring>());
+#else
+    const QString target = QFileDialog::getSaveFileName(
+        nullptr, QStringLiteral("Save post share card"),
+        QDir::homePath() + QStringLiteral("/peeria-post-card.png"),
+        QStringLiteral("PNG image (*.png)"));
+    if (!target.isEmpty())
+        savePostShareCardTo(cleanId, target);
+#endif
+}
+
 bool AppController::contactExists(const QString &pkHex) const
 {
     const QString key = pkHex.trimmed().toLower();
@@ -1113,6 +1315,23 @@ void AppController::onAndroidQrScanned(const QString &payload,
         toast(QString::fromStdString(parsed.error.empty()
                                          ? "Unrecognized QR code"
                                          : parsed.error));
+        return;
+    }
+    if (parsed.type == peeria::qr::Payload::Type::Post) {
+        if (!parsed.error.empty()) {
+            toast(QString::fromStdString(parsed.error));
+            return;
+        }
+        const QString postId = QString::fromStdString(parsed.post_id);
+        const QString authorPk = QString::fromStdString(parsed.identity_id);
+        const QVariantMap detail = postDetail(postId);
+        if (!detail.isEmpty() &&
+            detail.value(QStringLiteral("authorPk")).toString().toLower() == authorPk) {
+            emit postLinkOpenRequested(postId);
+            return;
+        }
+        toast(QStringLiteral(
+            "This post is not available on this device yet. Open its preview or ask the author to re-share it from Peeria."));
         return;
     }
     if (parsed.type == peeria::qr::Payload::Type::Contact) {
@@ -2382,6 +2601,7 @@ void AppController::refreshFeed()
             }, Qt::QueuedConnection);
             return;
         }
+        QSet<QString> explicitChannelIds;
         if (!enabledChannelTags.isEmpty()) {
             QSet<std::string> seenIds;
             for (const cat::FeedEntry &e : entries)
@@ -2398,6 +2618,7 @@ void AppController::refreshFeed()
                         catalog.identity().identity_pk))
                     continue;
                 for (const cat::FeedEntry &e : channelEntries) {
+                    explicitChannelIds.insert(QString::fromStdString(e.id));
                     if (seenIds.contains(e.id))
                         continue;
                     seenIds.insert(e.id);
@@ -2421,6 +2642,31 @@ void AppController::refreshFeed()
                                                  QString::fromStdString(e.author));
                                          }),
                           entries.end());
+        }
+        QSet<QString> contactSharedPostIds;
+        for (const cat::FeedEntry &e : entries) {
+            if (!(e.kind == "post" || e.kind == "repost" || e.kind.empty()))
+                continue;
+            const QString author = QString::fromStdString(e.author);
+            if (author != selfPk && !contactNames.contains(author))
+                continue;
+            if (!e.repost_of.empty())
+                contactSharedPostIds.insert(
+                    QString::fromStdString(e.repost_of).toLower());
+            if (!e.extra.empty()) {
+                QJsonParseError perr;
+                const QJsonDocument doc = QJsonDocument::fromJson(
+                    QByteArray::fromStdString(e.extra), &perr);
+                if (perr.error == QJsonParseError::NoError && doc.isObject()) {
+                    const QJsonArray ids = doc.object()
+                        .value(QStringLiteral("embedded_ids")).toArray();
+                    for (const QJsonValue &iv : ids) {
+                        const QString id = iv.toString().toLower();
+                        if (peeria::catalog::isHex(id.toStdString(), 64))
+                            contactSharedPostIds.insert(id);
+                    }
+                }
+            }
         }
         {
             QStringList newChannelRaws;
@@ -3162,10 +3408,14 @@ void AppController::refreshFeed()
                     postTags.append(QString::fromStdString(tag));
             }
             st.insert(QStringLiteral("hashtags"), postTags);
-            st.insert(QStringLiteral("commentPolicy"),
-                      QString::fromStdString(peeria::peer::audiencePolicyName(
-                          pmeta.has_comment_policy ? pmeta.comment_policy
-                                                   : peeria::peer::defaultCommentPolicy())));
+            const QString commentPolicyName = QString::fromStdString(
+                peeria::peer::audiencePolicyName(
+                    pmeta.has_comment_policy ? pmeta.comment_policy
+                                             : peeria::peer::defaultCommentPolicy()));
+            st.insert(QStringLiteral("commentPolicy"), commentPolicyName);
+            st.insert(QStringLiteral("externalShareable"),
+                      peeria::share::isPostExternallyShareable(
+                          commentPolicyName.toStdString()));
             st.insert(QStringLiteral("discoverable"),
                       pmeta.has_discoverable && pmeta.discoverable);
             const auto rc = reactionCounts.constFind(post.id);
@@ -3263,6 +3513,17 @@ void AppController::refreshFeed()
                           return a.timestamp > b.timestamp;
                       return a.id > b.id;
                   });
+        QVector<FeedPost> allPosts = posts;
+        QVector<FeedPost> visiblePosts;
+        visiblePosts.reserve(allPosts.size());
+        for (const FeedPost &post : allPosts) {
+            const bool trustedAuthor =
+                post.self || contactNames.contains(post.authorPk);
+            if (trustedAuthor || explicitChannelIds.contains(post.id) ||
+                contactSharedPostIds.contains(post.id)) {
+                visiblePosts.append(post);
+            }
+        }
 
         QVector<ContactShareEntry> contactShares;
         QVector<QPair<QString, QByteArray>> directoriesToApply;
@@ -3519,10 +3780,11 @@ void AppController::refreshFeed()
             }
         }
         QMetaObject::invokeMethod(this,
-            [this, posts, refs, sharedMedia, chatMediaInfo, selfProfileEntryId,
-             catalogCollections, contactShares, directoriesToApply,
-             discoveredContactNames, profileNames, moderationActionsByPost,
-             moderationGrantsByPost, moderationAuditList, channelBlockList,
+            [this, allPosts, visiblePosts, refs, sharedMedia, chatMediaInfo,
+             selfProfileEntryId, catalogCollections, contactShares,
+             directoriesToApply, discoveredContactNames, profileNames,
+             moderationActionsByPost, moderationGrantsByPost,
+             moderationAuditList, channelBlockList,
              channelBlockRawList]() mutable {
                 m_feedPending = false;
                 for (const auto &pair : directoriesToApply)
@@ -3563,7 +3825,10 @@ void AppController::refreshFeed()
                     emit profilePublishedChanged();
                 }
                 m_torrents->replaceCatalogCollections(catalogCollections);
-                for (FeedPost &post : posts) {
+                m_catalogAllPosts.clear();
+                for (const FeedPost &post : allPosts)
+                    m_catalogAllPosts.insert(post.id, post);
+                for (FeedPost &post : visiblePosts) {
                     post.links = previewLinksForText(post.text);
                     for (int ei = 0; ei < post.embedded.size(); ++ei) {
                         QVariantMap emb = post.embedded.at(ei).toMap();
@@ -3615,7 +3880,7 @@ void AppController::refreshFeed()
                     m_core->refreshContacts();
                     scheduleOwnStateSync();
                 }
-                m_feed->setPosts(posts);
+                m_feed->setPosts(visiblePosts);
                 rebuildConversation();
                 if (m_feedRefreshQueued) {
                     m_feedRefreshQueued = false;
@@ -3700,14 +3965,20 @@ void AppController::setLinkPreviewsEnabled(bool enabled)
 
 void AppController::loadLinkPreviewSettings()
 {
+#ifdef PEERIA_FDROID
+    /* F-Droid builds are opt-in for link previews so opening the app does not
+       automatically contact third-party sites before the user enables it. */
+    m_linkPreviewsEnabled = false;
+#else
     m_linkPreviewsEnabled = true;
+#endif
     QFile f(m_dataDir + QStringLiteral("/link_previews.json"));
     if (f.open(QIODevice::ReadOnly)) {
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(f.readAll(), &err);
         if (err.error == QJsonParseError::NoError && doc.isObject() &&
             doc.object().contains(QStringLiteral("enabled")))
-            m_linkPreviewsEnabled = doc.object().value(QStringLiteral("enabled")).toBool(true);
+            m_linkPreviewsEnabled = doc.object().value(QStringLiteral("enabled")).toBool(m_linkPreviewsEnabled);
     }
     if (m_linkPreviewService)
         m_linkPreviewService->setEnabled(m_linkPreviewsEnabled);
@@ -3847,6 +4118,13 @@ void AppController::checkForUpdates()
 {
     if (m_versionCheckBusy)
         return;
+#ifdef PEERIA_FDROID
+    if (qEnvironmentVariable("PEERIA_VERSION_CHECK_URL").trimmed().isEmpty()) {
+        m_versionCheckStatus = QStringLiteral("Updates are managed by F-Droid");
+        emit versionCheckChanged();
+        return;
+    }
+#endif
     m_versionCheckBusy = true;
     m_versionCheckStatus = QStringLiteral("Checking for updates…");
     emit versionCheckChanged();
@@ -7240,16 +7518,20 @@ void AppController::searchAll(const QString &query, const QString &scope)
         m_searchBusy = true;
         emit searchBusyChanged();
     }
-    QSet<QString> visiblePostIds;
     const QSet<QString> blockedPeers = m_blockedPeers;
-    QVector<FeedPost> visiblePosts = m_feed ? m_feed->posts() : QVector<FeedPost>();
-    for (const FeedPost &p : visiblePosts)
-        visiblePostIds.insert(p.id);
+    QVector<FeedPost> searchablePosts;
+    for (auto it = m_catalogAllPosts.constBegin();
+         it != m_catalogAllPosts.constEnd(); ++it)
+        searchablePosts.append(it.value());
+    if (searchablePosts.isEmpty() && m_feed)
+        searchablePosts = m_feed->posts();
 
     if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
         QVariantList results;
         const QString needle = q.toLower();
-        for (const FeedPost &p : visiblePosts) {
+        for (const FeedPost &p : searchablePosts) {
+            if (blockedPeers.contains(p.authorPk))
+                continue;
             const QString hay = (p.text + QStringLiteral(" ") + p.title + QStringLiteral(" ") +
                                  p.authorName).toLower();
             if (!hay.contains(needle))
@@ -7274,7 +7556,7 @@ void AppController::searchAll(const QString &query, const QString &scope)
     }
 
     m_core->postCatalogAction(
-        [this, q, scope, serial, visiblePostIds, visiblePosts, blockedPeers](
+        [this, q, scope, serial, searchablePosts, blockedPeers](
             p2pp_daemon_t *, cat::CatalogClient &catalog) mutable {
             std::vector<cat::SearchResult> postHits;
             std::vector<cat::SearchResult> commentHits;
@@ -7317,18 +7599,54 @@ void AppController::searchAll(const QString &query, const QString &scope)
                         catalog.identity().identity_pk);
                 }
             }
+            QHash<QString, FeedPost> extraPosts;
+            QSet<QString> knownSearchIds;
+            for (const FeedPost &p : searchablePosts)
+                knownSearchIds.insert(p.id);
+            auto addEntryForSearch = [&](const std::string &rawId) {
+                const QString id = lowerStr(QString::fromStdString(rawId));
+                if (id.isEmpty() || knownSearchIds.contains(id))
+                    return;
+                cat::FeedEntry entry;
+                std::string eerr;
+                if (!catalog.store().getEntryById(id.toStdString(), entry, eerr))
+                    return;
+                FeedPost fp;
+                fp.id = id;
+                fp.authorPk = QString::fromStdString(entry.author);
+                fp.timestamp = static_cast<qint64>(entry.ts);
+                fp.text = QString::fromStdString(entry.text);
+                fp.repostOf = QString::fromStdString(entry.repost_of);
+                extraPosts.insert(id, fp);
+                knownSearchIds.insert(id);
+            };
+            for (const auto &hit : postHits)
+                addEntryForSearch(hit.id);
+            for (const auto &entry : tagEntries)
+                addEntryForSearch(entry.id);
+            for (const auto &hit : commentHits)
+                addEntryForSearch(hit.post_id);
             QMetaObject::invokeMethod(this,
                 [this, serial, q, scope, postHits = std::move(postHits),
                  commentHits = std::move(commentHits),
                  collectionHits = std::move(collectionHits),
                  hashtagCounts = std::move(hashtagCounts),
                  tagEntries = std::move(tagEntries),
-                 visiblePostIds, visiblePosts, blockedPeers]() mutable {
+                 extraPosts = std::move(extraPosts),
+                 searchablePosts, blockedPeers]() mutable {
                     if (serial != m_searchSerial)
                         return;
+                    QHash<QString, FeedPost> extraNamed = extraPosts;
+                    for (auto it = extraNamed.begin(); it != extraNamed.end(); ++it) {
+                        if (it.value().authorName.isEmpty())
+                            it.value().authorName = peerDisplayName(it.value().authorPk);
+                    }
                     QHash<QString, const FeedPost *> postsById;
-                    for (const FeedPost &p : visiblePosts)
+                    for (const FeedPost &p : searchablePosts)
                         postsById.insert(p.id, &p);
+                    for (auto it = extraNamed.constBegin();
+                         it != extraNamed.constEnd(); ++it)
+                        postsById.insert(it.key(), &it.value());
                     auto cleanSnippet = [](const QString &s) {
                         QString out = s;
                         out.remove(QStringLiteral("[["));
@@ -7344,9 +7662,7 @@ void AppController::searchAll(const QString &query, const QString &scope)
                     auto addPost = [&](const FeedPost &p, const QString &snippet) {
                         if (results.size() >= 140 || seenPostIds.contains(p.id))
                             return;
-                        // Apply feed visibility by author relation/shared context:
-                        // m_feed already contains the posts visible to this user.
-                        if (!visiblePostIds.contains(p.id))
+                        if (blockedPeers.contains(p.authorPk))
                             return;
                         seenPostIds.insert(p.id);
                         QVariantMap m;
@@ -7359,8 +7675,10 @@ void AppController::searchAll(const QString &query, const QString &scope)
                             title = p.text.isEmpty() ? QStringLiteral("(media post)")
                                                      : p.text.left(120);
                         m.insert(QStringLiteral("title"), title);
+                        const QString pname = p.authorName.isEmpty()
+                            ? peerDisplayName(p.authorPk) : p.authorName;
                         m.insert(QStringLiteral("subtitle"),
-                                 p.authorName + QStringLiteral(" · ") +
+                                 pname + QStringLiteral(" · ") +
                                      dateText(p.timestamp));
                         m.insert(QStringLiteral("timestamp"), p.timestamp);
                         m.insert(QStringLiteral("page"), 0);
@@ -7457,8 +7775,11 @@ void AppController::searchAll(const QString &query, const QString &scope)
                         for (auto it = m_peerProfileNames.constBegin();
                              it != m_peerProfileNames.constEnd(); ++it)
                             addPerson(it.key(), peerDisplayName(it.key()));
-                        for (const FeedPost &p : visiblePosts)
-                            addPerson(p.authorPk, p.authorName);
+                        for (const FeedPost &p : searchablePosts)
+                            addPerson(p.authorPk,
+                                      p.authorName.isEmpty()
+                                          ? peerDisplayName(p.authorPk)
+                                          : p.authorName);
                     }
                     if (m_searchMessagesEnabled &&
                         (scope == QStringLiteral("all") ||
@@ -7519,8 +7840,13 @@ QVariantMap AppController::postDetail(const QString &postId) const
 {
     if (!m_feed)
         return QVariantMap();
-    const QVector<FeedPost> &posts = m_feed->posts();
-    for (const FeedPost &p : posts) {
+    QVector<FeedPost> candidates;
+    for (auto it = m_catalogAllPosts.constBegin();
+         it != m_catalogAllPosts.constEnd(); ++it)
+        candidates.append(it.value());
+    if (candidates.isEmpty())
+        candidates = m_feed->posts();
+    for (const FeedPost &p : candidates) {
         if (p.id != postId)
             continue;
         QVariantMap m;
@@ -7552,6 +7878,13 @@ QVariantMap AppController::postDetail(const QString &postId) const
         m.insert(QStringLiteral("commentPolicy"),
                  p.stats.value(QStringLiteral("commentPolicy"),
                                QStringLiteral("anyone")));
+        m.insert(QStringLiteral("externalShareable"),
+                 p.stats.value(
+                     QStringLiteral("externalShareable"),
+                     peeria::share::isPostExternallyShareable(
+                         p.stats.value(QStringLiteral("commentPolicy"),
+                                       QStringLiteral("anyone"))
+                             .toString().toStdString())));
         m.insert(QStringLiteral("discoverable"),
                  p.stats.value(QStringLiteral("discoverable"), false));
         m.insert(QStringLiteral("moderationActions"),
@@ -7569,6 +7902,12 @@ QVariantMap AppController::postDetail(const QString &postId) const
         m.insert(QStringLiteral("authorInContacts"),
                  m_contactNames.contains(
                      lowerStr(m.value(QStringLiteral("authorPk")).toString())));
+        m.insert(QStringLiteral("commentPolicy"),
+                 m.value(QStringLiteral("commentPolicy"), QStringLiteral("anyone")));
+        m.insert(QStringLiteral("externalShareable"),
+                 peeria::share::isPostExternallyShareable(
+                     m.value(QStringLiteral("commentPolicy"),
+                             QStringLiteral("anyone")).toString().toStdString()));
         return m;
     }
     return QVariantMap();

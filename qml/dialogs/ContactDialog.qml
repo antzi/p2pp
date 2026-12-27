@@ -60,7 +60,7 @@ Dialog {
             }
             InfoTip {
                 text: root.mode === "add"
-                      ? "Contacts are identified by their 64-character public key (hex). Ask the person for their key or scan their Profile contact QR code. If you leave Name empty, Peeria fills it from their signed profile once fetched."
+                      ? "Contacts are identified by their 64-character public key (hex) or a peeria://contact/v1/… link. Paste a link/key, scan a Profile contact QR code, or use a website contact card. If you leave Name empty, Peeria fills it from their signed profile once fetched."
                       : "Update how this person appears in your contacts and how their shared files are handled."
             }
         }
@@ -80,15 +80,15 @@ Dialog {
             }
         }
 
-        Text { text: "Public key"; color: theme.textMuted; font.pixelSize: 12 }
+        Text { text: "Public key or contact link"; color: theme.textMuted; font.pixelSize: 12 }
         AppTextField {
             id: pkField
             Layout.fillWidth: true
             mono: true
             readOnly: root.mode === "edit"
-            placeholderText: "64 hex characters"
-            accessibleName: "Public key"
-            maximumLength: 64
+            placeholderText: "64 hex characters or peeria://contact/v1/…"
+            accessibleName: "Public key or contact link"
+            maximumLength: 1024
             onTextChanged: root.errorText = ""
         }
 
@@ -141,9 +141,11 @@ Dialog {
                 keepText: true
                 variant: "primary"
                 onClicked: {
-                    var pk = pkField.text.trim();
+                    var raw = pkField.text.trim();
+                    var linkMatch = raw.match(/^peeria:\/\/contact\/v1\/([0-9a-fA-F]{64})$/i);
+                    var pk = linkMatch ? linkMatch[1] : raw;
                     if (root.mode === "add" && !/^[0-9a-fA-F]{64}$/.test(pk)) {
-                        root.errorText = "Public key must be 64 hexadecimal characters.";
+                        root.errorText = "Enter 64 hexadecimal characters or a peeria://contact/v1/… link.";
                         return;
                     }
                     var nm = nameField.text.trim();

@@ -31,8 +31,12 @@ NAS, Raspberry Pi or a Docker container.
 - **Link previews, video cards & progressive media:** the embedded Web UI
   safely linkifies shared URLs in catalog posts and message threads, fetches
   cached OpenGraph/oEmbed/PeerTube previews and thumbnails with strict SSRF
-  guards, and renders video-platform/direct media cards with in-app
-  `<video>`/`<audio>` playback plus fullscreen modal and browser fallback.
+  guards (including official social oEmbed metadata for X/Twitter, TikTok,
+  Instagram and Facebook without automatic third-party embeds), and renders
+  video-platform/direct media cards with in-app `<video>`/`<audio>` playback
+  plus fullscreen modal and browser fallback. Catalog posts also expose
+  Share-to portable text/Web Share actions with the Peeria download link;
+  restricted-audience posts are blocked from external sharing.
   Preview fetching is automatic by default and can be disabled with
   `--no-link-previews` / `PEERIA_LINK_PREVIEWS=0` or the Settings toggle.
   Optional `yt-dlp` (`PEERIA_YTDLP_BIN` or `PATH`) resolves platform pages;
@@ -78,8 +82,9 @@ Deployment policy (`--mode auto`):
   `--harden-ssh --deploy-user deploy --ssh-key-file /root/your_key.pub` (run
   directly as root without `sudo`, or prefix with `sudo` only from a non-root
   admin user) so preparatory key-only SSH/user hardening runs first
-  (`scripts/harden-peeria-vps.sh` merges existing authorized keys and
-  `AllowUsers` entries).
+  (`scripts/harden-peeria-vps.sh` merges existing authorized keys, inherits
+  `/root/.ssh/authorized_keys` when switching from root to the deploy user, and
+  preserves existing `AllowUsers` entries).
 - Container mode installs Docker/Compose when missing, writes
   `/opt/peeria-node/docker-compose.yml` plus `.env` (mode 600), builds/pulls
   the image (`--pull` uses Docker Hub), opens UFW/firewalld ports when active,

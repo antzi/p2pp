@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peeria — Your people. Your media. Your network.</title>
+  <meta name="description" content="Peeria is an independent, censorship-free peer-to-peer social network for sharing media and messaging your contacts — no central server, no account provider, no gatekeepers.">
+  <meta name="theme-color" content="#0b1016">
+  <meta property="og:title" content="Peeria — Your people. Your media. Your network.">
+  <meta property="og:description" content="Independent, censorship-free peer-to-peer social, media-sharing and messaging app. No central provider or gatekeepers.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://peeria.social/">
+  <link rel="icon" href="assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="index.html" aria-current="page">Home</a>
+      <a href="download.html">Download</a>
+      <a href="contact.html">Contact card</a>
+      <a href="docs.html">Docs</a>
+      <a href="privacy.html">Security &amp; privacy</a>
+      <a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="eyebrow">Open source · Peer-to-peer · GPLv3</span>
+        <h1>Your people. Your media. Your network — nobody else's.</h1>
+        <p class="lead">Peeria is an independent, censorship-free social network for sharing media and messaging your contacts. No central server. No account gatekeeper. No phone number or email required.</p>
+        <div class="actions">
+          <a class="btn primary" href="download.html">Download Peeria</a>
+          <a class="btn" href="docs.html">Read the quick start</a>
+          <a class="btn" href="https://github.com/antzi/p2pp">View source</a>
+        </div>
+        <div class="platforms" aria-label="Available platforms">
+          <span class="chip">Linux desktop</span>
+          <span class="chip">Android</span>
+          <span class="chip">Peeria Node</span>
+          <span class="chip">Docker</span>
+          <span class="chip">Windows / macOS / iOS planned</span>
+        </div>
+      </div>
+      <div class="mock-window" aria-label="Peeria app preview illustration">
+        <div class="mock-bar"><span class="mock-dot"></span><span class="mock-dot"></span><span class="mock-dot"></span><span>Peeria · Feed</span></div>
+        <div class="mock-shell">
+          <div class="mock-rail">
+            <img src="assets/peeria.svg" alt="">
+            <span class="mock-nav active"></span>
+            <span class="mock-nav"></span>
+            <span class="mock-nav"></span>
+            <span class="mock-nav"></span>
+          </div>
+          <div class="mock-feed">
+            <div class="mock-card">
+              <div class="mock-head"><span class="mock-avatar"></span><div><div class="mock-line short"></div><div class="mock-line" style="width:28%;margin-bottom:0"></div></div></div>
+              <div class="mock-line mid"></div>
+              <div class="mock-line"></div>
+              <div class="mock-media">Shared media · cached by peers</div>
+              <div class="mock-actions"><span class="mock-pill primary"></span><span class="mock-pill"></span><span class="mock-pill"></span></div>
+            </div>
+            <div class="mock-card">
+              <div class="mock-head"><span class="mock-avatar" style="background:linear-gradient(135deg,#58a6ff,#b392f0)"></span><div><div class="mock-line short"></div><div class="mock-line" style="width:24%;margin-bottom:0"></div></div></div>
+              <div class="mock-line mid"></div>
+              <div class="mock-line"></div>
+              <div class="mock-actions"><span class="mock-pill primary"></span><span class="mock-pill"></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Social, media and messaging without a company in the middle</h2>
+        <p class="lead">Peeria replaces the parts of a social network that depend on a provider — the account server, feed host, file host and message relay — with direct peer-to-peer connections.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card feature"><div class="icon">◎</div><h3>Independent by design</h3><p>Your identity is a cryptographic key pair. Discovery uses the BitTorrent DHT, local network discovery and relayed store-and-forward messages.</p></article>
+        <article class="card feature"><div class="icon">▤</div><h3>Feed, media &amp; messages</h3><p>A familiar social feed, private chats, contacts and transfers in one app — with images, video, audio and shared files.</p></article>
+        <article class="card feature"><div class="icon">⧉</div><h3>Resilient by replication</h3><p>Published media is cached across peers and can be mirrored by your own Peeria Node. Content stays available as long as at least one peer holds a copy.</p></article>
+        <article class="card feature"><div class="icon">⌂</div><h3>Run your own node</h3><p>Peeria Node is an always-on backup and seed server for a VPS, NAS or Raspberry Pi — no Docker required.</p></article>
+        <article class="card feature"><div class="icon">⛨</div><h3>Privacy-ready</h3><p>Ed25519 identities and encrypted own-device sync today; optional end-to-end encrypted messaging fits the architecture for the future.</p></article>
+        <article class="card feature"><div class="icon">⌘</div><h3>Free &amp; open source</h3><p>GPLv3 source code, reproducible release workflow and signed Android builds. No analytics, advertising or tracking SDKs in the app.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="section-head">
+        <h2>How it works</h2>
+        <p class="lead">Three simple pieces: your device, your people, and optionally your own always-on node.</p>
+      </div>
+      <div class="steps">
+        <div class="step"><h3>Install and create an identity</h3><p>Choose device-held identity on this device, or link to a dedicated Peeria Node server. No account signup.</p></div>
+        <div class="step"><h3>Add people by key or QR</h3><p>Share your contact card or scan a Peeria QR code. Nobody is added automatically — you decide who is in your network.</p></div>
+        <div class="step"><h3>Share, chat and back up</h3><p>Publish signed posts and media to your contacts. Run Peeria Node to keep your content available while you are offline.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="follow">
+    <div class="wrap follow-grid">
+      <a class="follow-qr" href="contact.html" aria-label="Open the Peeria contact card page">
+        <img src="assets/peeria-contact-qr.png" width="477" height="477" alt="QR code to add the official Peeria identity as a contact">
+      </a>
+      <div>
+        <span class="eyebrow">Official system identity</span>
+        <h2>Follow Peeria for release news</h2>
+        <p class="lead">Add the official <strong>Peeria</strong> contact card and receive signed release announcements directly through the peer-to-peer network — or follow <code>#Peeria</code> and <code>#Release</code>. Adding a contact is always manual, and the card contains only the public identity ID.</p>
+        <div class="actions">
+          <a class="btn primary" href="contact.html">View and download contact card</a>
+          <a class="btn" href="contact.html#contact">Copy contact link</a>
+          <a class="btn" href="docs.html#release-notices">How announcements work</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap" style="display:flex;flex-wrap:wrap;gap:24px;align-items:center;justify-content:space-between">
+      <div style="max-width:660px">
+        <h2>Ready to try Peeria?</h2>
+        <p class="lead" style="margin-bottom:0">Download the Linux desktop app, Android APK or Peeria Node server — or build from source on GitHub.</p>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="download.html">Download</a>
+        <a class="btn" href="https://github.com/antzi/p2pp">GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="faq">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Common questions</h2>
+      </div>
+      <details open><summary>Is there a central Peeria server?</summary><p>No. Peeria works peer-to-peer and does not require a company-operated account, feed or media server. A Peeria Node is an optional server you run yourself.</p></details>
+      <details><summary>Do I need a phone number or email?</summary><p>No. Your identity is a local Ed25519 key pair. There is no signup, password reset or account provider.</p></details>
+      <details><summary>Where do releases come from?</summary><p>Signed release artifacts are built by GitHub Actions and published on GitHub Releases. This website links to the latest downloadable builds and provides installation guidance.</p></details>
+      <details><summary>Is my content anonymous?</summary><p>Peeria does not make anonymity claims. Peers can see network addresses as part of direct connectivity, and contacts can archive what you share. Peeria is designed for independence, user control and censorship resistance.</p></details>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div>
+      <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
+      <p style="max-width:460px;margin:10px 0 0">Your people. Your media. Your network — nobody else's.</p>
+    </div>
+    <div class="footer-links">
+      <a href="contact.html">Contact card</a>
+      <a href="download.html">Download</a>
+      <a href="docs.html">Docs</a>
+      <a href="privacy.html">Security &amp; privacy</a>
+      <a href="https://github.com/antzi/p2pp">GitHub</a>
+      <a href="https://peeria.net/">peeria.net</a>
+    </div>
+  </div>
+</footer>
+</body>
+</html>

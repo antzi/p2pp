@@ -15,10 +15,13 @@ UI module from the desktop app, with a thin Android entry point in
   API-36 compatibility behavior.
 - Android SDK platform `android-36`, build-tools `36.0.0`, and NDK
   `28.2.13676358` (r28c; targetSdk 36 / Android 16, minSdk 28 / Android 9+).
-- JDK 17 (`PEERIA_JAVA_HOME`). The build uses Gradle 8.11.1 and Android Gradle
-  Plugin 8.10.1 (pinned in `android/package/build.gradle` and
-  `android/package/gradle/wrapper/`); the first build needs network access so
-  the Gradle wrapper/AGP can be fetched into the Gradle cache.
+- JDK 17+ (`PEERIA_JAVA_HOME`; tested with 17). The build uses Gradle 8.11.1
+  and Android Gradle Plugin 8.10.1 (pinned in
+  `android/package/build.gradle` and `android/package/gradle/wrapper/`); the
+  first build needs network access so the Gradle wrapper/AGP can be fetched
+  into the Gradle cache. `android/version.properties` records the matching
+  `VERSION_NAME`/`VERSION_CODE` used for default versionCode and F-Droid
+  update checks.
 
 Example one-time Qt/Qt-Android setup on Linux:
 
@@ -180,6 +183,20 @@ and `libcrypto_3.so` exist, CMake bundles them into the APK through
   APK on a connected emulator, checks activity + foreground service launch,
   runs first-run onboarding, and verifies encrypted seed files, daemon startup
   and absence of fatal crashes.
+
+## F-Droid preparation
+
+`scripts/build-android.sh --fdroid` (CMake `PEERIA_FDROID=ON`) builds the
+F-Droid variant: same `org.peeria.app` package ID and versionCode, but the
+automatic GitHub Release update check is disabled (Settings says updates are
+managed by F-Droid) and live link previews default to off (opt-in in Settings)
+so the app makes no unsolicited third-party requests. Fastlane store metadata
+is under `fastlane/metadata/android/en-US/`; the fdroiddata build recipe,
+Qt 6/OpenSSL source-build script and policy/blocker investigation are in
+[`fdroid/README.md`](../fdroid/README.md). Main-repo inclusion requires building
+Qt for Android from source (no prebuilt aqtinstall) and is subject to F-Droid's
+6-month public-development guideline; a self-hosted F-Droid repository using
+the signed release APK is documented as the immediate alternative.
 
 ## Known limitations / next steps
 

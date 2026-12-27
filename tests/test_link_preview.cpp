@@ -42,6 +42,34 @@ int main()
           p.media_kind == "audio", "direct audio detected");
     CHECK(!detectVideoPlatform("https://example.com/article", p), "plain page not video");
 
+    CHECK(detectVideoPlatform("https://x.com/NASA/status/1234567890123456789?s=20", p) &&
+          p.id == "x" && p.social &&
+          p.canonical_url == "https://x.com/NASA/status/1234567890123456789" &&
+          p.oembed_url.find("publish.x.com/oembed") != std::string::npos &&
+          p.oembed_url.find("dnt=true") != std::string::npos, "X status detected");
+    CHECK(detectVideoPlatform("https://mobile.twitter.com/user/status/987654321098765432", p) &&
+          p.id == "x" && p.canonical_url == "https://x.com/user/status/987654321098765432",
+          "Twitter mobile status canonicalized to X");
+    CHECK(detectVideoPlatform("https://www.tiktok.com/@scout/video/6718335390845095173", p) &&
+          p.id == "tiktok" && p.social && p.video_id == "6718335390845095173" &&
+          p.oembed_url.find("www.tiktok.com/oembed") != std::string::npos &&
+          p.embed_url.find("player/v1/6718335390845095173") != std::string::npos,
+          "TikTok video detected");
+    CHECK(detectVideoPlatform("https://vm.tiktok.com/ZMabc123/", p) &&
+          p.id == "tiktok" && p.resolve_redirect, "TikTok short link marked for redirect");
+    CHECK(detectVideoPlatform("https://www.instagram.com/reel/AbCdEf123/?igsh=x", p) &&
+          p.id == "instagram" && p.social &&
+          p.oembed_url.find("instagram_oembed") != std::string::npos,
+          "Instagram reel detected");
+    CHECK(detectVideoPlatform("https://www.facebook.com/watch/?v=1234567890", p) &&
+          p.id == "facebook" && p.social &&
+          p.oembed_url.find("oembed_video") != std::string::npos,
+          "Facebook watch video detected");
+    CHECK(detectVideoPlatform("https://www.facebook.com/example/posts/1234567890", p) &&
+          p.id == "facebook" &&
+          p.oembed_url.find("oembed_post") != std::string::npos,
+          "Facebook post detected");
+
     CHECK(isSafeHttpUrl("https://example.com/path", nullptr), "safe URL accepted");
     CHECK(!isSafeHttpUrl("ftp://example.com/x", nullptr), "ftp rejected");
     CHECK(!isSafeHttpUrl("https://user@example.com/", nullptr), "userinfo rejected");
@@ -61,6 +89,33 @@ int main()
           "oembed parsed");
     CHECK(d.title == "Never Gonna Give You Up" && d.platform == "youtube" &&
           d.media_kind == "video" && !d.image_url.empty(), "oembed fields");
+
+    LinkPreviewData social;
+    CHECK(parseOEmbedJson(
+              "https://x.com/NASA/status/1234567890123456789",
+              "{\"provider_name\":\"X\",\"author_name\":\"NASA\","
+              "\"author_url\":\"https://x.com/NASA\",\"type\":\"rich\","
+              "\"provider_url\":\"https://x.com\",\"cache_age\":3153600000,"
+              "\"html\":\"<blockquote class=\\\"twitter-tweet\\\"><p>Hello <b>world</b></p></blockquote>\"}",
+              social),
+          "X oembed parsed");
+    CHECK(social.social && social.platform == "x" && social.platform_label == "X" &&
+          social.author_name == "NASA" && social.title == "NASA" &&
+          social.description == "Hello world" && social.media_kind == "page" &&
+          social.cache_age == 3153600000 && social.oembed_type == "rich",
+          "X oembed extracts attribution and safe blockquote text");
+    LinkPreviewData tiktok;
+    CHECK(parseOEmbedJson(
+              "https://www.tiktok.com/@scout/video/6718335390845095173",
+              "{\"type\":\"video\",\"provider_name\":\"TikTok\","
+              "\"embed_product_id\":\"6718335390845095173\","
+              "\"html\":\"<iframe src=\\\"https://www.tiktok.com/player/v1/6718335390845095173\\\"></iframe>\"}",
+              tiktok),
+          "TikTok oembed parsed");
+    CHECK(tiktok.social && tiktok.platform == "tiktok" &&
+          tiktok.title == "TikTok" && tiktok.media_kind == "page" &&
+          tiktok.embed_url.find("player/v1/6718335390845095173") != std::string::npos,
+          "TikTok oembed keeps player embed URL and social card kind");
 
     LinkPreviewData h;
     CHECK(parseHtmlPreview("https://example.com/post",

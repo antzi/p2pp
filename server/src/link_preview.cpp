@@ -262,8 +262,14 @@ std::string jsonPreview(const links::LinkPreviewData &d, const std::string &stat
         << ",\"platform_label\":" << peeria::json::quote(d.platform_label)
         << ",\"video_id\":" << peeria::json::quote(d.video_id)
         << ",\"embed_url\":" << peeria::json::quote(d.embed_url)
+        << ",\"author_name\":" << peeria::json::quote(d.author_name)
+        << ",\"author_url\":" << peeria::json::quote(d.author_url)
+        << ",\"provider_url\":" << peeria::json::quote(d.provider_url)
+        << ",\"oembed_type\":" << peeria::json::quote(d.oembed_type)
+        << ",\"cache_age\":" << d.cache_age
         << ",\"media_kind\":" << peeria::json::quote(d.media_kind)
         << ",\"direct_media\":" << (d.direct_media ? "true" : "false")
+        << ",\"social\":" << (d.social ? "true" : "false")
         << ",\"state\":" << peeria::json::quote(state)
         << ",\"error\":" << peeria::json::quote(error)
         << ",\"fetched_at\":" << fetchedAt << "}";
@@ -358,7 +364,7 @@ std::string LinkPreviewService::fetchAndBuildJson(const std::string &url,
 {
     links::LinkPreviewData data;
     links::LinkPlatform platform;
-    const bool platformKnown = links::detectVideoPlatform(url, platform);
+    bool platformKnown = links::detectVideoPlatform(url, platform);
     const std::string key = links::urlCacheKey(url);
     if (key.empty()) {
         error = "invalid URL";
@@ -376,6 +382,19 @@ std::string LinkPreviewService::fetchAndBuildJson(const std::string &url,
         data.media_kind = platform.media_kind;
         data.direct_media = true;
         return jsonPreview(data, "ready", "", "", "", nowUnix());
+    }
+
+    if (platformKnown && platform.resolve_redirect) {
+        std::string probeBody, probeCt, probeFinal, probeErr;
+        if (fetchUrlSafe(url, kMetadataMaxBytes, false, m_allowPrivate,
+                         probeBody, probeCt, probeFinal, probeErr)) {
+            links::LinkPlatform resolved;
+            if (links::detectVideoPlatform(probeFinal, resolved) &&
+                !resolved.resolve_redirect) {
+                platform = resolved;
+                platformKnown = true;
+            }
+        }
     }
 
     auto parseAndGetImage = [&](links::LinkPreviewData &meta) -> bool {
@@ -421,11 +440,18 @@ std::string LinkPreviewService::fetchAndBuildJson(const std::string &url,
         }
     } else if (platformKnown && !platform.oembed_url.empty()) {
         std::string body, ct, finalUrl, err;
+        const std::string parseBase = platform.canonical_url.empty()
+            ? url : platform.canonical_url;
+        links::LinkPreviewData parsed;
         if (fetchUrlSafe(platform.oembed_url, kMetadataMaxBytes, true, m_allowPrivate,
                          body, ct, finalUrl, err) &&
-            links::parseOEmbedJson(url, body, data)) {
-            if (data.image_url.empty() && !platform.thumbnail_url.empty())
-                data.image_url = platform.thumbnail_url;
+            links::parseOEmbedJson(parseBase, body, parsed)) {
+            parsed.url = url;
+            parsed.resolved_url = parseBase;
+            links::applyPlatform(parsed, platform);
+            if (parsed.image_url.empty() && !platform.thumbnail_url.empty())
+                parsed.image_url = platform.thumbnail_url;
+            data = parsed;
             got = true;
         }
     }
@@ -441,16 +467,20 @@ std::string LinkPreviewService::fetchAndBuildJson(const std::string &url,
             links::UrlParts parts;
             if (links::parseUrl(finalUrl, parts, nullptr)) data.host = parts.host;
         }
-        if (data.title.empty() && data.description.empty() && data.image_url.empty())
-            data.title = data.host;
+        if (platformKnown)
+            links::applyPlatform(data, platform);
         if (platformKnown) {
-            data.platform = platform.id;
-            data.platform_label = platform.label;
-            data.video_id = platform.video_id;
-            data.embed_url = platform.embed_url;
-            data.media_kind = platform.media_kind;
             if (data.image_url.empty() && !platform.thumbnail_url.empty())
                 data.image_url = platform.thumbnail_url;
+            if (data.title.empty() && data.description.empty() &&
+                data.image_url.empty()) {
+                data.title = !platform.label.empty() ? platform.label : data.host;
+            }
+            if (data.social && data.title.empty())
+                data.title = platform.label;
+        } else if (data.title.empty() && data.description.empty() &&
+                   data.image_url.empty()) {
+            data.title = data.host;
         }
     }
     const bool hasImage = parseAndGetImage(data);

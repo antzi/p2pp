@@ -246,9 +246,8 @@ void LinkPreviewService::fetchMetadata(const QString &url, const QString &key)
             links::LinkPreviewData data;
             links::parseHtmlPreview(finalUrl.toStdString(), body.toStdString(), data);
             if (data.host.empty()) data.host = QUrl(finalUrl).host().toStdString();
-            if (data.title.empty() && data.description.empty() && data.image_url.empty()) {
+            if (data.title.empty() && data.description.empty() && data.image_url.empty())
                 data.title = data.host;
-            }
             if (!data.image_url.empty()) {
                 fetchImage(url, key, data);
                 return;
@@ -257,66 +256,89 @@ void LinkPreviewService::fetchMetadata(const QString &url, const QString &key)
         });
     };
 
-    if (isPlatform && !platform.api_url.empty()) {
-        fetchUrl(QString::fromStdString(platform.api_url), 0, kMetadataMaxBytes, true,
-                 [this, url, key, platform, fetchPageFallback](bool ok, const QByteArray &body,
-                                                               const QString &,
-                                                               const QString &finalUrl,
-                                                               const QString &) {
-            if (ok) {
-                links::LinkPreviewData data;
-                if (links::parsePeerTubeJson(url.toStdString(), body.toStdString(), data)) {
-                    if (data.image_url.empty() && !platform.thumbnail_url.empty())
-                        data.image_url = platform.thumbnail_url;
-                    if (!data.image_url.empty()) {
-                        fetchImage(url, key, data);
+    auto proceedWithPlatform = [this, url, key, finishMetadata, fetchPageFallback](
+                                   links::LinkPlatform platform) {
+        const std::string canonical = platform.canonical_url.empty()
+            ? url.toStdString() : platform.canonical_url;
+        const QString parseBase = QString::fromStdString(canonical);
+        auto applyOEmbed = [this, url, key, platform, parseBase, finishMetadata](
+                               const QByteArray &body) -> bool {
+            links::LinkPreviewData data;
+            if (!links::parseOEmbedJson(parseBase.toStdString(), body.toStdString(), data))
+                return false;
+            data.url = url.toStdString();
+            data.resolved_url = parseBase.toStdString();
+            links::applyPlatform(data, platform);
+            if (data.image_url.empty() && !platform.thumbnail_url.empty())
+                data.image_url = platform.thumbnail_url;
+            if (!data.image_url.empty())
+                fetchImage(url, key, data);
+            else
+                finishMetadata(data);
+            return true;
+        };
+        if (platform.id == "peertube" && !platform.api_url.empty()) {
+            fetchUrl(QString::fromStdString(platform.api_url), 0, kMetadataMaxBytes, true,
+                     [this, url, key, platform, parseBase, finishMetadata, fetchPageFallback](
+                         bool ok, const QByteArray &body, const QString &,
+                         const QString &, const QString &) {
+                if (ok) {
+                    links::LinkPreviewData data;
+                    if (links::parsePeerTubeJson(parseBase.toStdString(), body.toStdString(), data)) {
+                        links::applyPlatform(data, platform);
+                        data.url = url.toStdString();
+                        data.resolved_url = parseBase.toStdString();
+                        if (data.image_url.empty() && !platform.thumbnail_url.empty())
+                            data.image_url = platform.thumbnail_url;
+                        if (!data.image_url.empty()) {
+                            fetchImage(url, key, data);
+                            return;
+                        }
+                        finishMetadata(data);
                         return;
                     }
-                    QVariantMap ready = previewToMap(url, data, QString(), QStringLiteral("ready"), QString());
-                    // Not reached through finishMetadata; emit through a safe path.
-                    (void)finalUrl;
-                    m_previews.insert(url, ready);
-                    saveCached(key, ready, QByteArray(), QString());
-                    m_pending.remove(url);
-                    if (m_active > 0) --m_active;
-                    emit previewUpdated(url, ready);
-                    startNext();
+                }
+                fetchPageFallback();
+            });
+            return;
+        }
+        if (!platform.oembed_url.empty()) {
+            fetchUrl(QString::fromStdString(platform.oembed_url), 0, kMetadataMaxBytes, true,
+                     [this, url, key, applyOEmbed, fetchPageFallback](
+                         bool ok, const QByteArray &body, const QString &,
+                         const QString &, const QString &) {
+                if (ok && applyOEmbed(body))
+                    return;
+                fetchPageFallback();
+            });
+            return;
+        }
+        fetchPageFallback();
+    };
+
+    if (isPlatform && platform.resolve_redirect) {
+        fetchUrl(url, 0, kMetadataMaxBytes, false,
+                 [this, url, key, proceedWithPlatform, fetchPageFallback](
+                     bool ok, const QByteArray &, const QString &,
+                     const QString &finalUrl, const QString &) {
+            if (ok) {
+                links::LinkPlatform resolved;
+                if (links::detectVideoPlatform(finalUrl.toStdString(), resolved) &&
+                    !resolved.resolve_redirect) {
+                    proceedWithPlatform(resolved);
                     return;
                 }
             }
+            Q_UNUSED(url);
+            Q_UNUSED(key);
             fetchPageFallback();
         });
         return;
     }
-    if (isPlatform && !platform.oembed_url.empty()) {
-        fetchUrl(QString::fromStdString(platform.oembed_url), 0, kMetadataMaxBytes, true,
-                 [this, url, key, platform, fetchPageFallback](bool ok, const QByteArray &body,
-                                                               const QString &,
-                                                               const QString &, const QString &) {
-            if (ok) {
-                links::LinkPreviewData data;
-                if (links::parseOEmbedJson(url.toStdString(), body.toStdString(), data)) {
-                    if (data.image_url.empty() && !platform.thumbnail_url.empty())
-                        data.image_url = platform.thumbnail_url;
-                    if (!data.image_url.empty()) {
-                        fetchImage(url, key, data);
-                        return;
-                    }
-                    QVariantMap ready = previewToMap(url, data, QString(), QStringLiteral("ready"), QString());
-                    m_previews.insert(url, ready);
-                    saveCached(key, ready, QByteArray(), QString());
-                    m_pending.remove(url);
-                    if (m_active > 0) --m_active;
-                    emit previewUpdated(url, ready);
-                    startNext();
-                    return;
-                }
-            }
-            fetchPageFallback();
-        });
-        return;
-    }
-    fetchPageFallback();
+    if (isPlatform)
+        proceedWithPlatform(platform);
+    else
+        fetchPageFallback();
 }
 
 void LinkPreviewService::fetchImage(const QString &url, const QString &key,
@@ -589,8 +611,14 @@ QVariantMap LinkPreviewService::previewToMap(const QString &url,
     map.insert(QStringLiteral("platformLabel"), QString::fromStdString(data.platform_label));
     map.insert(QStringLiteral("videoId"), QString::fromStdString(data.video_id));
     map.insert(QStringLiteral("embedUrl"), QString::fromStdString(data.embed_url));
+    map.insert(QStringLiteral("authorName"), QString::fromStdString(data.author_name));
+    map.insert(QStringLiteral("authorUrl"), QString::fromStdString(data.author_url));
+    map.insert(QStringLiteral("providerUrl"), QString::fromStdString(data.provider_url));
+    map.insert(QStringLiteral("oembedType"), QString::fromStdString(data.oembed_type));
+    map.insert(QStringLiteral("cacheAge"), static_cast<qlonglong>(data.cache_age));
     map.insert(QStringLiteral("mediaKind"), QString::fromStdString(data.media_kind));
     map.insert(QStringLiteral("directMedia"), data.direct_media);
+    map.insert(QStringLiteral("social"), data.social);
     map.insert(QStringLiteral("state"), state);
     map.insert(QStringLiteral("error"), error);
     return map;
@@ -611,8 +639,14 @@ bool LinkPreviewService::parseStoredPreview(const QString &url, const QJsonObjec
     data.platform_label = obj.value(QStringLiteral("platformLabel")).toString().toStdString();
     data.video_id = obj.value(QStringLiteral("videoId")).toString().toStdString();
     data.embed_url = obj.value(QStringLiteral("embedUrl")).toString().toStdString();
+    data.author_name = obj.value(QStringLiteral("authorName")).toString().toStdString();
+    data.author_url = obj.value(QStringLiteral("authorUrl")).toString().toStdString();
+    data.provider_url = obj.value(QStringLiteral("providerUrl")).toString().toStdString();
+    data.oembed_type = obj.value(QStringLiteral("oembedType")).toString().toStdString();
+    data.cache_age = obj.value(QStringLiteral("cacheAge")).toVariant().toLongLong();
     data.media_kind = obj.value(QStringLiteral("mediaKind")).toString().toStdString();
     data.direct_media = obj.value(QStringLiteral("directMedia")).toBool(false);
+    data.social = obj.value(QStringLiteral("social")).toBool(false);
     QString imageFileUrl;
     const QString storedImage = obj.value(QStringLiteral("imageFile")).toString();
     if (!storedImage.isEmpty()) {

@@ -202,6 +202,14 @@ def main() -> int:
             pass
     check(True, "helper rejects malformed/option-injected VM addresses")
 
+    root_harden = helper.build_harden_command(
+        "/tmp/harden-peeria-vps.sh", "deploy", "/tmp/app_key.pub", "root")
+    same_user_harden = helper.build_harden_command(
+        "/tmp/harden-peeria-vps.sh", "ubuntu", "/tmp/app_key.pub", "ubuntu")
+    check("--inherit-authorized-keys /root/.ssh/authorized_keys" in root_harden and
+          "--inherit-authorized-keys" not in same_user_harden,
+          "root-to-deploy hardening inherits existing root authorized keys")
+
     parsed = helper.parse_probe_output(
         "OS_ID\tdebian\nOS_NAME\tDebian 13\nOS_VERSION\t13\nARCH\tx86_64\n"
         "UID\t0\nUSER\troot\nSYSTEMD\t1\nDOCKER\t1\nSUDO_NOPASSWD\t1\n"
@@ -274,7 +282,9 @@ def main() -> int:
           "BYO deploy wizard provisions a separate server node and clarifies identity on this device is unchanged")
     check("byoVm.probe" in deploy_qml and "byoVm.deploy" in deploy_qml and
           "workerController.configured" in deploy_qml and
-          "Deployment overrides (Expert)" in deploy_qml,
+          "Deployment overrides (Expert)" in deploy_qml and
+          "ssh_key_path" in deploy_qml and
+          "To connect manually later" in deploy_qml,
           "Deploy page uses BYO helper and hides overrides/controller details in Normal mode")
     check("registerByoWorker" in controller_cpp and
           "registerByoWorker" in read("desktop-qml/src/worker_controller_client.h") and
@@ -699,8 +709,8 @@ def main() -> int:
           "version-check-status" in server_web and "check-updates" in server_web and
           "Check for updates" in settings_qml and
           (ROOT / "VERSION").is_file() and
-          (ROOT / "VERSION").read_text().strip() == "0.6.2" and
-          "VERSION 0.6.2" in read("CMakeLists.txt") and
+          (ROOT / "VERSION").read_text().strip() == "0.7.0" and
+          "VERSION 0.7.0" in read("CMakeLists.txt") and
           "PEERIA_VERSION" in read("desktop-qml/src/main.cpp") and
           "test_version_check" in read("CMakeLists.txt") and
           "semantic versioning" in read("CHANGELOG.md").lower() and
@@ -769,8 +779,13 @@ def main() -> int:
               result.get("api_token") == "c" * 48 and
               result.get("deployment") == "native" and
               result.get("instance") == "peeria-node" and
-              result.get("hardened") is True,
-              "primary deploy returns URL/token/instance/health")
+              result.get("hardened") is True and
+              result.get("ssh_user") == "deploy" and
+              result.get("ssh_key_path") == str(tmp / "app_byo_key"),
+              "primary deploy returns URL/token/instance/health and future SSH access details")
+        check(any(e.get("event") == "progress" and "user 'deploy'" in e.get("message", "") and
+                  str(tmp / "app_byo_key") in e.get("message", "") for e in events),
+              "deploy progress documents deploy username and generated key for future login")
         check(password not in stdout and password not in stderr and
               all(password not in json.dumps(e) for e in events[:-1]),
               "one-time SSH password is never emitted or persisted in progress/output")
@@ -780,8 +795,10 @@ def main() -> int:
                            if "harden-peeria-vps.sh" in c), -1)
         install_idx = next((i for i, c in enumerate(commands)
                             if "install-peeria-node.sh" in c), -1)
-        check(harden_idx >= 0 and install_idx > harden_idx,
-              "preparatory SSH hardening runs before installation")
+        check(harden_idx >= 0 and install_idx > harden_idx and
+              harden_idx >= 0 and
+              "--inherit-authorized-keys /root/.ssh/authorized_keys" in commands[harden_idx],
+              "preparatory SSH hardening runs before installation and preserves root keys")
         check(any(r.get("askpass_env") for r in records) and
               all(password not in " ".join(r["argv"]) for r in records),
               "password is supplied via transient SSH_ASKPASS, never argv")

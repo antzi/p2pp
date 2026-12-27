@@ -85,6 +85,7 @@ class AppController : public QObject {
     Q_PROPERTY(QString primaryLinkStatus READ primaryLinkStatus NOTIFY primaryLinkStatusChanged)
     Q_PROPERTY(bool primaryLinkConnected READ primaryLinkConnected NOTIFY primaryLinkStatusChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    Q_PROPERTY(bool fDroidBuild READ fDroidBuild CONSTANT)
     Q_PROPERTY(QString latestVersion READ latestVersion NOTIFY versionCheckChanged)
     Q_PROPERTY(QString versionCheckStatus READ versionCheckStatus NOTIFY versionCheckChanged)
     Q_PROPERTY(bool updateAvailable READ updateAvailable NOTIFY versionCheckChanged)
@@ -162,6 +163,14 @@ public:
     QString primaryLinkStatus() const { return m_primaryLinkStatus; }
     bool primaryLinkConnected() const { return m_primaryLinkConnected; }
     QString appVersion() const { return QStringLiteral(PEERIA_VERSION); }
+    bool fDroidBuild() const
+    {
+#ifdef PEERIA_FDROID
+        return true;
+#else
+        return false;
+#endif
+    }
     QString latestVersion() const { return m_latestVersion; }
     QString versionCheckStatus() const { return m_versionCheckStatus; }
     bool updateAvailable() const { return m_updateAvailable; }
@@ -329,6 +338,11 @@ public:
     Q_INVOKABLE bool saveContactCardTo(const QString &targetUrl);
     Q_INVOKABLE void shareContactCard();
     Q_INVOKABLE void saveContactCard();
+    Q_INVOKABLE QVariantMap postShareInfo(const QString &postId) const;
+    Q_INVOKABLE void copyPostShareText(const QString &postId);
+    Q_INVOKABLE bool savePostShareCardTo(const QString &postId,
+                                         const QString &targetUrl);
+    Q_INVOKABLE void sharePostCard(const QString &postId);
     Q_INVOKABLE void scanQrCode(const QString &purpose);
     Q_INVOKABLE void pairFromQrPayload(const QString &payload,
                                        const QString &deviceName);
@@ -358,6 +372,7 @@ signals:
     void sharedMediaChanged();
     void notificationRequested(const QString &title, const QString &body);
     void toastRequested(const QString &message);
+    void postLinkOpenRequested(const QString &postId);
     void shareResult(const QString &collectionId, const QString &error);
     void mediaFilePicked(const QString &purpose, const QString &path,
                          const QString &name);
@@ -545,6 +560,7 @@ private:
     ContactModel *m_conversations = nullptr;
     ContactShareModel *m_contactShares = nullptr;
     FeedModel *m_feed = nullptr;
+    QHash<QString, FeedPost> m_catalogAllPosts;
     ConversationModel *m_conversation = nullptr;
     CoreThread *m_core = nullptr;
     VideoPosterCache *m_posters = nullptr;

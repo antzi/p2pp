@@ -286,7 +286,7 @@ void CatalogClient::sendHello(const std::string &recipient_pk_hex)
         return;
     CatalogSyncMessage hello;
     std::string error;
-    if (!m_sync->makeHello(hello, error))
+    if (!m_sync->makeHelloFor(m_identity.identity_pk, hello, error))
         return;
     std::string wire;
     if (!encodeCatalogSyncMessage(hello, wire, error))
@@ -498,6 +498,33 @@ void CatalogClient::handleCatalogMessage(const std::string &sender_pk_hex,
             }
         }
         if (!followed)
+            return;
+        std::set<std::string> allowed_authors;
+        allowed_authors.insert(self);
+        allowed_authors.insert(sender);
+        if (m_cb.list_contacts) {
+            for (const std::string &pk : m_cb.list_contacts()) {
+                if (isHex(lower(pk), 64))
+                    allowed_authors.insert(lower(pk));
+            }
+        }
+        if (m_store) {
+            std::vector<std::string> following;
+            std::string ferr;
+            if (m_store->listFollowing(self, following, ferr)) {
+                for (const std::string &pk : following) {
+                    if (isHex(lower(pk), 64))
+                        allowed_authors.insert(lower(pk));
+                }
+            }
+        }
+        incoming.heads.erase(
+            std::remove_if(incoming.heads.begin(), incoming.heads.end(),
+                           [&](const FeedHead &head) {
+                               return allowed_authors.count(lower(head.author)) == 0;
+                           }),
+            incoming.heads.end());
+        if (incoming.heads.empty())
             return;
     }
     std::vector<CatalogSyncMessage> replies;

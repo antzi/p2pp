@@ -1,0 +1,13 @@
+[Unit]
+Description=Announce new Peeria releases via the Peeria system identity
+After=network-online.target peeria-node.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/bin/peeria-announce-release.py --env-file /etc/peeria-node/peeria-node.env --state /var/lib/peeria-release-announcer/state.json
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/peeria-release-announcer

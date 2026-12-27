@@ -21,6 +21,16 @@ QString imageToDataUrl(const QImage &image, const char *format = "PNG");
 QImage renderContactCard(const QString &displayName,
                          const QString &identityPkHex);
 
+/* Build a 1080x1350 PNG shared-post card. previewImage is optional and must
+   already be available locally (cached thumbnail/preview only). */
+QImage renderPostCard(const QString &authorName,
+                      const QString &authorPkHex,
+                      const QString &postText,
+                      const QString &timestampText,
+                      const QString &postUri,
+                      const QString &downloadUrl,
+                      const QImage &previewImage = QImage());
+
 bool saveQrSharePng(const QImage &image, const QString &path);
 
 } // namespace peeria_share

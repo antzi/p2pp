@@ -71,6 +71,21 @@ int main()
     p = parsePayload("peeria-pair:xyz?identity=" + std::string(kId));
     assert(p.type == Payload::Type::Pair && !p.error.empty());
 
+    /* Post deep link generation/parsing. */
+    const std::string postId =
+        "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+    const std::string post = makePostUri(kId, postId);
+    assert(post == std::string("peeria://post/v1/") + kId + "/" + postId);
+    p = parsePayload(post);
+    assert(p.type == Payload::Type::Post);
+    assert(p.identity_id == kId);
+    assert(p.post_id == postId);
+    assert(p.error.empty());
+    p = parsePayload("peeria://post/v1/" + std::string(kId) + "/bad");
+    assert(p.type == Payload::Type::Post && !p.error.empty());
+    p = parsePayload("peeria://post/v2/" + std::string(kId) + "/" + postId);
+    assert(p.type == Payload::Type::Invalid && !p.error.empty());
+
     /* Unknown/plain payloads. */
     p = parsePayload("https://example.com/hello");
     assert(p.type == Payload::Type::Invalid);

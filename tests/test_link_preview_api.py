@@ -143,8 +143,10 @@ def main():
         preview = resp["preview"]
         check(preview["state"] == "ready" and preview["title"] == "Fixture & Page" and
               preview["description"] == "Local test description" and
-              preview["site_name"] == "Fixture Site",
-              "OpenGraph page preview fetched and parsed")
+              preview["site_name"] == "Fixture Site" and
+              preview.get("social") is False and "author_name" in preview and
+              "cache_age" in preview,
+              "OpenGraph page preview fetched and parsed with social metadata fields")
         img_ep = preview["image_url"]
         check(img_ep.startswith("/api/link-preview/image/"), "preview exposes cached image endpoint")
         status, img = node.get_raw(img_ep)

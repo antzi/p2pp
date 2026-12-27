@@ -38,6 +38,10 @@ target_compile_definitions(peeria_android PRIVATE
     PEERIA_MOBILE=1
 )
 
+if(PEERIA_FDROID)
+    target_compile_definitions(peeria_android PRIVATE PEERIA_FDROID=1)
+endif()
+
 target_include_directories(peeria_android PRIVATE
     ${CMAKE_SOURCE_DIR}/desktop-qml/src
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/../src

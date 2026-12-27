@@ -776,7 +776,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.6.2</span></div>
+      <div>Peeria Node <span id="about-version">0.7.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="kv"><span>API token</span><b id="about-token">Not set</b></div>
@@ -1321,9 +1321,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const site = p.site_name || host;
     const kind = p.media_kind || "page";
     const platform = p.platform || "";
+    const social = !!p.social;
+    const author = p.author_name || "";
     const label = p.platform_label || (platform === "direct" ? (kind === "audio" ? "Audio" : "Video") : "");
-    const isMedia = kind === "video" || kind === "audio" ||
-      (platform && platform !== "direct" && platform !== "page");
+    const isMedia = !social && (kind === "video" || kind === "audio" ||
+      (platform && platform !== "direct" && platform !== "page"));
     const imageUrl = p.image_url ? apiUrlWithToken(p.image_url) : "";
     const cls = "link-preview-card" + (compact ? " compact" : "");
     let html = '<div class="' + cls + '" data-link-preview="' + esc(url) + '">';
@@ -1335,7 +1337,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     html += '<div class="link-preview-body">';
     html += '<div class="link-preview-site">' +
       (label ? '<span class="link-preview-badge">' + esc(label) + '</span> ' : '') +
-      esc(site || url) + '</div>';
+      esc((site || url) + (author && author !== title ? " · " + author : "")) + '</div>';
     if (title) html += '<div class="link-preview-title">' + esc(title) + '</div>';
     if (desc) html += '<div class="link-preview-desc">' + esc(desc) + '</div>';
     if (!title && !desc) html += '<div class="link-preview-site" style="word-break:break-all">' + esc(url) + '</div>';
@@ -1612,6 +1614,72 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }).join("");
   }
 
+  function catalogAuthorName(pk) {
+    const clean = String(pk || "").toLowerCase();
+    const entries = (catalogFeedData && catalogFeedData.entries) || [];
+    let name = "";
+    entries.forEach(function (e) {
+      if (e.kind !== "profile" || String(e.author || "").toLowerCase() !== clean) return;
+      if (Number(e.ts || 0) >= Number((name && name.ts) || 0)) {
+        let extra = {};
+        try { extra = JSON.parse(e.extra || "{}") || {}; } catch (_) { extra = {}; }
+        if (extra.name) name = extra.name;
+      }
+    });
+    return name || peerLabel(clean);
+  }
+
+  function catalogPostExternallyShareable(entry) {
+    let extra = {};
+    try { extra = JSON.parse((entry && entry.extra) || "{}") || {}; } catch (_) { extra = {}; }
+    const policy = extra.comment_policy;
+    if (policy === undefined || policy === null || policy === "" || policy === "anyone")
+      return true;
+    return String(policy).toLowerCase() === "anyone";
+  }
+
+  function catalogPostShareText(entry) {
+    const author = String((entry && entry.author) || "").toLowerCase();
+    const postId = String((entry && entry.id) || "").toLowerCase();
+    const authorName = catalogAuthorName(author);
+    const ts = entry && entry.ts
+      ? new Date(Number(entry.ts) * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })
+      : "";
+    let text = String((entry && entry.text) || "").trim();
+    if (text.length > 1200) text = text.slice(0, 1200).trim() + "...";
+    const lines = ["Shared from Peeria"];
+    lines.push(authorName + (ts ? " · " + ts : ""));
+    if (text) lines.push(text);
+    lines.push("");
+    lines.push("Open in Peeria: peeria://post/v1/" + author + "/" + postId);
+    lines.push("Download Peeria: https://peeria.social/download");
+    return lines.join("\n");
+  }
+
+  async function shareCatalogPost(postId) {
+    const entry = ((catalogFeedData && catalogFeedData.entries) || []).find(function (e) {
+      return e.id === postId;
+    });
+    if (!entry) {
+      showToast("Post is not available locally", true);
+      return;
+    }
+    if (!catalogPostExternallyShareable(entry)) {
+      showToast("Restricted-audience posts cannot be shared outside Peeria.", true);
+      return;
+    }
+    const text = catalogPostShareText(entry);
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: "Peeria post", text: text });
+        return;
+      } catch (e) {
+        if (e && e.name === "AbortError") return;
+      }
+    }
+    copyText(text);
+  }
+
   function renderCatalog() {
     const data = catalogFeedData;
     if (!data) return;
@@ -1751,6 +1819,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '<div class="form-row" style="margin-top:10px">' + reactionButtons + '</div>' +
         '<div class="form-row" style="margin-top:6px"><span class="hint">Post quality:</span>' +
         assessmentButtons + peerReviewHtml + '</div>' +
+        '<div class="form-row" style="margin-top:8px">' +
+          '<button class="btn small ghost" data-action="catalog-share" data-post-id="' +
+          postId + '">Share to…</button></div>' +
         '<div class="comment-section" data-post-id="' + postId + '">' +
         '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
         '<div class="form-row" style="margin-top:8px">' +
@@ -3178,6 +3249,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       '</div><button class="btn small" data-action="web-search-back">Back to results</button></div>' +
       '<div class="item-sub mono">' + esc(entry.author || "") + '</div>' +
       '<div class="post-text" style="margin-top:10px">' + linkifyText(entry.text || "") + '</div>' +
+      '<div class="form-row" style="margin-top:8px">' +
+      '<button class="btn small ghost" data-action="catalog-share" data-post-id="' +
+      esc(postId) + '">Share to…</button></div>' +
       ownerControls +
       '<div class="hint" style="margin-top:8px">Comments</div>' + commentHtml;
   }
@@ -3704,6 +3778,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(remove ? "Assessment removed" : "Assessment recorded");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Assessment failed", true); }
+    } else if (action === "catalog-share") {
+      const postId = el.getAttribute("data-post-id") || "";
+      await shareCatalogPost(postId);
     } else if (action === "catalog-fetch") {
       const collection = el.getAttribute("data-collection") || "";
       const filePath = el.getAttribute("data-path") || "";

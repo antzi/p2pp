@@ -13,8 +13,9 @@ scripts/
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
-├── build-android.sh            Build the Qt 6 Quick Android APK/AAB (debug or signed release)
+├── build-android.sh            Build the Qt 6 Quick Android APK/AAB (debug, signed release or F-Droid variant)
 ├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
+├── fdroid-build.sh             Build an unsigned arm64 F-Droid APK from Qt/OpenSSL source
 ├── test-android-emulator.sh    Smoke-test a debug APK on a connected Android emulator
 ├── peeria-companion.py         Pair, heartbeat, encrypted mailbox, devices/revoke, device-dir v2 control + SSH tunnel
 ├── peeria-device-pair.py       Link a new delegated device using a one-time pairing code
@@ -36,27 +37,44 @@ Android Gradle Plugin 8.10.1 (targetSdk 36 / Android 16, minSdk 28 / Android 9+,
 16 KB page-size-compatible native libraries for Google Play). It requires
 Qt 6.10.2 for Android (`android_arm64_v8a`, or `android_x86_64` for the
 emulator) plus matching host tools, Android SDK platform 36/build-tools 36.0.0,
-NDK 28.2.13676358 and JDK 17. The first build needs network access to fetch the
+NDK 28.2.13676358 and JDK 17+ (tested with 17). The first build needs network access to fetch the
 Gradle wrapper/AGP; see [`android/README.md`](../android/README.md) for signing,
 `PEERIA_ANDROID_VERSION_CODE` and Play Store metadata under `android/play-store/`.
+The default versionCode comes from `android/version.properties` when
+`PEERIA_ANDROID_VERSION_CODE` is not set.
 Build the bundled OpenSSL 3 TLS libraries for each ABI, then the APK. Point
 `PEERIA_QT_ANDROID`/`PEERIA_QT_HOST`/`PEERIA_JAVA_HOME` at local installs:
 
 ```sh
 ./scripts/build-android-openssl.sh --abi all
 ./scripts/build-android.sh --build-dir build-android
+# F-Droid variant:
+./scripts/build-android.sh --build-dir build-android-fdroid --release --fdroid
 # emulator target:
 PEERIA_QT_ANDROID="$HOME/.local/qt-android-610/6.10.2/android_x86_64" \
   ./scripts/build-android.sh --build-dir build-android-x86
 # verify 16 KB page-size alignment of APK/AAB
-./scripts/check-android-16k.sh dist/peeria-0.6.2-android-arm64.apk \
-  dist/peeria-0.6.2-android-arm64.aab
+./scripts/check-android-16k.sh dist/peeria-0.7.0-android-arm64.apk \
+  dist/peeria-0.7.0-android-arm64.aab
 ```
 
 See [`android/README.md`](../android/README.md) for current spike scope and
 known limitations (background-service policy hardening and folder-tree
 auto-share selection are still pending). Signed release APK/AAB builds use
 `--release`/`--aab` with `PEERIA_ANDROID_KEYSTORE_*` variables.
+
+F-Droid builds use the same application ID and versionCode with the
+`PEERIA_FDROID=ON` variant (no automatic GitHub update check; live link
+previews default off and remain opt-in):
+
+```sh
+./scripts/build-android.sh --build-dir build-android-fdroid --release --fdroid
+# Full F-Droid recipe from source (Qt host+Android, OpenSSL 3, arm64 APK):
+./scripts/fdroid-build.sh --qt-src /path/to/qt5-v6.10.2 --openssl-src /path/to/openssl-3.0.22
+```
+
+See [`fdroid/README.md`](../fdroid/README.md) for the fdroiddata metadata,
+policy investigation, blockers and self-hosted repository notes.
 
 Smoke-test a debug APK on a connected emulator (KVM-accelerated AVD):
 
@@ -237,10 +255,18 @@ writes `/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`,
 `PubkeyAuthentication yes`, `AllowUsers deploy` merged with any existing
 `AllowUsers` entries), merges the supplied keys into existing
 `authorized_keys`, backs up/validates the effective sshd configuration and
-reloads SSH. If you omit `--ssh-key-file`, it uses
+reloads SSH. Existing target-user keys are always preserved, including raw
+options; when switching from root to a regular deploy user, existing
+`/root/.ssh/authorized_keys` entries are inherited via
+`--inherit-authorized-keys /root/.ssh/authorized_keys` so previous operator
+access is not lost. If you omit `--ssh-key-file`, it uses
 `/root/.ssh/authorized_keys` when present; pass `--ssh-key-file` multiple times
 for several keys. `PEERIA_HARDEN_SSH=1`, `PEERIA_DEPLOY_USER` and
-`PEERIA_SSH_KEY_FILE` are the environment equivalents.
+`PEERIA_SSH_KEY_FILE` are the environment equivalents. If root initially
+connected only with a password and had no `authorized_keys` entries, there is
+nothing to migrate: reconnect after hardening with the `deploy` username and
+the newly authorized Peeria key (`~/.peeria/byo_vm_ed25519` on desktop, or the
+app data directory's `byo_vm_ed25519` on Android).
 
 **Keep the current root SSH session open** and verify in a second terminal
 before closing it:
@@ -727,3 +753,23 @@ host ports against existing configs.
 ## Local worker-pool auto-deployer
 
 `scripts/peeria-worker-pool.py --primary-url http://127.0.0.1:8787 --p2ppd build/server/p2ppd --count N --workers-dir DIR` spawns independent `p2ppd` workers, enrolls their identities in the primary worker directory, syncs catalog metadata, fetches placement-assigned collections, and keeps them running as independent content providers until SIGTERM. Provider-agnostic provisioning is available via `--provisioner command --provisioner-command "CMD"`: the command receives JSON on stdin (`{"action":"provision","spec":{...}}` / `{"action":"destroy","instance":{...}}`) and returns JSON with `http_url`, `endpoint`/`listen_port`, and opaque `instance` metadata; see `tests/multi_peer/mock_local_provisioner.py` for a reference implementation. A concrete Docker/Podman-compatible provider is included as `scripts/provisioner-docker.py` (build/use a worker image, e.g. `docker build -t peeria-worker:validation .`; runs one detached container per worker with mounted data dir, unique ports, labels, a generated per-worker `PEERIA_API_TOKEN` passed via container env (`-e PEERIA_API_TOKEN`, never argv) and cleanup; defaults to host networking for straightforward P2P/control connectivity, with `--network bridge` and publish/advertise host options for isolated setups; validate with `tests/multi_peer/validation_provider_docker.py`). A Nomad HTTP API provider is included as `scripts/provisioner-nomad.py` (one Docker service job per worker, host networking + `/data` bind mount, Meta labels/resources/datacenter/node-class options, `NOMAD_TOKEN` from env only or `--allow-anonymous` for ACL-disabled dev clusters, waits for a running allocation, discovers the node address, purges the job on destroy; validate against an authenticated mock API with `validation_provider_nomad.py`). Provider results may include an optional `worker_api_token`; the supervisor stores it only in memory, sends it as `X-Peeria-Token` on worker API calls and never logs/summarizes it (providers without tokens remain supported). A DigitalOcean VPS provider is included as `scripts/provisioner-digitalocean.py` (token from `DIGITALOCEAN_TOKEN` env; creates a tagged droplet with cloud-init installing `--node-deb-url` and a persistent hardened per-worker systemd unit with env-file API token, or custom `--user-data-file` where `__WORKER_API_TOKEN__` is substituted; polls until active IPv4; deletes on destroy; validate with `tests/multi_peer/validation_provider_digitalocean.py`). A Hetzner Cloud VPS provider is included as `scripts/provisioner-hetzner.py` (token from `HCLOUD_TOKEN` env; creates a labeled server with the same persistent hardened per-worker unit/env-file token cloud-init or custom `--user-data-file`; validated against a mock API with `validation_provider_hetzner.py`). Hetzner and DigitalOcean generated cloud-init also performs preparatory VPS hardening by default: it creates a regular locked-password sudo user (`--deploy-user`, default `deploy`, with `NOPASSWD:ALL` since login is key-only), resolves `--ssh-keys` provider ids/fingerprints/names to public keys and/or reads repeatable `--deploy-public-key-file` files to populate that user's `~/.ssh/authorized_keys`, writes `/etc/ssh/sshd_config.d/00-peeria-hardening.conf` (`PermitRootLogin no`, `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `AllowUsers deploy`), and runs `sshd -t` plus reload before installing/starting the worker. Pass `--no-hardening` to skip; custom `--user-data-file` is passed through verbatim, so include hardening yourself (render the fragment with `python3 scripts/peeria_vps_hardening.py --user deploy --ssh-key-file ~/.ssh/peeria_vps.pub`). For an existing VPS, run the one-time helper as root from your current session: `sudo scripts/harden-peeria-vps.sh --user deploy --ssh-key-file /root/.ssh/authorized_keys` (or a local public key file); it writes the same `00-peeria-hardening.conf`, sudoers drop-in and authorized_keys and reminds you to verify key login in a second terminal before closing the current session. A Kubernetes Pod-per-worker provider is included as `scripts/provisioner-k8s.py` (hostNetwork + hostPath data dir; configurable image/namespace/node/limits; validate against the `kubectl` JSON protocol with `tests/multi_peer/mock_kubectl.py` and `validation_provider_k8s.py`). Pass `--provisioner-command` multiple times to round-robin new workers across providers (destroy is routed back to the originating provider command; validated with `validation_provider_multiprovider.py`). Provider commands may return optional `placement` metadata (`host`, `provider`, `asn`, `region`) which the supervisor enrolls in the signed worker directory so failure-domain-aware placement reflects the actual backend (Docker host, Kubernetes cluster/node, Nomad node, Hetzner server, DigitalOcean droplet). Add `--auto-scale --collections-per-worker N --min-workers 1 --max-workers M` to keep `ceil(collections/N)` workers within bounds; the supervisor periodically re-evaluates catalog collections (and consults the primary `GET /api/workers/autoscale-plan`), scales workers up/down and redistributes placement assignments. Provider credentials can be injected with `--provisioner-env-file` (KEY=VALUE lines passed only in the provider command environment, never argv/logs; re-read on every provider call so atomic file replacement rotates credentials without restarting the supervisor, with changed key names audited as `credentials_reloaded`), lifecycle events recorded with `--audit-log` (JSONL), and new provisions hard-capped per UTC day with `--daily-provision-limit N` (state persisted in `--budget-file`, default `<workers-dir>/provision-budget.json`, resets on a new UTC day). External provider research is in [../AUTOSCALING.md](../AUTOSCALING.md).
+
+
+## System identity release announcements
+
+`scripts/peeria-announce-release.py` polls the latest published GitHub Release
+(`https://api.github.com/repos/antzi/p2pp/releases/latest`) and, when a new
+release tag with downloadable assets appears, publishes a signed discoverable
+catalog post from the Peeria Node's system identity via its local API. It skips
+draft/prerelease/assetless releases and records announced tags in
+`/var/lib/peeria-release-announcer/state.json` to avoid duplicates.
+
+Install/update the systemd timer on the system-node VPS:
+
+```sh
+scripts/install-release-announcer.sh --run-now
+```
+
+The timer checks every 15 minutes (`peeria-release-announcer.timer`) and uses
+the node's own `/etc/peeria-node/peeria-node.env` API token; no GitHub Actions
+secret or public Node API access is required.

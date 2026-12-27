@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll for new Peeria releases and announce via the system identity
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=15min
+Unit=peeria-release-announcer.service
+
+[Install]
+WantedBy=timers.target

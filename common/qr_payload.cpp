@@ -159,6 +159,13 @@ std::string makePairUri(const std::string &code,
     return out;
 }
 
+std::string makePostUri(const std::string &authorId,
+                        const std::string &postId)
+{
+    return "peeria://post/v1/" + lowerAscii(trimmed(authorId)) + "/" +
+           lowerAscii(trimmed(postId));
+}
+
 Payload parsePayload(const std::string &text)
 {
     Payload out;
@@ -231,6 +238,26 @@ Payload parsePayload(const std::string &text)
         return out;
     }
     const std::string lower = lowerAscii(clean);
+    const std::string postPrefix = "peeria://post/v1/";
+    if (lower.rfind(postPrefix, 0) == 0) {
+        const std::string rest = clean.substr(postPrefix.size());
+        const size_t slash = rest.find('/');
+        if (slash == std::string::npos || rest.find('/', slash + 1) != std::string::npos) {
+            out.type = Payload::Type::Post;
+            out.error = "Post link has an invalid format";
+            return out;
+        }
+        const std::string author = rest.substr(0, slash);
+        const std::string postId = rest.substr(slash + 1);
+        out.type = Payload::Type::Post;
+        if (!isHex(author, 64) || !isHex(postId, 64)) {
+            out.error = "Post link has an invalid author or post ID";
+            return out;
+        }
+        out.identity_id = lowerAscii(author);
+        out.post_id = lowerAscii(postId);
+        return out;
+    }
     const std::string contactPrefix = "peeria://contact/v1/";
     if (lower.rfind(contactPrefix, 0) == 0) {
         const std::string id = clean.substr(contactPrefix.size());

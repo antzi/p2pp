@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Download Peeria</title>
+  <meta name="description" content="Download Peeria for Linux desktop, Android and Peeria Node. Signed builds are published on GitHub Releases.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="index.html">Home</a>
+      <a href="download.html" aria-current="page">Download</a>
+      <a href="contact.html">Contact card</a>
+      <a href="docs.html">Docs</a>
+      <a href="privacy.html">Security &amp; privacy</a>
+      <a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+  <section class="download-hero">
+    <div class="wrap">
+      <span class="eyebrow">Latest release</span>
+      <h1 style="font-size:clamp(34px,4.8vw,52px);margin-bottom:12px">Download Peeria</h1>
+      <p class="lead">Install Peeria on your device or run your own Peeria Node. Release downloads are served by GitHub Releases; this page links directly to the latest signed assets.</p>
+      <p class="small muted" id="release-status" aria-live="polite">Checking the latest GitHub release… You can always use the <a href="https://github.com/antzi/p2pp/releases/latest">GitHub Releases page</a> directly.</p>
+    </div>
+  </section>
+
+  <section style="padding-top:18px">
+    <div class="wrap">
+      <div class="download-grid">
+        <article class="download-card" id="card-linux">
+          <span class="pill">Linux desktop</span>
+          <h2>Peeria for Linux</h2>
+          <p>Qt 6 Quick/QML social app. Packages are built on Debian 12 for compatibility with Debian 12/13 and Ubuntu 24.04/26.04 (x86_64).</p>
+          <ul class="download-list">
+            <li><span><strong>.deb package</strong><br><span class="small muted">Recommended for Debian/Ubuntu</span></span><a data-release-asset="peeria-.*_amd64\.deb" href="https://github.com/antzi/p2pp/releases/latest">Download .deb</a></li>
+            <li><span><strong>AppImage</strong><br><span class="small muted">Portable, chmod +x and run</span></span><a data-release-asset="peeria-.*_x86_64\.AppImage" href="https://github.com/antzi/p2pp/releases/latest">Download AppImage</a></li>
+            <li><span><strong>Flatpak bundle</strong><br><span class="small muted">Install with flatpak install</span></span><a data-release-asset="peeria-.*_x86_64\.flatpak" href="https://github.com/antzi/p2pp/releases/latest">Download Flatpak</a></li>
+            <li><span><strong>.tar.gz</strong><br><span class="small muted">Portable Linux archive</span></span><a data-release-asset="peeria-.*_linux_x86_64\.tar\.gz" href="https://github.com/antzi/p2pp/releases/latest">Download tarball</a></li>
+          </ul>
+          <div class="note">Verify downloads against the release <a data-release-asset="SHA256SUMS" href="https://github.com/antzi/p2pp/releases/latest">SHA256SUMS</a> file before installing.</div>
+        </article>
+
+        <article class="download-card" id="card-android">
+          <span class="pill">Android</span>
+          <h2>Peeria for Android</h2>
+          <p>Signed arm64 APK for Android 9.0+ (target SDK 36, 16 KB page-size compatible). Enable “install unknown apps” for your browser or file manager when sideloading.</p>
+          <ul class="download-list">
+            <li><span><strong>Signed APK</strong><br><span class="small muted">Arm64 · sideload</span></span><a data-release-asset="peeria-.*-android-arm64\.apk" href="https://github.com/antzi/p2pp/releases/latest">Download APK</a></li>
+            <li><span><strong>App bundle (AAB)</strong><br><span class="small muted">For Play Store distribution</span></span><a data-release-asset="peeria-.*-android-arm64\.aab" href="https://github.com/antzi/p2pp/releases/latest">Download AAB</a></li>
+          </ul>
+          <div class="note">Play Store availability is planned. The APK is signed with the stable Peeria Android release key. F-Droid main-repository submission is being prepared (Qt source build and F-Droid policy requirements); until then use the signed APK above or the project's self-hosted F-Droid repository when announced.</div>
+        </article>
+
+        <article class="download-card" id="card-node">
+          <span class="pill muted">Peeria Node</span>
+          <h2>Peeria Node server</h2>
+          <p>Always-on headless backup, seed and relay node for a VPS, NAS or Raspberry Pi. Runs without Qt and includes the dark Web UI and JSON API.</p>
+          <ul class="download-list">
+            <li><span><strong>.deb package</strong><br><span class="small muted">Debian/Ubuntu x86_64</span></span><a data-release-asset="peeria-node_.*_amd64\.deb" href="https://github.com/antzi/p2pp/releases/latest">Download .deb</a></li>
+            <li><span><strong>.tar.gz</strong><br><span class="small muted">Portable server archive</span></span><a data-release-asset="peeria-node_.*_linux_x86_64\.tar\.gz" href="https://github.com/antzi/p2pp/releases/latest">Download tarball</a></li>
+          </ul>
+        </article>
+
+        <article class="download-card" id="card-docker">
+          <span class="pill muted">Docker</span>
+          <h2>Peeria Node on Docker Hub</h2>
+          <p>Run Peeria Node in a container with persistent data volume and Web UI on port 8787.</p>
+          <pre><code>docker pull antzi/peeria-node:latest
+docker compose up -d --build</code></pre>
+          <div class="actions" style="margin-top:16px">
+            <a class="btn" href="https://hub.docker.com/r/antzi/peeria-node">Docker Hub</a>
+            <a class="btn" href="https://github.com/antzi/p2pp/blob/master/docker-compose.yml">docker-compose.yml</a>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Verify your download</h2>
+        <p class="lead">Every release includes <code>SHA256SUMS</code>. After downloading the files, verify them locally:</p>
+      </div>
+      <pre><code>sha256sum -c SHA256SUMS</code></pre>
+      <p class="small muted">The website links to GitHub Releases as the canonical artifact store. If GitHub is unavailable, the same signed artifacts can be mirrored later from <code>peeria.net</code> with the same checksums.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Your people. Your media. Your network — nobody else's.</p></div>
+    <div class="footer-links">
+      <a href="index.html">Home</a><a href="contact.html">Contact card</a><a href="docs.html">Docs</a><a href="privacy.html">Security &amp; privacy</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a>
+    </div>
+  </div>
+</footer>
+<script src="assets/app.js"></script>
+</body>
+</html>

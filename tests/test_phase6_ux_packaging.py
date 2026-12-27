@@ -153,6 +153,45 @@ def main() -> int:
           "save-link-previews" in server_html and
           "Streaming while fetching" in server_html,
           "Web UI exposes preview opt-out and progressive catalog media streaming")
+    common_lp = read("common/link_preview.cpp")
+    post_share_dialog = read("qml/dialogs/PostShareDialog.qml")
+    post_detail = read("qml/dialogs/PostDetailDialog.qml")
+    android_activity = read("android/package/src/org/peeria/app/PeeriaActivity.java")
+    android_manifest = read("android/package/AndroidManifest.xml")
+    check("publish.x.com/oembed" in common_lp and
+          "www.tiktok.com/oembed" in common_lp and
+          "instagram_oembed" in common_lp and
+          "oembed_post" in common_lp and
+          "social" in read("qml/components/LinkPreviewCard.qml") and
+          "social" in server_html,
+          "Social-network oEmbed detection and native/Web UI social cards are wired")
+    check("m_catalogAllPosts" in app_controller and
+          "contactSharedPostIds" in app_controller and
+          "makeHelloFor" in read("common/catalog_sync.cpp") and
+          "makeHelloFor" in read("common/catalog_client.cpp") and
+          "makeHelloFor" in read("server/src/catalog.cpp") and
+          "explicit_channel_ids" in read("server/src/catalog.cpp") and
+          (ROOT / "scripts/peeria-announce-release.py").is_file() and
+          "peeria-release-announcer.timer" in read("scripts/install-release-announcer.sh"),
+          "Default feed visibility, own-head sync hello filtering and release announcer are wired")
+    check("post_share.cpp" in read("common/CMakeLists.txt") and
+          "renderPostCard" in read("desktop-qml/src/qr_share.cpp") and
+          "PostShareDialog" in feed and "postShareDialog" in feed and
+          "Repost post on Peeria" in feed and "Share to…" in feed and
+          "Share to…" in post_detail and
+          "Restricted-audience posts cannot be shared outside Peeria" in post_share_dialog and
+          "Only already-cached thumbnails are used" in post_share_dialog and
+          "https://peeria.social/download" in post_share_dialog and
+          "sharePost" in android_activity and
+          'android:host="post"' in android_manifest and
+          "copyPostShareText" in app_controller and
+          "sharePostCard" in app_controller and
+          "postLinkOpenRequested" in app_controller and
+          "catalog-share" in server_html and
+          "catalogPostExternallyShareable" in server_html and
+          "peeria://post/v1/" in server_html and
+          "https://peeria.social/download" in server_html,
+          "Share-to portable text/card, download link, deep links and restricted-post blocking are wired")
 
     # Large-video poster thumbnails: QML renders cached poster images and no
     # longer creates a MediaPlayer per thumbnail; C++ poster cache exists.

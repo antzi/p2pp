@@ -389,6 +389,10 @@ ApplicationWindow {
             window.goToPage(2);
             peoplePage.openContactFromQr(pkHex);
         }
+        function onPostLinkOpenRequested(postId) {
+            window.goToPage(0);
+            Qt.callLater(function() { feedPage.openPost(postId); });
+        }
         function onSearchRequested(query) {
             window.goToPage(6);
             Qt.callLater(function() { searchPage.setQuery(query); });

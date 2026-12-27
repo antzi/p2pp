@@ -75,7 +75,7 @@ void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
     std::lock_guard<std::mutex> lock(m_catalog_mutex);
     cat::CatalogSyncMessage hello;
     std::string error;
-    if (!m_catalog_sync->makeHello(hello, error)) {
+    if (!m_catalog_sync->makeHelloFor(identityPkHex(), hello, error)) {
         P2PP_WARN("catalog hello build failed: %s", error.c_str());
         return;
     }
@@ -182,6 +182,34 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
             }
         }
         if (!followed)
+            return;
+        std::set<std::string> allowed_authors;
+        allowed_authors.insert(lower(self));
+        allowed_authors.insert(sender);
+        {
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            for (const std::string &pk : m_known_contacts)
+                if (cat::isHex(lower(pk), 64))
+                    allowed_authors.insert(lower(pk));
+        }
+        if (m_catalog) {
+            std::vector<std::string> following;
+            std::string ferr;
+            {
+                std::lock_guard<std::mutex> clock(m_catalog_mutex);
+                m_catalog->listFollowing(self, following, ferr);
+            }
+            for (const std::string &pk : following)
+                if (cat::isHex(lower(pk), 64))
+                    allowed_authors.insert(lower(pk));
+        }
+        incoming.heads.erase(
+            std::remove_if(incoming.heads.begin(), incoming.heads.end(),
+                           [&](const cat::FeedHead &head) {
+                               return allowed_authors.count(lower(head.author)) == 0;
+                           }),
+            incoming.heads.end());
+        if (incoming.heads.empty())
             return;
     }
     const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -1256,6 +1284,7 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     cat::FeedCursor next;
     if (!m_catalog->pageFeed(query_authors, limit, before, entries, next, error))
         return false;
+    std::set<std::string> explicit_channel_ids;
     if (authors.empty() && !before.valid) {
         const std::vector<std::string> tags = includedChannelTags();
         if (!tags.empty()) {
@@ -1272,6 +1301,7 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
                                                  more, error, identityPkHex()))
                     continue;
                 for (const cat::FeedEntry &e : chan) {
+                    explicit_channel_ids.insert(e.id);
                     if (peerIsBlocked(e.author))
                         continue;
                     if (!seen.insert(e.id).second)
@@ -1295,6 +1325,64 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
                 }
             }
         }
+    }
+    if (authors.empty()) {
+        /* Default feed visibility: own posts, contacts/followed authors,
+           explicitly included channel posts, and posts explicitly shared by
+           one of those trusted authors. Non-contact posts remain searchable. */
+        const std::string self = lower(identityPkHex());
+        std::set<std::string> allowed_authors;
+        if (cat::isHex(self, 64))
+            allowed_authors.insert(self);
+        {
+            std::lock_guard<std::mutex> plock(m_peer_policy_mutex);
+            for (const std::string &pk : m_known_contacts)
+                if (cat::isHex(lower(pk), 64))
+                    allowed_authors.insert(lower(pk));
+        }
+        if (m_catalog && cat::isHex(self, 64)) {
+            std::vector<std::string> following;
+            std::string ferr;
+            m_catalog->listFollowing(self, following, ferr);
+            for (const std::string &pk : following)
+                if (cat::isHex(lower(pk), 64))
+                    allowed_authors.insert(lower(pk));
+        }
+        std::set<std::string> shared_ids;
+        for (const cat::FeedEntry &e : entries) {
+            if (!(e.kind == "post" || e.kind == "repost" || e.kind.empty()))
+                continue;
+            if (!allowed_authors.count(lower(e.author)))
+                continue;
+            if (!e.repost_of.empty())
+                shared_ids.insert(lower(e.repost_of));
+            if (!e.extra.empty()) {
+                peeria::json::Value extra;
+                if (peeria::json::parse(e.extra, extra) && extra.isObject()) {
+                    if (const peeria::json::Value *ids = extra.get("embedded_ids")) {
+                        if (ids->isArray()) {
+                            for (const peeria::json::Value &iv : ids->array) {
+                                if (iv.isString() && cat::isHex(lower(iv.string), 64))
+                                    shared_ids.insert(lower(iv.string));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        entries.erase(
+            std::remove_if(entries.begin(), entries.end(),
+                           [&](const cat::FeedEntry &e) {
+                               const std::string author = lower(e.author);
+                               if (allowed_authors.count(author))
+                                   return false;
+                               if (shared_ids.count(e.id))
+                                   return false;
+                               if (explicit_channel_ids.count(e.id))
+                                   return false;
+                               return true;
+                           }),
+            entries.end());
     }
     std::ostringstream out;
     out << "{\"ok\":true,\"entries\":[";

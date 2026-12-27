@@ -9,6 +9,7 @@ namespace qr {
 /* Versioned payload formats:
  *   Contact: peeria://contact/v1/<64-hex-identity-id>
  *   Pair:    peeria-pair:<8-hex-code>?identity=<64-hex>&secret=<32-hex>&server=<urlencoded http(s) URL>
+ *   Post:    peeria://post/v1/<64-hex-author-id>/<64-hex-post-id>
  *
  * A raw 64-hex identity is also accepted by parsePayload() for scanner
  * convenience, but generated contact QRs always use the versioned URI.
@@ -18,6 +19,7 @@ struct Payload {
         Invalid,
         Contact,
         Pair,
+        Post,
     };
 
     Type type = Type::Invalid;
@@ -25,6 +27,7 @@ struct Payload {
     std::string code;
     std::string secret;
     std::string server;
+    std::string post_id;
     std::string error;
 };
 
@@ -35,6 +38,8 @@ std::string makePairUri(const std::string &code,
                         const std::string &identityId,
                         const std::string &secret,
                         const std::string &serverUrl);
+std::string makePostUri(const std::string &authorId,
+                        const std::string &postId);
 
 /* Strict parser shared by in-app scanning, external intents and tests.
  * Input is trimmed; hex values are normalized to lowercase; percent-encoded

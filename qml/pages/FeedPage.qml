@@ -247,6 +247,12 @@ Item {
         pendingAttachPosts = list;
     }
 
+    function openPost(postId) {
+        if (!postId)
+            return;
+        postDetailDialog.openFor(postId);
+    }
+
     function startRepost(id, infohash, authorPk, authorName, text, title) {
         repostTarget = {
             id: id,
@@ -1599,13 +1605,27 @@ Item {
                                                        model.authorPk, "❤️", postCard.reacted)
                         }
                         AppButton {
-                            text: "Share"
+                            text: "Repost"
                             iconName: "share"
                             small: true
-                            accessibleName: "Share post"
+                            accessibleName: "Repost post on Peeria"
                             onClicked: root.startRepost(model.postId, model.infohash,
                                                         model.authorPk, model.authorName,
                                                         model.text, model.title)
+                        }
+                        AppButton {
+                            text: "Share to…"
+                            iconName: "share"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Share post to another app"
+                            onClicked: {
+                                if (postCard.postStats.externalShareable !== true) {
+                                    app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
+                                } else {
+                                    postShareDialog.openFor(model.postId);
+                                }
+                            }
                         }
                         AppButton {
                             text: "Comments (" + postCard.postComments.length + ")"
@@ -2172,6 +2192,15 @@ Item {
     ContactDialog {
         id: contactDialog
         objectName: "feedContactDialog"
+    }
+
+    PostDetailDialog {
+        id: postDetailDialog
+        onNavigateRequested: function(page) { root.navigate(page); }
+    }
+
+    PostShareDialog {
+        id: postShareDialog
     }
 
     /* Delayed tooltip for gallery tiles */

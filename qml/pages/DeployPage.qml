@@ -116,8 +116,8 @@ Item {
             return [];
         var keys = ["role", "host", "public_host", "deployment", "instance",
                     "http_url", "endpoint", "http_port", "listen_port",
-                    "dht_port", "ssh_user", "hardened", "identity_pk",
-                    "worker_unit", "name"];
+                    "dht_port", "ssh_user", "ssh_key_path", "hardened",
+                    "identity_pk", "worker_unit", "name"];
         var rows = [];
         for (var i = 0; i < keys.length; ++i) {
             var k = keys[i];
@@ -730,6 +730,20 @@ Item {
                         color: theme.textMuted
                         font.pixelSize: 12
                         wrapMode: Text.Wrap
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        visible: byoVm.lastResult.hardened === true
+                        text: "SSH is key-only for user '" +
+                              String(byoVm.lastResult.ssh_user || "deploy") +
+                              "'. To connect manually later, use that username with the private key at " +
+                              String(byoVm.lastResult.ssh_key_path || "~/.peeria/byo_vm_ed25519") +
+                              ". If the first login used only a password, no previous root key existed to migrate; use this key after hardening."
+                        color: theme.textMuted
+                        font.pixelSize: 12
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: text
                     }
                     Repeater {
                         model: root.advanced ? root.resultRows() : []

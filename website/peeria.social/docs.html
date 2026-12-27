@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peeria Docs — Quick start</title>
+  <meta name="description" content="Quick start guide for Peeria desktop, Android and Peeria Node.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Main navigation">
+      <a href="index.html">Home</a><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="docs.html" aria-current="page">Docs</a><a href="privacy.html">Security &amp; privacy</a><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="download-hero">
+    <div class="wrap">
+      <span class="eyebrow">Documentation</span>
+      <h1 style="font-size:clamp(34px,4.8vw,52px);margin-bottom:12px">Getting started with Peeria</h1>
+      <p class="lead">Install the app, choose how your identity is anchored, add people you trust and start sharing.</p>
+    </div>
+  </section>
+  <section style="padding-top:12px">
+    <div class="wrap doc-grid">
+      <aside class="doc-nav" aria-label="Page sections">
+        <a href="#install">Install</a>
+        <a href="#identity">Identity</a>
+        <a href="#contacts">Contacts</a>
+        <a href="#feed">Feed &amp; media</a>
+        <a href="#node">Peeria Node</a>
+        <a href="#recovery">Backup &amp; recovery</a>
+        <a href="#more">More documentation</a>
+      </aside>
+      <article class="doc-body">
+        <h2 id="install">Install</h2>
+        <p>Download the build for your platform from the <a href="download.html">Download page</a>:</p>
+        <ul>
+          <li><strong>Linux:</strong> install the <code>.deb</code> or run the portable AppImage/tarball. Flatpak bundle is also provided.</li>
+          <li><strong>Android:</strong> install the signed arm64 APK (Android 9.0+). Allow install from your browser or file manager when prompted. F-Droid main-repository release preparation is documented in the <a href="https://github.com/antzi/p2pp/blob/master/fdroid/README.md">F-Droid guide</a>; the signed APK remains available above until an F-Droid repository is published.</li>
+          <li><strong>Peeria Node:</strong> install the server <code>.deb</code>/tarball or run the Docker image.</li>
+        </ul>
+        <h2 id="identity">Identity</h2>
+        <p>On first run Peeria asks how your identity should be anchored:</p>
+        <ul>
+          <li><strong>My devices — device-held identity:</strong> the root identity lives on this device. Best for trying Peeria or using it without a server.</li>
+          <li><strong>A dedicated server — server-held identity:</strong> a Peeria Node holds the root identity and data; this app connects as a delegated device.</li>
+        </ul>
+        <p>Your identity is a cryptographic key pair. There is no account signup, phone number or email requirement.</p>
+        <h2 id="contacts">Contacts</h2>
+        <p>Add people by their 64-character public key, by pasting a <code>peeria://contact/v1/…</code> link, or by scanning a contact QR code on Android. Peeria never adds contacts automatically.</p>
+        <h2 id="feed">Feed, media &amp; messages</h2>
+        <p>Publish signed text posts with images, video, audio or files. Posts and media are stored as signed catalog collections and synced with your contacts and your own devices. Messages are delivered directly or through store-and-forward relays when peers are transiently offline.</p>
+        <p>Links in posts and messages can show previews from sites with OpenGraph/oEmbed metadata, including video platforms and social networks where official embed metadata is available. Preview fetching uses safe HTTP rules and can be turned off in Settings. Sharing a post externally is blocked for restricted-audience posts; shared text and cards include a Peeria download link and never export original media files.</p>
+        <h2 id="node">Peeria Node</h2>
+        <p>Peeria Node (<code>p2ppd</code>) is an always-on backup and seed server. Install the server package or run Docker:</p>
+        <pre><code>docker pull antzi/peeria-node:latest
+docker run -d --name peeria-node -p 8787:8787 -p 6881:6881/tcp -p 6881:6881/udp \
+  -v peeria-data:/data antzi/peeria-node:latest</code></pre>
+        <p>Open <code>http://your-host:8787</code> for the embedded Web UI. See the <a href="https://github.com/antzi/p2pp/blob/master/server/README.md">Peeria Node README</a> for configuration, backups, companion relays and security options.</p>
+        <h2 id="recovery">Backup &amp; recovery</h2>
+        <p>Multi-device identities can be backed up as encrypted recovery bundles and restored offline with <code>scripts/peeria-recovery.py</code>. Device certificates can be revoked and rotated in an emergency from the Node Web UI or API. Keep your recovery bundle and passphrase somewhere safe.</p>
+        <h2 id="release-notices">Release announcements</h2>
+        <p>New Peeria releases are announced from the project's system identity (<code>Peeria</code>) as signed discoverable <code>#Peeria #Release</code> posts. Add that identity as a contact using the <a href="contact.html">official contact card</a> (QR code, contact link, or downloadable PNG) or follow the hashtag after installing Peeria to receive release news through the network. Adding a contact is always manual; verify the full 64-character identity ID shown on the contact page. You can always download the latest build from the <a href="download.html">Download page</a>.</p>
+        <h2 id="more">More documentation</h2>
+        <ul>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/README.md">Project README</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/CONTACT_SHARING.md">Contact &amp; profile sharing design</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/IDENTITY.md">Identity, devices &amp; recovery design</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/PEER_POLICIES.md">Peer policies</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/SEARCH_CHANNELS.md">Search &amp; open hashtag channels</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/server/README.md">Peeria Node API &amp; Web UI</a></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Your people. Your media. Your network — nobody else's.</p></div>
+    <div class="footer-links"><a href="download.html">Download</a><a href="contact.html">Contact card</a><a href="privacy.html">Security &amp; privacy</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+  </div>
+</footer>
+</body>
+</html>

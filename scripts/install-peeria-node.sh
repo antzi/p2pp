@@ -876,6 +876,11 @@ harden_vps_if_requested() {
     fi
     echo "==> Step 1: preparatory VPS hardening (user '$DEPLOY_USER', key-only SSH)"
     local args=(--user "$DEPLOY_USER")
+    if [ "$DEPLOY_USER" != "root" ]; then
+        # Switching from root/initial admin access to a regular deploy user
+        # must not silently drop existing operator keys.
+        args+=(--inherit-authorized-keys /root/.ssh/authorized_keys)
+    fi
     if [ "${#HARDEN_KEY_FILES[@]}" -gt 0 ]; then
         local key_file
         for key_file in "${HARDEN_KEY_FILES[@]}"; do

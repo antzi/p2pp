@@ -1074,6 +1074,25 @@ bool CatalogSyncSession::makeHello(CatalogSyncMessage &out,
     return true;
 }
 
+bool CatalogSyncSession::makeHelloFor(const std::string &author,
+                                      CatalogSyncMessage &out,
+                                      std::string &error) const
+{
+    error.clear();
+    out = CatalogSyncMessage();
+    out.type = CatalogSyncType::Hello;
+    const std::string clean = lower(author);
+    if (!isHex(clean, 64))
+        return true;
+    FeedHead head;
+    std::string ignored;
+    if (!m_store.head(clean, head, ignored))
+        return true;
+    if (head.head_seq > 0)
+        out.heads.push_back(head);
+    return true;
+}
+
 CatalogSyncMessage CatalogSyncSession::makeHeadUpdate(const FeedHead &head)
 {
     CatalogSyncMessage msg;

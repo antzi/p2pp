@@ -1,0 +1,81 @@
+# Peeria websites
+
+Static public websites for the Peeria project, served by Caddy on the existing
+VPS alongside the Peeria Node service.
+
+## Domain roles
+
+- **`peeria.social`** — public app website: landing, features, download page
+  (`https://peeria.social/download`), quick-start docs, security & privacy.
+  Shared Peeria posts automatically include this stable download URL.
+- **`peeria.net`** — technical/developer and optional-infrastructure portal;
+  reserves space for future optional services such as release mirrors, update
+  metadata, status and developer docs.
+
+Release binaries remain canonically hosted on GitHub Releases. The download
+page links to the latest GitHub Release assets (and falls back to the GitHub
+Releases page if the API is unavailable). No analytics, cookies or third-party
+scripts are used; the only optional external request is the GitHub releases API
+on `download.html`.
+
+## Official Peeria contact card
+
+`peeria.social/contact.html` and the landing/developer pages expose the official
+system identity (`Peeria`, ID
+`aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681`) as a
+downloadable contact-card PNG (`assets/peeria-contact-card.png`, rendered by the
+same app contact-card renderer), a standalone QR (`assets/peeria-contact-qr.png`)
+and a copyable `peeria://contact/v1/…` contact link (`assets/contact.js` with a
+clipboard fallback). The pages explain manual contact adding, full-ID
+verification, signed-profile verification and that the QR contains only the
+public identity ID. New users can add the contact to receive signed
+`#Peeria #Release` announcements.
+
+## Local preview
+
+```sh
+python3 -m http.server 8080 -d website/peeria.social
+python3 -m http.server 8081 -d website/peeria.net
+```
+
+## VPS deployment
+
+The existing Contabo VPS (`185.239.208.220`, SSH user `deploy`) serves both
+sites from:
+
+- `/var/www/peeria.social`
+- `/var/www/peeria.net`
+
+Initial deployment (Caddy installed if needed, HTTP-only config while DNS is
+pending):
+
+```sh
+./website/deploy-vps.sh
+```
+
+Once DNS `A`/`AAAA` records for `peeria.social`, `www.peeria.social`,
+`peeria.net` and `www.peeria.net` point to the VPS, switch to automatic HTTPS:
+
+```sh
+./website/deploy-vps.sh --tls
+```
+
+`--tls` installs `website/vps/Caddyfile` (Caddy automatic Let's Encrypt
+certificates, HTTP->HTTPS redirects, HSTS and security headers). Until DNS is
+updated, `website/vps/Caddyfile.http` serves the sites over HTTP for local
+Host-header verification without contacting ACME.
+
+## Required DNS records
+
+At the registrar (currently Namecheap parking/registrar DNS):
+
+| Type | Host | Value |
+|---|---|---|
+| A | `peeria.social` | `185.239.208.220` |
+| A or CNAME | `www.peeria.social` | `185.239.208.220` / `peeria.social` |
+| A | `peeria.net` | `185.239.208.220` |
+| A or CNAME | `www.peeria.net` | `185.239.208.220` / `peeria.net` |
+
+Future optional services can use subdomains such as `updates.peeria.net`,
+`docs.peeria.net` or `status.peeria.net`; keep them optional and
+non-authoritative so Peeria remains fully functional without central services.

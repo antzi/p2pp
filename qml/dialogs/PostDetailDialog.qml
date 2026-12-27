@@ -333,6 +333,20 @@ Dialog {
                             Layout.fillWidth: true
                             spacing: 6
                             AppButton {
+                                text: "Share to…"
+                                iconName: "share"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Share post to another app"
+                                onClicked: {
+                                    if (!root.post || root.post.externalShareable !== true) {
+                                        app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
+                                    } else {
+                                        postShareDialog.openFor(root.postId);
+                                    }
+                                }
+                            }
+                            AppButton {
                                 iconName: "heart"
                                 text: root.post.stats && root.post.stats.myReaction ? "Reacted" : "React"
                                 variant: root.post.stats && root.post.stats.myReaction ? "primary" : "secondary"
@@ -666,6 +680,10 @@ Dialog {
             if (root.opened)
                 root.reload();
         }
+    }
+
+    PostShareDialog {
+        id: postShareDialog
     }
 
     signal navigateRequested(int page)

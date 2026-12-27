@@ -9,7 +9,10 @@
 #
 # Usage:
 #   scripts/build-android-openssl.sh [--abi arm64-v8a|x86_64|all] [--api 28]
-#                                    [--version 3.0.22] [--output DIR] [--help]
+#                                    [--version 3.0.22] [--output DIR]
+#                                    [--source-dir DIR] [--help]
+#   --source-dir uses an existing OpenSSL source checkout (for example an
+#   F-Droid srclib) instead of downloading/extracting the release tarball.
 #
 # Requires: curl, tar, perl, make, Android NDK r28+ and the NDK LLVM toolchain.
 set -euo pipefail
@@ -20,6 +23,7 @@ API=28
 VERSION="3.0.22"
 VERSION_SHA256="67ebca7e50d17383028045486653492195b83db95f8558709701bb47b5c1ef81"
 OUTPUT_DIR="$ROOT/android/prebuilt/openssl"
+SOURCE_DIR=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -45,6 +49,16 @@ while [ "$#" -gt 0 ]; do
             shift
             [ "$#" -gt 0 ] || { echo "--output needs a value" >&2; exit 2; }
             OUTPUT_DIR="$1"
+            shift
+            ;;
+        --source-dir)
+            shift
+            [ "$#" -gt 0 ] || { echo "--source-dir needs a value" >&2; exit 2; }
+            SOURCE_DIR="$1"
+            shift
+            ;;
+        --source-dir=*)
+            SOURCE_DIR="${1#--source-dir=}"
             shift
             ;;
         --help|-h)
@@ -101,16 +115,24 @@ mkdir -p "$CACHE_DIR"
 SRC_TAR="$CACHE_DIR/openssl-$VERSION.tar.gz"
 URL="https://github.com/openssl/openssl/releases/download/openssl-$VERSION/openssl-$VERSION.tar.gz"
 
-if [ ! -f "$SRC_TAR" ]; then
-    echo "Downloading OpenSSL $VERSION..."
-    curl -L --fail --retry 3 -o "$SRC_TAR.part" "$URL"
-    mv "$SRC_TAR.part" "$SRC_TAR"
-fi
-if [ "$VERSION" = "3.0.22" ]; then
-    ACTUAL_SHA="$(sha256sum "$SRC_TAR" | awk '{print $1}')"
-    if [ "$ACTUAL_SHA" != "$VERSION_SHA256" ]; then
-        echo "OpenSSL source checksum mismatch: expected $VERSION_SHA256, got $ACTUAL_SHA" >&2
+if [ -n "$SOURCE_DIR" ]; then
+    SOURCE_DIR="$(cd "$SOURCE_DIR" && pwd)"
+    if [ ! -f "$SOURCE_DIR/Configure" ]; then
+        echo "OpenSSL source directory does not contain Configure: $SOURCE_DIR" >&2
         exit 1
+    fi
+else
+    if [ ! -f "$SRC_TAR" ]; then
+        echo "Downloading OpenSSL $VERSION..."
+        curl -L --fail --retry 3 -o "$SRC_TAR.part" "$URL"
+        mv "$SRC_TAR.part" "$SRC_TAR"
+    fi
+    if [ "$VERSION" = "3.0.22" ]; then
+        ACTUAL_SHA="$(sha256sum "$SRC_TAR" | awk '{print $1}')"
+        if [ "$ACTUAL_SHA" != "$VERSION_SHA256" ]; then
+            echo "OpenSSL source checksum mismatch: expected $VERSION_SHA256, got $ACTUAL_SHA" >&2
+            exit 1
+        fi
     fi
 fi
 
@@ -126,8 +148,13 @@ build_one() {
     local work="$CACHE_DIR/build-$VERSION-$abi"
     rm -rf "$work"
     mkdir -p "$work"
-    tar -xzf "$SRC_TAR" -C "$work"
     local src="$work/openssl-$VERSION"
+    if [ -n "$SOURCE_DIR" ]; then
+        mkdir -p "$src"
+        tar -C "$SOURCE_DIR" --exclude=.git -cf - . | tar -C "$src" -xf -
+    else
+        tar -xzf "$SRC_TAR" -C "$work"
+    fi
     echo "Building OpenSSL $VERSION for $abi ($target, API $API)..."
     (
         cd "$src"

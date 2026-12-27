@@ -696,6 +696,17 @@ def cleanup_remote_privileged(session: SSHSession | None, user: str,
         pass
 
 
+def build_harden_command(script: str, target_user: str, pub_file: str,
+                         login_user: str) -> str:
+    args = ["bash", script, "--user", target_user,
+            "--ssh-key-file", pub_file]
+    if login_user == "root" and target_user != "root":
+        # Preserve keys that previously authorized root before root login is
+        # disabled and access moves to the regular deploy user.
+        args += ["--inherit-authorized-keys", "/root/.ssh/authorized_keys"]
+    return " ".join(shlex.quote(a) for a in args)
+
+
 def bootstrap_password_access(session: SSHSession, request: dict,
                               probe: dict, remote_dir: str,
                               username: str, password: str,
@@ -718,8 +729,7 @@ def bootstrap_password_access(session: SSHSession, request: dict,
     pub = f"{remote_dir}/app_key.pub"
     if harden:
         progress("hardening", "Hardening SSH and adding the Peeria access key")
-        command = (f"bash {shlex.quote(script)} --user "
-                   f"{shlex.quote(target_user)} --ssh-key-file {shlex.quote(pub)}")
+        command = build_harden_command(script, target_user, pub, username)
         if probe.get("uid", 1) == 0:
             proc = session.run(command, user=username, auth="password", timeout=120)
         else:
@@ -758,6 +768,10 @@ def bootstrap_password_access(session: SSHSession, request: dict,
                                   remote_dir)
     finally:
         verify.close()
+    if harden:
+        progress("hardening",
+                 f"SSH hardened; for future manual logins use user "
+                 f"'{target_user}' with key {app_key_path}")
     return target_user, app_key_path, harden
 
 
@@ -783,10 +797,9 @@ def bootstrap_key_access(session: SSHSession, request: dict, probe: dict,
     ]
     upload_tar(session, username, "key", key_path, remote_dir, files)
     progress("hardening", "Hardening SSH and verifying the admin key")
-    command = (
-        f"bash {shlex.quote(remote_dir + '/scripts/harden-peeria-vps.sh')} "
-        f"--user {shlex.quote(target_user)} "
-        f"--ssh-key-file {shlex.quote(remote_dir + '/app_key.pub')}")
+    command = build_harden_command(
+        remote_dir + "/scripts/harden-peeria-vps.sh", target_user,
+        remote_dir + "/app_key.pub", username)
     if probe.get("uid", 1) == 0:
         proc = session.run(command, user=username, auth="key", key_path=key_path,
                            timeout=120)
@@ -810,6 +823,9 @@ def bootstrap_key_access(session: SSHSession, request: dict, probe: dict,
                                   remote_dir)
     finally:
         verify.close()
+    progress("hardening",
+             f"SSH hardened; for future manual logins use user "
+             f"'{target_user}' with key {key_path}")
     return target_user, key_path, True
 
 
@@ -899,6 +915,7 @@ def deploy_primary(session: SSHSession, user: str, auth: str,
         "name": parsed["name"] or name,
         "identity_pk": parsed.get("identity_pk", ""),
         "ssh_user": user,
+        "ssh_key_path": str(key_path) if key_path else "",
         "hardened": bool(request.get("_hardened", False)),
         "mode": mode,
     }
@@ -955,6 +972,7 @@ def deploy_worker(session: SSHSession, user: str, auth: str,
         "worker_unit": f"peeria-worker-{worker_id}",
         "name": name,
         "ssh_user": user,
+        "ssh_key_path": str(key_path) if key_path else "",
         "hardened": bool(request.get("_hardened", False)),
         "deployment": "native",
     }

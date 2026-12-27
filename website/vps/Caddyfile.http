@@ -1,0 +1,34 @@
+# Initial HTTP-only configuration for environments where DNS has not yet been
+# pointed at this VPS. Switch to website/vps/Caddyfile (automatic HTTPS) after
+# the A/AAAA records for peeria.social and peeria.net resolve to this host.
+{
+    auto_https off
+}
+
+http://peeria.social, http://www.peeria.social {
+    root * /var/www/peeria.social
+    encode gzip
+    try_files {path} {path}.html {path}/index.html
+    file_server
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://api.github.com; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    }
+}
+
+http://peeria.net, http://www.peeria.net {
+    root * /var/www/peeria.net
+    encode gzip
+    try_files {path} {path}.html {path}/index.html
+    file_server
+    header {
+        X-Content-Type-Options nosniff
+        X-Frame-Options DENY
+        Referrer-Policy strict-origin-when-cross-origin
+        Permissions-Policy "camera=(), microphone=(), geolocation=(), interest-cohort=()"
+        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    }
+}

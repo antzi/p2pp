@@ -1614,7 +1614,19 @@ Item {
                         color: theme.text
                         font.pixelSize: 13
                     }
+                    Text {
+                        visible: app.fDroidBuild
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Updates for this build are managed by F-Droid."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Version status: " + text
+                    }
                     ColumnLayout {
+                        visible: !app.fDroidBuild
                         Layout.fillWidth: true
                         spacing: 8
                         Text {
