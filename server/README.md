@@ -128,7 +128,7 @@ PEERIA_PUBLIC_HOST=node.example.com \
 
 Open `http://<vm-ip>:8787/` (or use an SSH tunnel
 `ssh -L 8787:127.0.0.1:8787 user@vm` and keep the port bound to localhost).
-If an API token is configured, the Web UI prompts for it on first load.
+When the API token is configured (required for non-loopback binds), the Web UI prompts for it on first load.
 
 Data lives in the `peeria-data` volume (`/data` in the container):
 `identity.seed`, `state.db`, `catalog.db`, `autoshare.json`,
@@ -173,7 +173,8 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --publish-profile       Publish the profile on startup
 --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)
 --log-level LEVEL       trace, debug, info, warn, error, fatal
---token TOKEN           Require this API token for /api/* requests
+--token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)
+--http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)
 --advertise-addrs LIST  Comma-separated public host:port list for the BEP-46 identity record
 --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)
 --parent-tunnel HOST:PORT  Reuse a paired companion reverse tunnel to reach the primary device (delegated/mobile nodes)
@@ -195,6 +196,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)
 --socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches (e.g. socks5h://127.0.0.1:9050)
 --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)
+--allow-private-relays  Allow loopback/LAN hosts for channel relay fetches (default: off)
 --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)
 --worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to provider commands
 --worker-daily-provision-limit N  Max child workers provisioned per UTC day (0 = unlimited)
@@ -208,6 +210,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_HTTP_PORT`, `PEERIA_NAME`, `PEERIA_AUTO_SHARE`,
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_BACKUP_ALL`, `PEERIA_PUBLISH_PROFILE`,
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
+`PEERIA_HTTP_ALLOWED_HOSTS`, `PEERIA_ALLOW_PRIVATE_RELAYS`,
 `PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
@@ -228,11 +231,14 @@ listen_port=6881
 dht_port=6881
 http_bind=0.0.0.0
 http_port=8787
+api_token=change-me
 name=My Peeria Node
 backup_all=true
 auto_share=/shared
 auto_share_recursive=true
 ```
+
+Note: `api_token` is required whenever `http_bind` is not loopback.
 
 CLI flags override environment variables, which override the config file.
 
@@ -240,7 +246,23 @@ CLI flags override environment variables, which override the config file.
 
 All responses are JSON. If `PEERIA_API_TOKEN` / `--token` is set, requests to
 `/api/*` (except `/api/health`) must include `X-Peeria-Token: <token>`,
-`Authorization: Bearer <token>`, or `?token=<token>`.
+`Authorization: Bearer <token>`, or `?token=<token>`. A non-empty token is
+required whenever `http_bind` is not loopback (for example, the Docker image's
+`0.0.0.0` bind and `docker-compose.yml` require `PEERIA_API_TOKEN`).
+
+The HTTP API validates `Host` against loopback names, literal IPs (when bound
+to a wildcard address), `public_host`, `advertise_addrs`, and any additional
+`http_allowed_hosts` / `--http-allowed-host` entries. State-changing requests
+from a different `Origin`/`Referer` (or `Sec-Fetch-Site: cross-site`) are
+rejected. When placing a reverse proxy in front of a hostname such as
+`node.example.com`, add `http_allowed_hosts=node.example.com` (or pass
+`--http-allowed-host node.example.com`) and set the API token. Collection files
+with active content types (HTML, SVG, JavaScript, PDF, etc.) are served as
+sandboxed `application/octet-stream` downloads; only media/text allowlisted
+types are rendered inline. Local collection/message imports reject the node
+data directory and kernel pseudo-filesystems; loopback/LAN channel relay URLs
+are rejected unless `allow_private_relays` / `PEERIA_ALLOW_PRIVATE_RELAYS=1`
+is explicitly enabled for a trusted local relay.
 
 | Method | Path | Body / Query | Description |
 |---|---|---|---|
@@ -613,7 +635,9 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
       proxy_set_header X-Forwarded-Proto https;
   }
   ```
-  Caddy: `reverse_proxy 127.0.0.1:8787 { flush_interval -1 }`.
+  Caddy: `reverse_proxy 127.0.0.1:8787 { flush_interval -1 }`. Add the public
+  proxy hostname to `http_allowed_hosts` (or pass `--http-allowed-host`), and
+  keep the API token configured.
 
 ## Companion SSH gateway (Phase 7.5 M1)
 

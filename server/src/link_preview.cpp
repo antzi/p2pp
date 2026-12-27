@@ -42,8 +42,10 @@ long long nowUnix()
 }
 
 bool resolveHostSafe(const std::string &host, std::string &error,
-                     bool allowPrivate)
+                     bool allowPrivate,
+                     std::vector<std::string> *resolved = nullptr)
 {
+    if (resolved) resolved->clear();
     if (!allowPrivate && links::isBlockedHostname(host, &error))
         return false;
     struct addrinfo hints;
@@ -57,6 +59,8 @@ bool resolveHostSafe(const std::string &host, std::string &error,
         return false;
     }
     bool ok = true;
+    std::vector<std::string> v4;
+    std::vector<std::string> v6;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         char buf[INET6_ADDRSTRLEN] = {0};
         const void *addr = nullptr;
@@ -73,9 +77,31 @@ bool resolveHostSafe(const std::string &host, std::string &error,
             ok = false;
             break;
         }
+        if (ai->ai_family == AF_INET)
+            v4.push_back(buf);
+        else
+            v6.push_back(buf);
     }
     freeaddrinfo(res);
+    if (ok && resolved) {
+        resolved->insert(resolved->end(), v4.begin(), v4.end());
+        resolved->insert(resolved->end(), v6.begin(), v6.end());
+    }
     return ok;
+}
+
+std::string makeResolvePin(const std::string &host, int port,
+                           const std::string &address)
+{
+    struct in_addr v4;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET, host.c_str(), &v4) == 1 ||
+        inet_pton(AF_INET6, host.c_str(), &v6) == 1)
+        return std::string();
+    std::string addr = address;
+    if (addr.find(':') != std::string::npos)
+        addr = "[" + addr + "]";
+    return host + ":" + std::to_string(port) + ":" + addr;
 }
 
 struct CurlResponse {
@@ -127,7 +153,7 @@ size_t headerCb(char *ptr, size_t size, size_t nmemb, void *userdata)
 }
 
 bool curlFetchOnce(const std::string &url, size_t maxBytes, bool wantJson,
-                   CurlResponse &resp)
+                   CurlResponse &resp, const std::string &resolve_pin)
 {
     resp = CurlResponse();
     CURL *curl = curl_easy_init();
@@ -140,6 +166,11 @@ bool curlFetchOnce(const std::string &url, size_t maxBytes, bool wantJson,
     ctx.maxBytes = maxBytes;
     char errbuf[CURL_ERROR_SIZE] = {0};
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    struct curl_slist *resolve = nullptr;
+    if (!resolve_pin.empty()) {
+        resolve = curl_slist_append(resolve, resolve_pin.c_str());
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
+    }
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
@@ -167,6 +198,8 @@ bool curlFetchOnce(const std::string &url, size_t maxBytes, bool wantJson,
         else
             resp.error = errbuf[0] ? errbuf : curl_easy_strerror(rc);
         curl_slist_free_all(hdrs);
+        if (resolve)
+            curl_slist_free_all(resolve);
         curl_easy_cleanup(curl);
         return false;
     }
@@ -175,6 +208,8 @@ bool curlFetchOnce(const std::string &url, size_t maxBytes, bool wantJson,
     if (curl_easy_getinfo(curl, CURLINFO_CONTENT_TYPE, &ct) == CURLE_OK && ct)
         resp.contentType = ct;
     curl_slist_free_all(hdrs);
+    if (resolve)
+        curl_slist_free_all(resolve);
     curl_easy_cleanup(curl);
     return true;
 }
@@ -205,10 +240,18 @@ bool fetchUrlSafe(const std::string &url, size_t maxBytes, bool wantJson,
             error = reason;
             return false;
         }
-        if (!resolveHostSafe(parts.host, error, allowPrivate))
+        std::vector<std::string> resolved;
+        if (!resolveHostSafe(parts.host, error, allowPrivate, &resolved))
             return false;
+        std::string resolve_pin;
+        if (!resolved.empty()) {
+            const int port = parts.port > 0
+                                 ? parts.port
+                                 : (parts.scheme == "https" ? 443 : 80);
+            resolve_pin = makeResolvePin(parts.host, port, resolved.front());
+        }
         CurlResponse resp;
-        if (!curlFetchOnce(current, maxBytes, wantJson, resp)) {
+        if (!curlFetchOnce(current, maxBytes, wantJson, resp, resolve_pin)) {
             error = resp.error;
             return false;
         }

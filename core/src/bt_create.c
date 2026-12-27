@@ -48,6 +48,20 @@ p2pp_torrent_t *bt_torrent_create_single(const char *name,
     return t;
 }
 
+static int torrent_name_is_safe(const char *name, size_t len)
+{
+    if (!name || len == 0 || len > 255) return 0;
+    if ((len == 1 && name[0] == '.') ||
+        (len == 2 && name[0] == '.' && name[1] == '.'))
+        return 0;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = (unsigned char)name[i];
+        if (c == '/' || c == '\\' || c == 0 || c < 0x20 || c == 0x7f)
+            return 0;
+    }
+    return 1;
+}
+
 p2pp_torrent_t *bt_torrent_parse_info(const uint8_t *info_data, size_t info_len)
 {
     if (!info_data || info_len == 0) return NULL;
@@ -64,6 +78,12 @@ p2pp_torrent_t *bt_torrent_parse_info(const uint8_t *info_data, size_t info_len)
 
     const bencode_t *name_b = bencode_dict_get(info, "name");
     if (name_b && name_b->type == BENCODE_STRING) {
+        if (!torrent_name_is_safe((const char *)name_b->u.string.data,
+                                  name_b->u.string.len)) {
+            bencode_free(info);
+            bt_torrent_destroy(t);
+            return NULL;
+        }
         t->name = malloc(name_b->u.string.len + 1);
         if (t->name) {
             memcpy(t->name, name_b->u.string.data, name_b->u.string.len);

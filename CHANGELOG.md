@@ -13,6 +13,28 @@ recommends upgrading when the latest published version is newer.
 
 ## Unreleased
 
+- **Security hardening (pen-test follow-up):**
+  - Peeria Node now requires a non-empty API token for non-loopback HTTP binds
+    (including Docker Compose and worker provisioners), validates the `Host`
+    header (with `--http-allowed-host` / `http_allowed_hosts` for reverse
+    proxies) and rejects cross-origin state-changing API requests. API token
+    comparisons are constant-time.
+  - Collection manifests validate MIME strings; active content (HTML/SVG/PDF/
+    JS/etc.) is served as a sandboxed attachment while only safe media/text
+    types render inline. Collection/message local imports reject the data
+    directory and `/proc`, `/sys`, `/dev`.
+  - HTTP SSE streams run outside the fixed worker pool (capped) so stream
+    clients cannot starve the API.
+  - Channel relay fetches reject loopback/private/resolved-private hosts by
+    default (opt-in via `PEERIA_ALLOW_PRIVATE_RELAYS`/`allow_private_relays`)
+    and DNS-pin resolved addresses; link previews pin validated DNS results on
+    the server and desktop clients.
+  - Core protocol fixes: bounded bencode nesting depth (prevents remote stack
+    overflow), signed device-certificate/root-chain requirement for peer
+    identity claims, authenticated chat sender binding, signed-envelope
+    enforcement for outbox messages, torrent metadata filename sanitization,
+    piece hash verification before disk writes, and bounded piece requests.
+  - Android disables app data backup (`allowBackup=false`).
 - **Compact feed previews and detailed post media gallery:**
   - Feed post text is now clamped to a short excerpt (with a **Read more**
     action) and each post shows at most one preview: attached media wins over

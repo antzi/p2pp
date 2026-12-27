@@ -56,11 +56,16 @@ def do_apply(args: list[str]) -> int:
             continue
         cmd.append(cargs[i])
         i += 1
+    env = os.environ.copy()
+    for item in container.get("env", []) or []:
+        if isinstance(item, dict) and item.get("name"):
+            env[str(item["name"])] = str(item.get("value", ""))
     log_path = Path(data_dir).parent / "p2ppd.log"
     log = open(log_path, "ab")
     try:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, start_new_session=True)
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                env=env)
     finally:
         log.close()
     pid_path(state_dir, name).write_text(str(proc.pid), encoding="utf-8")

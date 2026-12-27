@@ -83,14 +83,16 @@ cat > "$STAGE/etc/peeria-node/node.conf" <<'EOF'
 data_dir=/var/lib/peeria-node
 listen_port=6881
 dht_port=6881
-http_bind=0.0.0.0
+http_bind=127.0.0.1
 http_port=8787
 name=Peeria Node
 backup_all=true
 # Share files placed in /var/lib/peeria-node/shared (optional):
 # auto_share=/var/lib/peeria-node/shared
 # auto_share_recursive=true
-# Require an API token for the Web UI and /api/* (recommended on public hosts):
+# To expose the Web UI on other interfaces, set http_bind=0.0.0.0 and
+# configure a strong API token (required for non-loopback binds):
+# http_bind=0.0.0.0
 # api_token=change-me
 # Enable UPnP discovery if this host is behind a home router (off by default):
 # upnp=false

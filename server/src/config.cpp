@@ -69,6 +69,27 @@ std::string expandTilde(std::string path)
     return path;
 }
 
+bool isLoopbackHttpBind(const std::string &raw)
+{
+    std::string h = lower(trim(raw));
+    if (h.size() >= 2 && h.front() == '[' && h.back() == ']')
+        h = h.substr(1, h.size() - 2);
+    if (h == "localhost" || h == "::1")
+        return true;
+    if (h.rfind("127.", 0) == 0)
+        return true;
+    return false;
+}
+
+bool hasUnsafeHeaderChars(const std::string &value)
+{
+    for (unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f)
+            return true;
+    }
+    return false;
+}
+
 bool readStateBool(const std::string &path, bool &out)
 {
     std::ifstream f(path);
@@ -113,6 +134,13 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseLogLevel(value, cfg.log_level)) { error = "invalid log_level"; return false; }
     } else if (key == "api_token") {
         cfg.api_token = value;
+    } else if (key == "http_allowed_hosts") {
+        cfg.http_allowed_hosts = value;
+    } else if (key == "allow_private_relays") {
+        if (!parseBool(value, cfg.allow_private_relays)) {
+            error = "invalid allow_private_relays";
+            return false;
+        }
     } else if (key == "publish_profile") {
         if (!parseBool(value, cfg.publish_profile)) { error = "invalid publish_profile"; return false; }
     } else if (key == "advertise_addrs") {
@@ -282,6 +310,10 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (const char *v = std::getenv("PEERIA_API_TOKEN")) {
         cfg.api_token = v;
     }
+    if (const char *v = std::getenv("PEERIA_HTTP_ALLOWED_HOSTS")) {
+        cfg.http_allowed_hosts = v;
+    }
+    if (!envBool("PEERIA_ALLOW_PRIVATE_RELAYS", cfg.allow_private_relays, error)) return false;
     if (const char *v = std::getenv("PEERIA_ADVERTISE_ADDRS")) {
         cfg.advertise_addrs = v;
     }
@@ -487,6 +519,20 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.link_previews = false;
             continue;
         }
+        if (arg == "--allow-private-relays") {
+            cfg.allow_private_relays = true;
+            continue;
+        }
+        if (arg == "--no-allow-private-relays") {
+            cfg.allow_private_relays = false;
+            continue;
+        }
+        if (requireValue(argc, argv, i, arg, "http-allowed-host", value, missing)) {
+            if (missing || value.empty()) { error = "--http-allowed-host requires a value"; return false; }
+            if (!cfg.http_allowed_hosts.empty()) cfg.http_allowed_hosts += ",";
+            cfg.http_allowed_hosts += value;
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "worker-provider", value, missing)) {
             if (missing) { error = "--worker-provider requires ID=COMMAND"; return false; }
             const size_t eq = value.find('=');
@@ -658,6 +704,15 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
 
     if (cfg.data_dir.empty()) { error = "data directory must not be empty"; return false; }
     if (cfg.http_bind.empty()) { error = "http bind address must not be empty"; return false; }
+    if (hasUnsafeHeaderChars(cfg.api_token)) {
+        error = "api token must not contain control characters";
+        return false;
+    }
+    if (!isLoopbackHttpBind(cfg.http_bind) && cfg.api_token.empty()) {
+        error = "an API token is required when http_bind is not loopback "
+                "(set --token or PEERIA_API_TOKEN)";
+        return false;
+    }
     if (cfg.listen_port < 1 || cfg.listen_port > 65535) { error = "listen port out of range"; return false; }
     if (cfg.dht_port < 1 || cfg.dht_port > 65535) { error = "DHT port out of range"; return false; }
     if (cfg.http_port < 1 || cfg.http_port > 65535) { error = "HTTP port out of range"; return false; }
@@ -720,7 +775,8 @@ void printServerUsage(const char *prog)
         "  --publish-profile       Publish the profile on startup\n"
         "  --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)\n"
         "  --log-level LEVEL       trace, debug, info, warn, error, fatal (default: info)\n"
-        "  --token TOKEN           Require this API token for /api/* requests\n"
+        "  --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)\n"
+        "  --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)\n"
         "  --advertise-addrs LIST  Comma-separated public host:port endpoints for identity record\n"
         "  --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery\n"
         "  --companion             Enable managed OpenSSH companion gateway for the parent\n"
@@ -742,6 +798,7 @@ void printServerUsage(const char *prog)
         "  --socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches\n"
         "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
         "  --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)\n"
+        "  --allow-private-relays  Allow loopback/LAN hosts for channel relay fetches (default: off)\n"
         "  --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)\n"
         "  --worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to worker provider commands\n"
         "  --worker-daily-provision-limit N  Max child workers provisioned per UTC day (0 = unlimited)\n"
@@ -754,7 +811,8 @@ void printServerUsage(const char *prog)
         "(PEERIA_DATA_DIR, PEERIA_LISTEN_PORT, PEERIA_DHT_PORT, PEERIA_HTTP_BIND,\n"
         "PEERIA_HTTP_PORT, PEERIA_NAME, PEERIA_AUTO_SHARE, PEERIA_AUTO_SHARE_RECURSIVE,\n"
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
-        "PEERIA_API_TOKEN, PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
+        "PEERIA_API_TOKEN, PEERIA_HTTP_ALLOWED_HOSTS, PEERIA_ALLOW_PRIVATE_RELAYS,\n"
+        "PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
         "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_SOCKS_PROXY, PEERIA_PARENT_TUNNEL,\n"

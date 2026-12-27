@@ -17,7 +17,9 @@ struct ServerConfig {
     bool backup_all = false;        /* auto-fetch/cache contact catalog collections */
     bool skip_upnp = true;          /* headless default: skip 3s UPnP discovery */
     int log_level = 2;              /* 0 trace .. 5 fatal (2 = info) */
-    std::string api_token;          /* optional bearer token for /api/* */
+    std::string api_token;          /* required for non-loopback binds; optional on loopback */
+    std::string http_allowed_hosts; /* comma-separated extra Host header allowlist */
+    bool allow_private_relays = false; /* opt-in for loopback/LAN relay URLs */
     bool publish_profile = false;   /* publish profile on startup */
     std::string advertise_addrs;    /* optional public host:port list for the identity record */
     bool lan_discovery = true;      /* join LAN discovery multicast (off for isolated/NAT tests) */

@@ -1,6 +1,7 @@
 #include "api.h"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
@@ -21,6 +22,7 @@
 
 #include "json.h"
 #include "media.h"
+#include "collection.h"
 #include "worker_controller.h"
 #include "web_ui_embedded.h"
 #include "qr_codegen_embedded.h"
@@ -343,22 +345,206 @@ std::string sanitizeName(const std::string &name)
     return out;
 }
 
+void setSafeCollectionFileHeaders(HttpResponse &resp,
+                                  const std::string &mime,
+                                  const std::string &file_path)
+{
+    const std::string safe_type = peeria::catalog::safeInlineContentType(mime);
+    resp.contentType = safe_type;
+    resp.headers.emplace_back("Content-Security-Policy",
+                              "default-src 'none'; sandbox");
+    if (safe_type == "application/octet-stream") {
+        const size_t slash = file_path.find_last_of('/');
+        const std::string base = slash == std::string::npos
+                                     ? file_path
+                                     : file_path.substr(slash + 1);
+        std::string safe_name;
+        for (unsigned char c : base) {
+            if (c >= 0x20 && c != 0x7f && c != '"' && c != '\\' &&
+                c != ';' && c != '/')
+                safe_name.push_back(static_cast<char>(c));
+            else
+                safe_name.push_back('_');
+        }
+        if (safe_name.empty() || safe_name == "." || safe_name == "..")
+            safe_name = "file";
+        resp.headers.emplace_back(
+            "Content-Disposition",
+            "attachment; filename=\"" + safe_name + "\"");
+    }
+}
+
+bool constantTimeEquals(const std::string &a, const std::string &b)
+{
+    const size_t n = std::max(a.size(), b.size());
+    unsigned int diff = a.size() == b.size() ? 0u : 1u;
+    for (size_t i = 0; i < n; ++i) {
+        const unsigned char x = i < a.size()
+                                    ? static_cast<unsigned char>(a[i]) : 0;
+        const unsigned char y = i < b.size()
+                                    ? static_cast<unsigned char>(b[i]) : 0;
+        diff |= static_cast<unsigned int>(x ^ y);
+    }
+    return diff == 0;
+}
+
+std::string trimHostText(std::string s)
+{
+    size_t a = 0, b = s.size();
+    while (a < b && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
+    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
+    return s.substr(a, b - a);
+}
+
+std::string hostFromAuthority(std::string authority)
+{
+    authority = lower(trimHostText(authority));
+    if (authority.empty())
+        return std::string();
+    if (authority.front() == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string::npos)
+            return std::string();
+        return authority.substr(1, close - 1);
+    }
+    const size_t first_colon = authority.find(':');
+    if (first_colon != std::string::npos &&
+        authority.find(':', first_colon + 1) == std::string::npos) {
+        return authority.substr(0, first_colon);
+    }
+    return authority;
+}
+
+bool isLiteralIpHost(const std::string &host)
+{
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host.c_str(), &v4) == 1)
+        return true;
+    struct in6_addr v6;
+    return inet_pton(AF_INET6, host.c_str(), &v6) == 1;
+}
+
+bool isLoopbackHost(const std::string &host)
+{
+    return host == "localhost" || host == "localhost.localdomain" ||
+           host == "::1" || host.rfind("127.", 0) == 0;
+}
+
+void addAllowedHostList(const std::string &raw, std::vector<std::string> &out)
+{
+    size_t pos = 0;
+    while (pos <= raw.size()) {
+        const size_t comma = raw.find(',', pos);
+        const std::string item = raw.substr(
+            pos, comma == std::string::npos ? std::string::npos : comma - pos);
+        const std::string host = hostFromAuthority(item);
+        if (!host.empty()) out.push_back(host);
+        if (comma == std::string::npos) break;
+        pos = comma + 1;
+    }
+}
+
+std::vector<std::string> allowedHosts(const ServerConfig &cfg)
+{
+    std::vector<std::string> allowed;
+    allowed.push_back("localhost");
+    allowed.push_back("localhost.localdomain");
+    allowed.push_back("::1");
+    const std::string bind = hostFromAuthority(cfg.http_bind);
+    if (!bind.empty()) allowed.push_back(bind);
+    if (!cfg.public_host.empty()) {
+        const std::string ph = hostFromAuthority(cfg.public_host);
+        if (!ph.empty()) allowed.push_back(ph);
+    }
+    addAllowedHostList(cfg.http_allowed_hosts, allowed);
+    addAllowedHostList(cfg.advertise_addrs, allowed);
+    return allowed;
+}
+
+bool hostAllowedForRequest(const std::string &host, const ServerConfig &cfg)
+{
+    const std::string h = hostFromAuthority(host);
+    if (h.empty()) return false;
+    if (isLoopbackHost(h)) return true;
+    const std::string bind = hostFromAuthority(cfg.http_bind);
+    if (isLiteralIpHost(h)) {
+        if (bind == "0.0.0.0" || bind == "::" || bind.empty())
+            return true;
+        return h == bind;
+    }
+    for (const std::string &allowed : allowedHosts(cfg)) {
+        if (h == allowed) return true;
+    }
+    return false;
+}
+
+bool hostHeaderAllowed(const HttpRequest &req, const ServerConfig &cfg)
+{
+    auto it = req.headers.find("host");
+    if (it == req.headers.end())
+        return false;
+    std::string value = it->second;
+    for (unsigned char c : value) {
+        if (c < 0x20 || c == 0x7f)
+            return false;
+    }
+    return hostAllowedForRequest(value, cfg);
+}
+
+bool authorityFromUrl(const std::string &raw, std::string &authority)
+{
+    const std::string s = trimHostText(raw);
+    size_t start = std::string::npos;
+    if (s.rfind("http://", 0) == 0) start = 7;
+    else if (s.rfind("https://", 0) == 0) start = 8;
+    if (start == std::string::npos || start >= s.size())
+        return false;
+    size_t end = s.find_first_of("/?#", start);
+    authority = s.substr(start, end == std::string::npos
+                                    ? std::string::npos : end - start);
+    return !authority.empty();
+}
+
+bool crossOriginRequestAllowed(const HttpRequest &req, const ServerConfig &cfg)
+{
+    auto origin = req.headers.find("origin");
+    if (origin != req.headers.end()) {
+        std::string authority;
+        if (!authorityFromUrl(origin->second, authority) ||
+            !hostAllowedForRequest(authority, cfg))
+            return false;
+    } else {
+        auto referer = req.headers.find("referer");
+        if (referer != req.headers.end()) {
+            std::string authority;
+            if (!authorityFromUrl(referer->second, authority) ||
+                !hostAllowedForRequest(authority, cfg))
+                return false;
+        }
+    }
+    auto fetchSite = req.headers.find("sec-fetch-site");
+    if (fetchSite != req.headers.end() &&
+        lower(trimHostText(fetchSite->second)) == "cross-site")
+        return false;
+    return true;
+}
+
 bool authorized(const HttpRequest &req, const ServerConfig &cfg)
 {
     if (cfg.api_token.empty())
         return true;
     auto it = req.headers.find("x-peeria-token");
-    if (it != req.headers.end() && it->second == cfg.api_token)
+    if (it != req.headers.end() && constantTimeEquals(it->second, cfg.api_token))
         return true;
     it = req.headers.find("authorization");
     if (it != req.headers.end()) {
         const std::string &v = it->second;
         if (v.size() > 7 && lower(v.substr(0, 7)) == "bearer " &&
-            v.substr(7) == cfg.api_token)
+            constantTimeEquals(v.substr(7), cfg.api_token))
             return true;
     }
     auto q = req.query.find("token");
-    if (q != req.query.end() && q->second == cfg.api_token)
+    if (q != req.query.end() && constantTimeEquals(q->second, cfg.api_token))
         return true;
     return false;
 }
@@ -851,6 +1037,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     const std::string &path = req.path;
     const std::string &method = req.method;
 
+    if (!hostHeaderAllowed(req, cfg))
+        return jsonError(403, "request Host header is not allowed");
+    const bool state_changing = method != "GET" && method != "HEAD" &&
+                                method != "OPTIONS";
+    if (state_changing && !crossOriginRequestAllowed(req, cfg))
+        return jsonError(403, "cross-origin request rejected");
+
     if (path == "/" && (method == "GET" || method == "HEAD")) {
         HttpResponse resp = htmlResponse();
         if (method == "HEAD")
@@ -966,7 +1159,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(err == "invalid preview key" ? 400 : 404, err);
         HttpResponse resp;
         resp.status = 200;
-        resp.contentType = mime.empty() ? "image/jpeg" : mime;
+        resp.contentType = peeria::catalog::safeInlineContentType(
+            mime.empty() ? "image/jpeg" : mime);
+        resp.headers.emplace_back("Content-Security-Policy",
+                                  "default-src 'none'; sandbox");
         resp.filePath = local_path;
         resp.fileLength = static_cast<uint64_t>(
             std::filesystem::file_size(local_path));
@@ -1406,7 +1602,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             if (complete) {
                 HttpResponse resp;
                 resp.status = partial ? 206 : 200;
-                resp.contentType = mime;
+                setSafeCollectionFileHeaders(resp, mime, file_path);
                 resp.filePath = local_path;
                 resp.fileOffset = partial ? start : 0;
                 resp.fileLength = partial ? (end - start + 1) : size;
@@ -1441,7 +1637,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 return jsonError(503, "media blocks are not available yet");
             HttpResponse resp;
             resp.status = partial ? 206 : 200;
-            resp.contentType = mime;
+            setSafeCollectionFileHeaders(resp, mime, file_path);
             resp.headers.emplace_back("Accept-Ranges", "bytes");
             resp.headers.emplace_back("Content-Length",
                                       std::to_string(end - start + 1));

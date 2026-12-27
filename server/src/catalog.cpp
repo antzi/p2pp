@@ -66,6 +66,49 @@ std::string trimWhitespace(const std::string &text)
     return text.substr(a, b - a);
 }
 
+bool pathIsWithin(const std::filesystem::path &path,
+                  const std::filesystem::path &root)
+{
+    if (root.empty()) return false;
+    auto it = root.begin();
+    auto pit = path.begin();
+    for (; it != root.end(); ++it, ++pit) {
+        if (it->empty()) continue;
+        if (pit == path.end() || *pit != *it)
+            return false;
+    }
+    return true;
+}
+
+/* The collection/message import endpoints share arbitrary local files by
+   design, but must never expose the node's own identity/backup state or
+   kernel pseudo-files through the HTTP API. */
+bool isForbiddenLocalSourcePath(const std::string &raw,
+                                const std::string &data_dir)
+{
+    if (raw.empty()) return true;
+    std::error_code ec;
+    std::filesystem::path p = std::filesystem::weakly_canonical(raw, ec);
+    if (ec) {
+        ec.clear();
+        p = std::filesystem::absolute(raw, ec);
+        if (ec) return true;
+    }
+    static const char *const kForbiddenRoots[] = {"/proc", "/sys", "/dev"};
+    for (const char *root : kForbiddenRoots) {
+        if (pathIsWithin(p, std::filesystem::path(root)))
+            return true;
+    }
+    if (!data_dir.empty()) {
+        std::error_code dec;
+        const std::filesystem::path data_root =
+            std::filesystem::weakly_canonical(data_dir, dec);
+        if (!dec && pathIsWithin(p, data_root))
+            return true;
+    }
+    return false;
+}
+
 } // namespace
 
 void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
@@ -987,6 +1030,10 @@ bool Node::publishCatalogCollectionsFromFolder(
         error = "folder does not exist or is not a directory";
         return false;
     }
+    if (isForbiddenLocalSourcePath(root.string(), m_cfg.data_dir)) {
+        error = "folder path is not allowed";
+        return false;
+    }
     const std::filesystem::path data_root =
         std::filesystem::weakly_canonical(m_cfg.data_dir, ec);
     struct Found {
@@ -1002,6 +1049,8 @@ bool Node::publishCatalogCollectionsFromFolder(
         const std::filesystem::path p =
             std::filesystem::weakly_canonical(entry.path(), sec);
         if (sec)
+            return;
+        if (isForbiddenLocalSourcePath(p.string(), m_cfg.data_dir))
             return;
         if (!data_root.empty()) {
             auto it = data_root.begin();
@@ -1155,6 +1204,12 @@ bool Node::publishCatalogCollectionLocal(
     if (!m_catalog || !m_catalog_sync) {
         error = "catalog store unavailable";
         return false;
+    }
+    for (const cat::ContentFileSource &src : sources) {
+        if (isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
+            error = "source path is not allowed: " + src.path;
+            return false;
+        }
     }
     std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
     const std::string author = m_identity_pk_hex;

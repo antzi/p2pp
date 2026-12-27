@@ -513,12 +513,11 @@ static int handle_message(p2pp_bt_peer_t *peer)
                                           peer->fd, reason ? reason : "verification failure");
                             }
                         } else {
-                            /* Legacy peer: transport identity is the person identity. */
-                            memcpy(peer->remote_pk, pk->u.string.data, 32);
-                            memcpy(peer->remote_device_pk, pk->u.string.data, 32);
-                            peer->remote_device_pk_valid = 1;
-                            peer->remote_pk_valid = 1;
-                            identity_ok = 1;
+                            /* Legacy peers without a signed device certificate
+                               are no longer allowed to claim a person identity. */
+                            P2PP_WARN("peer %d missing signed device certificate/root chain; "
+                                      "refusing identity claim",
+                                      peer->fd);
                         }
                         const bencode_t *conn = bencode_dict_get(b, "p2pp_conn");
                         if (conn && conn->type == BENCODE_INT)

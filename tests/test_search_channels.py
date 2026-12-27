@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import sys
@@ -457,6 +458,8 @@ def api_checks(p2ppd: str) -> None:
                                         daemon=True)
         relay_thread.start()
         relay_base = "http://127.0.0.1:%d" % relay_server.server_port
+        # The fixture relay listens on loopback; private/LAN relays are opt-in.
+        os.environ["PEERIA_ALLOW_PRIVATE_RELAYS"] = "1"
         node2 = Node(p2ppd, root / "node2", "search-test-token2")
         node2.start()
         try:

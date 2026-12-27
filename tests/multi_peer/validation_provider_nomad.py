@@ -138,10 +138,14 @@ def main() -> int:
                     continue
                 cmd.append(cargs[i])
                 i += 1
+            env = os.environ.copy()
+            for key, value in (task.get("Env") or {}).items():
+                env[str(key)] = str(value)
             log = open(data_dir.parent / "p2ppd.log", "ab")
             try:
                 proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT,
-                                        stdin=subprocess.DEVNULL, start_new_session=True)
+                                        stdin=subprocess.DEVNULL, start_new_session=True,
+                                        env=env)
             finally:
                 log.close()
             alloc_id = f"alloc-{job_id}-{len(submitted_jobs) + 1}"
@@ -344,11 +348,29 @@ def main() -> int:
                   "region=eu" in w.get("failure_domain", "")
                   for w in status["workers"]),
               "signed worker directory records Nomad provider, node host and region")
+        def worker_token(worker_id: str) -> str:
+            with lock:
+                records = list(jobs.items())
+            for job_id, rec in records:
+                if worker_id not in job_id:
+                    continue
+                try:
+                    raw = Path(f"/proc/{rec['pid']}/environ").read_bytes()
+                except Exception:
+                    continue
+                for item in raw.split(b"\0"):
+                    if item.startswith(b"PEERIA_API_TOKEN="):
+                        return item.split(b"=", 1)[1].decode()
+            return ""
+
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
-            coll = json.loads(urllib.request.urlopen(
+            token = worker_token(worker["id"])
+            req = urllib.request.Request(
                 worker["http_url"] + f"/api/catalog/collections/{cid}",
-                timeout=5).read().decode("utf-8"))
+                headers={"X-Peeria-Token": token} if token else {})
+            coll = json.loads(urllib.request.urlopen(req,
+                                                     timeout=5).read().decode("utf-8"))
             if not (coll.get("blocks_known") and
                     coll.get("blocks_present", 0) >= coll.get("block_count", 1)):
                 raise PeerError("Nomad mock worker did not fetch collection")

@@ -56,7 +56,8 @@ public:
 private:
     void run();
     void worker();
-    void handleClient(int fd);
+    /* Returns true when fd ownership was handed to a streaming thread. */
+    bool handleClient(int fd);
 
     std::string m_bind;
     int m_port = 0;
@@ -71,6 +72,9 @@ private:
     std::condition_variable m_queue_cv;
     std::queue<int> m_clients;
     std::vector<std::thread> m_workers;
+    std::mutex m_stream_mutex;
+    std::condition_variable m_stream_cv;
+    std::atomic<int> m_stream_count{0};
 };
 
 std::string urlDecode(const std::string &text);

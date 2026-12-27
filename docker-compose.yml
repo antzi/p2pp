@@ -27,8 +27,8 @@ services:
       # Seed every file placed in ./shared (mounted at /shared)
       PEERIA_AUTO_SHARE: "/shared"
       PEERIA_AUTO_SHARE_RECURSIVE: "1"
-      # Recommended: set PEERIA_API_TOKEN in your shell/.env before `docker compose up`
-      PEERIA_API_TOKEN: "${PEERIA_API_TOKEN:-}"
+      # Required: set PEERIA_API_TOKEN in your shell/.env before `docker compose up`
+      PEERIA_API_TOKEN: "${PEERIA_API_TOKEN:?set PEERIA_API_TOKEN to a strong random value}"
       # Companion SSH gateway (off by default; see server/README.md)
       PEERIA_COMPANION: "${PEERIA_COMPANION:-0}"
       # PEERIA_PUBLIC_HOST: "node.example.com"

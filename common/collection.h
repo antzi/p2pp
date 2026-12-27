@@ -37,6 +37,14 @@ struct CollectionManifest {
 /* Relative, normalized collection path validation. */
 bool isSafeCollectionPath(const std::string &path);
 
+/* Validate manifest/host-supplied MIME text (no CR/LF/control characters). */
+bool isValidMimeString(const std::string &mime);
+
+/* Return a fixed, allowlisted Content-Type for inline rendering of collection
+   files. Anything that could execute active content (HTML, SVG, JS, PDF,...)
+   becomes application/octet-stream so it must be downloaded instead. */
+std::string safeInlineContentType(const std::string &mime);
+
 bool validateCollectionFiles(const CollectionManifest &manifest,
                              std::string &error);
 
