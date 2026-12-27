@@ -168,9 +168,9 @@ if [ -z "$APP_PID" ]; then
     echo "Could not determine app PID after launch."
     exit 1
 fi
-wait_for "onboarding completion (debug smoke hook)" 120 onboarding_file_exists onboarding.json
-wait_for "encrypted identity seed" 120 onboarding_file_exists identity.seed.enc
-wait_for "embedded daemon startup" 180 daemon_started
+wait_for "onboarding completion (debug smoke hook)" 300 onboarding_file_exists onboarding.json
+wait_for "encrypted identity seed" 180 onboarding_file_exists identity.seed.enc
+wait_for "embedded daemon startup" 240 daemon_started
 
 FILES="$(adb_cmd shell "run-as $PACKAGE ls /data/user/0/$PACKAGE/files" | tr -d '\r')"
 for required in onboarding.json device_cert.json identity.seed.enc root.seed.enc peeria.log; do

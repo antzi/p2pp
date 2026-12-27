@@ -94,7 +94,9 @@ jobs:
           # an explicit opt-in for software TCG emulation in that case.
           ANDROID_I_WANT_MY_TCG: "yes"
         with:
-          api-level: 35
+          # API 30 boots far faster under software TCG on runners without KVM
+          # while still covering the minSdk 28+ Qt Quick application path.
+          api-level: 30
           target: google_apis
           arch: x86_64
           profile: pixel_5
