@@ -80,6 +80,8 @@ def launch_desktop(desktop, home, log_path):
         "HOME": str(home),
         "QT_QPA_PLATFORM": "offscreen",
         "QT_QUICK_BACKEND": "software",
+        "PEERIA_SKIP_UPNP": "1",
+        "PEERIA_DISABLE_UPDATE_CHECK": "1",
     })
     log = open(log_path, "wb")
     return subprocess.Popen([desktop], env=env, stdout=log,

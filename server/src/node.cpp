@@ -1295,12 +1295,12 @@ void Node::onEvent(const p2pp_event_t *event)
             if (env.kind != "message")
                 break;
         }
-        if (raw.rfind("peeria-endorsement-v1.", 0) == 0) {
-            handleEndorsementEnvelope("endorsement", raw, true);
+        if (body.rfind("peeria-endorsement-v1.", 0) == 0) {
+            handleEndorsementEnvelope("endorsement", body, true);
             break;
         }
-        if (raw.rfind("peeria-endorsement-withdrawal-v1.", 0) == 0) {
-            handleEndorsementEnvelope("withdrawal", raw, true);
+        if (body.rfind("peeria-endorsement-withdrawal-v1.", 0) == 0) {
+            handleEndorsementEnvelope("withdrawal", body, true);
             break;
         }
         if (peerIsBlocked(sender))

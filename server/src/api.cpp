@@ -426,8 +426,15 @@ bool isLiteralIpHost(const std::string &host)
 
 bool isLoopbackHost(const std::string &host)
 {
-    return host == "localhost" || host == "localhost.localdomain" ||
-           host == "::1" || host.rfind("127.", 0) == 0;
+    if (host == "localhost" || host == "localhost.localdomain")
+        return true;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, host.c_str(), &v4) == 1)
+        return (ntohl(v4.s_addr) >> 24) == 127;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, host.c_str(), &v6) == 1)
+        return IN6_IS_ADDR_LOOPBACK(&v6) != 0;
+    return false;
 }
 
 void addAllowedHostList(const std::string &raw, std::vector<std::string> &out)

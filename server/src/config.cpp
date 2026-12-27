@@ -1,6 +1,7 @@
 #include "config.h"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -74,10 +75,14 @@ bool isLoopbackHttpBind(const std::string &raw)
     std::string h = lower(trim(raw));
     if (h.size() >= 2 && h.front() == '[' && h.back() == ']')
         h = h.substr(1, h.size() - 2);
-    if (h == "localhost" || h == "::1")
+    if (h == "localhost" || h == "localhost.localdomain")
         return true;
-    if (h.rfind("127.", 0) == 0)
-        return true;
+    struct in_addr v4;
+    if (inet_pton(AF_INET, h.c_str(), &v4) == 1)
+        return (ntohl(v4.s_addr) >> 24) == 127;
+    struct in6_addr v6;
+    if (inet_pton(AF_INET6, h.c_str(), &v6) == 1)
+        return IN6_IS_ADDR_LOOPBACK(&v6) != 0;
     return false;
 }
 

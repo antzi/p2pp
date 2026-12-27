@@ -803,6 +803,8 @@ AppController::AppController(QObject *parent)
     cfg.seed_load = &AppController::androidSeedLoadCallback;
     cfg.seed_save = &AppController::androidSeedSaveCallback;
 #endif
+    if (qEnvironmentVariable("PEERIA_SKIP_UPNP") == QLatin1String("1"))
+        cfg.skip_upnp = 1;
     const QByteArray dataDir = m_dataDir.toUtf8();
     const QByteArray dbPath = (m_dataDir + QStringLiteral("/state.db")).toUtf8();
     const QByteArray logPath = (m_dataDir + QStringLiteral("/peeria.log")).toUtf8();
@@ -1707,14 +1709,6 @@ void AppController::onContactsLoaded(const QVector<ContactEntry> &list)
 void AppController::onMessageReceived(const QByteArray &senderPk, const QString &msg)
 {
     Q_UNUSED(senderPk);
-    if (msg.startsWith(QStringLiteral("peeria-endorsement-v1."))) {
-        applyEndorsementToken(msg, QString());
-        return;
-    }
-    if (msg.startsWith(QStringLiteral("peeria-endorsement-withdrawal-v1."))) {
-        applyEndorsementToken(QString(), msg);
-        return;
-    }
     const QString transportPeer = QString::fromLatin1(senderPk.toHex());
     QString peer = transportPeer;
     QString body = msg;
@@ -1784,6 +1778,14 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
         if (kind != QLatin1String("message"))
             return;
         body = payload;
+    }
+    if (body.startsWith(QStringLiteral("peeria-endorsement-v1."))) {
+        applyEndorsementToken(body, QString());
+        return;
+    }
+    if (body.startsWith(QStringLiteral("peeria-endorsement-withdrawal-v1."))) {
+        applyEndorsementToken(QString(), body);
+        return;
     }
     if (isPeerBlocked(peer))
         return;

@@ -168,6 +168,9 @@ def main():
         status, _, _ = node.request_raw(
             "GET", "/api/health", host=f"127.0.0.1:{node.http}")
         check(status == 200, "loopback Host header is accepted")
+        status, _, _ = node.request_raw(
+            "GET", "/api/health", host="127.evil.example")
+        check(status == 403, "127-prefixed DNS names are not treated as loopback")
 
         # Cross-site simple POST (CSRF) and same-origin POST.
         body = json.dumps({"pk": victim_hex, "name": "csrf"}).encode()
@@ -178,6 +181,11 @@ def main():
         check(status == 403, "cross-origin POST is rejected")
         check(node.get("/api/contacts").get("contacts") == [],
               "rejected CSRF request did not mutate state")
+        status, _, _ = node.request_raw(
+            "POST", "/api/contacts", body=body,
+            headers={"Content-Type": "text/plain",
+                     "Origin": "http://127.evil.example"})
+        check(status == 403, "127-prefixed origin is rejected")
         status, _, _ = node.request_raw(
             "POST", "/api/contacts", body=body,
             headers={"Content-Type": "text/plain",

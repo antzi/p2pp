@@ -89,12 +89,17 @@ jobs:
 
       - name: Run emulator smoke test
         uses: reactivecircus/android-emulator-runner@v2
+        env:
+          # GitHub-hosted Linux runners may not expose KVM; emulator 37+ requires
+          # an explicit opt-in for software TCG emulation in that case.
+          ANDROID_I_WANT_MY_TCG: "yes"
         with:
           api-level: 35
           target: google_apis
           arch: x86_64
           profile: pixel_5
           disable-animations: true
+          emulator-boot-timeout: 900
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: |
             ANDROID_SERIAL=emulator-5554 ./scripts/test-android-emulator.sh \

@@ -1198,7 +1198,17 @@ static int outbox_payload_has_signed_envelope(const char *text, int text_len)
     const size_t nlen = sizeof(needle) - 1;
     if (!text || text_len <= 0 || (size_t)text_len < nlen)
         return 0;
-    for (int i = 0; i + (int)nlen <= text_len; ++i) {
+    /* Signed envelopes are JSON objects; require the same shape the desktop
+       and Node parsers treat as an envelope so plain spoofed text that merely
+       mentions the marker cannot bypass this gate. */
+    int start = 0;
+    while (start < text_len &&
+           (text[start] == ' ' || text[start] == '\t' ||
+            text[start] == '\r' || text[start] == '\n'))
+        start++;
+    if (start >= text_len || text[start] != '{')
+        return 0;
+    for (int i = start; i + (int)nlen <= text_len; ++i) {
         if (memcmp(text + i, needle, nlen) == 0)
             return 1;
     }

@@ -181,7 +181,7 @@ def main() -> int:
           "reverse_proxy 127.0.0.1:8790" in caddy_tls and
           "peeria-lang-pref.service" in read("website/deploy-vps.sh") and
           "lang-pref-server.py" in read("website/deploy-vps.sh") and
-          Path("website/vps/peeria-lang-pref.service").is_file(),
+          (ROOT / "website/vps/peeria-lang-pref.service").is_file(),
           "Caddy and deploy script serve the anonymous language-collector API")
 
     caddy_http = read("website/vps/Caddyfile.http")
