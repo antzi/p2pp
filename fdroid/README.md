@@ -157,6 +157,15 @@ scripted/deployed later once the repo signing key is created; no private repo
 key is stored in this repository. The upstream GitHub APK remains the source
 of truth and the F-Droid main-repo recipe remains ready for submission.
 
+## Social Network category comparison
+
+[`SOCIAL_NETWORK_COMPARISON.md`](SOCIAL_NETWORK_COMPARISON.md) compares Peeria
+with all 50 apps in the F-Droid Social Network category (snapshot 2026-12-27):
+model/network, identity/server requirements, social features, messaging/media
+and licenses, plus a summary of how Peeria differs from the category (P2P,
+cryptographic identity, integrated media/collections, optional self-hosted Node,
+platform coverage).
+
 ## Version bump checklist for future F-Droid releases
 
 1. Update `VERSION`, `CMakeLists.txt`, Android version markers, and

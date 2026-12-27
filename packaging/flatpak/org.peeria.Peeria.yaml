@@ -62,6 +62,8 @@ modules:
       - install -Dm644 packaging/flatpak/org.peeria.Peeria.desktop ${FLATPAK_DEST}/share/applications/org.peeria.Peeria.desktop
       - install -Dm644 desktop-qml/peeria.svg ${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/org.peeria.Peeria.svg
       - install -Dm644 packaging/flatpak/org.peeria.Peeria.metainfo.xml ${FLATPAK_DEST}/share/metainfo/org.peeria.Peeria.metainfo.xml
+      - install -Dm644 DISCLAIMER.md ${FLATPAK_DEST}/share/doc/peeria/DISCLAIMER.md
+      - install -Dm644 LICENSE ${FLATPAK_DEST}/share/doc/peeria/LICENSE
     sources:
       - type: dir
         path: ../..

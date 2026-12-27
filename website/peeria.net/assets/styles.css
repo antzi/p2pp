@@ -159,3 +159,13 @@ button.btn { cursor: pointer; font-family: inherit; }
   .contact-grid, .follow-grid { grid-template-columns: 1fr; }
   .follow-qr { max-width: 220px; margin: 0 auto; }
 }
+
+/* Legal disclaimer page */
+.legal-body { max-width: 860px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 26px; }
+.legal-body h2 { font-size: 24px; margin: 26px 0 10px; }
+.legal-body h2:first-child { margin-top: 0; }
+.legal-body p, .legal-body li { color: var(--muted); font-size: 14px; }
+.legal-body ul { padding-left: 20px; margin: 10px 0 16px; }
+.legal-body li { margin-bottom: 6px; }
+.legal-body strong { color: var(--text); }
+@media (max-width: 640px) { .legal-body { padding: 18px; } }

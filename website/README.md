@@ -18,6 +18,14 @@ Releases page if the API is unavailable). No analytics, cookies or third-party
 scripts are used; the only optional external request is the GitHub releases API
 on `download.html`.
 
+## Legal disclaimer
+
+`peeria.social/disclaimer.html` (served at `/disclaimer`) contains the full
+legal disclaimer and limitation of liability, linked from every site page
+navigation/footer and summarized on the privacy page and `peeria.net`. The same
+text lives in repository `DISCLAIMER.md`, the desktop/Android app onboarding
+and Settings dialogs, and the Peeria Node Web UI About card.
+
 ## Official Peeria contact card
 
 `peeria.social/contact.html` and the landing/developer pages expose the official

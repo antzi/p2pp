@@ -102,4 +102,5 @@ Phase 6 — the **Qt 6 Quick/QML** Peeria desktop UX — now has a post-based fe
 ## Repository
 
 - GitHub: `git@github.com:antzi/p2pp.git` (branch: `master`)
-- License: see [LICENSE](LICENSE)
+- License: see [LICENSE](LICENSE) (GPL-3.0-or-later)
+- **Legal disclaimer & limitation of liability:** Peeria is provided “as is”, without warranty of any kind. To the maximum extent permitted by applicable law, the developers, maintainers, and contributors accept no liability for how the Software is used, for user content, peer/node actions, data loss, or third-party services; users are solely responsible for their use and legal compliance. Read the full [DISCLAIMER.md](DISCLAIMER.md).

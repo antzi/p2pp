@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 import "../components"
+import "../dialogs"
 
 /* First-run identity-anchor choice. This is intentionally about identity,
    not UI density or server location. Normal/Expert remains a separate setting. */
@@ -417,6 +418,59 @@ Item {
             InfoTip {
                 text: "Your existing local data is never overwritten silently; current installations remain device-held."
             }
+
+            Rectangle {
+                Layout.fillWidth: true
+                implicitHeight: legalCol.implicitHeight + 28
+                radius: 12
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: legalCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: 14
+                    spacing: 8
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Before you start"
+                        color: theme.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        Accessible.role: Accessible.Heading
+                        Accessible.name: text
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: "Peeria is free, open-source software provided \"as is\", without warranty of any kind. By using it you accept the legal disclaimer: the developers, maintainers, and contributors accept no liability for how you use the app, content you publish or receive, peer or node actions, data loss, or third-party services. You are solely responsible for your use of Peeria and for complying with applicable law."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Legal disclaimer notice"
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Legal disclaimer"
+                            small: true
+                            accessibleName: "Open the legal disclaimer and limitation of liability"
+                            onClicked: onboardingDisclaimerDialog.open()
+                        }
+                        AppButton {
+                            text: "Open online"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Open the legal disclaimer on peeria.social"
+                            onClicked: app.openExternalUrl("https://peeria.social/disclaimer")
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -427,4 +481,9 @@ Item {
                 app.pairFromQrPayload(payload, nameField.text);
         }
     }
+
+    DisclaimerDialog {
+        id: onboardingDisclaimerDialog
+    }
+
 }

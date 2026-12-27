@@ -3,6 +3,7 @@ import QtQuick.Controls
 import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
+import "../dialogs"
 
 Item {
     id: root
@@ -1666,6 +1667,33 @@ Item {
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
+                        text: "Peeria is provided \"as is\", without warranty of any kind. The developers, maintainers, and contributors accept no liability for your use of the app, content you share or receive, peer or node actions, data loss, or third-party services; you are solely responsible for how you use Peeria and for complying with applicable law."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Legal disclaimer summary"
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Legal disclaimer"
+                            small: true
+                            accessibleName: "Open the legal disclaimer and limitation of liability"
+                            onClicked: disclaimerDialog.open()
+                        }
+                        AppButton {
+                            text: "Open online"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Open the legal disclaimer on peeria.social"
+                            onClicked: app.openExternalUrl("https://peeria.social/disclaimer")
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         text: "Your people. Your media. Your network — nobody else's."
                         color: theme.accent
                         font.pixelSize: 13
@@ -1908,4 +1936,9 @@ Item {
             root.dirty = true;
         }
     }
+
+    DisclaimerDialog {
+        id: disclaimerDialog
+    }
+
 }

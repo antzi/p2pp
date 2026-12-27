@@ -36,6 +36,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_fdroid
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_fdroid.py)
     set_tests_properties(test_fdroid PROPERTIES TIMEOUT 60)
+    add_test(NAME test_legal_disclaimer
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_legal_disclaimer.py)
+    set_tests_properties(test_legal_disclaimer PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)

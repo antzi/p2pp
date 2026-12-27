@@ -11,6 +11,16 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## Unreleased
+
+- **Legal disclaimer and F-Droid category research:**
+  - Added a legal disclaimer and limitation of liability (`DISCLAIMER.md`) and
+    surfaced it in the README, the `peeria.social` legal page and site
+    navigation/footers, the `peeria.net` portal, the desktop/Android Settings
+    and first-run onboarding dialogs, and the Peeria Node Web UI.
+  - Added `fdroid/SOCIAL_NETWORK_COMPARISON.md`: comparison of Peeria with all
+    50 apps in the F-Droid Social Network category as of 2026-12-27.
+
 ## 0.7.1 — 2026-12-27
 
 - **Catalog sync and feed-visibility follow-up fixes:**
