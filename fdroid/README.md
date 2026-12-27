@@ -102,13 +102,14 @@ Binaries: https://github.com/antzi/p2pp/releases/download/v%v/peeria-%v-android-
 AllowedAPKSigningKeys: <SHA-256 of upstream signing certificate>
 ```
 
-The upstream key fingerprint can be read from a published APK with
-`apksigner verify --print-certs ...` and is recorded in release notes/CI. This
-is **not enabled yet** because our Qt/OpenSSL build is not yet verified
-byte-reproducible on the F-Droid buildserver; F-Droid can still build/sign its
-own APK without `Binaries`. Revisit reproducibility (fixed SDK/NDK paths,
-`SOURCE_DATE_EPOCH`, `--build-id=none`, prefix maps, Gradle metadata) after the
-first successful F-Droid build.
+The upstream signing certificate for the 0.7.0 APK has SHA-256 fingerprint
+`27bbe6775ba96da1bbe9090e479bcf17172d1f630546f1d6b1f895095afdb434`
+(read with `apksigner verify --print-certs`; keep this value for future
+`AllowedAPKSigningKeys`). This is **not enabled yet** because our Qt/OpenSSL
+build is not yet verified byte-reproducible on the F-Droid buildserver;
+F-Droid can still build/sign its own APK without `Binaries`. Revisit
+reproducibility (fixed SDK/NDK paths, `SOURCE_DATE_EPOCH`, `--build-id=none`,
+prefix maps, Gradle metadata) after the first successful F-Droid build.
 
 ## Submitting to the main F-Droid repository
 
