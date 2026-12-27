@@ -938,6 +938,21 @@ AppController::AppController(QObject *parent)
     if (m_onboardingRequired) {
         m_onboardingStatus =
             QStringLiteral("Choose what your identity should be linked to");
+#ifdef Q_OS_ANDROID
+        if (QNativeInterface::QAndroidApplication::isActivityContext()) {
+            auto context = QNativeInterface::QAndroidApplication::context();
+            const bool smokeOnboarding = QJniObject::callStaticMethod<jboolean>(
+                "org/peeria/app/PeeriaActivity",
+                "consumeSmokeOnboarding",
+                "(Landroid/app/Activity;)Z", context);
+            if (smokeOnboarding) {
+                QTimer::singleShot(200, this, [this]() {
+                    if (m_onboardingRequired)
+                        completeDeviceHeldOnboarding();
+                });
+            }
+        }
+#endif
     } else {
         startCoreAfterOnboarding();
     }

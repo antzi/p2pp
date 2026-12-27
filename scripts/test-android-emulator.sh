@@ -138,11 +138,13 @@ daemon_started() {
 }
 
 echo "Launching $ACTIVITY..."
-# Software-emulated (TCG) CI devices can take several minutes to cold-start
-# Qt and reach the resumed state; retry `am start` rather than failing silently.
+# Debug builds accept this intent extra and run the same device-held onboarding
+# completion path as the UI button. This keeps the smoke test reliable on
+# software-emulated (TCG) CI runners where QML UI rendering and uiautomator are
+# extremely slow, while still exercising seed encryption and daemon startup.
 launched=0
 for launch_attempt in 1 2 3 4; do
-    start_out="$(adb_cmd shell am start -n "$ACTIVITY" 2>&1 || true)"
+    start_out="$(adb_cmd shell am start -n "$ACTIVITY" --ez peeria_smoke_onboarding true 2>&1 || true)"
     echo "$start_out"
     if wait_for "activity resumed" 120 activity_resumed; then
         launched=1
@@ -157,60 +159,16 @@ fi
 wait_for "foreground service" 120 service_foreground
 APP_PID=""
 for attempt in $(seq 1 60); do
-    APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
+    APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
     [ -n "$APP_PID" ] && break
     sleep 1
 done
 if [ -z "$APP_PID" ]; then
     echo "Could not determine app PID after launch." >&2
+    echo "Could not determine app PID after launch."
     exit 1
 fi
-
-# Tap the first-run "Start on my devices" button. Prefer its accessibility
-# bounds from uiautomator so layout/compact changes do not break the smoke
-# test; fall back to proportional coordinates if the dump is unavailable.
-tap_onboarding_start() {
-    local xml bounds x1 y1 x2 y2
-    xml="$(adb_cmd shell uiautomator dump /sdcard/peeria_ui.xml >/dev/null 2>&1 &&            adb_cmd exec-out cat /sdcard/peeria_ui.xml 2>/dev/null || true)"
-    bounds="$(printf '%s' "$xml" | sed 's/></>\n</g' | \
-        grep -m1 'Start with device-held identity' | \
-        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' || true)"
-    if [[ "$bounds" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
-        read -r x1 y1 x2 y2 <<<"$bounds"
-        adb_cmd shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
-    elif [[ "$WIDTH" =~ ^[0-9]+$ ]] && [[ "$HEIGHT" =~ ^[0-9]+$ ]]; then
-        adb_cmd shell input tap $((WIDTH * 50 / 100)) $((HEIGHT * 28 / 100))
-    fi
-}
-
-SIZE="$(adb_cmd shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2}' | tail -1 || true)"
-if [ -z "$SIZE" ]; then
-    SIZE="$(adb_cmd shell wm size 2>/dev/null | tr -d '\r' | awk '/Override size/ {print $NF}' | tail -1 || true)"
-fi
-WIDTH="${SIZE%x*}"
-HEIGHT="${SIZE#*x}"
-sleep 4
-onboarding_started=0
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if onboarding_file_exists onboarding.json; then
-        onboarding_started=1
-        break
-    fi
-    tap_onboarding_start
-    for tick in $(seq 1 20); do
-        if onboarding_file_exists onboarding.json; then
-            onboarding_started=1
-            break 2
-        fi
-        sleep 1
-    done
-    sleep 2
-done
-if [ "$onboarding_started" != "1" ]; then
-    echo "Timed out waiting for fresh-onboarding Start button" >&2
-    echo "Timed out waiting for fresh-onboarding Start button"
-    exit 1
-fi
+wait_for "onboarding completion (debug smoke hook)" 120 onboarding_file_exists onboarding.json
 wait_for "encrypted identity seed" 120 onboarding_file_exists identity.seed.enc
 wait_for "embedded daemon startup" 180 daemon_started
 

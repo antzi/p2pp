@@ -432,6 +432,9 @@ def main() -> int:
           "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
           "android.permission.POST_NOTIFICATIONS" in read("scripts/test-android-emulator.sh") and
           "topResumedActivity" in read("scripts/test-android-emulator.sh") and
+          "peeria_smoke_onboarding" in read("scripts/test-android-emulator.sh") and
+          "consumeSmokeOnboarding" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
+          "consumeSmokeOnboarding" in app_cpp and
           "nativeSharedContentBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "queueShareBatch" in read("android/package/src/org/peeria/app/PeeriaActivity.java") and
           "createPostAdvancedMulti" in app_h and "createPostAdvancedMulti" in app_cpp and

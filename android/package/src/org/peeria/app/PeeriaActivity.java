@@ -256,6 +256,26 @@ public class PeeriaActivity extends QtActivity {
     }
 
     /** Called from C++ through JNI to pick a folder tree and import a snapshot. */
+    /**
+     * Debug-only smoke-test hook: launch with
+     * `--ez peeria_smoke_onboarding true` to run the same device-held
+     * onboarding completion path as the UI button without depending on
+     * software-emulated rendering speed. No-op in non-debuggable builds.
+     */
+    public static boolean consumeSmokeOnboarding(Activity activity) {
+        if (activity == null)
+            return false;
+        if ((activity.getApplicationInfo().flags &
+                android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0)
+            return false;
+        Intent intent = activity.getIntent();
+        if (intent == null ||
+                !intent.getBooleanExtra("peeria_smoke_onboarding", false))
+            return false;
+        intent.removeExtra("peeria_smoke_onboarding");
+        return true;
+    }
+
     /** Request camera and microphone access for live broadcast capture. */
     public static boolean ensureLivePermissions(Activity activity) {
         if (activity == null)
