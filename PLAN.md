@@ -640,7 +640,7 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   (restores mailbox/companion relay tests); loopback Host/Origin validation
   parses 127/8 literals rather than accepting any `127.*` DNS name; outbox
   signed-envelope gating requires JSON-object shape matching the app verifiers.
-- **Live events (implemented in 0.8.0):** signed announcement post (default
+- **Live events (released in v0.8.0):** signed announcement post (default
   audience Anyone with optional audience limits), optional scheduled start,
   local recording + signed live-state feed updates (the announcement post
   remains the event/replay surface), flexible `LiveEncoder` abstraction,
@@ -652,7 +652,7 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   Desktop + Android broadcast/viewing UI and Peeria Node discovery, chunk
   relaying, replay auto-seeding and seeding-limit APIs are implemented
   (`test_live_events`, `test_live_network`, `test_live_encoder`,
-  `test_live_events_api`). Chunk AEAD encryption/key wrapping is deferred until
+  `test_live_events_api`). Release `v0.8.0` published GitHub assets (Linux/Node/Android/Docker/checksums), F-Droid recipe finalized, VPS Node upgraded to 0.8.0 preserving system identity, website news updated/deployed and release announcer posted v0.8.0. Chunk AEAD encryption/key wrapping is deferred until
   cross-device benchmarks validate performance; Node ingest/recording and Node
   Web UI playback remain follow-up milestones. See
   [LIVE_EVENTS.md](LIVE_EVENTS.md).

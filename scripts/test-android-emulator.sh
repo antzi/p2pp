@@ -102,9 +102,13 @@ wait_for() {
         if "$@" >/dev/null 2>&1; then
             return 0
         fi
+        if [ $((i % 20)) -eq 19 ]; then
+            echo "Still waiting for $description (attempt $((i + 1))/$attempts)..."
+        fi
         sleep 1
     done
     echo "Timed out waiting for: $description" >&2
+    echo "Timed out waiting for: $description"
     return 1
 }
 
@@ -134,11 +138,25 @@ daemon_started() {
 }
 
 echo "Launching $ACTIVITY..."
-adb_cmd shell am start -n "$ACTIVITY" >/dev/null
-wait_for "activity resumed" 20 activity_resumed
-wait_for "foreground service" 20 service_foreground
+# Software-emulated (TCG) CI devices can take several minutes to cold-start
+# Qt and reach the resumed state; retry `am start` rather than failing silently.
+launched=0
+for launch_attempt in 1 2 3 4; do
+    start_out="$(adb_cmd shell am start -n "$ACTIVITY" 2>&1 || true)"
+    echo "$start_out"
+    if wait_for "activity resumed" 120 activity_resumed; then
+        launched=1
+        break
+    fi
+    sleep 5
+done
+if [ "$launched" != "1" ]; then
+    echo "Activity did not resume after launch retries."
+    exit 1
+fi
+wait_for "foreground service" 120 service_foreground
 APP_PID=""
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
+for attempt in $(seq 1 60); do
     APP_PID="$(adb_cmd shell pidof "$PACKAGE" 2>/dev/null | tr -d '\r' | awk '{print $1}')"
     [ -n "$APP_PID" ] && break
     sleep 1
@@ -173,27 +191,28 @@ WIDTH="${SIZE%x*}"
 HEIGHT="${SIZE#*x}"
 sleep 4
 onboarding_started=0
-for attempt in 1 2 3 4; do
+for attempt in 1 2 3 4 5 6 7 8 9 10; do
     if onboarding_file_exists onboarding.json; then
         onboarding_started=1
         break
     fi
     tap_onboarding_start
-    for tick in $(seq 1 8); do
+    for tick in $(seq 1 20); do
         if onboarding_file_exists onboarding.json; then
             onboarding_started=1
             break 2
         fi
         sleep 1
     done
-    sleep 1
+    sleep 2
 done
 if [ "$onboarding_started" != "1" ]; then
     echo "Timed out waiting for fresh-onboarding Start button" >&2
+    echo "Timed out waiting for fresh-onboarding Start button"
     exit 1
 fi
-wait_for "encrypted identity seed" 25 onboarding_file_exists identity.seed.enc
-wait_for "embedded daemon startup" 30 daemon_started
+wait_for "encrypted identity seed" 120 onboarding_file_exists identity.seed.enc
+wait_for "embedded daemon startup" 180 daemon_started
 
 FILES="$(adb_cmd shell "run-as $PACKAGE ls /data/user/0/$PACKAGE/files" | tr -d '\r')"
 for required in onboarding.json device_cert.json identity.seed.enc root.seed.enc peeria.log; do
