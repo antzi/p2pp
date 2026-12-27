@@ -11,6 +11,14 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## Unreleased
+
+- **Website TLS deployment verification fix:** `website/deploy-vps.sh --tls`
+  now verifies the Caddy TLS virtual hosts with local HTTPS/SNI requests
+  instead of expecting plain HTTP on port 80 after HTTP->HTTPS redirects are
+  enabled. DNS for `peeria.social`/`peeria.net` has cut over to the VPS and
+  automatic HTTPS is now active.
+
 ## 0.7.0 — 2026-12-27
 
 - **Public website contact card & release news:**

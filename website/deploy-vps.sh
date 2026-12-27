@@ -44,6 +44,14 @@ if ssh "$HOST" 'command -v ufw >/dev/null 2>&1 && sudo -n ufw status 2>/dev/null
 fi
 
 echo "==> Local verification"
-ssh "$HOST" 'curl -fsS -H "Host: peeria.social" http://127.0.0.1/ | grep -q "Peeria" && echo "peeria.social: OK"; curl -fsS -H "Host: peeria.net" http://127.0.0.1/ | grep -q "peeria.social" && echo "peeria.net: OK"'
+if [ "$USE_TLS" -eq 1 ]; then
+    ssh "$HOST" 'curl -fsSk --resolve peeria.social:443:127.0.0.1 https://peeria.social/ | grep -q "Peeria" && echo "peeria.social: OK"; curl -fsSk --resolve peeria.net:443:127.0.0.1 https://peeria.net/ | grep -q "peeria.social" && echo "peeria.net: OK"'
+else
+    ssh "$HOST" 'curl -fsS -H "Host: peeria.social" http://127.0.0.1/ | grep -q "Peeria" && echo "peeria.social: OK"; curl -fsS -H "Host: peeria.net" http://127.0.0.1/ | grep -q "peeria.social" && echo "peeria.net: OK"'
+fi
 
-echo "Deployed. DNS must point peeria.social/peeria.net to $HOST before public traffic or --tls issuance works."
+if [ "$USE_TLS" -eq 1 ]; then
+    echo "Deployed with automatic HTTPS. Verify public access at https://peeria.social/ and https://peeria.net/."
+else
+    echo "Deployed HTTP-only. DNS must point peeria.social/peeria.net to $HOST before public traffic or --tls issuance works."
+fi
