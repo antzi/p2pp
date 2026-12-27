@@ -199,19 +199,25 @@ def main() -> int:
         check(status == 400 and "post" in bad.get("error", "").lower(),
               "commenting requires the target post to be held locally")
 
-        # Restart Carol and reconnect to Bob only. Bob now advertises Alice's
-        # feed head (he holds the original post), Carol joins the post swarm,
-        # receives the post metadata/activity and fetches media from Bob while
-        # the original author is offline.
+        # Restart Carol and reconnect to Bob only. Bob explicitly shares
+        # Alice's post; Carol (Bob's contact) resolves the shared original from
+        # Bob, joins the post swarm, receives Bob's post metadata/activity and
+        # fetches media from Bob while the original author is offline.
         carol.stop()
         alice.stop()
+        share = bob.post("/api/catalog/posts", {
+            "text": "Bob shares original media post",
+            "repost_of": post_id,
+        })[1]
+        share_id = share.get("id", "")
+        check(len(share_id) == 64, "Bob shares original post before Carol reconnects")
         carol.start()
         connect_pair(bob, carol)
 
-        wait_until(lambda: any(
-            e.get("id") == post_id
-            for e in carol.get("/api/catalog/feed?limit=50")[1].get("entries", [])),
-            timeout=35, description="Carol receives original post via Bob")
+        wait_until(lambda: {post_id, share_id}.issubset(
+            {e.get("id") for e in
+             carol.get("/api/catalog/feed?limit=50")[1].get("entries", [])}),
+            timeout=35, description="Carol receives original post via Bob share")
         wait_until(lambda: len(carol.get(
             "/api/catalog/activity?post_id=" + post_id)[1].get("records", [])) >= 4,
             timeout=35, description="Carol receives Bob activity with the post")

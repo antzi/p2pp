@@ -286,7 +286,8 @@ void CatalogClient::sendHello(const std::string &recipient_pk_hex)
         return;
     CatalogSyncMessage hello;
     std::string error;
-    if (!m_sync->makeHelloFor(m_identity.identity_pk, hello, error))
+    if (!m_sync->makeHelloFor(m_identity.identity_pk, recipient_pk_hex,
+                              hello, error))
         return;
     std::string wire;
     if (!encodeCatalogSyncMessage(hello, wire, error))

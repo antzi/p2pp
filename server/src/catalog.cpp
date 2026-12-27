@@ -75,7 +75,9 @@ void Node::sendCatalogHello(p2pp_daemon_t *d, const uint8_t pk[32])
     std::lock_guard<std::mutex> lock(m_catalog_mutex);
     cat::CatalogSyncMessage hello;
     std::string error;
-    if (!m_catalog_sync->makeHelloFor(identityPkHex(), hello, error)) {
+    const std::string recipient = cat::toHex(pk, 32);
+    if (!m_catalog_sync->makeHelloFor(identityPkHex(), recipient, hello,
+                                      error)) {
         P2PP_WARN("catalog hello build failed: %s", error.c_str());
         return;
     }

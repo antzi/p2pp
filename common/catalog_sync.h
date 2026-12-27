@@ -127,6 +127,11 @@ public:
     /* Advertise only our own feed head instead of every feed cached locally. */
     bool makeHelloFor(const std::string &author, CatalogSyncMessage &out,
                       std::string &error) const;
+    /* Advertise our own head plus (when cached) the recipient's own head so a
+       delegated device can sync its root feed from a contact without exposing
+       unrelated cached feeds. */
+    bool makeHelloFor(const std::string &author, const std::string &recipient,
+                      CatalogSyncMessage &out, std::string &error) const;
     static CatalogSyncMessage makeHeadUpdate(const FeedHead &head);
 
     bool handleMessage(const CatalogSyncMessage &in, uint64_t now,

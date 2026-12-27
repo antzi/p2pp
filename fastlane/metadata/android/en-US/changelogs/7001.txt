@@ -1,0 +1,1 @@
+Bugfix release: delegated devices and roots now receive their own cached feed head from contacts during catalog sync (so a delegated device can sync its root feed from a contact without exposing unrelated non-contact feeds); updated feed-visibility and post-swarm tests; TLS local verification fix for website deployments.

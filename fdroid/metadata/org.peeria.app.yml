@@ -12,9 +12,9 @@ RepoType: git
 Repo: https://github.com/antzi/p2pp.git
 
 Builds:
-  - versionName: 0.7.0
-    versionCode: 7000
-    commit: 6101d959c20ec9af9ee34559ce110c421b347c38
+  - versionName: 0.7.1
+    versionCode: 7001
+    commit: REPLACE_WITH_V0_7_1_COMMIT_SHA
     timeout: 14400
     sudo:
       - apt-get update
@@ -38,5 +38,5 @@ Builds:
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
-CurrentVersion: 0.7.0
-CurrentVersionCode: 7000
+CurrentVersion: 0.7.1
+CurrentVersionCode: 7001

@@ -10,17 +10,17 @@ This directory contains the upstream-side preparation for releasing Peeria
    APK from `peeria.social` for users who want F-Droid-style updates before
    main-repository inclusion (or while waiting for the active-development rule).
 
-## Current status (0.7.0)
+## Current status (0.7.1)
 
 Prepared in this repository:
 
 - `fastlane/metadata/android/en-US/` — F-Droid/Play store listing text,
-  changelog for versionCode `7000`, 512×512 icon and 1024×500 feature graphic.
+  changelog for versionCode `7001`, 512×512 icon and 1024×500 feature graphic.
   F-Droid reads this from the latest release tag automatically.
 - `android/version.properties` — single `VERSION_NAME` / `VERSION_CODE` pair
   used by `scripts/build-android.sh` and by F-Droid update checks.
 - `fdroid/metadata/org.peeria.app.yml` — draft `fdroiddata` recipe for
-  `0.7.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
+  `0.7.1` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
   source via `srclibs`, NDK 28.2, F-Droid flavor).
 - `fdroid/srclibs/Qt6.yml` — Qt supermodule srclib definition for fdroiddata
   (`https://github.com/qt/qt5.git`, tag `v6.10.2`). OpenSSL uses the existing
@@ -102,7 +102,7 @@ Binaries: https://github.com/antzi/p2pp/releases/download/v%v/peeria-%v-android-
 AllowedAPKSigningKeys: <SHA-256 of upstream signing certificate>
 ```
 
-The upstream signing certificate for the 0.7.0 APK has SHA-256 fingerprint
+The upstream signing certificate for the 0.7.x APKs has SHA-256 fingerprint
 `27bbe6775ba96da1bbe9090e479bcf17172d1f630546f1d6b1f895095afdb434`
 (read with `apksigner verify --print-certs`; keep this value for future
 `AllowedAPKSigningKeys`). This is **not enabled yet** because our Qt/OpenSSL
@@ -113,12 +113,12 @@ prefix maps, Gradle metadata) after the first successful F-Droid build.
 
 ## Submitting to the main F-Droid repository
 
-1. Tag a release (e.g. `v0.7.0`) containing the updated `fastlane/` metadata
+1. Tag a release (e.g. `v0.7.1`) containing the updated `fastlane/` metadata
    and `android/version.properties`; wait for GitHub Release assets.
 2. In a fork of `https://gitlab.com/fdroid/fdroiddata`:
    - copy `fdroid/metadata/org.peeria.app.yml` → `metadata/org.peeria.app.yml`;
-   - replace `commit: REPLACE_WITH_V0_7_0_COMMIT_SHA` with
-     `git rev-list -n1 v0.7.0`;
+   - replace the commit placeholder with
+     `git rev-list -n1 v0.7.1`;
    - add `fdroid/srclibs/Qt6.yml` → `srclibs/Qt6.yml` (OpenSSL already exists
      as `srclibs/OpenSSL.yml`).
 3. Validate with fdroidserver:
@@ -147,7 +147,7 @@ with `fdroidserver`:
 ```sh
 fdroid init
 # configure repo/keystore (keep the repo signing key secret/backed up)
-cp dist/peeria-0.7.0-android-arm64.apk repo/
+cp dist/peeria-0.7.1-android-arm64.apk repo/
 fdroid update --create-metadata
 # deploy repo/ + index files to https://peeria.social/fdroid/repo/
 ```

@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.1" date="2026-12-27">
+        <description>
+            <p>Catalog sync bugfix: a peer Hello now advertises the sender's own feed head plus the recipient's own cached head, allowing delegated devices to sync their root feed from contacts without exposing unrelated cached non-contact feeds. Updated post-swarm and feed-visibility tests, and fixed TLS local verification in the website deployment script.</p>
+        </description>
+    </release>
     <release version="0.7.0" date="2026-12-27">
         <description>
             <p>Social link previews and Share-To release: official oEmbed metadata cards for X/Twitter, TikTok, Instagram and Facebook without automatic third-party embeds; portable Share-To text, card PNGs and peeria://post deep links with download links, cached-preview-only media and restricted-post blocking; contact-only default feed visibility with local search for cached non-contact posts; public peeria.social and peeria.net websites with the official Peeria system-identity contact card; Android QR scanner orientation fix; VPS system identity release announcer; F-Droid build variant and release metadata preparation.</p>

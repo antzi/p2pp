@@ -11,13 +11,22 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
-## Unreleased
+## 0.7.1 — 2026-12-27
 
-- **Website TLS deployment verification fix:** `website/deploy-vps.sh --tls`
-  now verifies the Caddy TLS virtual hosts with local HTTPS/SNI requests
-  instead of expecting plain HTTP on port 80 after HTTP->HTTPS redirects are
-  enabled. DNS for `peeria.social`/`peeria.net` has cut over to the VPS and
-  automatic HTTPS is now active.
+- **Catalog sync and feed-visibility follow-up fixes:**
+  - Catalog sync `Hello` now advertises the sender's own feed head plus the
+    recipient's own cached head (when held locally), so a delegated device can
+    synchronize its root identity's feed from a contact without advertising
+    unrelated cached non-contact feeds. Incoming Hello/head updates remain
+    filtered to self, the sender, contacts and followed authors.
+  - Updated `test_post_activity_swarm` to deliver a non-contact original post
+    to a contact through an explicit share (matching the 0.7.0 feed-visibility
+    model) and hardened `test_feed_visibility` against sync timing races.
+  - **Website TLS deployment verification fix:** `website/deploy-vps.sh --tls`
+    now verifies the Caddy TLS virtual hosts with local HTTPS/SNI requests
+    instead of expecting plain HTTP on port 80 after HTTP->HTTPS redirects are
+    enabled. DNS for `peeria.social`/`peeria.net` has cut over to the VPS and
+    automatic HTTPS is now active.
 
 ## 0.7.0 — 2026-12-27
 

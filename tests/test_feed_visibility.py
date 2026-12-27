@@ -80,8 +80,10 @@ def main() -> int:
             "comment_policy": "anyone",
         })[1]
         share_id = share["id"]
-        wait_until(lambda: any(e.get("id") == share_id for e in feed_entries(carol)),
-                   timeout=25, description="Carol receives Bob share")
+        wait_until(lambda: {alice_post_id, share_id}.issubset(
+            {e.get("id") for e in feed_entries(carol)}),
+                   timeout=25,
+                   description="Carol receives Bob share and referenced post")
         eventually_ids = {e.get("id") for e in feed_entries(carol)}
         check(share_id in eventually_ids and alice_post_id in eventually_ids,
               "contact-shared non-contact post becomes visible in Carol feed")
