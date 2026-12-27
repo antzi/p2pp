@@ -13,6 +13,18 @@ recommends upgrading when the latest published version is newer.
 
 ## Unreleased
 
+- **Compact feed previews and detailed post media gallery:**
+  - Feed post text is now clamped to a short excerpt (with a **Read more**
+    action) and each post shows at most one preview: attached media wins over
+    links; otherwise one compact link preview is shown, with a **View all N
+    links** shortcut to the full post. Multiple media items show one thumbnail
+    with a count and a full-screen gallery shortcut; embedded posts are limited
+    to one compact summary. A **View post** action opens the detailed view.
+  - Detailed post view now keeps the full text and all link previews, and shows
+    multiple media items as gallery thumbnails. Clicking/tapping a thumbnail
+    opens a full-window `MediaGalleryViewer` with previous/next arrow buttons and
+    Left/Right keys for images/text/audio, full-screen video/audio playback,
+    text previews, unavailable-media download action, and image zoom/pan.
 - **Legal disclaimer and F-Droid category research:**
   - Added a legal disclaimer and limitation of liability (`DISCLAIMER.md`) and
     surfaced it in the README, the `peeria.social` legal page and site

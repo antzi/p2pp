@@ -253,6 +253,12 @@ Item {
         postDetailDialog.openFor(postId);
     }
 
+    function openMediaGallery(items, index, senderPk) {
+        if (!items || items.length === 0)
+            return;
+        feedMediaViewer.openGallery(items, index || 0, senderPk || "");
+    }
+
     function startRepost(id, infohash, authorPk, authorName, text, title) {
         repostTarget = {
             id: id,
@@ -1228,6 +1234,12 @@ Item {
                 readonly property var postMedia: model.media || []
                 readonly property var postLinks: model.links || []
                 readonly property var embeddedPosts: model.embedded || []
+                readonly property bool hasMedia: postMedia.length > 0
+                readonly property var firstMedia: hasMedia ? postMedia[0] : ({})
+                readonly property var firstLink: (!hasMedia && postLinks.length > 0)
+                                                  ? postLinks[0] : ({})
+                readonly property var feedEmbedded: embeddedPosts.length > 0
+                                                    ? [embeddedPosts[0]] : []
                 readonly property var postStats: model.stats || ({})
                 readonly property var postComments: model.comments || []
                 readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
@@ -1446,51 +1458,132 @@ Item {
                     }
 
                     LinkifiedText {
+                        id: feedPostText
                         visible: (model.text || "").length > 0
                         Layout.fillWidth: true
                         plainText: model.text || ""
                         color: theme.text
                         font.pixelSize: 14
                         lineHeight: 1.25
+                        maximumLineCount: root.narrow ? 5 : 6
+                        elide: Text.ElideRight
                     }
 
-                    Repeater {
-                        model: postCard.postLinks
-                        delegate: LinkPreviewCard {
-                            Layout.fillWidth: true
-                            link: modelData
-                        }
+                    AppButton {
+                        visible: feedPostText.visible && feedPostText.truncated
+                        text: "Read more"
+                        iconName: "feed"
+                        variant: "ghost"
+                        small: true
+                        accessibleName: "Read the full post"
+                        onClicked: root.openPost(postCard.postId)
                     }
 
-                    GridLayout {
-                        visible: postCard.postMedia.length > 0
+                    /* Feed summary shows at most one preview: attached media
+                       wins; otherwise one compact link card. Full links/media
+                       are available in the detailed post view. */
+                    LinkPreviewCard {
+                        visible: !postCard.hasMedia && postCard.postLinks.length > 0
                         Layout.fillWidth: true
-                        columns: (postCard.postMedia.length > 1 && !root.narrow) ? 2 : 1
-                        columnSpacing: 8
-                        rowSpacing: 8
+                        compact: true
+                        link: postCard.firstLink
+                    }
 
-                        Repeater {
-                            model: postCard.postMedia
-                            delegate: MediaView {
+                    AppButton {
+                        visible: !postCard.hasMedia && postCard.postLinks.length > 1
+                        text: "View all " + postCard.postLinks.length + " links in post"
+                        iconName: "link"
+                        variant: "ghost"
+                        small: true
+                        accessibleName: "View all links in the full post"
+                        onClicked: root.openPost(postCard.postId)
+                    }
+
+                    Rectangle {
+                        id: feedMediaPreview
+                        visible: postCard.hasMedia
+                        Layout.fillWidth: true
+                        implicitHeight: 126
+                        radius: 11
+                        color: theme.surfaceAlt
+                        border.width: 1
+                        border.color: theme.border
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            spacing: 10
+
+                            MediaGalleryThumb {
+                                Layout.preferredWidth: 106
+                                Layout.preferredHeight: 106
+                                size: 106
+                                media: postCard.firstMedia
+                                onActivated: root.openMediaGallery(
+                                                 postCard.postMedia, 0,
+                                                 postCard.authorPk)
+                            }
+                            ColumnLayout {
                                 Layout.fillWidth: true
-                                media: modelData
-                                senderPk: postCard.authorPk
-                                onOpenImage: function(src, name) {
-                                    imageViewer.show(src, name);
+                                Layout.minimumWidth: 0
+                                spacing: 3
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: root.kindLabel(postCard.firstMedia.kind || "file") +
+                                          (postCard.postMedia.length > 1
+                                           ? " · " + postCard.postMedia.length + " media items"
+                                           : "")
+                                    color: theme.accent
+                                    font.pixelSize: 10
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideRight
                                 }
-                                onRequestVideoFullscreen: function(src, name, poster) {
-                                    root.openMediaTheater(src, name, "video", poster);
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: postCard.firstMedia.name || "media"
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    elide: Text.ElideMiddle
+                                    maximumLineCount: 2
+                                    wrapMode: Text.Wrap
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: postCard.postMedia.length > 1
+                                          ? "Tap the thumbnail to open the full-screen gallery"
+                                          : "Tap the thumbnail to view full screen"
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
+                                    elide: Text.ElideRight
+                                    maximumLineCount: 2
+                                }
+                                Text {
+                                    visible: postCard.postLinks.length > 0
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: postCard.postLinks.length +
+                                          (postCard.postLinks.length === 1
+                                           ? " link in full post" : " links in full post")
+                                    color: theme.textMuted
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
                                 }
                             }
                         }
                     }
 
-                    /* Embedded / attached posts */
+                    /* Embedded / attached posts: one compact summary in the feed */
                     Repeater {
-                        model: postCard.embeddedPosts
+                        model: postCard.feedEmbedded
                         delegate: Rectangle {
                             id: embeddedCard
                             readonly property string embAuthorPk: modelData.authorPk || ""
+                            readonly property var embeddedMedia: modelData.media || []
+                            readonly property var embeddedLinks: modelData.links || []
                             Layout.fillWidth: true
                             implicitHeight: embCol.implicitHeight + 24
                             radius: 12
@@ -1549,39 +1642,71 @@ Item {
                                     plainText: modelData.text || ""
                                     color: theme.text
                                     font.pixelSize: 13
+                                    maximumLineCount: 3
+                                    elide: Text.ElideRight
                                 }
-                                Repeater {
-                                    model: modelData.links || []
-                                    delegate: LinkPreviewCard {
-                                        Layout.fillWidth: true
-                                        link: modelData
-                                    }
-                                }
-                                GridLayout {
-                                    visible: (modelData.media || []).length > 0
+                                LinkPreviewCard {
+                                    visible: embeddedCard.embeddedMedia.length === 0 &&
+                                             embeddedCard.embeddedLinks.length > 0
                                     Layout.fillWidth: true
-                                    columns: ((modelData.media || []).length > 1 && !root.narrow) ? 2 : 1
-                                    columnSpacing: 8
-                                    rowSpacing: 8
-
-                                    Repeater {
-                                        model: modelData.media || []
-                                        delegate: MediaView {
+                                    compact: true
+                                    link: embeddedCard.embeddedLinks.length > 0
+                                          ? embeddedCard.embeddedLinks[0] : ({})
+                                }
+                                RowLayout {
+                                    visible: embeddedCard.embeddedMedia.length > 0
+                                    Layout.fillWidth: true
+                                    spacing: 10
+                                    MediaGalleryThumb {
+                                        Layout.preferredWidth: 84
+                                        Layout.preferredHeight: 84
+                                        size: 84
+                                        media: embeddedCard.embeddedMedia.length > 0
+                                               ? embeddedCard.embeddedMedia[0] : ({})
+                                        onActivated: root.openMediaGallery(
+                                                         embeddedCard.embeddedMedia, 0,
+                                                         embeddedCard.embAuthorPk)
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 2
+                                        Text {
                                             Layout.fillWidth: true
-                                            media: modelData
-                                            senderPk: embeddedCard.embAuthorPk
-                                            compact: true
-                                            onOpenImage: function(src, name) {
-                                                imageViewer.show(src, name);
-                                            }
-                                            onRequestVideoFullscreen: function(src, name, poster) {
-                                                root.openMediaTheater(src, name, "video", poster);
-                                            }
+                                            text: root.kindLabel(
+                                                      (embeddedCard.embeddedMedia.length > 0
+                                                       ? embeddedCard.embeddedMedia[0].kind : "file") || "file") +
+                                                  " · " + embeddedCard.embeddedMedia.length +
+                                                  (embeddedCard.embeddedMedia.length === 1
+                                                   ? " item" : " items")
+                                            color: theme.accent
+                                            font.pixelSize: 10
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            text: "Tap thumbnail for full-screen gallery"
+                                            color: theme.textMuted
+                                            font.pixelSize: 10
+                                            wrapMode: Text.Wrap
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    AppButton {
+                        visible: postCard.embeddedPosts.length > 1
+                        Layout.fillWidth: true
+                        text: "View all " + postCard.embeddedPosts.length + " shared posts in post"
+                        iconName: "share"
+                        variant: "ghost"
+                        small: true
+                        accessibleName: "View all shared posts in the full post"
+                        onClicked: root.openPost(postCard.postId)
                     }
 
                     Rectangle {
@@ -1594,6 +1719,14 @@ Item {
                         Layout.fillWidth: true
                         spacing: 6
 
+                        AppButton {
+                            text: "View post"
+                            iconName: "feed"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "View full post details"
+                            onClicked: root.openPost(postCard.postId)
+                        }
                         AppButton {
                             text: postCard.reacted ? "Reacted" : "React"
                             iconName: "heart"
@@ -2013,6 +2146,10 @@ Item {
 
     ImageViewer {
         id: imageViewer
+    }
+
+    MediaGalleryViewer {
+        id: feedMediaViewer
     }
 
     Dialog {

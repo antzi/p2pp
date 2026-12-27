@@ -104,8 +104,9 @@ def main() -> int:
     check("Play video" in preview_card and "Play audio" in preview_card and
           "Load preview" in preview_card and "openExternalUrl" in preview_card,
           "LinkPreviewCard supports media playback, click-to-load and browser fallback")
-    check("onRequestVideoFullscreen" in feed and "onRequestVideoFullscreen" in messages,
-          "Shared video cards route fullscreen requests to the global media theater")
+    check(("onRequestVideoFullscreen" in messages or "MediaGalleryViewer" in messages) and
+          "MediaGalleryViewer" in feed and "MediaGalleryThumb" in feed,
+          "Feed/post media previews open the full-screen media gallery with switching")
     theater = read("qml/components/MediaTheater.qml")
     check("Window.FullScreen" in theater and "Escape" in theater and
           'sequence: "F"' in theater,

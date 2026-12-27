@@ -10,6 +10,18 @@ Dialog {
     property var post: ({})
     property string commentDraft: ""
     property bool contactAdded: false
+    readonly property var mediaItems: (root.post && root.post.media) ? root.post.media : []
+    readonly property int mediaColumns: {
+        if (mediaItems.length <= 1) return 1;
+        return root.width < 480 ? 2 : 3;
+    }
+
+    function mediaThumbSize() {
+        var available = Math.max(120, root.width - 32);
+        if (mediaItems.length <= 1)
+            return Math.min(280, available);
+        return Math.max(84, Math.floor((available - (mediaColumns - 1) * 8) / mediaColumns));
+    }
 
     width: Math.min(620, Overlay.overlay ? Overlay.overlay.width - 28 : 620)
     height: Math.min(760, Overlay.overlay ? Overlay.overlay.height - 32 : 760)
@@ -279,12 +291,30 @@ Dialog {
                             }
                         }
 
-                        Repeater {
-                            model: root.post.media || []
-                            delegate: MediaView {
-                                Layout.fillWidth: true
-                                media: modelData
-                                senderPk: root.authorPk()
+                        Text {
+                            visible: root.mediaItems.length > 1
+                            Layout.fillWidth: true
+                            text: root.mediaItems.length + " media items · click a thumbnail to view full screen"
+                            color: theme.textMuted
+                            font.pixelSize: 11
+                            wrapMode: Text.Wrap
+                        }
+
+                        Flow {
+                            id: mediaGallery
+                            visible: root.mediaItems.length > 0
+                            Layout.fillWidth: true
+                            spacing: 8
+
+                            Repeater {
+                                model: root.mediaItems
+                                delegate: MediaGalleryThumb {
+                                    size: root.mediaThumbSize()
+                                    media: modelData
+                                    onActivated: mediaGalleryViewer.openGallery(
+                                                     root.mediaItems, index,
+                                                     root.authorPk())
+                                }
                             }
                         }
 
@@ -684,6 +714,10 @@ Dialog {
 
     PostShareDialog {
         id: postShareDialog
+    }
+
+    MediaGalleryViewer {
+        id: mediaGalleryViewer
     }
 
     signal navigateRequested(int page)
