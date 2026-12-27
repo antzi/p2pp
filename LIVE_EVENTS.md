@@ -147,3 +147,12 @@ Only enable encrypted chunks by default after latency/CPU/battery overhead is ac
 - `tests/test_live_network.cpp` — two `CatalogClient` peers: signed announcement/state sync over feed, background Join/want/chunk swarm relay, hash chain, restricted audience denial, replay collection fetch, signed tombstone purge.
 - `tests/test_live_encoder.cpp` — test-file and configured-command encoder chunk emission/reassembly.
 - `tests/test_live_events_api.py` — Node live event endpoints, seeding settings persistence/validation.
+- `scripts/benchmark-live-encryption.py` / `LIVE_ENCRYPTION_BENCHMARKS.md` — pre-enablement XChaCha20-Poly1305 chunk benchmark harness and recorded desktop/VPS baselines.
+
+## Encryption benchmark harness
+
+`scripts/benchmark-live-encryption.py` seals/opens 64 KiB chunks with
+XChaCha20-Poly1305 via libsodium so the planned AEAD phase can be measured on
+desktop, Android/low-end devices and Peeria Node VPS before changing
+`encryption:"none"`. Recorded baseline results and release criteria are in
+[LIVE_ENCRYPTION_BENCHMARKS.md](LIVE_ENCRYPTION_BENCHMARKS.md).

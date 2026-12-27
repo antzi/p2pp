@@ -523,6 +523,7 @@ def main() -> int:
           "Hide shared contact" in read("qml/pages/PeoplePage.qml") and
           "share-contact-selected" in read("server/web/index.html") and
           "dismiss-contact-share" in read("server/web/index.html") and
+          "desktop-qml/src/live_encoder.cpp" in android_cmake and
           "QT_ANDROID_TARGET_SDK_VERSION 36" in android_cmake and
           "compileSdkVersion 36" in read("android/package/build.gradle") and
           "com.android.tools.build:gradle:8.10.1" in read("android/package/build.gradle") and

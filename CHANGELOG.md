@@ -42,7 +42,8 @@ recommends upgrading when the latest published version is newer.
     auto-seeding, and tombstone purge. Node ingest/recording and Node Web UI
     live playback remain follow-up milestones. Chunk AEAD encryption/key
     wrapping is deferred until cross-device benchmarks (Android/low-end,
-    desktop, VPS) validate performance. See [LIVE_EVENTS.md](LIVE_EVENTS.md).
+    desktop, VPS) validate performance; see `scripts/benchmark-live-encryption.py`
+    and [LIVE_ENCRYPTION_BENCHMARKS.md](LIVE_ENCRYPTION_BENCHMARKS.md). See [LIVE_EVENTS.md](LIVE_EVENTS.md).
   - Android adds camera/microphone live capture permissions and foreground
     service types; desktop/Android composer, feed post cards, post detail live
     player/controls and Settings live seeding limits are wired.

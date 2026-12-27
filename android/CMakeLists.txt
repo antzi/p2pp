@@ -31,6 +31,7 @@ qt_add_executable(peeria_android
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/byo_vm_client.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/own_device_sync.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/qr_share.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-qml/src/live_encoder.cpp
 )
 
 target_compile_definitions(peeria_android PRIVATE

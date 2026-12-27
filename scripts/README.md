@@ -29,6 +29,10 @@ and attaches the artifacts to the GitHub Release. **`.github/workflows/ci.yml`**
 runs the build and full test suite (including multi-peer tests) on pushes and
 pull requests.
 
+## Live encryption benchmark
+
+`scripts/benchmark-live-encryption.py --label "device" --iterations 400` measures XChaCha20-Poly1305 sealing/opening for 64 KiB live chunks via libsodium on desktop, Android/Termux and Peeria Node VPS. Record results in [../LIVE_ENCRYPTION_BENCHMARKS.md](../LIVE_ENCRYPTION_BENCHMARKS.md) before enabling encrypted live chunks.
+
 ## Android build
 
 `scripts/build-android.sh` configures the Qt 6 Quick Android target (`peeria_android`)
