@@ -34,6 +34,12 @@ rsync -az --delete --chmod=D755,F644 "$ROOT/peeria.social/" "$HOST:/var/www/peer
 echo "==> Syncing peeria.net"
 rsync -az --delete --chmod=D755,F644 "$ROOT/peeria.net/" "$HOST:/var/www/peeria.net/"
 
+echo "==> Installing anonymous language preference collector"
+ssh "$HOST" 'sudo -n install -d -m 755 /usr/local/lib/peeria'
+ssh "$HOST" 'sudo -n tee /usr/local/lib/peeria/lang-pref-server.py >/dev/null' < "$ROOT/lang-pref-server.py"
+ssh "$HOST" 'sudo -n chmod 755 /usr/local/lib/peeria/lang-pref-server.py && sudo -n tee /etc/systemd/system/peeria-lang-pref.service >/dev/null' < "$ROOT/vps/peeria-lang-pref.service"
+ssh "$HOST" 'sudo -n systemctl daemon-reload && sudo -n systemctl enable peeria-lang-pref.service >/dev/null && sudo -n systemctl restart peeria-lang-pref.service && systemctl is-active --quiet peeria-lang-pref.service && curl -fsS http://127.0.0.1:8790/health >/dev/null'
+
 echo "==> Installing Caddy configuration ($([ "$USE_TLS" -eq 1 ] && echo production-TLS || echo initial-HTTP))"
 ssh "$HOST" 'sudo -n tee /etc/caddy/Caddyfile >/dev/null' < "$CONFIG"
 ssh "$HOST" 'sudo -n caddy validate --config /etc/caddy/Caddyfile && sudo -n systemctl enable caddy >/dev/null && sudo -n systemctl reload-or-restart caddy && systemctl is-active --quiet caddy'

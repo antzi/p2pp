@@ -42,6 +42,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_feed_compact_gallery
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_feed_compact_gallery.py)
     set_tests_properties(test_feed_compact_gallery PROPERTIES TIMEOUT 60)
+    add_test(NAME test_lang_pref_server
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_lang_pref_server.py)
+    set_tests_properties(test_lang_pref_server PROPERTIES TIMEOUT 60)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)

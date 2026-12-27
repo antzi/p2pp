@@ -1,6 +1,8 @@
 (function () {
   "use strict";
   var status = document.getElementById("release-status");
+  var lang = document.documentElement.getAttribute("data-lang") || "en";
+  var bg = lang === "bg";
   var cards = {
     linux: document.getElementById("card-linux"),
     android: document.getElementById("card-android")
@@ -18,8 +20,8 @@
     cards[platform].classList.add("recommended");
     if (status) {
       status.textContent = platform === "android"
-        ? "Recommended for this device: Android APK."
-        : "Recommended for this device: Linux desktop packages.";
+        ? (bg ? "Препоръчано за това устройство: Android APK." : "Recommended for this device: Android APK.")
+        : (bg ? "Препоръчано за това устройство: Linux пакети за настолен компютър." : "Recommended for this device: Linux desktop packages.");
     }
   }
 
@@ -50,14 +52,20 @@
       });
       if (status) {
         var label = release.tag_name || release.name || "latest";
-        var date = release.published_at ? new Date(release.published_at).toLocaleDateString() : "";
-        status.textContent = "Latest published release: " + label + (date ? " · " + date : "") +
-          " · " + updated + " direct download link(s) resolved from GitHub Releases.";
+        var locale = bg ? "bg-BG" : undefined;
+        var date = release.published_at ? new Date(release.published_at).toLocaleDateString(locale) : "";
+        status.textContent = bg
+          ? ("Последно публикувано издание: " + label + (date ? " · " + date : "") +
+             " · " + updated + " директни връзки за изтегляне, намерени в GitHub Releases.")
+          : ("Latest published release: " + label + (date ? " · " + date : "") +
+             " · " + updated + " direct download link(s) resolved from GitHub Releases.");
       }
     } catch (e) {
       if (status) {
-        status.innerHTML = 'Could not load the latest release metadata from GitHub. ' +
-          'Use the <a href="https://github.com/antzi/p2pp/releases/latest">GitHub Releases page</a>.';
+        status.innerHTML = bg
+          ? 'Неуспешно зареждане на метаданните за последното издание от GitHub. Използвайте директно <a href="https://github.com/antzi/p2pp/releases/latest">страницата с изданията в GitHub</a>.'
+          : 'Could not load the latest release metadata from GitHub. ' +
+            'Use the <a href="https://github.com/antzi/p2pp/releases/latest">GitHub Releases page</a>.';
       }
     }
   }

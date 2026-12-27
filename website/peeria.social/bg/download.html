@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="bg" data-site="social" data-page="download" data-lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Изтеглете Peeria</title>
+  <meta name="description" content="Изтеглете Peeria за Linux настолен, Android и Peeria Node. Подписаните компилации се публикуват в GitHub Releases.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="../assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script src="../assets/i18n.js"></script>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правно</a><label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="download-hero">
+    <div class="wrap">
+      <span class="eyebrow">Последно издание</span>
+      <h1 style="font-size:clamp(34px,4.8vw,52px);margin-bottom:12px">Изтеглете Peeria</h1>
+      <p class="lead">Инсталирайте Peeria на устройството си или стартирайте собствен Peeria Node. Изтеглянията за изданията се обслужват от GitHub Releases; тази страница препраща директно към последните подписани файлове.</p>
+      <p class="small muted" id="release-status" aria-live="polite">Проверка на последното GitHub издание… Винаги можете да използвате директно <a href="https://github.com/antzi/p2pp/releases/latest">страницата с изданията в GitHub</a>.</p>
+    </div>
+  </section>
+
+  <section style="padding-top:18px">
+    <div class="wrap">
+      <div class="download-grid">
+        <article class="download-card" id="card-linux">
+          <span class="pill">Linux настолен</span>
+          <h2>Peeria за Linux</h2>
+          <p>Qt 6 Quick/QML социално приложение. Пакетите са изградени на Debian 12 за съвместимост с Debian 12/13 и Ubuntu 24.04/26.04 (x86_64).</p>
+          <ul class="download-list">
+            <li><span><strong>.deb пакет</strong><br><span class="small muted">Препоръчано за Debian/Ubuntu</span></span><a data-release-asset="peeria-.*_amd64\.deb" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете .deb</a></li>
+            <li><span><strong>AppImage</strong><br><span class="small muted">Портативно: chmod +x и стартирайте</span></span><a data-release-asset="peeria-.*_x86_64\.AppImage" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете AppImage</a></li>
+            <li><span><strong>Flatpak пакет</strong><br><span class="small muted">Инсталиране с flatpak install</span></span><a data-release-asset="peeria-.*_x86_64\.flatpak" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете Flatpak</a></li>
+            <li><span><strong>.tar.gz</strong><br><span class="small muted">Портативен Linux архив</span></span><a data-release-asset="peeria-.*_linux_x86_64\.tar\.gz" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете tar.gz</a></li>
+          </ul>
+          <div class="note">Проверете изтеглянията спрямо файла <a data-release-asset="SHA256SUMS" href="https://github.com/antzi/p2pp/releases/latest">SHA256SUMS</a> от изданието преди инсталиране.</div>
+        </article>
+
+        <article class="download-card" id="card-android">
+          <span class="pill">Android</span>
+          <h2>Peeria за Android</h2>
+          <p>Подписан arm64 APK за Android 9.0+ (target SDK 36, съвместим със страници 16 KB). Разрешете „инсталиране на непознати приложения“ за браузъра или файловия мениджър при ръчна инсталация.</p>
+          <ul class="download-list">
+            <li><span><strong>Подписан APK</strong><br><span class="small muted">Arm64 · ръчна инсталация</span></span><a data-release-asset="peeria-.*-android-arm64\.apk" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете APK</a></li>
+            <li><span><strong>Пакет за приложение (AAB)</strong><br><span class="small muted">За разпространение в Play Store</span></span><a data-release-asset="peeria-.*-android-arm64\.aab" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете AAB</a></li>
+          </ul>
+          <div class="note">Пускането в Play Store е планирано. APK е подписан с постоянния ключ на Peeria за Android. Подготовката за основното хранилище на F-Droid продължава (компилиране на Qt от сорс и изисквания на F-Droid); дотогава използвайте подписания APK по-горе или собственото F-Droid хранилище на проекта, когато бъде обявено.</div>
+        </article>
+
+        <article class="download-card" id="card-node">
+          <span class="pill muted">Peeria Node</span>
+          <h2>Сървър Peeria Node</h2>
+          <p>Винаги включен headless възел за резервни копия, seeding и релей за VPS, NAS или Raspberry Pi. Работи без Qt и включва тъмния Web UI и JSON API.</p>
+          <ul class="download-list">
+            <li><span><strong>.deb пакет</strong><br><span class="small muted">Debian/Ubuntu x86_64</span></span><a data-release-asset="peeria-node_.*_amd64\.deb" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете .deb</a></li>
+            <li><span><strong>.tar.gz</strong><br><span class="small muted">Портативен сървърен архив</span></span><a data-release-asset="peeria-node_.*_linux_x86_64\.tar\.gz" href="https://github.com/antzi/p2pp/releases/latest">Изтеглете tar.gz</a></li>
+          </ul>
+        </article>
+
+        <article class="download-card" id="card-docker">
+          <span class="pill muted">Docker</span>
+          <h2>Peeria Node в Docker Hub</h2>
+          <p>Стартирайте Peeria Node в контейнер с постоянен том за данни и Web UI на порт 8787.</p>
+          <pre><code>docker pull antzi/peeria-node:latest
+docker compose up -d --build</code></pre>
+          <div class="actions" style="margin-top:16px">
+            <a class="btn" href="https://hub.docker.com/r/antzi/peeria-node">Docker Hub</a>
+            <a class="btn" href="https://github.com/antzi/p2pp/blob/master/docker-compose.yml">docker-compose.yml</a>
+          </div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Проверете изтеглянето си</h2>
+        <p class="lead">Всяко издание включва <code>SHA256SUMS</code>. След като изтеглите файловете, проверете ги локално:</p>
+      </div>
+      <pre><code>sha256sum -c SHA256SUMS</code></pre>
+      <p class="small muted">Сайтът препраща към GitHub Releases като канонично хранилище на артефакти. Ако GitHub е недостъпен, същите подписани артефакти могат по-късно да бъдат огледани от <code>peeria.net</code> със същите контролни суми.</p>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</p></div>
+    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение с F-Droid</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+  </div>
+</footer>
+<script src="../assets/app.js"></script>
+</body>
+</html>

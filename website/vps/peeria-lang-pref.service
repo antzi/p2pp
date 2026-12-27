@@ -1,0 +1,19 @@
+[Unit]
+Description=Peeria anonymous language preference collector
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/lib/peeria/lang-pref-server.py --host 127.0.0.1 --port 8790 --state-file /var/lib/peeria-site-lang/preferences.json
+DynamicUser=yes
+StateDirectory=peeria-site-lang
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

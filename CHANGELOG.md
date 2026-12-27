@@ -35,6 +35,15 @@ recommends upgrading when the latest published version is newer.
   - Published the comparison on `peeria.social/compare.html` with the stated
     research snapshot date (2026-12-27), source/methodology notes and links
     from site navigation, docs, the footer and `peeria.net`.
+  - Made both websites multilingual (English + Bulgarian) with browser-language
+    preference detection, manual language selector, `?lang=` override and `/bg/`
+    pages for all `peeria.social` pages plus `peeria.net`. Added a lightweight
+    anonymous aggregate language-preference collector (`/api/lang/pref`,
+    `/api/lang/stats`) that stores only counts by browser/selected language and
+    source, with no IPs, cookies or identifiers.
+  - Added a non-technical **News** section/page (`peeria.social/news.html` and
+    Bulgarian translation, summarized on the home page) with dated entries for
+    features added, releases and events such as the website launch.
 
 ## 0.7.1 — 2026-12-27
 

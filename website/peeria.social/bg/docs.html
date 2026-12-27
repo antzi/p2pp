@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="bg" data-site="social" data-page="docs" data-lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peeria Документация — Кратко ръководство</title>
+  <meta name="description" content="Кратко ръководство за Peeria настолен, Android и Peeria Node.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="../assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script src="../assets/i18n.js"></script>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правно</a><label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="download-hero">
+    <div class="wrap">
+      <span class="eyebrow">Документация</span>
+      <h1 style="font-size:clamp(34px,4.8vw,52px);margin-bottom:12px">Начало с Peeria</h1>
+      <p class="lead">Инсталирайте приложението, изберете как е закрепена вашата идентичност, добавете хора, на които се доверявате, и започнете да споделяте.</p>
+    </div>
+  </section>
+  <section style="padding-top:12px">
+    <div class="wrap doc-grid">
+      <aside class="doc-nav" aria-label="Секции на страницата">
+        <a href="#install">Инсталиране</a>
+        <a href="#identity">Идентичност</a>
+        <a href="#contacts">Контакти</a>
+        <a href="#feed">Поток и медии</a>
+        <a href="#node">Peeria Node</a>
+        <a href="#recovery">Резервни копия и възстановяване</a>
+        <a href="#more">Още документация</a>
+      </aside>
+      <article class="doc-body">
+        <h2 id="install">Инсталиране</h2>
+        <p>Изтеглете компилацията за вашата платформа от <a href="download.html">страницата за изтегляне</a>:</p>
+        <ul>
+          <li><strong>Linux:</strong> инсталирайте <code>.deb</code> или стартирайте портативния AppImage/tarball. Предоставен е и Flatpak пакет.</li>
+          <li><strong>Android:</strong> инсталирайте подписания arm64 APK (Android 9.0+). Разрешете инсталиране от браузъра или файловия мениджър при подкана. Подготовката за основното хранилище на F-Droid е описана в <a href="https://github.com/antzi/p2pp/blob/master/fdroid/README.md">ръководството за F-Droid</a>; подписаният APK остава достъпен по-горе, докато не бъде публикувано F-Droid хранилище.</li>
+          <li><strong>Peeria Node:</strong> инсталирайте сървърния <code>.deb</code>/tarball или стартирайте Docker образа.</li>
+        </ul>
+        <h2 id="identity">Идентичност</h2>
+        <p>При първо стартиране Peeria пита как да бъде закрепена вашата идентичност:</p>
+        <ul>
+          <li><strong>Моите устройства — идентичност на устройството:</strong> основната идентичност се намира на това устройство. Най-подходящо за изпробване на Peeria или употреба без сървър.</li>
+          <li><strong>Отделен сървър — идентичност на сървъра:</strong> Peeria Node съхранява основната идентичност и данните; това приложение се свързва като делегирано устройство.</li>
+        </ul>
+        <p>Вашата идентичност е криптографска двойка ключове. Няма регистрация, телефонен номер или имейл.</p>
+        <h2 id="contacts">Контакти</h2>
+        <p>Добавяйте хора по публичния им ключ от 64 знака, чрез поставяне на връзка <code>peeria://contact/v1/…</code> или чрез сканиране на контактен QR код на Android. Peeria никога не добавя контакти автоматично.</p>
+        <h2 id="feed">Поток, медии и съобщения</h2>
+        <p>Публикувайте подписани текстови публикации с изображения, видео, аудио или файлове. Публикациите и медиите се пазят като подписани каталог колекции и се синхронизират с контактите ви и собствените ви устройства. Съобщенията се доставят директно или чрез store-and-forward релеи, когато връстниците временно са офлайн.</p>
+        <p>Връзките в публикациите и съобщенията могат да показват прегледи от сайтове с OpenGraph/oEmbed метаданни, включително видео платформи и социални мрежи, където има официални embed метаданни. Извличането на прегледи използва безопасни HTTP правила и може да се изключи в Настройки. Външното споделяне на публикация е блокирано за публикации с ограничена аудитория; споделеният текст и карти включват връзка за изтегляне на Peeria и никога не експортират оригинални медийни файлове.</p>
+        <h2 id="node">Peeria Node</h2>
+        <p>Peeria Node (<code>p2ppd</code>) е винаги включен сървър за резервни копия и seeding. Инсталирайте сървърния пакет или стартирайте Docker:</p>
+        <pre><code>docker pull antzi/peeria-node:latest
+docker run -d --name peeria-node -p 8787:8787 -p 6881:6881/tcp -p 6881:6881/udp \
+  -v peeria-data:/data antzi/peeria-node:latest</code></pre>
+        <p>Отворете <code>http://your-host:8787</code> за вградения Web UI. Вижте <a href="https://github.com/antzi/p2pp/blob/master/server/README.md">README за Peeria Node</a> за конфигурация, резервни копия, companion релеи и опции за сигурност.</p>
+        <h2 id="recovery">Резервни копия и възстановяване</h2>
+        <p>Идентичностите за няколко устройства могат да се архивират като криптирани пакети за възстановяване и да се възстановят офлайн с <code>scripts/peeria-recovery.py</code>. Сертификатите на устройства могат да бъдат отменяни и завъртани при спешност от Web UI или API на Node. Пазете пакета за възстановяване и паролата си на безопасно място.</p>
+        <h2 id="release-notices">Съобщения за изданията</h2>
+        <p>Новите издания на Peeria се обявяват от системната идентичност на проекта (<code>Peeria</code>) като подписани откриваеми публикации с <code>#Peeria #Release</code>. Добавете тази идентичност като контакт чрез <a href="contact.html">официалната контактна карта</a> (QR код, връзка за контакт или сваляем PNG) или следвайте хаштага след инсталиране на Peeria, за да получавате новини за изданията през мрежата. Добавянето на контакт винаги е ръчно; проверете пълния 64-знаков идентификатор, показан на страницата с контактната карта. Винаги можете да изтеглите последната компилация от <a href="download.html">страницата за изтегляне</a>.</p>
+        <h2 id="more">Още документация</h2>
+        <ul>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/README.md">README на проекта</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/CONTACT_SHARING.md">Дизайн за споделяне на контакти и профили</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/IDENTITY.md">Дизайн за идентичност, устройства и възстановяване</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/PEER_POLICIES.md">Политики за връстници</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/SEARCH_CHANNELS.md">Търсене и отворени хаштаг канали</a></li>
+          <li><a href="compare.html">Peeria в сравнение с приложенията в Social Network на F-Droid (преглед 2026-12-27)</a></li>
+          <li><a href="https://github.com/antzi/p2pp/blob/master/server/README.md">Peeria Node API и Web UI</a></li>
+        </ul>
+      </article>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</p></div>
+    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение с F-Droid</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+  </div>
+</footer>
+
+</body>
+</html>

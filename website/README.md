@@ -26,6 +26,44 @@ navigation/footer and summarized on the privacy page and `peeria.net`. The same
 text lives in repository `DISCLAIMER.md`, the desktop/Android app onboarding
 and Settings dialogs, and the Peeria Node Web UI About card.
 
+## Languages, news and anonymous language preferences
+
+Both sites are bilingual: English is served at `/`, Bulgarian at `/bg/`
+(`index`, `download`, `contact`, `compare`, `docs`, `privacy`, `disclaimer`,
+`news` on `peeria.social`; `index` on `peeria.net`). `assets/i18n.js` on every
+page:
+
+- chooses Bulgarian automatically when the browser language list prefers
+  `bg`, otherwise English (unsupported browser languages fall back to English
+  and are still counted anonymously for future translation planning);
+- provides a manual language selector in the header (`data-lang-select`),
+  remembered in `localStorage` as `peeria_lang_manual`, and supports
+  `?lang=en|bg`;
+- reports the browser primary language, selected language and selection
+  source once per browser/combination to `POST /api/lang/pref` using
+  `navigator.sendBeacon`/`fetch`; no cookies, accounts or personal data are
+  collected.
+
+`peeria.social/news.html` (and `/bg/news.html`) is the non-technical news
+section with dated entries for features and project events, also summarized on
+the landing page.
+
+### Anonymous collector service
+
+`website/lang-pref-server.py` is a small Python standard-library HTTP service,
+installed by `deploy-vps.sh` on `127.0.0.1:8790` with systemd unit
+`peeria-lang-pref.service`. Caddy proxies `/api/lang/*` on both domains to it.
+It stores only aggregate counters in
+`/var/lib/peeria-site-lang/preferences.json`:
+
+- `browser_languages`: totals by browser primary language (e.g. `bg`, `de`, `en`)
+- `selected_languages`: totals by chosen site language
+- `sources`: totals for `browser` detection vs `manual` selection
+
+No IP address, cookie, user agent, page path or visitor identifier is stored
+or logged. Aggregate transparent stats are available at
+`https://peeria.social/api/lang/stats` (and `https://peeria.net/api/lang/stats`).
+
 ## F-Droid comparison page
 
 `peeria.social/compare.html` (served at `/compare`) publishes the F-Droid Social

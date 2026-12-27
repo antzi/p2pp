@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="bg" data-site="social" data-page="contact" data-lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Контактна карта на Peeria — Добавете официалната идентичност на Peeria</title>
+  <meta name="description" content="Сигурно добавете официалната системна идентичност на Peeria чрез QR кода на контактната карта или връзката за контакт и получавайте подписани съобщения за изданията.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="../assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script src="../assets/i18n.js"></script>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правно</a><label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="download-hero">
+    <div class="wrap">
+      <span class="eyebrow">Официален акаунт</span>
+      <h1 style="font-size:clamp(34px,4.8vw,52px);margin-bottom:12px">Добавете Peeria за новини за изданията</h1>
+      <p class="lead">Сканирайте контактната карта или копирайте публичната връзка за контакт в Peeria, за да добавите подписаната системна идентичност на проекта, <strong>Peeria</strong>. Добавянето на контакт винаги е ръчно — Peeria никога не добавя никого автоматично.</p>
+    </div>
+  </section>
+
+  <section style="padding-top:12px">
+    <div class="wrap contact-grid">
+      <div class="contact-card-panel" id="card">
+        <img src="../assets/peeria-contact-card.png" width="1080" height="1350"
+             alt="Контактна карта на Peeria с QR код и идентификатор aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681">
+        <div class="actions" style="margin-top:16px">
+          <a class="btn primary" href="../assets/peeria-contact-card.png" download="peeria-contact-card.png">Изтеглете контактната карта</a>
+          <a class="btn" href="peeria://contact/v1/aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681">Отворете в Peeria</a>
+        </div>
+        <p class="small muted" style="margin:12px 0 0">PNG картата се създава от същия източник като контактните карти в приложението. Връзката „Отворете в Peeria“ работи с Android intent обработка; на настолен компютър поставете връзката за контакт по-долу.</p>
+      </div>
+
+      <div class="contact-details" id="contact">
+        <h2 style="margin-top:0">Проверете преди да добавите</h2>
+        <p>Публикуваното име на системния профил е <strong>Peeria</strong>. Контактният QR код съдържа само публичния идентификатор по-долу — без личен ключ, парола или тайна за свързване на устройство.</p>
+
+        <div>
+          <div class="small muted" style="margin-bottom:6px">Идентификатор (64 шестнадесетични знака)</div>
+          <pre class="contact-code"><code id="peeria-contact-id">aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681</code></pre>
+        </div>
+
+        <div>
+          <div class="small muted" style="margin-bottom:6px">Връзка за контакт</div>
+          <pre class="contact-code"><code id="peeria-contact-uri">peeria://contact/v1/aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681</code></pre>
+        </div>
+
+        <div class="actions">
+          <button class="btn primary" type="button" data-copy-target="peeria-contact-uri" data-copy-done="Връзката за контакт е копирана">Копирайте връзката за контакт</button>
+          <button class="btn" type="button" data-copy-target="peeria-contact-id" data-copy-done="Идентификаторът е копиран">Копирайте идентификатора</button>
+        </div>
+        <p class="small copy-status" id="contact-copy-status" aria-live="polite"></p>
+
+        <div class="note">
+          <strong>Проверка за сигурност:</strong> сравнете пълния идентификатор с този на картата, преди да добавите контакта. Добавянето остава локално и ръчно, а името се проверява от подписания профил на идентичността, след като бъде получен. Този сайт не може да подписва като Peeria и не съдържа лични ключове или тайни за свързване на устройство.
+        </div>
+
+        <h2>Как да добавите Peeria</h2>
+        <ol class="contact-steps">
+          <li><strong>Android:</strong> отворете Peeria → <em>People</em> → <em>Scan</em> и сканирайте QR кода по-горе, или докоснете <em>Отворете в Peeria</em>. Потвърдете пълния идентификатор в диалога за добавяне, после докоснете <em>Add person</em>.</li>
+          <li><strong>Настолен компютър:</strong> копирайте връзката за контакт, отворете Peeria → <em>People</em> → <em>Add person</em>, поставете връзката (или 64-знаковия идентификатор), потвърдете идентификатора и добавете <em>Peeria</em>.</li>
+          <li><strong>Web UI на Peeria Node:</strong> отворете <em>People → Add person</em>, поставете връзката за контакт или идентификатора и добавете контакта.</li>
+        </ol>
+
+        <h2>Какво ще получавате</h2>
+        <p>Новите издания се обявяват като подписани, откриваеми публикации с хаштагове <code>#Peeria</code> и <code>#Release</code>, включително страницата за изтегляне <a href="download.html">peeria.social/download</a> и бележките за изданието. Можете също да следите тези хаштагове в търсенето, ако предпочитате да не добавяте контакта. Вижте <a href="docs.html#release-notices">Документация → Съобщения за изданията</a> за подробности.</p>
+      </div>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</p></div>
+    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение с F-Droid</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+  </div>
+</footer>
+<script src="../assets/contact.js"></script>
+</body>
+</html>

@@ -188,3 +188,17 @@ button.btn { cursor: pointer; font-family: inherit; }
 .compare-points li { margin-bottom: 10px; }
 .snapshot-date { color: var(--accent); font-weight: 600; }
 @media (max-width: 640px) { .compare-table { min-width: 760px; } .glance-table { min-width: 0; } .glance-table th[scope="row"] { white-space: normal; width: auto; } }
+
+/* Language selection */
+.lang-picker { display: inline-flex; align-items: center; }
+.lang-picker select { background: var(--surface-alt); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 5px 8px; font: inherit; font-size: 13px; cursor: pointer; }
+.lang-picker select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* News section */
+.news-list { max-width: 820px; display: grid; gap: 18px; }
+.news-item { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 22px; }
+.news-item time, .news-card time { display: inline-block; color: var(--accent); font-size: 12px; font-weight: 600; letter-spacing: .03em; margin-bottom: 6px; }
+.news-item h2 { font-size: 24px; margin: 2px 0 10px; }
+.news-item ul { margin: 0; padding-left: 20px; color: var(--muted); font-size: 14px; }
+.news-item li { margin-bottom: 6px; }
+.news-card h3 { margin-top: 2px; }

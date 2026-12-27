@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="bg" data-site="social" data-page="index" data-lang="bg">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Peeria — Твоите хора. Твоите медии. Твоята мрежа.</title>
+  <meta name="description" content="Peeria е независима, цензуроустойчива peer-to-peer социална мрежа за споделяне на медии и съобщения с контактите ви — без централен сървър, без доставчик на акаунти и без посредници.">
+  <meta name="theme-color" content="#0b1016">
+  <link rel="icon" href="../assets/peeria.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/styles.css">
+  <script src="../assets/i18n.js"></script>
+</head>
+<body>
+<header class="site-header">
+  <div class="wrap nav">
+    <a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a>
+    <nav class="nav-links" aria-label="Основна навигация">
+      <a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правно</a><label class="lang-picker"><select data-lang-select aria-label="Език / Language"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+    </nav>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <span class="eyebrow">Отворен код · Peer-to-peer · GPLv3</span>
+        <h1>Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</h1>
+        <p class="lead">Peeria е независима, цензуроустойчива социална мрежа за споделяне на медии и съобщения с вашите контакти. Без централен сървър. Без доставчик на акаунти. Без телефонен номер или имейл.</p>
+        <div class="actions">
+          <a class="btn primary" href="download.html">Изтеглете Peeria</a>
+          <a class="btn" href="docs.html">Прочетете краткото ръководство</a>
+          <a class="btn" href="https://github.com/antzi/p2pp">Вижте кода</a>
+        </div>
+        <div class="platforms" aria-label="Налични платформи">
+          <span class="chip">Linux настолен</span>
+          <span class="chip">Android</span>
+          <span class="chip">Peeria Node</span>
+          <span class="chip">Docker</span>
+          <span class="chip">Windows / macOS / iOS — планирани</span>
+        </div>
+      </div>
+      <div class="mock-window" aria-label="Илюстрация на интерфейса на Peeria">
+        <div class="mock-bar"><span class="mock-dot"></span><span class="mock-dot"></span><span class="mock-dot"></span><span>Peeria · Поток</span></div>
+        <div class="mock-shell">
+          <div class="mock-rail">
+            <img src="../assets/peeria.svg" alt="">
+            <span class="mock-nav active"></span>
+            <span class="mock-nav"></span>
+            <span class="mock-nav"></span>
+            <span class="mock-nav"></span>
+          </div>
+          <div class="mock-feed">
+            <div class="mock-card">
+              <div class="mock-head"><span class="mock-avatar"></span><div><div class="mock-line short"></div><div class="mock-line" style="width:28%;margin-bottom:0"></div></div></div>
+              <div class="mock-line mid"></div>
+              <div class="mock-line"></div>
+              <div class="mock-media">Споделени медии · кеширани от връстници</div>
+              <div class="mock-actions"><span class="mock-pill primary"></span><span class="mock-pill"></span><span class="mock-pill"></span></div>
+            </div>
+            <div class="mock-card">
+              <div class="mock-head"><span class="mock-avatar" style="background:linear-gradient(135deg,#58a6ff,#b392f0)"></span><div><div class="mock-line short"></div><div class="mock-line" style="width:24%;margin-bottom:0"></div></div></div>
+              <div class="mock-line mid"></div>
+              <div class="mock-line"></div>
+              <div class="mock-actions"><span class="mock-pill primary"></span><span class="mock-pill"></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Социална мрежа, медии и съобщения без компания по средата</h2>
+        <p class="lead">Peeria заменя частите на социалната мрежа, които зависят от доставчик — сървъра за акаунти, хоста за потока, файловия хост и релея за съобщения — с директни peer-to-peer връзки.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card feature"><div class="icon">◎</div><h3>Независима по дизайн</h3><p>Вашата идентичност е криптографска двойка ключове. Откриването използва BitTorrent DHT, локално мрежово откриване и препращани съобщения със store-and-forward.</p></article>
+        <article class="card feature"><div class="icon">▤</div><h3>Поток, медии и съобщения</h3><p>Познат социален поток, лични чатове, контакти и трансфери в едно приложение — с изображения, видео, аудио и споделени файлове.</p></article>
+        <article class="card feature"><div class="icon">⧉</div><h3>Устойчивост чрез репликация</h3><p>Публикуваните медии се кешират от връстници и могат да се огледат от вашия Peeria Node. Съдържанието остава достъпно, докато поне един връстник пази копие.</p></article>
+        <article class="card feature"><div class="icon">⌂</div><h3>Собствен възел</h3><p>Peeria Node е винаги включен сървър за резервни копия и seeding за VPS, NAS или Raspberry Pi — без нужда от Docker.</p></article>
+        <article class="card feature"><div class="icon">⛨</div><h3>Готово за поверителност</h3><p>Днес: Ed25519 идентичности и криптирано синхронизиране между собствени устройства; опционалното end-to-end криптирано съобщаване пасва на архитектурата за в бъдеще.</p></article>
+        <article class="card feature"><div class="icon">⌘</div><h3>Безплатна и с отворен код</h3><p>Изходен код под GPLv3, възпроизводим работен процес за издания и подписани Android компилации. Без анализи, реклами или проследяващи SDK в приложението.</p></article>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Как работи</h2>
+        <p class="lead">Три прости части: вашето устройство, вашите хора и по избор собствен винаги включен възел.</p>
+      </div>
+      <div class="steps">
+        <div class="step"><h3>Инсталирайте и създайте идентичност</h3><p>Изберете идентичност, съхранена на устройството, или се свържете към собствен Peeria Node сървър. Без регистрация.</p></div>
+        <div class="step"><h3>Добавяйте хора по ключ или QR</h3><p>Споделете контактната си карта или сканирайте QR код на Peeria. Никой не се добавя автоматично — вие решавате кой е в мрежата ви.</p></div>
+        <div class="step"><h3>Споделяйте, чатете и архивирайте</h3><p>Публикувайте подписани публикации и медии към контактите си. Стартирайте Peeria Node, за да е достъпно съдържанието ви и когато сте офлайн.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="news">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="eyebrow">Новини на проекта</span>
+        <h2>Какво ново в Peeria</h2>
+        <p class="lead">Кратки, разбираеми новини за добавени функции и събития като пускането на тези сайтове.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Сайтовете вече са и на български</h3><p>Четете сайта на английски или български — избран автоматично според браузъра ви или ръчно от менюто. Езиковите предпочитания се броят анонимно, за да планираме следващи преводи.</p></article>
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Откритост и сравнения</h3><p>Прочетете правния отказ и сравнете Peeria с всички 50 приложения в категорията Social Network на F-Droid в датиран изследователски преглед.</p></article>
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Споделянето става по-лесно</h3><p>По-богати прегледи на връзки, карти и връзки за споделяне, официална контактна карта за новини за изданията, по-спокоен поток по подразбиране и по-добро синхронизиране между устройства в издания 0.7.0 и 0.7.1.</p></article>
+      </div>
+      <div class="actions" style="margin-top:18px"><a class="btn" href="news.html">Всички новини и обновления</a></div>
+    </div>
+  </section>
+
+  <section id="follow">
+    <div class="wrap follow-grid">
+      <a class="follow-qr" href="contact.html" aria-label="Отворете страницата с контактната карта на Peeria">
+        <img src="../assets/peeria-contact-qr.png" width="477" height="477" alt="QR код за добавяне на официалната идентичност Peeria като контакт">
+      </a>
+      <div>
+        <span class="eyebrow">Официална системна идентичност</span>
+        <h2>Следвайте Peeria за новини за изданията</h2>
+        <p class="lead">Добавете официалната контактна карта на <strong>Peeria</strong> и получавайте подписани съобщения за нови издания директно през peer-to-peer мрежата — или следвайте <code>#Peeria</code> и <code>#Release</code>. Добавянето на контакт винаги е ръчно, а картата съдържа само публичния идентификатор.</p>
+        <div class="actions">
+          <a class="btn primary" href="contact.html">Вижте и изтеглете контактната карта</a>
+          <a class="btn" href="contact.html#contact">Копирайте връзката за контакт</a>
+          <a class="btn" href="docs.html#release-notices">Как работят съобщенията</a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="alt">
+    <div class="wrap" style="display:flex;flex-wrap:wrap;gap:24px;align-items:center;justify-content:space-between">
+      <div style="max-width:660px">
+        <h2>Готови ли сте да пробвате Peeria?</h2>
+        <p class="lead" style="margin-bottom:0">Изтеглете Linux приложението, Android APK или сървъра Peeria Node — или компилирайте от сорс в GitHub.</p>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="download.html">Изтегляне</a>
+        <a class="btn" href="https://github.com/antzi/p2pp">GitHub</a>
+      </div>
+    </div>
+  </section>
+
+  <section class="faq">
+    <div class="wrap">
+      <div class="section-head">
+        <h2>Често задавани въпроси</h2>
+      </div>
+      <details open><summary>Има ли централен сървър на Peeria?</summary><p>Не. Peeria работи peer-to-peer и не изисква управляван от компания сървър за акаунти, поток или медии. Peeria Node е опционален сървър, който вие управлявате.</p></details>
+      <details><summary>Нужен ли ми е телефонен номер или имейл?</summary><p>Не. Вашата идентичност е локална Ed25519 двойка ключове. Няма регистрация, възстановяване на парола или доставчик на акаунт.</p></details>
+      <details><summary>Откъде идват новите издания?</summary><p>Подписаните файлове за издания се компилират от GitHub Actions и се публикуват в GitHub Releases. Този сайт препраща към последните изтегляния и дава указания за инсталиране.</p></details>
+      <details><summary>Анонимно ли е съдържанието ми?</summary><p>Peeria не обещава анонимност. Връстниците могат да виждат мрежови адреси при директна връзка, а контактите могат да архивират каквото споделите. Peeria е проектирана за независимост, контрол от потребителя и устойчивост на цензура.</p></details>
+    </div>
+  </section>
+</main>
+<footer class="site-footer">
+  <div class="wrap footer-grid">
+    <div><a class="brand" href="index.html"><img src="../assets/peeria.svg" alt="">Peeria</a><p style="max-width:460px;margin:10px 0 0">Твоите хора. Твоите медии. Твоята мрежа — и ничия друга.</p></div>
+    <div class="footer-links"><a href="index.html">Начало</a><a href="news.html">Новини</a><a href="download.html">Изтегляне</a><a href="contact.html">Контактна карта</a><a href="compare.html">Сравнение с F-Droid</a><a href="docs.html">Документация</a><a href="privacy.html">Сигурност и поверителност</a><a href="disclaimer.html">Правен отказ</a><a href="https://github.com/antzi/p2pp">GitHub</a><a href="https://peeria.net/">peeria.net</a></div>
+  </div>
+</footer>
+
+</body>
+</html>

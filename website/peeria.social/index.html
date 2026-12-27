@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-site="social" data-page="index" data-lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,18 +12,19 @@
   <meta property="og:url" content="https://peeria.social/">
   <link rel="icon" href="assets/peeria.svg" type="image/svg+xml">
   <link rel="stylesheet" href="assets/styles.css">
+  <script src="assets/i18n.js"></script>
 </head>
 <body>
 <header class="site-header">
   <div class="wrap nav">
     <a class="brand" href="index.html"><img src="assets/peeria.svg" alt="">Peeria</a>
     <nav class="nav-links" aria-label="Main navigation">
-      <a href="index.html" aria-current="page">Home</a>
+      <a href="index.html" aria-current="page">Home</a><a href="news.html">News</a>
       <a href="download.html">Download</a>
       <a href="contact.html">Contact card</a>
       <a href="compare.html">Compare</a><a href="docs.html">Docs</a>
       <a href="privacy.html">Security &amp; privacy</a>
-      <a href="disclaimer.html">Legal</a><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
+      <a href="disclaimer.html">Legal</a><label class="lang-picker"><select data-lang-select aria-label="Language / Език"><option value="en">English</option><option value="bg">Български</option></select></label><a class="github" href="https://github.com/antzi/p2pp">GitHub</a>
     </nav>
   </div>
 </header>
@@ -109,6 +110,22 @@
     </div>
   </section>
 
+  <section id="news">
+    <div class="wrap">
+      <div class="section-head">
+        <span class="eyebrow">Project news</span>
+        <h2>What's new in Peeria</h2>
+        <p class="lead">Short, plain-language updates about features added and project events such as the launch of these websites.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Websites now in Bulgarian</h3><p>Read the site in English or Bulgarian, selected automatically from your browser or manually from the menu. Language preferences are counted anonymously to guide future translations.</p></article>
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Openness &amp; comparisons</h3><p>Read the legal disclaimer and compare Peeria with all 50 apps in the F-Droid Social Network category in a dated research snapshot.</p></article>
+        <article class="card news-card"><time datetime="2026-12-27">2026-12-27</time><h3>Sharing gets easier</h3><p>Richer link previews, Share-To cards and links, an official contact card for release news, a calmer default feed and better device sync in releases 0.7.0 and 0.7.1.</p></article>
+      </div>
+      <div class="actions" style="margin-top:18px"><a class="btn" href="news.html">All news &amp; updates</a></div>
+    </div>
+  </section>
+
   <section id="follow">
     <div class="wrap follow-grid">
       <a class="follow-qr" href="contact.html" aria-label="Open the Peeria contact card page">
@@ -164,7 +181,7 @@
       <a href="download.html">Download</a>
       <a href="compare.html">Compare F-Droid</a><a href="docs.html">Docs</a>
       <a href="privacy.html">Security &amp; privacy</a>
-      <a href="disclaimer.html">Legal disclaimer</a><a href="https://github.com/antzi/p2pp">GitHub</a>
+      <a href="disclaimer.html">Legal disclaimer</a><a href="news.html">News</a><a href="https://github.com/antzi/p2pp">GitHub</a>
 
       <a href="https://peeria.net/">peeria.net</a>
     </div>

@@ -122,6 +122,67 @@ def main() -> int:
         check('href="contact.html"' in read("website/peeria.social/" + page),
               f"peeria.social/{page} links the official contact card")
 
+    # Multilingual sites, news and anonymous language-preference collection.
+    for page in ["index", "download", "contact", "compare", "docs", "privacy",
+                 "disclaimer", "news"]:
+        en = read(f"website/peeria.social/{page}.html")
+        bg = read(f"website/peeria.social/bg/{page}.html")
+        check('data-site="social"' in en and f'data-page="{page}"' in en and
+              'data-lang="en"' in en and 'src="assets/i18n.js"' in en and
+              "data-lang-select" in en,
+              f"peeria.social/{page}.html wires English i18n metadata and selector")
+        check('lang="bg"' in bg and 'data-site="social"' in bg and
+              f'data-page="{page}"' in bg and 'data-lang="bg"' in bg and
+              'src="../assets/i18n.js"' in bg and "data-lang-select" in bg,
+              f"peeria.social/bg/{page}.html is a Bulgarian translation with i18n metadata")
+    check((social / "bg/news.html").is_file() and
+          (net / "bg/index.html").is_file() and
+          'lang="bg"' in read("website/peeria.net/bg/index.html") and
+          'data-site="net"' in read("website/peeria.net/bg/index.html"),
+          "peeria.net has a Bulgarian index page")
+    i18n = read("website/peeria.social/assets/i18n.js")
+    net_i18n = read("website/peeria.net/assets/i18n.js")
+    check(i18n == net_i18n and
+          "navigator.languages" in i18n and
+          "localStorage" in i18n and
+          "data-lang-select" in i18n and
+          "peeria_lang_manual" in i18n and
+          "/api/lang/pref" in i18n and
+          "location.replace" in i18n and
+          "sendBeacon" in i18n and
+          "navigator.share" not in i18n,
+          "shared i18n script detects browser language, supports manual selection and reports anonymously")
+    news = read("website/peeria.social/news.html")
+    bg_news = read("website/peeria.social/bg/news.html")
+    check("<time datetime=\"2026-12-27\">2026-12-27</time>" in news and
+          "Public websites launched" in news and
+          "Peeria 0.7.1 released" in news and
+          "Peeria 0.7.0 released" in news and
+          "Websites now available in Bulgarian" in news and
+          "data-lang-select" in news,
+          "English news page lists non-technical features and events with dates")
+    check("Пуснати са публичните сайтове" in bg_news and
+          "Peeria 0.7.1 е публикувана" in bg_news and
+          "Сайтовете вече са достъпни и на български" in bg_news and
+          'lang="bg"' in bg_news,
+          "Bulgarian news page translates the non-technical news entries")
+    check((ROOT / "website/lang-pref-server.py").is_file() and
+          "browser_languages" in read("website/lang-pref-server.py") and
+          "selected_languages" in read("website/lang-pref-server.py") and
+          "no IP addresses" in read("website/lang-pref-server.py"),
+          "anonymous language preference collector stores aggregate counts only")
+
+    caddy_http = read("website/vps/Caddyfile.http")
+    caddy_tls = read("website/vps/Caddyfile")
+    check("/api/lang/*" in caddy_http and
+          "/api/lang/*" in caddy_tls and
+          "reverse_proxy 127.0.0.1:8790" in caddy_http and
+          "reverse_proxy 127.0.0.1:8790" in caddy_tls and
+          "peeria-lang-pref.service" in read("website/deploy-vps.sh") and
+          "lang-pref-server.py" in read("website/deploy-vps.sh") and
+          Path("website/vps/peeria-lang-pref.service").is_file(),
+          "Caddy and deploy script serve the anonymous language-collector API")
+
     caddy_http = read("website/vps/Caddyfile.http")
     caddy_tls = read("website/vps/Caddyfile")
     check("auto_https off" in caddy_http and
