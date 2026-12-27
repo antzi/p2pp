@@ -130,6 +130,30 @@ static void test_verify_piece(void)
     PASS();
 }
 
+static void test_torrent_parse_name_traversal(void)
+{
+    TEST("torrent metadata rejects unsafe path names");
+    const char *bad_name = "../escape.bin";
+    char bad_info[512];
+    snprintf(bad_info, sizeof(bad_info),
+             "d6:lengthi1e4:name%zu:%s12:piece lengthi16384e6:pieces20:01234567890123456789e",
+             strlen(bad_name), bad_name);
+    assert(bt_torrent_parse_info((const uint8_t *)bad_info,
+                                 strlen(bad_info)) == NULL);
+
+    const char *good_name = "good.bin";
+    char good_info[512];
+    snprintf(good_info, sizeof(good_info),
+             "d6:lengthi1e4:name%zu:%s12:piece lengthi16384e6:pieces20:01234567890123456789e",
+             strlen(good_name), good_name);
+    p2pp_torrent_t *t = bt_torrent_parse_info((const uint8_t *)good_info,
+                                              strlen(good_info));
+    assert(t != NULL);
+    assert(t->name != NULL && strcmp(t->name, good_name) == 0);
+    bt_torrent_destroy(t);
+    PASS();
+}
+
 static void test_select_rarest(void)
 {
     TEST("select rarest piece");
@@ -315,6 +339,7 @@ int main(void)
     test_pieces_info_partial();
     test_piece_state();
     test_verify_piece();
+    test_torrent_parse_name_traversal();
     test_select_rarest();
     test_mse_init();
     test_mse_derive_keys();

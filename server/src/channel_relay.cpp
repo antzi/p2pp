@@ -4,11 +4,15 @@
 #include "feed.h"
 #include "hashtags.h"
 #include "json.h"
+#include "link_preview.h"
 
 #include <algorithm>
+#include <arpa/inet.h>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 #include <ctime>
+#include <netdb.h>
 #include <sstream>
 #include <vector>
 
@@ -76,6 +80,96 @@ std::string normalizeProxy(const std::string &raw)
     return "socks5h://" + proxy;
 }
 
+bool relayTokenIsSafe(const std::string &token)
+{
+    for (unsigned char c : token) {
+        if (c < 0x20 || c == 0x7f)
+            return false;
+    }
+    return true;
+}
+
+/* Validate a relay URL and produce a CURLOPT_RESOLVE pin for hostnames so a
+   second DNS lookup cannot rebind to a private address. */
+bool validateRelayTarget(const std::string &base, bool allow_private,
+                         std::string &resolve_pin, std::string &error)
+{
+    resolve_pin.clear();
+    peeria::links::UrlParts parts;
+    std::string reason;
+    if (!peeria::links::parseUrl(base, parts, &reason)) {
+        error = reason.empty() ? "invalid relay URL" : reason;
+        return false;
+    }
+    if (parts.scheme != "http" && parts.scheme != "https") {
+        error = "relay URL must use http or https";
+        return false;
+    }
+    if (!allow_private) {
+        if (peeria::links::isBlockedHostname(parts.host, &reason)) {
+            error = reason.empty() ? "private/local relay host is not allowed"
+                                   : reason;
+            return false;
+        }
+    }
+    struct in_addr v4;
+    struct in6_addr v6;
+    const bool literal =
+        inet_pton(AF_INET, parts.host.c_str(), &v4) == 1 ||
+        inet_pton(AF_INET6, parts.host.c_str(), &v6) == 1;
+    if (literal)
+        return true;
+    const int port = parts.port > 0 ? parts.port
+                                    : (parts.scheme == "https" ? 443 : 80);
+    struct addrinfo hints;
+    std::memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = nullptr;
+    const std::string port_str = std::to_string(port);
+    const int rc = getaddrinfo(parts.host.c_str(), port_str.c_str(), &hints, &res);
+    if (rc != 0 || !res) {
+        error = "DNS lookup failed for relay host";
+        return false;
+    }
+    std::string chosen;
+    bool rejected = false;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        char buf[INET6_ADDRSTRLEN] = {0};
+        const void *addr = nullptr;
+        if (ai->ai_family == AF_INET)
+            addr = &reinterpret_cast<struct sockaddr_in *>(ai->ai_addr)->sin_addr;
+        else if (ai->ai_family == AF_INET6)
+            addr = &reinterpret_cast<struct sockaddr_in6 *>(ai->ai_addr)->sin6_addr;
+        if (!addr || !inet_ntop(ai->ai_family, addr, buf, sizeof(buf)))
+            continue;
+        std::string addr_reason;
+        if (!allow_private &&
+            peeria::links::isBlockedAddress(buf, &addr_reason)) {
+            rejected = true;
+            error = addr_reason.empty()
+                        ? "relay resolves to a private/local address"
+                        : addr_reason;
+            break;
+        }
+        if (chosen.empty() || std::strchr(buf, ':') == nullptr) {
+            if (chosen.empty() || chosen.find(':') != std::string::npos)
+                chosen = buf;
+        }
+    }
+    freeaddrinfo(res);
+    if (rejected)
+        return false;
+    if (chosen.empty()) {
+        error = "relay host has no usable address";
+        return false;
+    }
+    if (chosen.find(':') != std::string::npos)
+        chosen = "[" + chosen + "]";
+    resolve_pin = parts.host + ":" + std::to_string(port) + ":" + chosen;
+    return true;
+}
+
 } // namespace
 
 bool Node::updateChannelSourceStatus(const std::string &tag_in,
@@ -135,6 +229,14 @@ bool Node::fetchChannelFromRelay(const std::string &relay_url_in,
         error = "invalid relay URL";
         return false;
     }
+    if (!relayTokenIsSafe(token)) {
+        error = "invalid relay token";
+        return false;
+    }
+    std::string resolve_pin;
+    if (!validateRelayTarget(base, m_cfg.allow_private_relays, resolve_pin,
+                             error))
+        return false;
     const std::string canon = peeria::hashtags::canonicalize(tag_in);
     if (!peeria::hashtags::isValidCanonical(canon)) {
         error = "invalid hashtag";
@@ -226,6 +328,11 @@ bool Node::fetchChannelFromRelay(const std::string &relay_url_in,
         headers = curl_slist_append(headers, hdr.c_str());
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     }
+    struct curl_slist *resolve = nullptr;
+    if (!resolve_pin.empty()) {
+        resolve = curl_slist_append(resolve, resolve_pin.c_str());
+        curl_easy_setopt(curl, CURLOPT_RESOLVE, resolve);
+    }
     const std::string proxy = normalizeProxy(m_cfg.socks_proxy);
     if (!proxy.empty())
         curl_easy_setopt(curl, CURLOPT_PROXY, proxy.c_str());
@@ -233,6 +340,8 @@ bool Node::fetchChannelFromRelay(const std::string &relay_url_in,
     long status = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
     curl_easy_cleanup(curl);
+    if (resolve)
+        curl_slist_free_all(resolve);
     if (headers)
         curl_slist_free_all(headers);
     if (rc != CURLE_OK) {

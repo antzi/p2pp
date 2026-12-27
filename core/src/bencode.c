@@ -126,28 +126,36 @@ static bencode_t *decode_string(const char *data, size_t len, size_t *pos)
     return b;
 }
 
-static bencode_t *decode_list(const char *data, size_t len, size_t *pos);
+#define BENCODE_MAX_DEPTH 32
+#define BENCODE_MAX_CONTAINER_ITEMS 100000
 
-static bencode_t *decode_dict(const char *data, size_t len, size_t *pos);
+static bencode_t *decode_list(const char *data, size_t len, size_t *pos, int depth);
 
-static bencode_t *decode_value(const char *data, size_t len, size_t *pos)
+static bencode_t *decode_dict(const char *data, size_t len, size_t *pos, int depth);
+
+static bencode_t *decode_value(const char *data, size_t len, size_t *pos, int depth)
 {
     if (*pos >= len) return NULL;
+    if (depth > BENCODE_MAX_DEPTH) return NULL;
     char c = data[*pos];
     if (c == 'i') return decode_int(data, len, pos);
-    if (c == 'l') return decode_list(data, len, pos);
-    if (c == 'd') return decode_dict(data, len, pos);
+    if (c == 'l') return decode_list(data, len, pos, depth + 1);
+    if (c == 'd') return decode_dict(data, len, pos, depth + 1);
     if (isdigit((unsigned char)c)) return decode_string(data, len, pos);
     return NULL;
 }
 
-static bencode_t *decode_list(const char *data, size_t len, size_t *pos)
+static bencode_t *decode_list(const char *data, size_t len, size_t *pos, int depth)
 {
-    if (data[*pos] != 'l') return NULL;
+    if (*pos >= len || data[*pos] != 'l') return NULL;
     (*pos)++;
     bencode_t *list = bencode_new_list();
     while (*pos < len && data[*pos] != 'e') {
-        bencode_t *item = decode_value(data, len, pos);
+        if (list->u.list.count >= BENCODE_MAX_CONTAINER_ITEMS) {
+            bencode_free(list);
+            return NULL;
+        }
+        bencode_t *item = decode_value(data, len, pos, depth);
         if (!item) { bencode_free(list); return NULL; }
         bencode_list_append(list, item);
     }
@@ -156,19 +164,37 @@ static bencode_t *decode_list(const char *data, size_t len, size_t *pos)
     return list;
 }
 
-static bencode_t *decode_dict(const char *data, size_t len, size_t *pos)
+static bencode_t *decode_dict(const char *data, size_t len, size_t *pos, int depth)
 {
-    if (data[*pos] != 'd') return NULL;
+    if (*pos >= len || data[*pos] != 'd') return NULL;
     (*pos)++;
     bencode_t *dict = bencode_new_dict();
     while (*pos < len && data[*pos] != 'e') {
+        if (dict->u.dict.count >= BENCODE_MAX_CONTAINER_ITEMS) {
+            bencode_free(dict);
+            return NULL;
+        }
         bencode_t *key = decode_string(data, len, pos);
         if (!key) { bencode_free(dict); return NULL; }
-        bencode_t *val = decode_value(data, len, pos);
+        bencode_t *val = decode_value(data, len, pos, depth);
         if (!val) { bencode_free(key); bencode_free(dict); return NULL; }
         size_t n = dict->u.dict.count;
-        dict->u.dict.keys = realloc(dict->u.dict.keys, (n + 1) * sizeof(bencode_t *));
-        dict->u.dict.values = realloc(dict->u.dict.values, (n + 1) * sizeof(bencode_t *));
+        bencode_t **new_keys = realloc(dict->u.dict.keys, (n + 1) * sizeof(bencode_t *));
+        if (!new_keys) {
+            bencode_free(key);
+            bencode_free(val);
+            bencode_free(dict);
+            return NULL;
+        }
+        dict->u.dict.keys = new_keys;
+        bencode_t **new_values = realloc(dict->u.dict.values, (n + 1) * sizeof(bencode_t *));
+        if (!new_values) {
+            bencode_free(key);
+            bencode_free(val);
+            bencode_free(dict);
+            return NULL;
+        }
+        dict->u.dict.values = new_values;
         dict->u.dict.keys[n] = key;
         dict->u.dict.values[n] = val;
         dict->u.dict.count++;
@@ -180,8 +206,9 @@ static bencode_t *decode_dict(const char *data, size_t len, size_t *pos)
 
 bencode_t *bencode_decode(const char *data, size_t len, size_t *consumed)
 {
+    if (!data) return NULL;
     size_t pos = 0;
-    bencode_t *b = decode_value(data, len, &pos);
+    bencode_t *b = decode_value(data, len, &pos, 0);
     if (consumed) *consumed = pos;
     return b;
 }

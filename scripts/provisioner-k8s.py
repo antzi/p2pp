@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import shlex
 import subprocess
 import sys
@@ -37,6 +38,7 @@ def provision(args, spec: dict) -> dict:
     http_port = int(spec["http_port"])
     pod_name = args.name_prefix + worker_id + "-" + uuid.uuid4().hex[:8]
     data_dir = str(Path(args.host_root) / worker_id / "data")
+    worker_api_token = secrets.token_hex(32)
     if args.prepare_host_dir:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
     container_args = [
@@ -61,6 +63,7 @@ def provision(args, spec: dict) -> dict:
             {"name": "dht", "containerPort": dht_port, "protocol": "UDP"},
         ],
         "volumeMounts": [{"name": "data", "mountPath": "/data"}],
+        "env": [{"name": "PEERIA_API_TOKEN", "value": worker_api_token}],
         "securityContext": {
             "runAsUser": args.uid,
             "runAsGroup": args.gid,
@@ -109,6 +112,7 @@ def provision(args, spec: dict) -> dict:
         "ok": True,
         "http_url": f"http://{args.controller_http_host}:{http_port}",
         "endpoint": f"tcp://{args.advertise_host}:{listen_port}",
+        "worker_api_token": worker_api_token,
         "placement": {
             "host": args.node_name or args.cluster_name,
             "provider": "kubernetes",

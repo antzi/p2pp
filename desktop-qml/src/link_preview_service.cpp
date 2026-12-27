@@ -1,5 +1,6 @@
 #include "link_preview_service.h"
 
+#include <QAbstractSocket>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -511,6 +512,7 @@ void LinkPreviewService::fetchUrl(
                  QStringLiteral("DNS lookup failed: %1").arg(info.errorString()));
             return;
         }
+        QHostAddress selected;
         for (const QHostAddress &addr : info.addresses()) {
             const QString ip = addr.toString();
             if (!m_allowPrivate && links::isBlockedAddress(ip.toStdString(), nullptr)) {
@@ -518,9 +520,31 @@ void LinkPreviewService::fetchUrl(
                      QStringLiteral("address resolves to a private/local network"));
                 return;
             }
+            if (selected.isNull() ||
+                (selected.protocol() != QAbstractSocket::IPv4Protocol &&
+                 addr.protocol() == QAbstractSocket::IPv4Protocol))
+                selected = addr;
         }
-        /* Re-enter fetchUrl via literal-IP path by doing a direct request. */
-        QNetworkRequest req{QUrl(captured)};
+        if (selected.isNull()) {
+            done(false, QByteArray(), QString(), captured,
+                 QStringLiteral("DNS lookup returned no usable address"));
+            return;
+        }
+        /* Pin the validated address for this request while keeping the
+           original hostname in the Host header and TLS peer verification. */
+        const QUrl originalUrl(captured);
+        QUrl directUrl = originalUrl;
+        directUrl.setHost(selected.toString());
+        QNetworkRequest req{directUrl};
+        QString hostHeader = originalUrl.host();
+        if (hostHeader.contains(QLatin1Char(':')) &&
+            !hostHeader.startsWith(QLatin1Char('[')))
+            hostHeader = QLatin1Char('[') + hostHeader + QLatin1Char(']');
+        if (originalUrl.port() != -1)
+            hostHeader += QLatin1Char(':') + QString::number(originalUrl.port());
+        req.setRawHeader("Host", hostHeader.toLatin1());
+        if (originalUrl.scheme() == QLatin1String("https"))
+            req.setPeerVerifyName(cleanHost);
         req.setRawHeader("User-Agent", "Peeria/0.1 link-preview");
         req.setRawHeader("Accept", wantJson ? "application/json,text/json,*/*;q=0.5"
                                             : "text/html,application/xhtml+xml,*/*;q=0.5");
@@ -560,7 +584,7 @@ void LinkPreviewService::fetchUrl(
                 }
                 QUrl next = redir.toUrl();
                 if (next.isRelative())
-                    next = reply->url().resolved(next);
+                    next = QUrl(captured).resolved(next);
                 const QString nextStr = next.toString();
                 QString rerr;
                 if (!validateFetchUrl(nextStr, rerr)) {
@@ -587,7 +611,7 @@ void LinkPreviewService::fetchUrl(
             }
             body->append(rest);
             const QString ct = reply->header(QNetworkRequest::ContentTypeHeader).toString();
-            done(true, *body, ct, reply->url().toString(), QString());
+            done(true, *body, ct, captured, QString());
         });
     });
     (void)cleanHost;

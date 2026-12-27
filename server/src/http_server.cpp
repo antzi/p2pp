@@ -195,6 +195,7 @@ void HttpServer::stop()
 
 void HttpServer::join()
 {
+    m_stop.store(true);
     if (m_thread.joinable())
         m_thread.join();
     if (m_fd >= 0) {
@@ -217,6 +218,10 @@ void HttpServer::join()
             t.join();
     }
     m_workers.clear();
+    /* Streaming responses (SSE) run outside the fixed worker pool; wait for
+       them to observe m_stop and close their sockets before destroying us. */
+    std::unique_lock<std::mutex> lock(m_stream_mutex);
+    m_stream_cv.wait(lock, [this]() { return m_stream_count.load() == 0; });
 }
 
 void HttpServer::run()
@@ -274,13 +279,13 @@ void HttpServer::worker()
             m_clients.pop();
         }
         if (fd >= 0) {
-            handleClient(fd);
-            close(fd);
+            if (!handleClient(fd))
+                close(fd);
         }
     }
 }
 
-void HttpServer::handleClient(int fd)
+bool HttpServer::handleClient(int fd)
 {
     constexpr size_t kMaxHeaders = 64 * 1024;
     /* Accommodates parent media uploads for the companion mirror API. */
@@ -341,7 +346,7 @@ void HttpServer::handleClient(int fd)
         if (header_end != std::string::npos && !headers_parsed)
             parseHeadersOnly();
         if (content_length == static_cast<size_t>(-1))
-            return;
+            return false;
         if (header_end != std::string::npos &&
             data.size() >= header_end + 4 + content_length)
             break;
@@ -361,13 +366,13 @@ void HttpServer::handleClient(int fd)
                 << "Connection: close\r\n\r\n" << resp.body;
             const std::string raw = out.str();
             writeAll(fd, raw.data(), raw.size());
-            return;
+            return false;
         }
         ssize_t n = recv(fd, buf, sizeof(buf), 0);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
-            return;
+            return false;
         }
         if (n == 0)
             break;
@@ -385,7 +390,7 @@ void HttpServer::handleClient(int fd)
                     << "Connection: close\r\n\r\n" << resp.body;
                 const std::string raw = out.str();
                 writeAll(fd, raw.data(), raw.size());
-                return;
+                return false;
             }
         }
     }
@@ -401,7 +406,7 @@ void HttpServer::handleClient(int fd)
             << "Connection: close\r\n\r\n" << resp.body;
         const std::string raw = out.str();
         writeAll(fd, raw.data(), raw.size());
-        return;
+        return false;
     }
 
     HttpRequest req;
@@ -425,7 +430,7 @@ void HttpServer::handleClient(int fd)
                 << "Connection: close\r\n\r\n" << resp.body;
             const std::string raw = out.str();
             writeAll(fd, raw.data(), raw.size());
-            return;
+            return false;
         }
         while (std::getline(ss, line)) {
             if (!line.empty() && line.back() == '\r')
@@ -483,6 +488,22 @@ void HttpServer::handleClient(int fd)
     }
 
     if (resp.stream) {
+        constexpr int kMaxStreams = 64;
+        if (m_stream_count.load() >= kMaxStreams) {
+            const std::string busy =
+                "{\"ok\":false,\"error\":\"too many active streams\"}\n";
+            std::ostringstream out;
+            out << "HTTP/1.1 503 Service Unavailable\r\n"
+                << "Content-Type: application/json; charset=utf-8\r\n"
+                << "Content-Length: " << busy.size() << "\r\n"
+                << "Connection: close\r\n"
+                << "Cache-Control: no-store\r\n"
+                << "X-Content-Type-Options: nosniff\r\n\r\n"
+                << busy;
+            const std::string raw = out.str();
+            writeAll(fd, raw.data(), raw.size());
+            return false;
+        }
         std::ostringstream out;
         out << "HTTP/1.1 " << resp.status << " " << statusText(resp.status) << "\r\n";
         out << "Content-Type: " << resp.contentType << "\r\n";
@@ -494,14 +515,21 @@ void HttpServer::handleClient(int fd)
         out << "\r\n";
         const std::string raw = out.str();
         if (!writeAll(fd, raw.data(), raw.size()))
-            return;
-        HttpResponse::StreamWriter writer = [this, fd](const char *data, size_t len) {
-            if (m_stop.load())
-                return false;
-            return writeAll(fd, data, len);
-        };
-        resp.stream(writer);
-        return;
+            return false;
+        m_stream_count.fetch_add(1);
+        auto stream_fn = std::move(resp.stream);
+        std::thread([this, fd, stream_fn = std::move(stream_fn)]() mutable {
+            HttpResponse::StreamWriter writer = [this, fd](const char *data, size_t len) {
+                if (m_stop.load())
+                    return false;
+                return writeAll(fd, data, len);
+            };
+            stream_fn(writer);
+            close(fd);
+            if (m_stream_count.fetch_sub(1) == 1)
+                m_stream_cv.notify_all();
+        }).detach();
+        return true;
     }
 
     const bool streaming = !resp.filePath.empty();
@@ -518,19 +546,19 @@ void HttpServer::handleClient(int fd)
     out << "\r\n";
     const std::string raw = out.str();
     if (!writeAll(fd, raw.data(), raw.size()))
-        return;
+        return false;
     if (resp.suppressBody)
-        return;
+        return false;
 
     if (!streaming) {
         if (!resp.body.empty())
             writeAll(fd, resp.body.data(), resp.body.size());
-        return;
+        return false;
     }
 
     std::ifstream f(resp.filePath, std::ios::binary);
     if (!f)
-        return;
+        return false;
     f.seekg(static_cast<std::streamoff>(resp.fileOffset));
     std::vector<char> file_buf(64 * 1024);
     uint64_t remaining = resp.fileLength;
@@ -545,4 +573,5 @@ void HttpServer::handleClient(int fd)
             break;
         remaining -= static_cast<uint64_t>(got);
     }
+    return false;
 }

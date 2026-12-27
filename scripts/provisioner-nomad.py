@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import secrets
 import sys
 import time
 import urllib.error
@@ -65,7 +66,8 @@ def api_call(base: str, token: str, method: str, path: str,
 
 
 def build_job(args, spec: dict, job_id: str, worker_id: str, data_dir: str,
-              listen_port: int, dht_port: int, http_port: int) -> dict:
+              listen_port: int, dht_port: int, http_port: int,
+              worker_api_token: str) -> dict:
     container_args = [
         "--data-dir", "/data",
         "--listen-port", str(listen_port),
@@ -93,7 +95,8 @@ def build_job(args, spec: dict, job_id: str, worker_id: str, data_dir: str,
         "Name": "worker",
         "Driver": "docker",
         "Config": driver_config,
-        "Env": {"PEERIA_WORKER_ID": worker_id},
+        "Env": {"PEERIA_WORKER_ID": worker_id,
+                "PEERIA_API_TOKEN": worker_api_token},
         "Resources": {
             "CPU": max(1, args.cpu_mhz),
             "MemoryMB": max(1, args.memory_mb),
@@ -164,10 +167,11 @@ def provision(args, spec: dict, token: str) -> dict:
     http_port = int(spec["http_port"])
     job_id = args.name_prefix + worker_id + "-" + uuid.uuid4().hex[:8]
     data_dir = str(Path(args.host_root) / worker_id / "data")
+    worker_api_token = secrets.token_hex(32)
     if args.prepare_host_dir:
         Path(data_dir).mkdir(parents=True, exist_ok=True)
     job = build_job(args, spec, job_id, worker_id, data_dir, listen_port,
-                    dht_port, http_port)
+                    dht_port, http_port, worker_api_token)
     api_call(
         args.api_base, token, "POST",
         query_path("/v1/jobs", {"namespace": args.namespace,
@@ -213,6 +217,7 @@ def provision(args, spec: dict, token: str) -> dict:
         "ok": True,
         "http_url": f"http://{controller_host}:{http_port}",
         "endpoint": f"tcp://{advertise_host}:{listen_port}",
+        "worker_api_token": worker_api_token,
         "placement": {
             "host": node_id or args.datacenter,
             "provider": "nomad",

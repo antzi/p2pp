@@ -1760,7 +1760,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const media = (e.media || []).map(function (m) {
         const url = catalogMediaUrl(m.collection || "", m.path || "");
         return '<div class="form-row" style="margin-top:8px">' +
-          '<a href="' + url + '" target="_blank" rel="noopener">' + esc(m.name || m.path || "file") + '</a>' +
+          '<a href="' + esc(url) + '" target="_blank" rel="noopener">' + esc(m.name || m.path || "file") + '</a>' +
           '<button class="btn small" data-action="catalog-fetch" data-collection="' +
           esc(m.collection || "") + '" data-path="' + esc(m.path || "") + '">Fetch</button>' +
           '</div>';

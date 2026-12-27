@@ -1,6 +1,7 @@
 #include "media_stream_server.h"
 #include "core_thread.h"
 #include "catalog_client.h"
+#include "collection.h"
 #include "link_preview.h"
 
 #include <QRandomGenerator>
@@ -386,12 +387,16 @@ void LocalMediaStreamServer::handleClient(int fd)
         }
     }
 
+    const std::string safe_mime =
+        peeria::catalog::safeInlineContentType(mime);
     std::ostringstream headers;
     headers << "HTTP/1.1 " << (partial ? 206 : 200) << " "
             << (partial ? "Partial Content" : "OK") << "\r\n"
-            << "Content-Type: " << mime << "\r\n"
+            << "Content-Type: " << safe_mime << "\r\n"
             << "Content-Length: " << (end - start + 1) << "\r\n"
             << "Accept-Ranges: bytes\r\n"
+            << "X-Content-Type-Options: nosniff\r\n"
+            << "Content-Security-Policy: default-src 'none'; sandbox\r\n"
             << "Cache-Control: no-store\r\n"
             << "Connection: close\r\n";
     if (partial) {

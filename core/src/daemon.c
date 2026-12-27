@@ -1192,6 +1192,19 @@ static void outbox_send_message(p2pp_daemon_t *d, const uint8_t to_pk[32],
                     text, (int)text_len, NULL, mid, 4, -1);
 }
 
+static int outbox_payload_has_signed_envelope(const char *text, int text_len)
+{
+    static const char needle[] = "\"peeria_envelope\"";
+    const size_t nlen = sizeof(needle) - 1;
+    if (!text || text_len <= 0 || (size_t)text_len < nlen)
+        return 0;
+    for (int i = 0; i + (int)nlen <= text_len; ++i) {
+        if (memcmp(text + i, needle, nlen) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Handle an outbox message: deliver it, or forward it towards the peer
    with the matching public key. */
 static void handle_outbox(p2pp_daemon_t *d, int from_fd,
@@ -1301,6 +1314,12 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
             }
         }
     } else if (text && text_len > 0) {
+        if (!outbox_payload_has_signed_envelope(text, text_len)) {
+            P2PP_WARN("dropping unsigned outbox message claiming sender %02x%02x",
+                      from_pk[0], from_pk[1]);
+            bencode_free(b);
+            return;
+        }
         if (!outbox_seen_recently(d, id)) {
             outbox_seen_add(d, id);
             p2pp_event_t ev = {0};
@@ -1404,6 +1423,7 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
 
     /* Handle chat messages (ext_id == P2PP_CHAT_EXT_ID) */
     if (ext_id == P2PP_CHAT_EXT_ID) {
+        if (!peer->remote_pk_valid) return;
         size_t consumed = 0;
         bencode_t *b = bencode_decode((const char *)ext_buf, ext_len, &consumed);
         if (b && b->type == BENCODE_DICT) {
@@ -1415,6 +1435,7 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                 const bencode_t *text_b = bencode_dict_get(b, "text");
                 if (from_b && from_b->type == BENCODE_STRING &&
                     from_b->u.string.len == 32 &&
+                    memcmp(from_b->u.string.data, peer->remote_pk, 32) == 0 &&
                     text_b && text_b->type == BENCODE_STRING) {
 
                     const bencode_t *mid_b = bencode_dict_get(b, "mid");
@@ -2022,23 +2043,31 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             peer->incoming_request.valid = 0;
 
             int dl = find_download(d, peer->infohash);
-            if (dl >= 0 && d->downloads[dl].is_seed && d->downloads[dl].filepath[0]) {
-                FILE *f = fopen(d->downloads[dl].filepath, "rb");
-                if (f) {
-                    uint64_t offset = (uint64_t)idx * P2PP_PIECE_SIZE + begin;
-                    if (fseek(f, offset, SEEK_SET) == 0) {
-                        uint8_t *data = malloc(length);
-                        if (data) {
-                            if (fread(data, 1, length, f) == length) {
-                                P2PP_DEBUG("sending piece %u begin=%u len=%u",
-                                           idx, begin, length);
-                                bt_peer_send_piece(peer, idx, begin, data, length);
-                                d->downloads[dl].bytes_served += length;
+            if (dl >= 0 && d->downloads[dl].is_seed &&
+                d->downloads[dl].filepath[0]) {
+                if (length == 0 || length > P2PP_PIECE_SIZE || begin >= P2PP_PIECE_SIZE ||
+                    (length > P2PP_PIECE_SIZE - begin)) {
+                    P2PP_WARN("rejecting invalid piece request idx=%u begin=%u len=%u",
+                              idx, begin, length);
+                } else {
+                    FILE *f = fopen(d->downloads[dl].filepath, "rb");
+                    if (f) {
+                        uint64_t offset = (uint64_t)idx * P2PP_PIECE_SIZE + begin;
+                        if (offset < d->downloads[dl].total_size &&
+                            fseek(f, offset, SEEK_SET) == 0) {
+                            uint8_t *data = malloc(length);
+                            if (data) {
+                                if (fread(data, 1, length, f) == length) {
+                                    P2PP_DEBUG("sending piece %u begin=%u len=%u",
+                                               idx, begin, length);
+                                    bt_peer_send_piece(peer, idx, begin, data, length);
+                                    d->downloads[dl].bytes_served += length;
+                                }
+                                free(data);
                             }
-                            free(data);
                         }
+                        fclose(f);
                     }
-                    fclose(f);
                 }
             }
         }
@@ -2064,7 +2093,9 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
 
             int dl = find_download(d, peer->infohash);
             if (dl >= 0 && d->downloads[dl].pieces && d->downloads[dl].info) {
-                if (bt_write_piece(d->downloads[dl].info,
+                if (data &&
+                    bt_verify_piece(d->downloads[dl].info, idx, data, blen) == 0 &&
+                    bt_write_piece(d->downloads[dl].info,
                                    d->downloads[dl].filepath,
                                    idx, data, blen) == 0) {
                     bt_piece_state_set(d->downloads[dl].pieces, idx);
@@ -4113,10 +4144,9 @@ int p2pp_daemon_has_root_key(const p2pp_daemon_t *d)
 
 int p2pp_daemon_should_sign_v4(const p2pp_daemon_t *d)
 {
-    if (!d) return 0;
-    return d->delegated_device ||
-           memcmp(d->root_pk, d->identity_pk, 32) != 0 ||
-           memcmp(d->device_cert.root_pk, d->identity_pk, 32) != 0;
+    /* Always sign chat messages: unsigned primary-device messages could be
+       relayed through the outbox and spoofed by any forwarding peer. */
+    return d != NULL ? 1 : 0;
 }
 
 size_t p2pp_daemon_root_chain_count(const p2pp_daemon_t *d)

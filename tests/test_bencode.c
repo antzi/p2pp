@@ -120,6 +120,28 @@ static void test_decode_complex(void)
     printf("PASS: test_decode_complex\n");
 }
 
+static void test_nesting_depth_limit(void)
+{
+    char deep[256];
+    memset(deep, 'l', 200);
+    size_t consumed = 0;
+    bencode_t *rejected = bencode_decode(deep, sizeof(deep), &consumed);
+    assert(rejected == NULL);
+    if (rejected) bencode_free(rejected);
+
+    char valid[64];
+    size_t pos = 0;
+    for (int i = 0; i < 16; ++i) valid[pos++] = 'l';
+    valid[pos++] = 'i';
+    valid[pos++] = '1';
+    valid[pos++] = 'e';
+    for (int i = 0; i < 16; ++i) valid[pos++] = 'e';
+    bencode_t *ok = bencode_decode(valid, pos, &consumed);
+    assert(ok != NULL);
+    if (ok) bencode_free(ok);
+    printf("PASS: test_nesting_depth_limit\n");
+}
+
 int main(void)
 {
     test_int();
@@ -127,6 +149,7 @@ int main(void)
     test_list();
     test_dict();
     test_decode_complex();
+    test_nesting_depth_limit();
     printf("All bencode tests passed.\n");
     return 0;
 }

@@ -106,11 +106,28 @@ def main() -> int:
               all("provider=kubernetes" in w.get("failure_domain", "")
                   for w in status["workers"]),
               "signed worker directory records Kubernetes provider and host failure domain")
+        def worker_token(worker_id: str) -> str:
+            for pf in kubectl_state.glob("*.pid"):
+                if worker_id not in pf.name:
+                    continue
+                try:
+                    pid = int(pf.read_text().strip())
+                    raw = Path(f"/proc/{pid}/environ").read_bytes()
+                except Exception:
+                    continue
+                for item in raw.split(b"\0"):
+                    if item.startswith(b"PEERIA_API_TOKEN="):
+                        return item.split(b"=", 1)[1].decode()
+            return ""
+
         for cid, wids in summary["assignments"].items():
             worker = next(w for w in summary["workers"] if w["id"] == wids[0])
-            coll = json.loads(urllib.request.urlopen(
+            token = worker_token(worker["id"])
+            req = urllib.request.Request(
                 worker["http_url"] + f"/api/catalog/collections/{cid}",
-                timeout=5).read().decode("utf-8"))
+                headers={"X-Peeria-Token": token} if token else {})
+            coll = json.loads(urllib.request.urlopen(req,
+                                                     timeout=5).read().decode("utf-8"))
             if not (coll.get("blocks_known") and
                     coll.get("blocks_present", 0) >= coll.get("block_count", 1)):
                 raise PeerError("k8s worker did not fetch assigned collection")

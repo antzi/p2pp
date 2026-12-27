@@ -1336,7 +1336,7 @@ services:
       PEERIA_BACKUP_ALL: ${PEERIA_BACKUP_ALL:-1}
       PEERIA_AUTO_SHARE: ${PEERIA_AUTO_SHARE:-/shared}
       PEERIA_AUTO_SHARE_RECURSIVE: ${PEERIA_AUTO_SHARE_RECURSIVE:-1}
-      PEERIA_API_TOKEN: ${PEERIA_API_TOKEN:-}
+      PEERIA_API_TOKEN: ${PEERIA_API_TOKEN:?set PEERIA_API_TOKEN in .env}
     volumes:
       - peeria-data:/data
       - ./shared:/shared:ro

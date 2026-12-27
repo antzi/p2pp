@@ -29,6 +29,48 @@ bool isSafeCollectionPath(const std::string &path)
     return true;
 }
 
+bool isValidMimeString(const std::string &mime)
+{
+    if (mime.size() > 128)
+        return false;
+    for (unsigned char c : mime) {
+        if (c < 0x20 || c == 0x7f || c == '"' || c == '\\')
+            return false;
+    }
+    return true;
+}
+
+std::string safeInlineContentType(const std::string &mime)
+{
+    if (!isValidMimeString(mime))
+        return "application/octet-stream";
+    std::string base = mime;
+    const size_t semi = base.find(';');
+    if (semi != std::string::npos)
+        base = base.substr(0, semi);
+    size_t a = 0, b = base.size();
+    while (a < b && (base[a] == ' ' || base[a] == '\t')) ++a;
+    while (b > a && (base[b - 1] == ' ' || base[b - 1] == '\t')) --b;
+    base = base.substr(a, b - a);
+    std::transform(base.begin(), base.end(), base.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    static const char *const kInline[] = {
+        "image/jpeg", "image/png", "image/gif", "image/webp",
+        "image/bmp", "image/avif",
+        "video/mp4", "video/webm", "video/ogg", "video/quicktime",
+        "video/x-matroska",
+        "audio/mpeg", "audio/mp4", "audio/wav", "audio/flac",
+        "audio/ogg", "audio/opus",
+    };
+    for (const char *allowed : kInline) {
+        if (base == allowed)
+            return base;
+    }
+    if (base == "text/plain")
+        return "text/plain; charset=utf-8";
+    return "application/octet-stream";
+}
+
 bool validateCollectionFiles(const CollectionManifest &manifest,
                              std::string &error)
 {
@@ -64,6 +106,10 @@ bool validateCollectionFiles(const CollectionManifest &manifest,
         }
         if (f.size == 0) {
             error = "collection files must be non-empty";
+            return false;
+        }
+        if (!f.mime.empty() && !isValidMimeString(f.mime)) {
+            error = "unsafe collection file MIME type: " + f.path;
             return false;
         }
         if (f.offset != expected_offset) {
