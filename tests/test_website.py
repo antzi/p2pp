@@ -68,6 +68,21 @@ def main() -> int:
           "Peeria Node" in read("website/peeria.social/docs.html"),
           "quick-start docs cover desktop, Android and Peeria Node")
 
+    compare = read("website/peeria.social/compare.html")
+    check("<time datetime=\"2026-12-27\">2026-12-27</time>" in compare and
+          "Research snapshot: <strong>" in compare and
+          "Peeria compared with F-Droid Social Network apps" in compare,
+          "comparison page is published with the stated 2026-12-27 snapshot date")
+    check(compare.count("https://f-droid.org/en/packages/") == 50 and
+          "**Peeria**" not in compare and "compare-peeria" in compare and
+          ">Peeria</a>" in compare,
+          "comparison page includes Peeria and all 50 F-Droid Social Network apps")
+    check('href="compare.html"' in read("website/peeria.social/index.html") and
+          'href="compare.html"' in read("website/peeria.social/docs.html") and
+          "compare.html" in read("website/peeria.social/docs.html") and
+          "https://peeria.social/compare.html" in read("website/peeria.net/index.html"),
+          "comparison page is linked from the site navigation/footer, docs and peeria.net")
+
     system_id = "aa295059fa7c050f156c8700e975c6c5937d06d8111dad3ee7b958840dc0a681"
     contact_uri = "peeria://contact/v1/" + system_id
     contact_page = read("website/peeria.social/contact.html")

@@ -20,6 +20,9 @@ recommends upgrading when the latest published version is newer.
     and first-run onboarding dialogs, and the Peeria Node Web UI.
   - Added `fdroid/SOCIAL_NETWORK_COMPARISON.md`: comparison of Peeria with all
     50 apps in the F-Droid Social Network category as of 2026-12-27.
+  - Published the comparison on `peeria.social/compare.html` with the stated
+    research snapshot date (2026-12-27), source/methodology notes and links
+    from site navigation, docs, the footer and `peeria.net`.
 
 ## 0.7.1 — 2026-12-27
 

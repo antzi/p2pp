@@ -26,6 +26,14 @@ navigation/footer and summarized on the privacy page and `peeria.net`. The same
 text lives in repository `DISCLAIMER.md`, the desktop/Android app onboarding
 and Settings dialogs, and the Peeria Node Web UI About card.
 
+## F-Droid comparison page
+
+`peeria.social/compare.html` (served at `/compare`) publishes the F-Droid Social
+Network comparison with a stated research snapshot date (`2026-12-27`), sourced
+from the F-Droid category/index and the repository document
+`fdroid/SOCIAL_NETWORK_COMPARISON.md`. It lists all 50 category packages plus
+Peeria and is linked from the site navigation/footer, docs and `peeria.net`.
+
 ## Official Peeria contact card
 
 `peeria.social/contact.html` and the landing/developer pages expose the official
