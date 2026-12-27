@@ -174,7 +174,7 @@ tap_onboarding_start() {
     xml="$(adb_cmd shell uiautomator dump /sdcard/peeria_ui.xml >/dev/null 2>&1 &&            adb_cmd exec-out cat /sdcard/peeria_ui.xml 2>/dev/null || true)"
     bounds="$(printf '%s' "$xml" | sed 's/></>\n</g' | \
         grep -m1 'Start with device-held identity' | \
-        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p')"
+        sed -n 's/.*bounds="\[\([0-9]*\),\([0-9]*\)\]\[\([0-9]*\),\([0-9]*\)\]".*/\1 \2 \3 \4/p' || true)"
     if [[ "$bounds" =~ ^[0-9]+\ [0-9]+\ [0-9]+\ [0-9]+$ ]]; then
         read -r x1 y1 x2 y2 <<<"$bounds"
         adb_cmd shell input tap $(( (x1 + x2) / 2 )) $(( (y1 + y2) / 2 ))
@@ -183,9 +183,9 @@ tap_onboarding_start() {
     fi
 }
 
-SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk -F': ' '/Physical size/ {print $2}' | tail -1)"
+SIZE="$(adb_cmd shell wm size 2>/dev/null | tr -d '\r' | awk -F': ' '/Physical size/ {print $2}' | tail -1 || true)"
 if [ -z "$SIZE" ]; then
-    SIZE="$(adb_cmd shell wm size | tr -d '\r' | awk '/Override size/ {print $NF}' | tail -1)"
+    SIZE="$(adb_cmd shell wm size 2>/dev/null | tr -d '\r' | awk '/Override size/ {print $NF}' | tail -1 || true)"
 fi
 WIDTH="${SIZE%x*}"
 HEIGHT="${SIZE#*x}"
