@@ -474,6 +474,9 @@ Dialog {
                         Repeater {
                             model: root.post.embedded || []
                             delegate: Rectangle {
+                                id: embeddedDetailCard
+                                readonly property string embAuthorPk: modelData.authorPk || ""
+                                readonly property var embeddedMedia: modelData.media || []
                                 Layout.fillWidth: true
                                 implicitHeight: embCol.implicitHeight + 20
                                 radius: 10
@@ -501,6 +504,48 @@ Dialog {
                                         plainText: modelData.text || ""
                                         color: theme.text
                                         font.pixelSize: 13
+                                    }
+                                    RowLayout {
+                                        visible: embeddedDetailCard.embeddedMedia.length > 0
+                                        Layout.fillWidth: true
+                                        spacing: 8
+                                        MediaGalleryThumb {
+                                            Layout.preferredWidth: 84
+                                            Layout.preferredHeight: 84
+                                            size: 84
+                                            media: embeddedDetailCard.embeddedMedia.length > 0
+                                                   ? embeddedDetailCard.embeddedMedia[0] : ({})
+                                            onActivated: mediaGalleryViewer.openGallery(
+                                                             embeddedDetailCard.embeddedMedia, 0,
+                                                             embeddedDetailCard.embAuthorPk)
+                                        }
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
+                                            spacing: 2
+                                            Text {
+                                                Layout.fillWidth: true
+                                                text: mediaGalleryViewer.kindLabelFor(
+                                                          (embeddedDetailCard.embeddedMedia.length > 0
+                                                           ? embeddedDetailCard.embeddedMedia[0].kind
+                                                           : "file") || "file") +
+                                                      " · " + embeddedDetailCard.embeddedMedia.length +
+                                                      (embeddedDetailCard.embeddedMedia.length === 1
+                                                       ? " item" : " items")
+                                                color: theme.accent
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                text: "Tap thumbnail for full-screen gallery"
+                                                color: theme.textMuted
+                                                font.pixelSize: 10
+                                                wrapMode: Text.Wrap
+                                            }
+                                        }
                                     }
                                 }
                             }
