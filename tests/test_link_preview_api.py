@@ -101,6 +101,10 @@ class Node:
         with urllib.request.urlopen(self.base + path, timeout=15) as r:
             return r.status, r.read()
 
+    def get_with_headers(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=15) as r:
+            return r.status, r.headers, r.read()
+
     def post(self, path, body):
         data = json.dumps(body).encode()
         req = urllib.request.Request(self.base + path, data=data, method="POST",
@@ -203,10 +207,30 @@ def main():
         except urllib.error.HTTPError as exc:
             raise SystemExit(f"direct media preview failed: {exc.code}")
 
-        html = strict.get_raw("/")[1].decode("utf-8", errors="replace")
+        root_status, root_headers, root_body = strict.get_with_headers("/")
+        html = root_body.decode("utf-8", errors="replace")
+        csp = root_headers.get("Content-Security-Policy", "")
+        frame_src = csp.split("frame-src", 1)[1].split(";", 1)[0] if "frame-src" in csp else ""
+        frame_tokens = frame_src.split()
+        check(root_status == 200 and len(frame_tokens) >= 10 and
+              all(t.startswith("https://") for t in frame_tokens) and
+              "https://www.youtube-nocookie.com" in frame_tokens and
+              "https://platform.twitter.com" in frame_tokens and
+              "https://www.tiktok.com" in frame_tokens and
+              "https://www.instagram.com" in frame_tokens and
+              "https://www.facebook.com" in frame_tokens and
+              "*" not in frame_src and "http://" not in frame_src,
+              "embedded Web UI CSP restricts frame-src to approved embed origins")
         check("link-preview-card" in html and "linkifyText" in html and
               "play-link-media" in html,
               "embedded Web UI includes link preview, linkify and video playback JS/CSS")
+        check("safeEmbedUrlFor" in html and "LINK_EMBED_ALLOWED_HOSTS" in html and
+              "load-link-embed" in html and "Load embed" in html and
+              "unload-link-embed" in html and
+              "linkPreviewEmbedLoaded" in html and
+              'sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"' in html and
+              'referrerpolicy="no-referrer"' in html,
+              "Web UI offers explicit click-to-load sandboxed no-referrer provider embeds")
         check("link_previews_enabled" in html and "save-link-previews" in html,
               "embedded Web UI exposes link preview opt-out setting")
         print("test_link_preview_api: all checks passed")

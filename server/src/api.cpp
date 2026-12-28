@@ -23,6 +23,7 @@
 #include <curl/curl.h>
 
 #include "json.h"
+#include "link_preview.h"
 #include "media.h"
 #include "collection.h"
 #include "worker_controller.h"
@@ -1002,8 +1003,12 @@ HttpResponse htmlResponse()
     resp.status = 200;
     resp.contentType = "text/html; charset=utf-8";
     resp.body = kWebUiHtml;
-    resp.headers.emplace_back("Content-Security-Policy",
-                              "default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; media-src 'self' blob: https: http:; img-src 'self' data: https: http:");
+    resp.headers.emplace_back(
+        "Content-Security-Policy",
+        "default-src 'self'; style-src 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+        "media-src 'self' blob: https: http:; img-src 'self' data: https: http:; "
+        "frame-src " +
+            peeria::links::approvedEmbedFrameSources() + ";");
     return resp;
 }
 

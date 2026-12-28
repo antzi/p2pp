@@ -87,6 +87,11 @@ std::string linkifyHtml(const std::string &text);
 bool detectVideoPlatform(const std::string &url, LinkPlatform &out);
 void applyPlatform(LinkPreviewData &out, const LinkPlatform &platform);
 
+/* Official click-to-load embed iframe allowlist used by the Node Web UI CSP
+   and provider checks. Only explicit https provider origins are permitted. */
+std::string approvedEmbedFrameSources();
+bool isApprovedEmbedUrl(const std::string &url);
+
 /* Parse oEmbed/PeerTube JSON and OpenGraph/Twitter/<title> HTML metadata. */
 bool parseOEmbedJson(const std::string &url, const std::string &json,
                      LinkPreviewData &out);

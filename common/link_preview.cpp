@@ -261,6 +261,38 @@ std::string percentEncode(const std::string &text)
     return out;
 }
 
+std::string approvedEmbedFrameSources()
+{
+    return "https://www.youtube-nocookie.com https://www.youtube.com "
+           "https://consent.youtube.com https://player.vimeo.com "
+           "https://www.dailymotion.com https://rumble.com "
+           "https://www.bitchute.com https://odysee.com "
+           "https://player.twitch.tv https://www.tiktok.com "
+           "https://platform.twitter.com https://platform.x.com "
+           "https://www.instagram.com https://www.facebook.com";
+}
+
+bool isApprovedEmbedUrl(const std::string &url)
+{
+    UrlParts parts;
+    if (!parseUrl(url, parts, nullptr) || parts.scheme != "https" ||
+        parts.port != 0)
+        return false;
+    static const char *const hosts[] = {
+        "www.youtube-nocookie.com", "www.youtube.com",
+        "consent.youtube.com", "player.vimeo.com",
+        "www.dailymotion.com", "rumble.com", "www.bitchute.com",
+        "odysee.com", "player.twitch.tv", "www.tiktok.com",
+        "platform.twitter.com", "platform.x.com",
+        "www.instagram.com", "www.facebook.com"
+    };
+    for (const char *host : hosts) {
+        if (parts.host == host)
+            return true;
+    }
+    return false;
+}
+
 std::string percentDecode(const std::string &text)
 {
     std::string out;
@@ -795,6 +827,8 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
         const bool ok = finish("x", "X", canonical, "", "", "", "", "page");
         out.oembed_url = "https://publish.x.com/oembed?url=" +
             percentEncode(canonical) + "&omit_script=1&dnt=true&theme=dark";
+        out.embed_url = "https://platform.twitter.com/embed/Tweet.html?id=" +
+            id + "&dnt=true&theme=dark";
         return ok;
     }
     if (host == "vm.tiktok.com" || host == "vt.tiktok.com") {
@@ -843,6 +877,8 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
                                    "", "", "", "", "page");
             out.oembed_url = "https://graph.facebook.com/v27.0/instagram_oembed?url=" +
                 percentEncode(canonical) + "&omitscript=true";
+            out.embed_url = "https://www.instagram.com/" + kind + "/" +
+                segs[1] + "/embed/";
             return ok;
         }
         return false;
@@ -878,6 +914,16 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
         const bool ok = finish("facebook", "Facebook", canonical, "", "", "", "", "page");
         out.oembed_url = "https://graph.facebook.com/v27.0/" + endpoint +
             "?url=" + percentEncode(canonical);
+        if (is_video) {
+            out.embed_url = "https://www.facebook.com/plugins/video.php?href=" +
+                percentEncode(canonical) + "&show_text=false";
+        } else if (is_post) {
+            out.embed_url = "https://www.facebook.com/plugins/post.php?href=" +
+                percentEncode(canonical) + "&show_text=true";
+        } else {
+            out.embed_url = "https://www.facebook.com/plugins/page.php?href=" +
+                percentEncode(canonical) + "&show_text=true";
+        }
         return ok;
     }
     /* PeerTube-style paths (/w/<id> or /videos/watch/<id>), excluding known

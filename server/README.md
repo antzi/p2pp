@@ -34,7 +34,11 @@ NAS, Raspberry Pi or a Docker container.
   guards (including official social oEmbed metadata for X/Twitter, TikTok,
   Instagram and Facebook without automatic third-party embeds), and renders
   video-platform/direct media cards with in-app `<video>`/`<audio>` playback
-  plus fullscreen modal and browser fallback. Catalog posts also expose
+  plus fullscreen modal and browser fallback. Official provider embeds are
+  opt-in **Load embed** actions only: the Web UI places an allowlisted provider
+  iframe in a sandboxed, no-referrer frame (`frame-src` restricted by CSP); raw
+  oEmbed HTML is never injected into the DOM and nothing is loaded from
+  providers until the user clicks. Catalog posts also expose
   Share-to portable text/Web Share actions with the Peeria download link;
   restricted-audience posts are blocked from external sharing.
   Preview fetching is automatic by default and can be disabled with
@@ -485,6 +489,18 @@ browser IPs to arbitrary sites. Set `link_previews=false` in `node.conf`,
 `PEERIA_LINK_PREVIEWS=0`, `--no-link-previews`, or use the Settings toggle to
 require an explicit **Load preview** click; `GET /api/link-preview?force=1`
 still works for that action.
+
+For platforms with deterministic official embeds (YouTube, Vimeo, Dailymotion,
+Rumble, Bitchute, Odysee, Twitch, TikTok, X/Twitter, Instagram and Facebook),
+the card offers an explicit **Load embed** button. Only then does the Web UI
+create an `<iframe>` using an allowlisted `https://` provider origin with
+`sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"`,
+`referrerpolicy="no-referrer"` and `loading="lazy"`; **Unload embed** removes it
+again. The Web UI CSP includes a matching `frame-src` allowlist, no raw oEmbed
+HTML is ever inserted into the page, and arbitrary PeerTube instance origins are
+not automatically framed (they keep the native card/Open/Play actions).
+`embed_url` is returned by `/api/link-preview` only from provider-detected
+metadata and is revalidated in the browser against the same allowlist.
 
 ```sh
 # Preview a page and resolve a direct video URL

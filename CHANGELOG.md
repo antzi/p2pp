@@ -33,6 +33,19 @@ recommends upgrading when the latest published version is newer.
     `hideGalleryTooltip` scroll listener that aborted Web UI script startup.
   - `test_live_events_api.py` covers Node ingest/recording/streaming/finalization/
     purge, scheduled start/cancel states, and embedded Web UI live checks.
+- **Web UI click-to-load provider embeds (link-preview Phase 2):**
+  - X/Twitter, Instagram and Facebook platform detection now derives safe
+    deterministic official embed URLs alongside existing Twitter/TikTok/video
+    platform embed metadata.
+  - The Node Web UI adds explicit **Load embed** / **Unload embed** actions for
+    approved providers only: iframes are created after the click with an
+    allowlisted `https://` origin, `sandbox` restrictions,
+    `referrerpolicy="no-referrer"` and lazy loading; raw oEmbed HTML is never
+    injected and nothing loads from providers on feed render.
+  - The embedded Web UI CSP now pins `frame-src` to the approved provider
+    origins (shared `approvedEmbedFrameSources()`/`isApprovedEmbedUrl()` helper);
+    `test_link_preview` and `test_link_preview_api.py` cover the allowlist, CSP
+    and click-to-load UI contract.
 
 ## 0.8.0 — 2026-12-27
 

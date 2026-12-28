@@ -46,29 +46,51 @@ int main()
           p.id == "x" && p.social &&
           p.canonical_url == "https://x.com/NASA/status/1234567890123456789" &&
           p.oembed_url.find("publish.x.com/oembed") != std::string::npos &&
-          p.oembed_url.find("dnt=true") != std::string::npos, "X status detected");
+          p.oembed_url.find("dnt=true") != std::string::npos &&
+          p.embed_url.find("platform.twitter.com/embed/Tweet.html?id=1234567890123456789") != std::string::npos &&
+          isApprovedEmbedUrl(p.embed_url), "X status detected with allowlisted embed URL");
     CHECK(detectVideoPlatform("https://mobile.twitter.com/user/status/987654321098765432", p) &&
           p.id == "x" && p.canonical_url == "https://x.com/user/status/987654321098765432",
           "Twitter mobile status canonicalized to X");
     CHECK(detectVideoPlatform("https://www.tiktok.com/@scout/video/6718335390845095173", p) &&
           p.id == "tiktok" && p.social && p.video_id == "6718335390845095173" &&
           p.oembed_url.find("www.tiktok.com/oembed") != std::string::npos &&
-          p.embed_url.find("player/v1/6718335390845095173") != std::string::npos,
-          "TikTok video detected");
+          p.embed_url.find("player/v1/6718335390845095173") != std::string::npos &&
+          isApprovedEmbedUrl(p.embed_url),
+          "TikTok video detected with allowlisted embed URL");
     CHECK(detectVideoPlatform("https://vm.tiktok.com/ZMabc123/", p) &&
           p.id == "tiktok" && p.resolve_redirect, "TikTok short link marked for redirect");
     CHECK(detectVideoPlatform("https://www.instagram.com/reel/AbCdEf123/?igsh=x", p) &&
           p.id == "instagram" && p.social &&
-          p.oembed_url.find("instagram_oembed") != std::string::npos,
-          "Instagram reel detected");
+          p.oembed_url.find("instagram_oembed") != std::string::npos &&
+          p.embed_url == "https://www.instagram.com/reel/AbCdEf123/embed/" &&
+          isApprovedEmbedUrl(p.embed_url),
+          "Instagram reel detected with allowlisted embed URL");
     CHECK(detectVideoPlatform("https://www.facebook.com/watch/?v=1234567890", p) &&
           p.id == "facebook" && p.social &&
-          p.oembed_url.find("oembed_video") != std::string::npos,
-          "Facebook watch video detected");
+          p.oembed_url.find("oembed_video") != std::string::npos &&
+          p.embed_url.find("www.facebook.com/plugins/video.php?href=") != std::string::npos &&
+          p.embed_url.find("show_text=false") != std::string::npos &&
+          isApprovedEmbedUrl(p.embed_url),
+          "Facebook watch video detected with allowlisted embed URL");
     CHECK(detectVideoPlatform("https://www.facebook.com/example/posts/1234567890", p) &&
           p.id == "facebook" &&
-          p.oembed_url.find("oembed_post") != std::string::npos,
-          "Facebook post detected");
+          p.oembed_url.find("oembed_post") != std::string::npos &&
+          p.embed_url.find("www.facebook.com/plugins/post.php?href=") != std::string::npos &&
+          isApprovedEmbedUrl(p.embed_url),
+          "Facebook post detected with allowlisted embed URL");
+    CHECK(isApprovedEmbedUrl("https://www.youtube-nocookie.com/embed/abc") &&
+          isApprovedEmbedUrl("https://player.vimeo.com/video/123") &&
+          isApprovedEmbedUrl("https://www.facebook.com/plugins/page.php?href=x") &&
+          !isApprovedEmbedUrl("http://www.youtube-nocookie.com/embed/abc") &&
+          !isApprovedEmbedUrl("https://www.youtube-nocookie.com:8443/embed/abc") &&
+          !isApprovedEmbedUrl("https://evil.example/embed/abc") &&
+          !isApprovedEmbedUrl("https://www.tiktok.com.evil.example/player/v1/x") &&
+          !isApprovedEmbedUrl("https://user@www.instagram.com/p/x/embed/") &&
+          !isApprovedEmbedUrl("https://peer.example/videos/embed/abc") &&
+          approvedEmbedFrameSources().find("https://platform.twitter.com") != std::string::npos &&
+          approvedEmbedFrameSources().find("https://www.facebook.com") != std::string::npos,
+          "approved embed URL allowlist enforces https provider origins only");
 
     CHECK(isSafeHttpUrl("https://example.com/path", nullptr), "safe URL accepted");
     CHECK(!isSafeHttpUrl("ftp://example.com/x", nullptr), "ftp rejected");
@@ -102,8 +124,10 @@ int main()
     CHECK(social.social && social.platform == "x" && social.platform_label == "X" &&
           social.author_name == "NASA" && social.title == "NASA" &&
           social.description == "Hello world" && social.media_kind == "page" &&
-          social.cache_age == 3153600000 && social.oembed_type == "rich",
-          "X oembed extracts attribution and safe blockquote text");
+          social.cache_age == 3153600000 && social.oembed_type == "rich" &&
+          social.embed_url.find("platform.twitter.com/embed/Tweet.html?id=1234567890123456789") !=
+              std::string::npos,
+          "X oembed extracts attribution, safe blockquote text and allowlisted embed URL");
     LinkPreviewData tiktok;
     CHECK(parseOEmbedJson(
               "https://www.tiktok.com/@scout/video/6718335390845095173",

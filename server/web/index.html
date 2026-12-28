@@ -201,7 +201,9 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .chip-file button { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
 .link-preview-card { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; padding: 10px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-alt); overflow: hidden; max-width: 100%; }
 .link-preview-card.compact { flex-direction: row; align-items: center; padding: 8px; }
+.link-preview-card.compact.has-embed { flex-direction: column; align-items: stretch; }
 .link-preview-thumb { position: relative; width: 100%; max-height: 220px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg); border: 1px solid var(--border); }
+.link-embed-frame { display: block; width: 100%; aspect-ratio: 16 / 9; min-height: 220px; max-height: 520px; border: 1px solid var(--border); border-radius: 9px; background: #000; }
 .link-preview-card.compact .link-preview-thumb { width: 58px; height: 58px; aspect-ratio: auto; flex: none; }
 .link-preview-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .link-preview-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
@@ -667,7 +669,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">Link previews</div>
-      <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview.</div>
+      <div class="hint">Fetch page titles, descriptions and video thumbnails automatically for links in feed posts and messages. Private/local addresses are blocked; disable this to load previews only when you click Load preview. Official provider embeds are never loaded automatically: click <b>Load embed</b> to place an allowlisted provider iframe in a sandboxed, no-referrer frame.</div>
       <label class="check"><input type="checkbox" id="link-previews-enabled"> Load link previews automatically</label>
       <button class="btn small" data-action="save-link-previews" style="margin-top:8px">Save link preview setting</button>
     </div>
@@ -1573,9 +1575,41 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   const linkPreviewCache = new Map();
   const linkPreviewPending = new Map();
+  const linkPreviewEmbedLoaded = new Set();
   let linkPreviewQueue = [];
   let linkPreviewActive = 0;
   const linkPreviewConcurrency = 3;
+  const LINK_EMBED_ALLOWED_HOSTS = {
+    "www.youtube-nocookie.com": true,
+    "www.youtube.com": true,
+    "consent.youtube.com": true,
+    "player.vimeo.com": true,
+    "www.dailymotion.com": true,
+    "rumble.com": true,
+    "www.bitchute.com": true,
+    "odysee.com": true,
+    "player.twitch.tv": true,
+    "www.tiktok.com": true,
+    "platform.twitter.com": true,
+    "platform.x.com": true,
+    "www.instagram.com": true,
+    "www.facebook.com": true
+  };
+
+  function safeEmbedUrlFor(preview) {
+    const raw = preview && preview.embed_url ? String(preview.embed_url) : "";
+    if (!raw) return "";
+    let parsed;
+    try { parsed = new URL(raw); } catch (e) { return ""; }
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password || parsed.port)
+      return "";
+    const host = parsed.hostname.toLowerCase();
+    if (!LINK_EMBED_ALLOWED_HOSTS[host]) return "";
+    if (host === "player.twitch.tv") {
+      try { parsed.searchParams.set("parent", window.location.hostname); } catch (e) {}
+    }
+    return parsed.toString();
+  }
 
   function renderLinkPreviewHtml(preview, url, compact) {
     const p = preview || {};
@@ -1592,9 +1626,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const isMedia = !social && (kind === "video" || kind === "audio" ||
       (platform && platform !== "direct" && platform !== "page"));
     const imageUrl = p.image_url ? apiUrlWithToken(p.image_url) : "";
-    const cls = "link-preview-card" + (compact ? " compact" : "");
+    const embedUrl = safeEmbedUrlFor(p);
+    const embedActive = !!(embedUrl && linkPreviewEmbedLoaded.has(url));
+    const cls = "link-preview-card" + (compact ? " compact" : "") +
+      (embedActive ? " has-embed" : "");
     let html = '<div class="' + cls + '" data-link-preview="' + esc(url) + '">';
-    if (imageUrl) {
+    if (imageUrl && !embedActive) {
       html += '<div class="link-preview-thumb"><img loading="lazy" src="' + esc(imageUrl) +
         '" alt="' + esc(title || host) + '">' +
         (isMedia ? '<div class="link-play-overlay">▶</div>' : '') + '</div>';
@@ -1608,10 +1645,23 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!title && !desc) html += '<div class="link-preview-site" style="word-break:break-all">' + esc(url) + '</div>';
     if (state === "loading") html += '<div class="link-preview-loading">Loading preview…</div>';
     if (state === "error" && p.error) html += '<div class="link-preview-desc">' + esc(p.error) + '</div>';
+    if (embedActive) {
+      html += '<iframe class="link-embed-frame" src="' + esc(embedUrl) +
+        '" sandbox="allow-scripts allow-same-origin allow-presentation allow-popups"' +
+        ' referrerpolicy="no-referrer" loading="lazy" allowfullscreen title="' +
+        esc((label || site || "Provider") + " embedded content") + '"></iframe>';
+    }
     html += '<div class="link-preview-actions">';
     if (isMedia) {
       html += '<button class="btn small primary" data-action="play-link-media" data-url="' + esc(url) + '">' +
         (kind === "audio" ? "Play audio" : "Play video") + '</button>';
+    }
+    if (embedUrl) {
+      if (embedActive) {
+        html += '<button class="btn small" data-action="unload-link-embed" data-url="' + esc(url) + '">Unload embed</button>';
+      } else {
+        html += '<button class="btn small" data-action="load-link-embed" data-url="' + esc(url) + '">Load embed</button>';
+      }
     }
     html += '<button class="btn small" data-action="open-link" data-url="' + esc(url) + '">Open</button>';
     if (state !== "ready" && state !== "loading")
@@ -4103,6 +4153,21 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "play-link-media") {
       const url = el.getAttribute("data-url") || "";
       if (url && u_httpsSafe(url)) playLinkMedia(url);
+    } else if (action === "load-link-embed") {
+      const url = el.getAttribute("data-url") || "";
+      const preview = linkPreviewCache.get(url);
+      const embedUrl = safeEmbedUrlFor(preview);
+      if (!url || !embedUrl) {
+        showToast("No approved embed is available for this link", true);
+        return;
+      }
+      linkPreviewEmbedLoaded.add(url);
+      refreshLinkPreviewDom(url);
+    } else if (action === "unload-link-embed") {
+      const url = el.getAttribute("data-url") || "";
+      if (!url) return;
+      linkPreviewEmbedLoaded.delete(url);
+      refreshLinkPreviewDom(url);
     } else if (action === "close-video-modal") {
       closeVideoModal();
     } else if (action === "save-link-previews") {
