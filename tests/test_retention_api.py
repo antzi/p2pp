@@ -40,10 +40,12 @@ def main() -> int:
         author.start()
         status, settings = node.get("/api/retention")
         check(status == 200 and settings.get("v") == 1 and
+              isinstance(settings.get("conflicts"), list) and
+              len(settings["conflicts"]) == 0 and
               settings.get("policy", {}).get("tiers", {}).get("own", {}).get("protected_tier") is True and
               settings["policy"]["tiers"]["endorsed_contact"]["min_complete_replicas"] == 3 and
               settings["policy"]["auto_fetch_on_comment"] is True,
-              "retention API exposes editable defaults")
+              "retention API exposes editable defaults and empty conflict list")
 
         status, updated = node.post("/api/retention/policy", {
             "tiers": {"regular_contact": {"ttl_seconds": 123456}},
@@ -79,6 +81,33 @@ def main() -> int:
         status, _ = node.post("/api/retention/override", {
             "scope": "post", "id": "bad", "pin": True})
         check(status == 400, "retention override validates ids")
+
+        override_replace = "d" * 64
+        status, replaced = node.post("/api/retention/override", {
+            "scope": "post", "id": override_replace,
+            "pin": True, "priority": 88})
+        check(status == 200 and
+              replaced["post_overrides"][override_replace].get("pin") is True and
+              replaced["post_overrides"][override_replace].get("priority") == 88,
+              "structured override fields store pin and priority")
+        status, replaced = node.post("/api/retention/override", {
+            "scope": "post", "id": override_replace, "replace": True,
+            "stop_seeding": True, "auto_fetch": False, "ttl_seconds": 0})
+        check(status == 200 and
+              replaced["post_overrides"][override_replace] == {
+                  "stop_seeding": True, "auto_fetch": False, "ttl_seconds": 0},
+              "structured replace override clears unselected fields")
+        status, replaced = node.post("/api/retention/override", {
+            "scope": "post", "id": override_replace, "replace": True})
+        check(status == 200 and
+              override_replace not in replaced.get("post_overrides", {}),
+              "empty structured replace override clears the entry")
+        status, cleared_conflicts = node.post(
+            "/api/retention/conflicts/clear", {})
+        check(status == 200 and
+              isinstance(cleared_conflicts.get("conflicts"), list) and
+              len(cleared_conflicts["conflicts"]) == 0,
+              "retention conflict dismiss endpoint returns empty conflicts")
 
         settings_path = Path(node.data_dir) / "retention_policy.json"
         check(settings_path.is_file() and
@@ -268,6 +297,35 @@ def main() -> int:
             "scope": "post", "id": override_post, "clear": True})
         check(status == 200 and override_post not in cleared.get("post_overrides", {}),
               "retention override can be cleared")
+
+        web = (ROOT / "server/web/index.html").read_text(encoding="utf-8")
+        settings = (ROOT / "qml/pages/SettingsPage.qml").read_text(encoding="utf-8")
+        check("retention-override-pin" in web and
+              "retention-override-stop" in web and
+              "retention-override-auto-fetch" in web and
+              "retention-override-priority" in web and
+              "retention-override-ttl" in web and
+              "retention-override-expires" in web and
+              "buildRetentionOverridePayload" in web and
+              "replace: true" in web and
+              "retention-override-json" not in web and
+              "retention-conflicts" in web and
+              "formatRetentionConflict" in web and
+              "clear-retention-conflicts" in web,
+              "Node Web UI uses structured override fields and conflict display")
+        check("Structured override editor" in settings and
+              "retPinDraft" in settings and "retStopDraft" in settings and
+              "retAutoFetchDraft" in settings and
+              "retPriorityDraft" in settings and "retTtlDraft" in settings and
+              "retExpiresDraft" in settings and
+              "saveRetentionOverrideForm" in settings and
+              "replace: true" in settings and
+              "loadRetentionOverrideForm" in settings and
+              "retentionConflicts" in settings and
+              "formatRetentionConflict" in settings and
+              "clearRetentionConflicts" in settings and
+              "retentionOverrideField" not in settings,
+              "Desktop Settings uses structured override fields and conflict display")
 
         print("test_retention_api: all checks passed")
         return 0

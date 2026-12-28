@@ -177,10 +177,12 @@ bool CatalogClient::applyRetentionPolicyRequest(const std::string &raw,
     }
     if (!applyRetentionPolicyJson(body, updated.policy, error))
         return false;
+    updated.conflicts.clear();
     updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
         saveRetentionSettingsLocked();
     }
     response_json = retentionSettingsJson();
@@ -215,21 +217,48 @@ bool CatalogClient::applyRetentionOverrideRequest(const std::string &raw,
     }
     auto &overrides = scope == "post" ? updated.post_overrides
                                       : updated.author_overrides;
+    const bool replace = body.getBool("replace", false);
     RetentionOverride ov;
     auto existing = overrides.find(id);
-    if (existing != overrides.end())
+    if (!replace && existing != overrides.end())
         ov = existing->second;
     bool cleared = false;
     if (!applyRetentionOverrideJson(body, ov, cleared, error))
         return false;
+    if (!cleared && replace && retentionOverrideIsEmpty(ov))
+        cleared = true;
     if (cleared)
         overrides.erase(id);
     else
         overrides[id] = ov;
+    updated.conflicts.clear();
     updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
+        saveRetentionSettingsLocked();
+    }
+    response_json = retentionSettingsJson();
+    return true;
+}
+
+bool CatalogClient::clearRetentionConflictsRequest(std::string &response_json,
+                                                   std::string &error)
+{
+    error.clear();
+    RetentionSettings updated;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        updated = m_retention_settings;
+    }
+    updated.conflicts.clear();
+    updated.updated_at = std::max<uint64_t>(
+        static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
         saveRetentionSettingsLocked();
     }
     response_json = retentionSettingsJson();
@@ -246,11 +275,15 @@ bool CatalogClient::applyRetentionSettingsSyncJson(const std::string &raw,
     if (!parseRetentionSettingsJson(raw, remote, error))
         return false;
     std::lock_guard<std::mutex> lock(m_retention_mutex);
-    if (remote.updated_at <= m_retention_settings.updated_at)
-        return true;
-    m_retention_settings = std::move(remote);
-    saveRetentionSettingsLocked();
-    changed = true;
+    bool conflicts_added = false;
+    const uint64_t before = m_retention_settings.updated_at;
+    mergeRetentionSettingsSync(
+        m_retention_settings, remote, m_retention_dirty,
+        static_cast<uint64_t>(std::time(nullptr)), changed, conflicts_added);
+    if (remote.updated_at >= before)
+        m_retention_dirty = false;
+    if (changed)
+        saveRetentionSettingsLocked();
     return true;
 }
 

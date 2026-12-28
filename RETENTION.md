@@ -145,14 +145,25 @@ Implemented in this slice (`0.3.0`):
   recovers; complete and partial providers are tracked separately.
 - Desktop client integration: `CatalogClient` persists `retention_policy.json`,
   honors policy/override auto-fetch flags, and the desktop Settings page exposes
-  the retention policy JSON plus a saved-override list with edit/clear controls
-  for per-post/per-author overrides; the Node Web UI provides the same
-  override list management.
+  the retention policy JSON plus a structured per-field override editor
+  (scope/target plus pin, stop seeding, auto-fetch, priority, TTL and expiry
+  fields) and a human-readable saved-override list with edit/clear controls;
+  the Node Web UI provides the same structured override editor and saved list.
+  `replace: true` on `POST /api/retention/override` replaces the whole
+  override with the selected fields (empty replaces clear the entry), while
+  omitted fields keep partial-update behavior.
 - Encrypted own-device policy sync: retention policy and overrides carry a
   monotonic `updated_at` timestamp and sync through the existing encrypted
   own-device state channel between primary Node and delegated devices,
   including the desktop `OwnDeviceSyncCodec`; newer policy/overrides win and
   clear operations propagate (`test_retention_sync`, `test_own_device_sync`).
+  Concurrent offline override changes that would be overwritten (or tie at the
+  same revision) record local/remote override values, timestamps and
+  `kept_remote` in the synced `conflicts` list; equal-timestamp ties resolve
+  deterministically and propagate, local saves clear stale conflicts, and
+  `POST /api/retention/conflicts/clear` dismisses conflicts across devices.
+  Both desktop Settings and the Node Web UI display these conflicts with
+  formatted local/remote values and a Dismiss action.
 - Post-quality assessment controls are exposed in the desktop Feed and Node Web
   UI (`trust`/`doubt`/`spam` actions stored as signed `assessment` activity,
   separate from content reactions), with counts and self state reflected in
@@ -191,8 +202,8 @@ Implemented in this slice (`0.3.0`):
   `test_retention_api`, `test_retention_sync`, `test_retention_placement`,
   `test_catalog_client`, updated `test_comments_workflow`.
 
-Next milestones:
-
-1. Further retention UI polish (structured per-field override editors and
-   cross-device override conflict display; JSON editors, saved-override lists,
-   edit/clear controls and explainability views are implemented).
+Completed UI polish follow-up: structured per-field override editors (replacing
+the raw override JSON input), human-readable saved-override summaries, and
+cross-device override conflict detection/display/dismissal are implemented in
+both desktop Settings and the Node Web UI; the default policy editor remains
+JSON-backed while per-post/per-author overrides use structured fields.

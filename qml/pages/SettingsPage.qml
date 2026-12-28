@@ -58,6 +58,21 @@ Item {
         }
         return out;
     }
+    readonly property var retentionConflicts: {
+        try {
+            var parsed = JSON.parse(app.retentionSettingsJson || "{}");
+            return Array.isArray(parsed.conflicts) ? parsed.conflicts : [];
+        } catch (e) {
+            return [];
+        }
+    }
+    property string retScopeDraft: "post"
+    property bool retPinDraft: false
+    property bool retStopDraft: false
+    property int retAutoFetchDraft: 0
+    property string retPriorityDraft: ""
+    property string retTtlDraft: ""
+    property string retExpiresDraft: ""
 
     function policyIndex(name) {
         var idx = root.policyValues.indexOf(String(name || ""));
@@ -72,6 +87,155 @@ Item {
     function shortRetentionId(id) {
         var s = String(id || "");
         return s.length > 14 ? s.substring(0, 10) + "…" : s;
+    }
+
+    function retHas(obj, key) {
+        return obj && Object.prototype.hasOwnProperty.call(obj, key);
+    }
+
+    function formatRetentionExpires(sec) {
+        var n = Number(sec || 0);
+        if (!isFinite(n) || n <= 0)
+            return "0";
+        var d = new Date(n * 1000);
+        function p(v) { return v < 10 ? "0" + v : String(v); }
+        return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" +
+                p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+    }
+
+    function parseRetentionExpires(raw) {
+        var s = String(raw || "").trim();
+        if (s.length === 0)
+            return null;
+        if (/^-?\d+$/.test(s))
+            return parseInt(s, 10);
+        var m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/);
+        if (!m)
+            return NaN;
+        var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+                         Number(m[4]), Number(m[5]), 0, 0);
+        if (isNaN(d.getTime()))
+            return NaN;
+        return Math.floor(d.getTime() / 1000);
+    }
+
+    function formatRetentionOverride(value) {
+        var v = value || {};
+        var parts = [];
+        if (v.pin) parts.push("pin");
+        if (v.stop_seeding) parts.push("stop seeding");
+        if (root.retHas(v, "priority"))
+            parts.push("priority " + v.priority);
+        if (root.retHas(v, "auto_fetch"))
+            parts.push("auto-fetch " + (v.auto_fetch ? "on" : "off"));
+        if (root.retHas(v, "ttl_seconds"))
+            parts.push("TTL " + v.ttl_seconds + "s");
+        if (root.retHas(v, "expires_at"))
+            parts.push("expires " + root.formatRetentionExpires(v.expires_at));
+        return parts.length > 0 ? parts.join(" · ") : "(empty)";
+    }
+
+    function formatRetentionOverrideJson(raw) {
+        var s = String(raw || "").trim();
+        if (s.length === 0)
+            return "(none)";
+        try {
+            return root.formatRetentionOverride(JSON.parse(s));
+        } catch (e) {
+            return s;
+        }
+    }
+
+    function formatRetentionConflict(c) {
+        if (!c)
+            return "";
+        var scope = c.scope === "author" ? "Author" : "Post";
+        return scope + " " + root.shortRetentionId(c.id) +
+                " · local: " + root.formatRetentionOverrideJson(c.local_value) +
+                " · remote: " + root.formatRetentionOverrideJson(c.remote_value) +
+                " · " + (c.kept_remote ? "remote value kept"
+                                       : "local value kept");
+    }
+
+    function loadRetentionOverrideForm(value, scope, id) {
+        var v = value || {};
+        root.retScopeDraft = scope === "author" ? "author" : "post";
+        retentionIdField.text = id || "";
+        root.retPinDraft = !!v.pin;
+        root.retStopDraft = !!v.stop_seeding;
+        if (root.retHas(v, "auto_fetch"))
+            root.retAutoFetchDraft = v.auto_fetch ? 1 : 2;
+        else
+            root.retAutoFetchDraft = 0;
+        root.retPriorityDraft = root.retHas(v, "priority")
+                ? String(v.priority) : "";
+        root.retTtlDraft = root.retHas(v, "ttl_seconds")
+                ? String(v.ttl_seconds) : "";
+        root.retExpiresDraft = root.retHas(v, "expires_at")
+                ? root.formatRetentionExpires(v.expires_at) : "";
+    }
+
+    function clearRetentionOverrideForm() {
+        root.retScopeDraft = "post";
+        retentionIdField.text = "";
+        root.retPinDraft = false;
+        root.retStopDraft = false;
+        root.retAutoFetchDraft = 0;
+        root.retPriorityDraft = "";
+        root.retTtlDraft = "";
+        root.retExpiresDraft = "";
+    }
+
+    function saveRetentionOverrideForm() {
+        var id = retentionIdField.text.trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(id)) {
+            app.showToast("Override ID must be 64 hexadecimal characters");
+            return;
+        }
+        var payload = { replace: true };
+        if (root.retPinDraft)
+            payload.pin = true;
+        if (root.retStopDraft)
+            payload.stop_seeding = true;
+        if (root.retAutoFetchDraft === 1)
+            payload.auto_fetch = true;
+        else if (root.retAutoFetchDraft === 2)
+            payload.auto_fetch = false;
+        var pri = String(root.retPriorityDraft || "").trim();
+        if (pri.length > 0) {
+            if (!/^-?\d+$/.test(pri)) {
+                app.showToast("Priority must be an integer");
+                return;
+            }
+            payload.priority = parseInt(pri, 10);
+        }
+        var ttl = String(root.retTtlDraft || "").trim();
+        if (ttl.length > 0) {
+            if (!/^\d+$/.test(ttl)) {
+                app.showToast("TTL seconds must be a non-negative integer");
+                return;
+            }
+            payload.ttl_seconds = parseInt(ttl, 10);
+        }
+        var exp = root.parseRetentionExpires(root.retExpiresDraft);
+        if (exp !== null) {
+            if (isNaN(exp)) {
+                app.showToast("Expiry must be YYYY-MM-DD HH:MM or Unix seconds");
+                return;
+            }
+            payload.expires_at = exp;
+        }
+        app.saveRetentionOverrideJson(root.retScopeDraft, id,
+                                      JSON.stringify(payload));
+    }
+
+    function clearRetentionOverrideFromForm() {
+        var id = retentionIdField.text.trim().toLowerCase();
+        if (!/^[0-9a-f]{64}$/.test(id)) {
+            app.showToast("Override ID must be 64 hexadecimal characters");
+            return;
+        }
+        app.saveRetentionOverrideJson(root.retScopeDraft, id, "{\"clear\":true}");
     }
 
     function formatBytes(value) {
@@ -1794,7 +1958,7 @@ Item {
                             font.weight: Font.DemiBold
                         }
                         InfoTip {
-                            text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or set a per-post or per-author override such as {\"pin\":true}, {\"stop_seeding\":true} or {\"clear\":true}."
+                            text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or use the structured per-post/per-author override editor for pin, stop seeding, auto-fetch, priority, TTL and expiry. Concurrent cross-device override conflicts are shown above the editor and resolved by the newest/deterministic value."
                         }
                     }
                     TextArea {
@@ -1845,50 +2009,234 @@ Item {
                             Accessible.name: "Retention status: " + text
                         }
                     }
+                    Rectangle {
+                        visible: root.retentionConflicts.length > 0
+                        Layout.fillWidth: true
+                        implicitHeight: conflictCol.implicitHeight + 20
+                        radius: 9
+                        color: "#2b2212"
+                        border.width: 1
+                        border.color: theme.amber
+
+                        ColumnLayout {
+                            id: conflictCol
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: 10
+                            spacing: 6
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 8
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: "Cross-device override conflicts (" +
+                                          root.retentionConflicts.length + ")"
+                                    color: theme.amber
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+                                AppButton {
+                                    text: "Dismiss"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Dismiss retention override conflicts"
+                                    onClicked: app.clearRetentionConflicts()
+                                }
+                            }
+                            Repeater {
+                                model: root.retentionConflicts
+                                delegate: Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: root.formatRetentionConflict(modelData)
+                                    color: theme.text
+                                    font.pixelSize: 10
+                                    wrapMode: Text.Wrap
+                                    Accessible.role: Accessible.StaticText
+                                    Accessible.name: "Retention override conflict: " + text
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Structured override editor"
+                        color: theme.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
                     GridLayout {
                         Layout.fillWidth: true
-                        columns: root.narrow ? 1 : 5
-                        columnSpacing: 8
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 10
                         rowSpacing: 8
-                        AppTextField {
-                            id: retentionScopeField
-                            Layout.preferredWidth: root.narrow ? -1 : 90
-                            Layout.fillWidth: root.narrow
-                            text: "post"
-                            placeholderText: "post/author"
-                            accessibleName: "Retention override scope"
+                        Text {
+                            text: "Scope"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        ComboBox {
+                            id: retentionScopeCombo
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: root.narrow ? 9999 : 240
+                            model: ["Post", "Author / OP"]
+                            currentIndex: root.retScopeDraft === "author" ? 1 : 0
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Retention override scope"
+                            onActivated: function(index) {
+                                root.retScopeDraft = index === 1 ? "author" : "post";
+                            }
+                        }
+                        Text {
+                            text: "Target ID"
+                            color: theme.text
+                            font.pixelSize: 12
                         }
                         AppTextField {
                             id: retentionIdField
                             Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            mono: true
                             placeholderText: "64-hex post id or author identity"
                             accessibleName: "Retention override id"
                         }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 14
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPinDraft
+                                accessibleName: "Pin and protect this target"
+                                onToggled: function(value) {
+                                    root.retPinDraft = value;
+                                }
+                            }
+                            Text {
+                                text: "Pin / protect"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retStopDraft
+                                accessibleName: "Stop seeding this target"
+                                onToggled: function(value) {
+                                    root.retStopDraft = value;
+                                }
+                            }
+                            Text {
+                                text: "Stop seeding"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 10
+                        rowSpacing: 8
+                        Text {
+                            text: "Auto-fetch"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        ComboBox {
+                            id: retentionAutoFetchCombo
+                            Layout.fillWidth: true
+                            Layout.maximumWidth: root.narrow ? 9999 : 240
+                            model: ["Inherit default", "On", "Off"]
+                            currentIndex: root.retAutoFetchDraft
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Retention override auto-fetch"
+                            onActivated: function(index) {
+                                root.retAutoFetchDraft = index;
+                            }
+                        }
+                        Text {
+                            text: "Priority (optional)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
                         AppTextField {
-                            id: retentionOverrideField
-                            Layout.preferredWidth: root.narrow ? -1 : 170
-                            Layout.fillWidth: root.narrow
-                            placeholderText: "{\"pin\":true}"
-                            accessibleName: "Retention override JSON"
+                            id: retentionPriorityField
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 240
+                            placeholderText: "Inherit default"
+                            accessibleName: "Retention override priority"
+                            text: root.retPriorityDraft
+                            onTextChanged: {
+                                if (root.retPriorityDraft !== text)
+                                    root.retPriorityDraft = text;
+                            }
                         }
+                        Text {
+                            text: "TTL seconds (optional)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            id: retentionTtlField
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 240
+                            placeholderText: "Inherit default"
+                            accessibleName: "Retention override TTL seconds"
+                            text: root.retTtlDraft
+                            onTextChanged: {
+                                if (root.retTtlDraft !== text)
+                                    root.retTtlDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Expires at (optional)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            id: retentionExpiresField
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 240
+                            placeholderText: "YYYY-MM-DD HH:MM or Unix seconds"
+                            accessibleName: "Retention override expiry"
+                            text: root.retExpiresDraft
+                            onTextChanged: {
+                                if (root.retExpiresDraft !== text)
+                                    root.retExpiresDraft = text;
+                            }
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 8
                         AppButton {
-                            Layout.fillWidth: root.narrow
-                            text: "Apply override"
+                            text: "Save override"
+                            variant: "primary"
                             small: true
-                            accessibleName: "Apply retention override"
-                            onClicked: app.saveRetentionOverrideJson(
-                                retentionScopeField.text, retentionIdField.text,
-                                retentionOverrideField.text)
+                            accessibleName: "Save structured retention override"
+                            onClicked: root.saveRetentionOverrideForm()
                         }
                         AppButton {
-                            Layout.fillWidth: root.narrow
                             text: "Clear override"
                             variant: "ghost"
                             small: true
                             accessibleName: "Clear retention override"
-                            onClicked: app.saveRetentionOverrideJson(
-                                retentionScopeField.text, retentionIdField.text,
-                                "{\"clear\":true}")
+                            onClicked: root.clearRetentionOverrideFromForm()
+                        }
+                        AppButton {
+                            text: "Reset form"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Reset retention override editor"
+                            onClicked: root.clearRetentionOverrideForm()
                         }
                     }
                     Text {
@@ -1907,15 +2255,15 @@ Item {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
                                 text: modelData.scope + " " +
-                                      root.shortRetentionId(modelData.id) + "  " +
-                                      JSON.stringify(modelData.value)
+                                      root.shortRetentionId(modelData.id) + " · " +
+                                      root.formatRetentionOverride(modelData.value)
                                 color: theme.textMuted
                                 font.pixelSize: 10
-                                elide: Text.ElideRight
+                                wrapMode: Text.Wrap
                                 Accessible.role: Accessible.StaticText
                                 Accessible.name: modelData.scope + " override " +
                                                   modelData.id + ": " +
-                                                  JSON.stringify(modelData.value)
+                                                  root.formatRetentionOverride(modelData.value)
                             }
                             AppButton {
                                 text: "Edit"
@@ -1923,12 +2271,8 @@ Item {
                                 small: true
                                 accessibleName: "Edit " + modelData.scope +
                                                 " retention override"
-                                onClicked: {
-                                    retentionScopeField.text = modelData.scope;
-                                    retentionIdField.text = modelData.id;
-                                    retentionOverrideField.text =
-                                        JSON.stringify(modelData.value);
-                                }
+                                onClicked: root.loadRetentionOverrideForm(
+                                    modelData.value, modelData.scope, modelData.id)
                             }
                             AppButton {
                                 text: "Clear"

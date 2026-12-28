@@ -281,10 +281,11 @@ is explicitly enabled for a trusted local relay.
 | GET | `/api/health` | — | Health check (`{"ok":true}`) |
 | GET | `/api/version` | — | Current Peeria Node application version |
 | GET | `/api/version/check` | optional `?force=1` | Best-effort update check using the latest published GitHub Release (`https://api.github.com/repos/antzi/p2pp/releases/latest`) as canonical source of truth; draft/prerelease/assetless releases are not advertised; returns `current_version`, `latest_version`, `update_available`, status, `update_url` and `source_url` (cached 1h per source unless forced; `PEERIA_VERSION_CHECK_URL`/`PEERIA_UPDATE_URL` are test/private-mirror overrides) |
-| GET | `/api/retention` | — | Effective retention policy defaults and per-post/per-author overrides (`retention_policy.json`) |
-| POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities, auto-fetch flags) | Update retention defaults; persisted mode 0600 |
+| GET | `/api/retention` | — | Effective retention policy defaults, per-post/per-author overrides and synced override `conflicts` (`retention_policy.json`) |
+| POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities, auto-fetch flags) | Update retention defaults and clear stale conflicts; persisted mode 0600 |
 | GET | `/api/retention/plan` | optional `?post_id=<64 hex>` | Explainable retention decisions for posts and referenced collections (keep/evict, auto-fetch, reasons, availability hold/deadline, complete/partial replica counts, priority, expiry, completeness, pin state) |
-| POST | `/api/retention/override` | `{"scope":"post"|"author","id":"<64 hex>","pin":true|"stop_seeding":true|"priority":N|"auto_fetch":bool|"ttl_seconds":N|"expires_at":N|"clear":true}` | Set/clear a per-post or per-author retention override |
+| POST | `/api/retention/override` | `{"scope":"post"|"author","id":"<64 hex>","pin":true|"stop_seeding":true|"priority":N|"auto_fetch":bool|"ttl_seconds":N|"expires_at":N|"replace":bool|"clear":true}` | Set/clear a per-post or per-author retention override; `replace:true` replaces all fields (omitted fields are cleared) and clears stale conflicts |
+| POST | `/api/retention/conflicts/clear` | `{}` | Dismiss recorded cross-device retention override conflicts and sync the cleared list |
 | POST | `/api/retention/run` | `{}` | Run retention maintenance now (expiry/stop-seeding eviction, priority-aware pruning, throttled quota-aware auto-fetch) and return the refreshed plan |
 | GET | `/api/retention/inventory` | — | Local/remote owned-device retention inventory summaries (role, bytes/quota, complete/partial/protected counts, retained collections) and aggregate totals |
 | POST | `/api/retention/node` | `{"role":"archive"|"opportunistic"|"limited"}` | Set this node's retention role (persisted mode 0600, synced in own-device inventory; limited skips auto-fetch) |

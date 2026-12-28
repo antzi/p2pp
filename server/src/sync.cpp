@@ -785,17 +785,23 @@ void Node::applySyncStateJson(const std::string &json)
             std::string rerr;
             if (peeria::catalog::parseRetentionSettingsValue(*rv, remote, rerr)) {
                 bool changed = false;
+                bool conflicts_added = false;
                 {
                     std::lock_guard<std::mutex> lock(m_retention_mutex);
-                    if (remote.updated_at > m_retention_settings.updated_at) {
-                        m_retention_settings = remote;
+                    const uint64_t before = m_retention_settings.updated_at;
+                    peeria::catalog::mergeRetentionSettingsSync(
+                        m_retention_settings, remote, m_retention_dirty,
+                        nowUnix(), changed, conflicts_added);
+                    if (remote.updated_at >= before)
+                        m_retention_dirty = false;
+                    if (changed)
                         saveRetentionSettingsLocked();
-                        changed = true;
-                    }
                 }
                 if (changed) {
                     addActivity("settings",
-                                "Retention policy updated by linked device");
+                                conflicts_added
+                                    ? "Retention override conflict recorded; resolved by newest/deterministic rule"
+                                    : "Retention policy updated by linked device");
                     sendOwnStateSync();
                 }
             }

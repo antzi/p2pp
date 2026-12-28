@@ -13,6 +13,21 @@ recommends upgrading when the latest published version is newer.
 
 ## Unreleased
 
+- **Retention UI polish (structured override editor + conflict display):**
+  - Desktop Settings and the Node Web UI now edit per-post/per-author retention
+    overrides with structured fields (scope/target, pin, stop seeding,
+    auto-fetch inherit/on/off, priority, TTL seconds, expiry) instead of raw
+    JSON; saved overrides render as readable summaries and editing populates
+    the fields. The API accepts `replace:true` to replace all override fields
+    (empty replaces clear the entry) while preserving partial-update behavior.
+  - Concurrent offline override changes or equal-revision ties record synced
+    `conflicts` entries (scope, id, local/remote values, timestamps,
+    `kept_remote`), resolve deterministically on ties, propagate to linked
+    devices, display in both UIs with a Dismiss action, and clear on local
+    saves/`POST /api/retention/conflicts/clear`.
+  - Extended `test_retention_policy`, `test_retention_api.py` and
+    `test_retention_sync.py` (including two-device conflict propagation and
+    dismissal).
 - **Live events Node ingest/recording & Web UI playback (post-0.8.0 follow-up):**
   - Peeria Node can host a live broadcast from an external encoder without
     server camera/microphone capture: `POST /api/live/events` creates the signed

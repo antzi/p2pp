@@ -129,6 +129,69 @@ def main() -> int:
               "quota_bytes" in inv.get("aggregate", {}),
               "retention inventory aggregates owned device capacity/roles")
 
+        # Concurrent offline overrides on both sides produce a visible conflict
+        # with local/remote values, newest value kept, propagated and dismissible.
+        conflict_post = "e" * 64
+        device.stop()
+        status, _ = primary.post("/api/retention/override", {
+            "scope": "post", "id": conflict_post, "pin": True})
+        check(status == 200,
+              "primary sets override while delegated device is offline")
+        time.sleep(1.1)
+        device.start()
+        status, _ = device.post("/api/retention/override", {
+            "scope": "post", "id": conflict_post, "stop_seeding": True})
+        check(status == 200,
+              "delegated device sets conflicting override while offline")
+        primary_pk = primary.state()["identity_pk"]
+        device.post("/api/peers/connect", {
+            "pk": primary_pk, "host": "127.0.0.1", "port": primary.tcp})
+
+        def primary_conflict():
+            data = primary.get("/api/retention")[1]
+            for c in data.get("conflicts", []):
+                if c.get("scope") == "post" and c.get("id") == conflict_post:
+                    return data
+            return None
+
+        conflicted = wait_until(
+            primary_conflict, timeout=40,
+            description="cross-device retention override conflict recorded")
+        conflict = next(c for c in conflicted.get("conflicts", [])
+                        if c.get("scope") == "post" and
+                        c.get("id") == conflict_post)
+        check('"pin":true' in conflict.get("local_value", "") and
+              '"stop_seeding":true' in conflict.get("remote_value", "") and
+              conflict.get("kept_remote") is True and
+              conflicted.get("post_overrides", {}).get(
+                  conflict_post, {}).get("stop_seeding") is True,
+              "conflict records both override values and keeps newer remote value")
+
+        def device_conflict():
+            data = device.get("/api/retention")[1]
+            return data if any(
+                c.get("scope") == "post" and c.get("id") == conflict_post
+                for c in data.get("conflicts", [])) else None
+
+        wait_until(device_conflict, timeout=40,
+                   description="retention override conflict propagates to device")
+        check(True, "retention override conflict is visible on linked device")
+
+        status, cleared = primary.post("/api/retention/conflicts/clear", {})
+        check(status == 200 and
+              not any(c.get("id") == conflict_post
+                      for c in cleared.get("conflicts", [])),
+              "primary dismisses retention override conflicts")
+
+        def device_conflict_cleared():
+            data = device.get("/api/retention")[1]
+            return not any(c.get("id") == conflict_post
+                           for c in data.get("conflicts", []))
+
+        wait_until(device_conflict_cleared, timeout=40,
+                   description="conflict dismissal syncs to delegated device")
+        check(True, "retention override conflict dismissal propagates")
+
         print("test_retention_sync: all checks passed")
         return 0
     finally:

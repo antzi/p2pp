@@ -427,7 +427,7 @@ def main() -> int:
           "Android emulator smoke test passed" in read("scripts/test-android-emulator.sh") and
           'logcat -d --pid="$APP_PID"' in read("scripts/test-android-emulator.sh") and
           "readonly property bool narrow" in settings_qml and
-          "columns: root.narrow ? 1 : 5" in settings_qml and
+          "columns: root.narrow ? 1 : 2" in settings_qml and
           "Layout.fillWidth: root.narrow" in settings_qml and
           "identity.seed.enc" in read("scripts/test-android-emulator.sh") and
           "android.permission.POST_NOTIFICATIONS" in read("scripts/test-android-emulator.sh") and

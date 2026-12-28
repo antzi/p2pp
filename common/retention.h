@@ -81,12 +81,25 @@ struct RetentionOverride {
     int64_t expires_at = 0;
 };
 
+struct RetentionConflict {
+    std::string scope; /* post | author */
+    std::string id;
+    std::string field; /* override */
+    std::string local_value;
+    std::string remote_value;
+    uint64_t local_updated_at = 0;
+    uint64_t remote_updated_at = 0;
+    bool kept_remote = false;
+    uint64_t detected_at = 0;
+};
+
 struct RetentionSettings {
     int version = 1;
     uint64_t updated_at = 0;
     RetentionPolicy policy;
     std::map<std::string, RetentionOverride> author_overrides;
     std::map<std::string, RetentionOverride> post_overrides;
+    std::vector<RetentionConflict> conflicts;
 };
 
 struct RetentionPostSignals {
@@ -128,6 +141,8 @@ RetentionPolicy defaultRetentionPolicy();
 RetentionSettings defaultRetentionSettings();
 std::string retentionPolicyToJson(const RetentionPolicy &policy);
 std::string retentionSettingsToJson(const RetentionSettings &settings);
+std::string retentionOverrideToJson(const RetentionOverride &override);
+bool retentionOverrideIsEmpty(const RetentionOverride &override);
 bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
                               std::string &error);
 bool applyRetentionOverrideJson(const json::Value &root,
@@ -137,6 +152,14 @@ bool parseRetentionSettingsValue(const json::Value &root,
                                  RetentionSettings &out, std::string &error);
 bool parseRetentionSettingsJson(const std::string &raw,
                                 RetentionSettings &out, std::string &error);
+/* Merge a synced snapshot into local retention settings. Newer snapshots win;
+   equal timestamps with different policy/overrides use deterministic
+   resolution. Conflicts are recorded in local.conflicts when concurrent local
+   edits are overwritten or tie, and `conflicts_added` reports new entries. */
+bool mergeRetentionSettingsSync(RetentionSettings &local,
+                                const RetentionSettings &remote,
+                                bool local_dirty, uint64_t now,
+                                bool &changed, bool &conflicts_added);
 RetentionDecision evaluateRetention(
     const RetentionPolicy &policy, const RetentionPostSignals &post_signals,
     const RetentionOverride *post_override = nullptr,

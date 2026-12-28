@@ -2298,9 +2298,18 @@ void AppController::applyOwnSyncState(const QByteArray &json)
                 QMetaObject::invokeMethod(this, [this, json]() {
                     m_retentionSettingsJson =
                         QString::fromStdString(json).trimmed();
-                    m_retentionStatus =
-                        QStringLiteral("Retention policy synced from linked device");
+                    QJsonParseError rerr;
+                    const QJsonDocument rdoc = QJsonDocument::fromJson(
+                        m_retentionSettingsJson.toUtf8(), &rerr);
+                    const bool hasConflicts =
+                        rerr.error == QJsonParseError::NoError &&
+                        !rdoc.object().value(QStringLiteral("conflicts"))
+                             .toArray().isEmpty();
+                    m_retentionStatus = hasConflicts
+                        ? QStringLiteral("Retention settings synced from linked device — override conflicts detected")
+                        : QStringLiteral("Retention policy synced from linked device");
                     emit retentionSettingsChanged();
+                    scheduleOwnStateSync();
                 }, Qt::QueuedConnection);
             }
         });
@@ -4509,6 +4518,34 @@ void AppController::saveRetentionOverrideJson(const QString &scope,
                     QStringLiteral("Retention override error: %1").arg(message);
                 emit retentionSettingsChanged();
                 toast(QStringLiteral("Retention override failed: %1").arg(message));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::clearRetentionConflicts()
+{
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    m_core->postCatalogAction([this](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        std::string response, err;
+        const bool ok = catalog.clearRetentionConflictsRequest(response, err);
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(this, [this, ok, message, response]() {
+            if (ok) {
+                m_retentionSettingsJson =
+                    QString::fromStdString(response).trimmed();
+                m_retentionStatus = QStringLiteral("Retention conflicts dismissed");
+                emit retentionSettingsChanged();
+                scheduleOwnStateSync();
+                toast(QStringLiteral("Retention conflicts dismissed"));
+            } else {
+                m_retentionStatus =
+                    QStringLiteral("Retention conflicts error: %1").arg(message);
+                emit retentionSettingsChanged();
+                toast(QStringLiteral("Could not dismiss retention conflicts: %1").arg(message));
             }
         }, Qt::QueuedConnection);
     });

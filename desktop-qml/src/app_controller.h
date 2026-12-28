@@ -324,6 +324,7 @@ public:
     Q_INVOKABLE void saveRetentionOverrideJson(const QString &scope,
                                                const QString &id,
                                                const QString &overrideJson);
+    Q_INVOKABLE void clearRetentionConflicts();
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
     Q_INVOKABLE void moveIdentityToServer(const QString &serverUrl,
                                           const QString &apiToken,

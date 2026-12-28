@@ -66,6 +66,110 @@ void appendOverrideJson(std::ostringstream &out, const RetentionOverride &ov)
     out << "}";
 }
 
+void appendConflictJson(std::ostringstream &out, const RetentionConflict &c)
+{
+    out << "{\"scope\":" << json::quote(c.scope)
+        << ",\"id\":" << json::quote(c.id)
+        << ",\"field\":" << json::quote(c.field)
+        << ",\"local_value\":" << json::quote(c.local_value)
+        << ",\"remote_value\":" << json::quote(c.remote_value)
+        << ",\"local_updated_at\":" << c.local_updated_at
+        << ",\"remote_updated_at\":" << c.remote_updated_at
+        << ",\"kept_remote\":" << (c.kept_remote ? "true" : "false")
+        << ",\"detected_at\":" << c.detected_at << "}";
+}
+
+bool sameConflict(const RetentionConflict &a, const RetentionConflict &b)
+{
+    return a.scope == b.scope && a.id == b.id && a.field == b.field &&
+           a.local_value == b.local_value &&
+           a.remote_value == b.remote_value &&
+           a.kept_remote == b.kept_remote;
+}
+
+void appendConflictIfNew(std::vector<RetentionConflict> &list,
+                         const RetentionConflict &conflict, bool &added)
+{
+    for (const RetentionConflict &existing : list) {
+        if (sameConflict(existing, conflict))
+            return;
+    }
+    list.push_back(conflict);
+    added = true;
+    if (list.size() > 50)
+        list.erase(list.begin(), list.begin() + (list.size() - 50));
+}
+
+std::string retentionCoreFingerprint(const RetentionSettings &settings)
+{
+    std::ostringstream out;
+    out << retentionPolicyToJson(settings.policy) << "|author:{";
+    bool first = true;
+    for (const auto &kv : settings.author_overrides) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(kv.first) << ":";
+        appendOverrideJson(out, kv.second);
+    }
+    out << "}|post:{";
+    first = true;
+    for (const auto &kv : settings.post_overrides) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(kv.first) << ":";
+        appendOverrideJson(out, kv.second);
+    }
+    out << "}";
+    return out.str();
+}
+
+void collectOverrideConflicts(
+    const RetentionSettings &local, const RetentionSettings &remote,
+    bool kept_remote, bool include_local_only, bool include_remote_only,
+    uint64_t now, std::vector<RetentionConflict> &out)
+{
+    auto collectScope = [&](const char *scope,
+                            const std::map<std::string, RetentionOverride> &lm,
+                            const std::map<std::string, RetentionOverride> &rm) {
+        std::vector<std::string> keys;
+        for (const auto &kv : lm) keys.push_back(kv.first);
+        for (const auto &kv : rm) {
+            if (lm.find(kv.first) == lm.end())
+                keys.push_back(kv.first);
+        }
+        std::sort(keys.begin(), keys.end());
+        for (const std::string &key : keys) {
+            const auto lit = lm.find(key);
+            const auto rit = rm.find(key);
+            const std::string lv = lit == lm.end()
+                                       ? std::string()
+                                       : retentionOverrideToJson(lit->second);
+            const std::string rv = rit == rm.end()
+                                       ? std::string()
+                                       : retentionOverrideToJson(rit->second);
+            if (lv == rv)
+                continue;
+            if (lit == lm.end() && !include_remote_only)
+                continue;
+            if (rit == rm.end() && !include_local_only)
+                continue;
+            RetentionConflict c;
+            c.scope = scope;
+            c.id = key;
+            c.field = "override";
+            c.local_value = lv;
+            c.remote_value = rv;
+            c.local_updated_at = local.updated_at;
+            c.remote_updated_at = remote.updated_at;
+            c.kept_remote = kept_remote;
+            c.detected_at = now;
+            out.push_back(std::move(c));
+        }
+    };
+    collectScope("post", local.post_overrides, remote.post_overrides);
+    collectScope("author", local.author_overrides, remote.author_overrides);
+}
+
 bool applyTierJson(const json::Value &root, RetentionTierPolicy &tier,
                    const std::string &label, std::string &error)
 {
@@ -364,8 +468,29 @@ std::string retentionSettingsToJson(const RetentionSettings &settings)
         out << json::quote(kv.first) << ":";
         appendOverrideJson(out, kv.second);
     }
-    out << "}}";
+    out << "},\"conflicts\":[";
+    first = true;
+    for (const RetentionConflict &c : settings.conflicts) {
+        if (!first) out << ",";
+        first = false;
+        appendConflictJson(out, c);
+    }
+    out << "]}";
     return out.str();
+}
+
+std::string retentionOverrideToJson(const RetentionOverride &override)
+{
+    std::ostringstream out;
+    appendOverrideJson(out, override);
+    return out.str();
+}
+
+bool retentionOverrideIsEmpty(const RetentionOverride &override)
+{
+    return !override.pin && !override.stop_seeding &&
+           !override.has_priority && !override.has_auto_fetch &&
+           !override.has_ttl && !override.has_expires_at;
 }
 
 bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
@@ -557,7 +682,137 @@ bool parseRetentionSettingsValue(const json::Value &root,
     if (!parseOverrides("author_overrides", parsed.author_overrides) ||
         !parseOverrides("post_overrides", parsed.post_overrides))
         return false;
+    parsed.conflicts.clear();
+    if (const json::Value *conflicts = root.get("conflicts")) {
+        if (!conflicts->isArray()) {
+            error = "conflicts must be an array";
+            return false;
+        }
+        for (const json::Value &item : conflicts->array) {
+            if (!item.isObject())
+                continue;
+            RetentionConflict c;
+            c.scope = lower(item.getString("scope", ""));
+            if (c.scope != "post" && c.scope != "author")
+                continue;
+            c.id = lower(item.getString("id", ""));
+            if (!isHex(c.id, 64))
+                continue;
+            c.field = item.getString("field", "override");
+            c.local_value = item.getString("local_value", "");
+            c.remote_value = item.getString("remote_value", "");
+            const long long lu = item.getInt("local_updated_at", 0);
+            const long long ru = item.getInt("remote_updated_at", 0);
+            const long long da = item.getInt("detected_at", 0);
+            c.local_updated_at = lu > 0 ? static_cast<uint64_t>(lu) : 0;
+            c.remote_updated_at = ru > 0 ? static_cast<uint64_t>(ru) : 0;
+            c.kept_remote = item.getBool("kept_remote", false);
+            c.detected_at = da > 0 ? static_cast<uint64_t>(da) : 0;
+            bool added = false;
+            appendConflictIfNew(parsed.conflicts, c, added);
+        }
+    }
     out = std::move(parsed);
+    return true;
+}
+
+bool mergeRetentionSettingsSync(RetentionSettings &local,
+                                const RetentionSettings &remote,
+                                bool local_dirty, uint64_t now,
+                                bool &changed, bool &conflicts_added)
+{
+    changed = false;
+    conflicts_added = false;
+    const std::string localFp = retentionCoreFingerprint(local);
+    const std::string remoteFp = retentionCoreFingerprint(remote);
+    const bool coreEqual = localFp == remoteFp;
+
+    if (remote.updated_at > local.updated_at) {
+        std::vector<RetentionConflict> merged = remote.conflicts;
+        bool propagate = false;
+        if (local_dirty && !coreEqual) {
+            std::vector<RetentionConflict> fresh;
+            collectOverrideConflicts(local, remote, true, true, false, now,
+                                     fresh);
+            for (const RetentionConflict &c : fresh) {
+                bool one = false;
+                appendConflictIfNew(merged, c, one);
+                if (one)
+                    propagate = true;
+            }
+        }
+        RetentionSettings next = remote;
+        next.conflicts = std::move(merged);
+        if (propagate) {
+            conflicts_added = true;
+            next.updated_at = std::max(local.updated_at, remote.updated_at) + 1;
+        }
+        local = std::move(next);
+        changed = true;
+        return true;
+    }
+
+    if (remote.updated_at == local.updated_at) {
+        if (coreEqual) {
+            bool added = false;
+            for (const RetentionConflict &c : remote.conflicts) {
+                bool one = false;
+                appendConflictIfNew(local.conflicts, c, one);
+                if (one)
+                    added = true;
+            }
+            if (added) {
+                changed = true;
+                conflicts_added = true;
+            }
+            return true;
+        }
+        const bool remoteWins = remoteFp > localFp;
+        std::vector<RetentionConflict> fresh;
+        collectOverrideConflicts(local, remote, remoteWins, true, true, now,
+                                 fresh);
+        if (remoteWins) {
+            std::vector<RetentionConflict> merged = local.conflicts;
+            bool added = false;
+            for (const RetentionConflict &c : fresh) {
+                bool one = false;
+                appendConflictIfNew(merged, c, one);
+                if (one)
+                    added = true;
+            }
+            for (const RetentionConflict &c : remote.conflicts) {
+                bool one = false;
+                appendConflictIfNew(merged, c, one);
+                if (one)
+                    added = true;
+            }
+            RetentionSettings next = remote;
+            next.conflicts = std::move(merged);
+            next.updated_at =
+                std::max(local.updated_at, remote.updated_at) + 1;
+            local = std::move(next);
+            changed = true;
+            conflicts_added = added;
+            return true;
+        }
+        bool added = false;
+        for (const RetentionConflict &c : fresh) {
+            bool one = false;
+            appendConflictIfNew(local.conflicts, c, one);
+            if (one)
+                added = true;
+        }
+        for (const RetentionConflict &c : remote.conflicts) {
+            bool one = false;
+            appendConflictIfNew(local.conflicts, c, one);
+            if (one)
+                added = true;
+        }
+        local.updated_at = std::max(local.updated_at, remote.updated_at) + 1;
+        changed = true;
+        conflicts_added = added;
+        return true;
+    }
     return true;
 }
 

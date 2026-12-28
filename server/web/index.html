@@ -787,21 +787,36 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">Retention policy</div>
-      <div class="hint">Defaults for seeding decisions and auto-fetch, with per-post/per-author overrides. Use <code>pin</code>, <code>stop_seeding</code>, <code>priority</code>, <code>auto_fetch</code>, <code>ttl_seconds</code>, <code>expires_at</code> or <code>{"clear":true}</code> in the override JSON.</div>
+      <div class="hint">Defaults for seeding decisions and auto-fetch, with structured per-post/per-author overrides for pin, stop seeding, auto-fetch, priority, TTL and expiry. Concurrent cross-device override conflicts are shown below and resolved by the newest/deterministic rule.</div>
       <textarea id="retention-policy-json" class="mono" rows="7" style="width:100%;margin-top:8px" aria-label="Retention policy JSON"></textarea>
       <div class="form-row" style="margin-top:8px">
         <button class="btn primary" data-action="save-retention-policy">Save policy</button>
         <span id="retention-status" class="hint"></span>
       </div>
+      <div class="warning-banner hidden" id="retention-conflicts" style="margin-top:10px" role="status"></div>
       <div class="form-row" style="margin-top:10px">
         <select id="retention-override-scope" aria-label="Override target scope">
           <option value="post">Post</option>
           <option value="author">Author / OP</option>
         </select>
-        <input id="retention-override-id" class="mono" placeholder="64-hex post id or author identity">
-        <input id="retention-override-json" class="mono" placeholder='{"pin":true}'>
+        <input id="retention-override-id" class="mono" placeholder="64-hex post id or author identity" aria-label="Retention override target id">
+      </div>
+      <div class="form-row" style="margin-top:8px;flex-wrap:wrap">
+        <label class="check"><input type="checkbox" id="retention-override-pin"> Pin / protect</label>
+        <label class="check"><input type="checkbox" id="retention-override-stop"> Stop seeding</label>
+        <select id="retention-override-auto-fetch" aria-label="Retention override auto-fetch">
+          <option value="">Auto-fetch: inherit</option>
+          <option value="true">Auto-fetch: on</option>
+          <option value="false">Auto-fetch: off</option>
+        </select>
+        <input id="retention-override-priority" type="number" step="1" placeholder="Priority" style="max-width:120px" aria-label="Retention override priority">
+        <input id="retention-override-ttl" type="number" min="0" step="1" placeholder="TTL seconds" style="max-width:130px" aria-label="Retention override TTL seconds">
+        <input id="retention-override-expires" placeholder="Expires at (YYYY-MM-DD HH:MM or Unix seconds)" style="max-width:280px" aria-label="Retention override expiry">
+      </div>
+      <div class="form-row" style="margin-top:8px">
         <button class="btn" data-action="save-retention-override">Save override</button>
         <button class="btn small" data-action="clear-retention-override">Clear override</button>
+        <button class="btn small" data-action="reset-retention-override">Reset form</button>
       </div>
       <div id="retention-overrides-list" class="muted small" style="margin-top:8px"></div>
       <div class="form-row" style="margin-top:10px">
@@ -3450,6 +3465,139 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }
 
+  function retHas(obj, key) {
+    return !!(obj && Object.prototype.hasOwnProperty.call(obj, key));
+  }
+
+  function formatRetentionExpires(sec) {
+    const n = Number(sec || 0);
+    if (!Number.isFinite(n) || n <= 0)
+      return "0";
+    const d = new Date(n * 1000);
+    function p(v) { return v < 10 ? "0" + v : String(v); }
+    return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" +
+      p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes());
+  }
+
+  function parseRetentionExpires(raw) {
+    const s = String(raw || "").trim();
+    if (!s.length)
+      return null;
+    if (/^-?\d+$/.test(s))
+      return parseInt(s, 10);
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})$/);
+    if (!m)
+      return NaN;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]),
+      Number(m[4]), Number(m[5]), 0, 0);
+    if (Number.isNaN(d.getTime()))
+      return NaN;
+    return Math.floor(d.getTime() / 1000);
+  }
+
+  function formatRetentionOverride(value) {
+    const v = value || {};
+    const parts = [];
+    if (v.pin) parts.push("pin");
+    if (v.stop_seeding) parts.push("stop seeding");
+    if (retHas(v, "priority"))
+      parts.push("priority " + v.priority);
+    if (retHas(v, "auto_fetch"))
+      parts.push("auto-fetch " + (v.auto_fetch ? "on" : "off"));
+    if (retHas(v, "ttl_seconds"))
+      parts.push("TTL " + v.ttl_seconds + "s");
+    if (retHas(v, "expires_at"))
+      parts.push("expires " + formatRetentionExpires(v.expires_at));
+    return parts.length ? parts.join(" · ") : "(empty)";
+  }
+
+  function formatRetentionOverrideJson(raw) {
+    const s = String(raw || "").trim();
+    if (!s.length)
+      return "(none)";
+    try { return formatRetentionOverride(JSON.parse(s)); }
+    catch (e) { return s; }
+  }
+
+  function formatRetentionConflict(c) {
+    if (!c) return "";
+    const scope = c.scope === "author" ? "Author" : "Post";
+    const id = String(c.id || "");
+    const shortId = id.length > 14 ? id.substring(0, 10) + "…" : id;
+    return scope + " " + shortId +
+      " · local: " + formatRetentionOverrideJson(c.local_value) +
+      " · remote: " + formatRetentionOverrideJson(c.remote_value) +
+      " · " + (c.kept_remote ? "remote value kept" : "local value kept");
+  }
+
+  function resetRetentionOverrideForm() {
+    if ($("retention-override-scope")) $("retention-override-scope").value = "post";
+    if ($("retention-override-id")) $("retention-override-id").value = "";
+    if ($("retention-override-pin")) $("retention-override-pin").checked = false;
+    if ($("retention-override-stop")) $("retention-override-stop").checked = false;
+    if ($("retention-override-auto-fetch"))
+      $("retention-override-auto-fetch").value = "";
+    if ($("retention-override-priority")) $("retention-override-priority").value = "";
+    if ($("retention-override-ttl")) $("retention-override-ttl").value = "";
+    if ($("retention-override-expires")) $("retention-override-expires").value = "";
+  }
+
+  function loadRetentionOverrideForm(item) {
+    if (!item) return;
+    if ($("retention-override-scope")) $("retention-override-scope").value = item.scope;
+    if ($("retention-override-id")) $("retention-override-id").value = item.id;
+    const v = item.value || {};
+    if ($("retention-override-pin")) $("retention-override-pin").checked = !!v.pin;
+    if ($("retention-override-stop")) $("retention-override-stop").checked = !!v.stop_seeding;
+    if ($("retention-override-auto-fetch"))
+      $("retention-override-auto-fetch").value =
+        retHas(v, "auto_fetch") ? (v.auto_fetch ? "true" : "false") : "";
+    if ($("retention-override-priority"))
+      $("retention-override-priority").value =
+        retHas(v, "priority") ? String(v.priority) : "";
+    if ($("retention-override-ttl"))
+      $("retention-override-ttl").value =
+        retHas(v, "ttl_seconds") ? String(v.ttl_seconds) : "";
+    if ($("retention-override-expires"))
+      $("retention-override-expires").value =
+        retHas(v, "expires_at") ? formatRetentionExpires(v.expires_at) : "";
+  }
+
+  function buildRetentionOverridePayload() {
+    const scope = ($("retention-override-scope") || {}).value || "post";
+    const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(id))
+      throw new Error("Override ID must be 64 hexadecimal characters");
+    const payload = { scope: scope, id: id, replace: true };
+    if ($("retention-override-pin") && $("retention-override-pin").checked)
+      payload.pin = true;
+    if ($("retention-override-stop") && $("retention-override-stop").checked)
+      payload.stop_seeding = true;
+    const af = ($("retention-override-auto-fetch") || {}).value || "";
+    if (af === "true") payload.auto_fetch = true;
+    else if (af === "false") payload.auto_fetch = false;
+    const pri = (($("retention-override-priority") || {}).value || "").trim();
+    if (pri.length) {
+      if (!/^-?\d+$/.test(pri))
+        throw new Error("Priority must be an integer");
+      payload.priority = parseInt(pri, 10);
+    }
+    const ttl = (($("retention-override-ttl") || {}).value || "").trim();
+    if (ttl.length) {
+      if (!/^\d+$/.test(ttl))
+        throw new Error("TTL seconds must be a non-negative integer");
+      payload.ttl_seconds = parseInt(ttl, 10);
+    }
+    const expRaw = (($("retention-override-expires") || {}).value || "").trim();
+    const exp = parseRetentionExpires(expRaw);
+    if (exp !== null) {
+      if (Number.isNaN(exp))
+        throw new Error("Expiry must be YYYY-MM-DD HH:MM or Unix seconds");
+      payload.expires_at = exp;
+    }
+    return payload;
+  }
+
   async function refreshRetentionSettings() {
     try {
       const results = await Promise.all([
@@ -3468,6 +3616,24 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         status.textContent = Object.keys(po).length + " post override(s), " +
           Object.keys(ao).length + " author override(s)";
       }
+      const conflictsEl = $("retention-conflicts");
+      if (conflictsEl) {
+        const conflicts = Array.isArray(retentionSettingsData.conflicts)
+          ? retentionSettingsData.conflicts : [];
+        if (!conflicts.length) {
+          conflictsEl.classList.add("hidden");
+          conflictsEl.innerHTML = "";
+        } else {
+          conflictsEl.classList.remove("hidden");
+          conflictsEl.innerHTML =
+            '<div class="form-row"><b>Cross-device override conflicts (' +
+            conflicts.length + ')</b>' +
+            '<button class="btn small" data-action="clear-retention-conflicts">Dismiss</button></div>' +
+            conflicts.map(function (c) {
+              return '<div class="muted small">' + esc(formatRetentionConflict(c)) + '</div>';
+            }).join("");
+        }
+      }
       retentionOverrideItems = [];
       Object.keys(po).forEach(function (id) {
         retentionOverrideItems.push({ scope: "post", id: id, value: po[id] });
@@ -3483,7 +3649,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           ovList.innerHTML = retentionOverrideItems.map(function (item, idx) {
             return '<div class="form-row" style="margin-top:4px">\n' +
               '<span class="mono" style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
-              esc(item.scope + " " + item.id + " " + JSON.stringify(item.value)) + '</span>' +
+              esc(item.scope + " " + item.id + " · " + formatRetentionOverride(item.value)) + '</span>' +
               '<button class="btn small" data-action="edit-retention-override" data-index="' + idx + '">Edit</button>' +
               '<button class="btn small" data-action="clear-retention-override-item" data-index="' + idx + '">Clear</button>' +
               '</div>';
@@ -4649,10 +4815,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const idx = Number(el.getAttribute("data-index"));
       const item = retentionOverrideItems[idx];
       if (!item) return;
-      if ($("retention-override-scope")) $("retention-override-scope").value = item.scope;
-      if ($("retention-override-id")) $("retention-override-id").value = item.id;
-      if ($("retention-override-json"))
-        $("retention-override-json").value = JSON.stringify(item.value);
+      loadRetentionOverrideForm(item);
+    } else if (action === "reset-retention-override") {
+      resetRetentionOverrideForm();
+    } else if (action === "clear-retention-conflicts") {
+      try {
+        retentionSettingsData = await postJson("/api/retention/conflicts/clear", {});
+        showToast("Retention conflicts dismissed");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention conflicts dismiss failed", true); }
     } else if (action === "clear-retention-override-item") {
       const idx = Number(el.getAttribute("data-index"));
       const item = retentionOverrideItems[idx];
@@ -4684,14 +4855,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention role failed", true); }
     } else if (action === "save-retention-override") {
-      const scope = ($("retention-override-scope") || {}).value || "post";
-      const id = (($("retention-override-id") || {}).value || "").trim().toLowerCase();
-      const raw = (($("retention-override-json") || {}).value || "").trim();
       let parsed;
-      try { parsed = JSON.parse(raw || "{}"); }
-      catch (e) { showToast("Invalid override JSON", true); return; }
-      parsed.scope = scope;
-      parsed.id = id;
+      try { parsed = buildRetentionOverridePayload(); }
+      catch (e) { showToast(e.message || "Invalid override fields", true); return; }
       try {
         retentionSettingsData = await postJson("/api/retention/override", parsed);
         showToast("Retention override saved");

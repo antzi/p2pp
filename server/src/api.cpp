@@ -3440,6 +3440,13 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         node.addActivity("settings", "Retention override updated");
         return jsonResponse(200, response);
     }
+    if (path == "/api/retention/conflicts/clear" && method == "POST") {
+        std::string response, err;
+        if (!node.clearRetentionConflictsRequest(response, err))
+            return jsonError(500, err);
+        node.addActivity("settings", "Retention override conflicts dismissed");
+        return jsonResponse(200, response);
+    }
     if (path == "/api/retention/run" && method == "POST") {
         node.runRetentionMaintenance();
         return jsonResponse(200, node.retentionPlanJson(""));

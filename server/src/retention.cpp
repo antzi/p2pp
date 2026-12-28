@@ -197,10 +197,12 @@ bool Node::applyRetentionPolicyRequest(const std::string &raw,
     }
     if (!peeria::catalog::applyRetentionPolicyJson(body, updated.policy, error))
         return false;
+    updated.conflicts.clear();
     updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
         saveRetentionSettingsLocked();
     }
     if (!m_cfg.companion_enabled)
@@ -237,22 +239,51 @@ bool Node::applyRetentionOverrideRequest(const std::string &raw,
     }
     auto &overrides = scope == "post" ? updated.post_overrides
                                       : updated.author_overrides;
+    const bool replace = body.getBool("replace", false);
     peeria::catalog::RetentionOverride ov;
     auto existing = overrides.find(id);
-    if (existing != overrides.end())
+    if (!replace && existing != overrides.end())
         ov = existing->second;
     bool cleared = false;
     if (!peeria::catalog::applyRetentionOverrideJson(body, ov, cleared, error))
         return false;
+    if (!cleared && replace && peeria::catalog::retentionOverrideIsEmpty(ov))
+        cleared = true;
     if (cleared) {
         overrides.erase(id);
     } else {
         overrides[id] = ov;
     }
+    updated.conflicts.clear();
     updated.updated_at = std::max<uint64_t>(static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
     {
         std::lock_guard<std::mutex> lock(m_retention_mutex);
         m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
+        saveRetentionSettingsLocked();
+    }
+    if (!m_cfg.companion_enabled)
+        syncOwnDevices();
+    response_json = retentionSettingsJson();
+    return true;
+}
+
+bool Node::clearRetentionConflictsRequest(std::string &response_json,
+                                          std::string &error)
+{
+    error.clear();
+    peeria::catalog::RetentionSettings updated;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        updated = m_retention_settings;
+    }
+    updated.conflicts.clear();
+    updated.updated_at = std::max<uint64_t>(
+        static_cast<uint64_t>(std::time(nullptr)), updated.updated_at + 1);
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_settings = std::move(updated);
+        m_retention_dirty = true;
         saveRetentionSettingsLocked();
     }
     if (!m_cfg.companion_enabled)

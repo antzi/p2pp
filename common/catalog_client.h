@@ -152,6 +152,8 @@ public:
     bool applyRetentionOverrideRequest(const std::string &raw,
                                        std::string &response_json,
                                        std::string &error);
+    bool clearRetentionConflictsRequest(std::string &response_json,
+                                        std::string &error);
     bool applyRetentionSettingsSyncJson(const std::string &raw, bool &changed,
                                         std::string &error);
     bool retentionShouldAutoFetch(const std::string &post_id,
@@ -362,6 +364,7 @@ private:
     std::map<std::string, uint64_t> m_channel_manifest_requested;
     mutable std::mutex m_retention_mutex;
     RetentionSettings m_retention_settings;
+    bool m_retention_dirty = false;
     LiveSeedSettings m_live_seed_settings;
     live::LiveChunkStore m_live_chunks;
     std::set<std::string> m_live_watching;

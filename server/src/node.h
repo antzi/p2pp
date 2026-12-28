@@ -365,6 +365,8 @@ public:
     bool applyRetentionOverrideRequest(const std::string &raw,
                                        std::string &response_json,
                                        std::string &error);
+    bool clearRetentionConflictsRequest(std::string &response_json,
+                                        std::string &error);
     bool retentionShouldAutoFetch(const std::string &post_id,
                                   const std::string &action) const;
     std::string retentionPlanJson(const std::string &post_id = "");
@@ -1144,6 +1146,7 @@ private:
     std::mutex m_catalog_publish_mutex;
     mutable std::mutex m_retention_mutex;
     peeria::catalog::RetentionSettings m_retention_settings;
+    bool m_retention_dirty = false;
     mutable std::mutex m_ai_mutex;
     peeria::ai::AiConfig m_ai_config;
     std::deque<uint64_t> m_ai_request_times;

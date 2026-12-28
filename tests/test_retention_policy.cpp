@@ -58,6 +58,91 @@ int main()
               parsed.post_overrides.begin()->second.pin,
           "settings JSON preserves policy and overrides");
 
+    // Structured override helpers (explicit false auto_fetch must be kept).
+    RetentionOverride replace_ov;
+    CHECK(retentionOverrideIsEmpty(replace_ov),
+          "empty override helper detects no fields");
+    replace_ov.set = true;
+    replace_ov.has_auto_fetch = true;
+    replace_ov.auto_fetch = false;
+    CHECK(!retentionOverrideIsEmpty(replace_ov) &&
+              retentionOverrideToJson(replace_ov) ==
+                  "{\"auto_fetch\":false}",
+          "override JSON preserves explicit false auto_fetch");
+
+    // Cross-device override conflict merge and serialization.
+    const std::string conflict_id(64, 'c');
+    RetentionSettings local = defaultRetentionSettings();
+    local.updated_at = 100;
+    RetentionOverride local_ov;
+    local_ov.set = true;
+    local_ov.pin = true;
+    local.post_overrides[conflict_id] = local_ov;
+    RetentionSettings remote = defaultRetentionSettings();
+    remote.updated_at = 105;
+    RetentionOverride remote_ov;
+    remote_ov.set = true;
+    remote_ov.stop_seeding = true;
+    remote.post_overrides[conflict_id] = remote_ov;
+    bool changed = false;
+    bool conflicts_added = false;
+    CHECK(mergeRetentionSettingsSync(local, remote, false, 1000, changed,
+                                     conflicts_added) &&
+              changed && !conflicts_added &&
+              local.post_overrides[conflict_id].stop_seeding &&
+              local.conflicts.empty(),
+          "newer clean sync adopts remote override without false conflict");
+    RetentionSettings local_dirty = defaultRetentionSettings();
+    local_dirty.updated_at = 200;
+    local_dirty.post_overrides[conflict_id] = local_ov;
+    RetentionSettings remote_dirty = defaultRetentionSettings();
+    remote_dirty.updated_at = 205;
+    remote_dirty.post_overrides[conflict_id] = remote_ov;
+    changed = conflicts_added = false;
+    CHECK(mergeRetentionSettingsSync(local_dirty, remote_dirty, true, 2000,
+                                     changed, conflicts_added) &&
+              changed && conflicts_added &&
+              local_dirty.updated_at == 206 &&
+              local_dirty.post_overrides[conflict_id].stop_seeding &&
+              local_dirty.conflicts.size() == 1 &&
+              local_dirty.conflicts[0].kept_remote &&
+              local_dirty.conflicts[0].local_value == "{\"pin\":true}" &&
+              local_dirty.conflicts[0].remote_value ==
+                  "{\"stop_seeding\":true}",
+          "dirty local override overwritten by newer device records conflict");
+    RetentionSettings conflict_parsed;
+    CHECK(parseRetentionSettingsJson(retentionSettingsToJson(local_dirty),
+                                     conflict_parsed, err) &&
+              conflict_parsed.conflicts.size() == 1 &&
+              conflict_parsed.conflicts[0].id == conflict_id &&
+              conflict_parsed.conflicts[0].remote_updated_at == 205 &&
+              conflict_parsed.post_overrides[conflict_id].stop_seeding,
+          "retention conflict round-trips through settings JSON");
+    RetentionSettings tie_a = defaultRetentionSettings();
+    tie_a.updated_at = 300;
+    tie_a.post_overrides[conflict_id] = local_ov;
+    RetentionSettings tie_b = defaultRetentionSettings();
+    tie_b.updated_at = 300;
+    RetentionOverride tie_other;
+    tie_other.set = true;
+    tie_other.has_priority = true;
+    tie_other.priority = 7;
+    tie_b.post_overrides[conflict_id] = tie_other;
+    changed = conflicts_added = false;
+    CHECK(mergeRetentionSettingsSync(tie_a, tie_b, true, 3000, changed,
+                                     conflicts_added) &&
+              changed && conflicts_added && tie_a.updated_at == 301 &&
+              tie_a.conflicts.size() == 1 &&
+              tie_a.post_overrides[conflict_id].priority == 7,
+          "equal-timestamp override tie resolves deterministically and records conflict");
+    changed = conflicts_added = false;
+    CHECK(mergeRetentionSettingsSync(tie_b, tie_a, true, 3000, changed,
+                                     conflicts_added) &&
+              changed && tie_b.updated_at == 301 &&
+              tie_b.post_overrides[conflict_id].priority == 7 &&
+              !tie_b.conflicts.empty(),
+          "tie winner propagates deterministically to other device");
+
     // Own posts are indefinite and auto-fetched.
     RetentionPostSignals sig = base;
     sig.author_relation = RetentionRelation::Own;
