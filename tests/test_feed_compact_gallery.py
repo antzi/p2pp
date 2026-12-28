@@ -93,6 +93,29 @@ def main() -> int:
           "signal activated()" in thumb and
           "kindLabel()" in thumb,
           "gallery thumbnail is accessible/keyboard-clickable and reuses MediaThumb")
+
+    media_view = read("qml/components/MediaView.qml")
+    media_thumb = read("qml/components/MediaThumb.qml")
+    controller_cpp = read("desktop-qml/src/app_controller.cpp")
+    check("function refreshVideoPoster()" in media_view and
+          "onVideoPosterReady" in media_view and
+          "posterUrl: root.videoPoster" in media_view,
+          "MediaView video poster updates asynchronously when posterReady fires")
+    check("function refreshVideoPoster()" in viewer and
+          "onVideoPosterReady" in viewer and
+          "posterUrl: root.videoPoster" in viewer,
+          "MediaGalleryViewer video poster updates asynchronously when posterReady fires")
+    check("posterImageReady" in media_thumb and
+          "onMediaChanged: refreshPoster()" in media_thumb and
+          "status === Image.Ready" in media_thumb,
+          "MediaThumb keeps video placeholder until cached poster image loads")
+    check("embeddedDetailCard.embeddedMedia" in detail and
+          "mediaGalleryViewer.openGallery(\n" in detail,
+          "detailed post dialog renders shared-post media previews")
+    check("loadPostSharePreview(const QVariantMap &post," in controller_cpp and
+          "posters->posterPathForFile(path)" in controller_cpp and
+          "buildPostShareCardImage(info, post, m_posters)" in controller_cpp,
+          "shared post card reuses cached video posters as preview images")
     print("test_feed_compact_gallery: all checks passed")
     return 0
 

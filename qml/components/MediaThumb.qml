@@ -12,6 +12,7 @@ Rectangle {
     property var media: ({})
     property int size: 56
     property string posterUrl: ""
+    property bool posterImageReady: false
 
     readonly property string kind: (media && media.kind) ? media.kind : "file"
     readonly property string fileUrl: (media && media.fileUrl) ? media.fileUrl : ""
@@ -27,7 +28,9 @@ Rectangle {
     }
     readonly property bool hasMedia: !!(media && (media.infohash || media.name || fileUrl))
     readonly property bool imageShown: kind === "image" && available && fileUrl.length > 0
-    readonly property bool videoPosterShown: kind === "video" && available && posterUrl.length > 0
+    readonly property bool videoPosterAvailable: kind === "video" && available &&
+                                                 posterUrl.length > 0
+    readonly property bool videoPosterShown: videoPosterAvailable && posterImageReady
     readonly property bool textShown: kind === "text" && available
 
     Accessible.role: Accessible.Graphic
@@ -50,24 +53,32 @@ Rectangle {
         return extLabel();
     }
 
+    function applyPosterUrl(url) {
+        if (url === posterUrl)
+            return;
+        posterUrl = url;
+        posterImageReady = false;
+    }
+
     function refreshPoster() {
         if (kind === "video" && available && fileUrl.length > 0 && typeof app !== "undefined")
-            posterUrl = app.videoPosterUrl(fileUrl) || "";
+            applyPosterUrl(app.videoPosterUrl(fileUrl) || "");
         else
-            posterUrl = "";
+            applyPosterUrl("");
     }
 
     Component.onCompleted: refreshPoster()
     onKindChanged: refreshPoster()
     onFileUrlChanged: refreshPoster()
     onAvailableChanged: refreshPoster()
+    onMediaChanged: refreshPoster()
 
     Connections {
         target: typeof app !== "undefined" ? app : null
         function onVideoPosterReady(source, url) {
             if (root.kind === "video" && url.length > 0 &&
                 (source === root.fileUrl || source === root.filePath))
-                root.posterUrl = url;
+                root.applyPosterUrl(url);
         }
     }
 
@@ -91,15 +102,24 @@ Rectangle {
         sourceSize: Qt.size(Math.ceil(root.size * 2), Math.ceil(root.size * 2))
     }
 
-    /* Cached video poster frame (generated once, small JPEG) */
+    /* Cached video poster frame (generated once, small JPEG). Keep the
+       placeholder badge visible until the poster image is actually loaded so
+       a pending/failed load never leaves a blank tile. */
     Image {
-        visible: root.videoPosterShown
+        visible: root.videoPosterAvailable
+        opacity: root.posterImageReady ? 1 : 0
         anchors.fill: parent
         source: visible ? root.posterUrl : ""
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
         cache: false
         sourceSize: Qt.size(Math.ceil(root.size * 2), Math.ceil(root.size * 2))
+        onStatusChanged: {
+            if (status === Image.Ready)
+                root.posterImageReady = true;
+            else if (status === Image.Error || status === Image.Null)
+                root.posterImageReady = false;
+        }
     }
 
     /* Text file preview */

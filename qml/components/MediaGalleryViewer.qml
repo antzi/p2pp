@@ -13,6 +13,7 @@ Dialog {
     property int currentIndex: 0
     property string senderPk: ""
     property real zoom: 1.0
+    property string videoPoster: ""
 
     readonly property int count: mediaItems ? mediaItems.length : 0
     readonly property var currentMedia: (count > 0 && currentIndex >= 0 &&
@@ -66,6 +67,15 @@ Dialog {
         zoom = 1.0;
         if (n > 0)
             open();
+        refreshVideoPoster();
+    }
+
+    function refreshVideoPoster() {
+        if (root.showVideo && root.currentAvailable &&
+            root.currentFileUrl.length > 0 && typeof app !== "undefined")
+            root.videoPoster = app.videoPosterUrl(root.currentFileUrl) || "";
+        else
+            root.videoPoster = "";
     }
 
     function previous() {
@@ -80,16 +90,39 @@ Dialog {
         root.currentIndex = (root.currentIndex + 1) % root.count;
     }
 
-    function kindLabel() {
-        if (root.currentKind === "image") return "Image";
-        if (root.currentKind === "video") return "Video";
-        if (root.currentKind === "audio") return "Audio";
-        if (root.currentKind === "text") return "Text";
+    function kindLabelFor(kind) {
+        if (kind === "image") return "Image";
+        if (kind === "video") return "Video";
+        if (kind === "audio") return "Audio";
+        if (kind === "text") return "Text";
         return "File";
     }
 
-    onCurrentIndexChanged: root.zoom = 1.0
-    onVisibleChanged: if (!visible) root.zoom = 1.0
+    function kindLabel() {
+        return root.kindLabelFor(root.currentKind);
+    }
+
+    onCurrentIndexChanged: {
+        root.zoom = 1.0;
+        root.refreshVideoPoster();
+    }
+    onVisibleChanged: {
+        if (!visible)
+            root.zoom = 1.0;
+        root.refreshVideoPoster();
+    }
+    onShowVideoChanged: root.refreshVideoPoster()
+    onCurrentFileUrlChanged: root.refreshVideoPoster()
+    Component.onCompleted: refreshVideoPoster()
+
+    Connections {
+        target: typeof app !== "undefined" ? app : null
+        function onVideoPosterReady(source, url) {
+            if (root.showVideo && url.length > 0 &&
+                (source === root.currentFileUrl || source === root.currentFilePath))
+                root.videoPoster = url;
+        }
+    }
 
     Shortcut {
         sequence: "Left"
@@ -213,9 +246,7 @@ Dialog {
                     anchors.fill: parent
                     anchors.margins: 10
                     source: root.showVideo ? root.mediaSource : ""
-                    posterUrl: root.showVideo && root.currentAvailable
-                               ? (app.videoPosterUrl(root.currentFileUrl) || "")
-                               : ""
+                    posterUrl: root.videoPoster
                     name: root.currentName
                     autoPlay: root.showVideo
                     allowFullscreen: false

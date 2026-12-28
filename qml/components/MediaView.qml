@@ -8,12 +8,15 @@ Item {
     property bool compact: false
     property bool imageClickable: true
     property bool mediaActivated: false
+    property string videoPoster: ""
     signal openImage(string src, string name)
     signal requestVideoFullscreen(string src, string name, string posterUrl)
 
     readonly property string kind: (media && media.kind) ? media.kind : "file"
     readonly property bool available: media ? !!media.available : false
     readonly property string mediaName: media && media.name ? media.name : ""
+    readonly property string videoFileUrl: (media && media.fileUrl) ? media.fileUrl : ""
+    readonly property string videoFilePath: (media && media.filePath) ? media.filePath : ""
     readonly property bool streamable: !!(media && media.streamUrl && media.streamUrl.length > 0 &&
                                           (kind === "video" || kind === "audio"))
     readonly property bool canPlayStream: streamable && !available
@@ -46,6 +49,29 @@ Item {
         var i = 0;
         while (n >= 1024 && i < units.length - 1) { n /= 1024; i++; }
         return (i === 0 ? n : n.toFixed(1)) + " " + units[i];
+    }
+
+    function refreshVideoPoster() {
+        if (root.kind === "video" && root.available &&
+            root.videoFileUrl.length > 0 && typeof app !== "undefined")
+            root.videoPoster = app.videoPosterUrl(root.videoFileUrl) || "";
+        else
+            root.videoPoster = "";
+    }
+
+    Component.onCompleted: refreshVideoPoster()
+    onKindChanged: refreshVideoPoster()
+    onAvailableChanged: refreshVideoPoster()
+    onVideoFileUrlChanged: refreshVideoPoster()
+    onMediaChanged: refreshVideoPoster()
+
+    Connections {
+        target: typeof app !== "undefined" ? app : null
+        function onVideoPosterReady(source, url) {
+            if (root.kind === "video" && url.length > 0 &&
+                (source === root.videoFileUrl || source === root.videoFilePath))
+                root.videoPoster = url;
+        }
     }
 
     function placeholderText() {
@@ -123,9 +149,9 @@ Item {
         name: root.mediaName
         autoPlay: root.kind === "video" && !root.available && root.mediaActivated
         accessibleName: "Video: " + root.mediaName
-        posterUrl: root.available && root.media.fileUrl && typeof app !== "undefined"
-                    ? (app.videoPosterUrl(root.media.fileUrl) || "") : ""
-        onFullscreenRequested: root.requestVideoFullscreen(source, root.mediaName, posterUrl)
+        posterUrl: root.videoPoster
+        onFullscreenRequested: root.requestVideoFullscreen(source, root.mediaName,
+                                                           root.videoPoster)
     }
 
     /* Click-to-play card while a catalog video still downloads from peers */

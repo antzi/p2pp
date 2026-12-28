@@ -1143,7 +1143,8 @@ void AppController::shareContactCard()
 #endif
 }
 
-static QImage loadPostSharePreview(const QVariantMap &post)
+static QImage loadPostSharePreview(const QVariantMap &post,
+                                   VideoPosterCache *posters)
 {
     if (!post.isEmpty()) {
         const QVariantList links = post.value(QStringLiteral("links")).toList();
@@ -1163,8 +1164,8 @@ static QImage loadPostSharePreview(const QVariantMap &post)
         const QVariantList media = post.value(QStringLiteral("media")).toList();
         for (const QVariant &v : media) {
             const QVariantMap m = v.toMap();
-            if (m.value(QStringLiteral("kind")).toString() != QLatin1String("image") ||
-                !m.value(QStringLiteral("available")).toBool())
+            const QString kind = m.value(QStringLiteral("kind")).toString();
+            if (!m.value(QStringLiteral("available")).toBool())
                 continue;
             QString path = m.value(QStringLiteral("filePath")).toString();
             if (path.isEmpty()) {
@@ -1172,10 +1173,21 @@ static QImage loadPostSharePreview(const QVariantMap &post)
                 if (fileUrl.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
                     path = QUrl(fileUrl).toLocalFile();
             }
-            if (!path.isEmpty() && QFileInfo(path).isFile()) {
+            if (path.isEmpty() || !QFileInfo(path).isFile())
+                continue;
+            if (kind == QLatin1String("image")) {
                 QImage img(path);
                 if (!img.isNull())
                     return img;
+            } else if (kind == QLatin1String("video") && posters) {
+                // Only reuse an already-cached poster thumbnail; never start
+                // asynchronous extraction just to render a share card.
+                const QString posterPath = posters->posterPathForFile(path);
+                if (!posterPath.isEmpty() && QFileInfo(posterPath).isFile()) {
+                    QImage img(posterPath);
+                    if (!img.isNull())
+                        return img;
+                }
             }
         }
     }
@@ -1183,7 +1195,8 @@ static QImage loadPostSharePreview(const QVariantMap &post)
 }
 
 static QImage buildPostShareCardImage(const QVariantMap &info,
-                                      const QVariantMap &post)
+                                      const QVariantMap &post,
+                                      VideoPosterCache *posters)
 {
     return peeria_share::renderPostCard(
         info.value(QStringLiteral("authorName")).toString(),
@@ -1192,7 +1205,7 @@ static QImage buildPostShareCardImage(const QVariantMap &info,
         info.value(QStringLiteral("timestampText")).toString(),
         info.value(QStringLiteral("uri")).toString(),
         info.value(QStringLiteral("downloadUrl")).toString(),
-        loadPostSharePreview(post));
+        loadPostSharePreview(post, posters));
 }
 
 QVariantMap AppController::postShareInfo(const QString &postId) const
@@ -1281,7 +1294,7 @@ bool AppController::savePostShareCardTo(const QString &postId,
     if (QFileInfo(target).suffix().isEmpty())
         target += QStringLiteral(".png");
     const QVariantMap post = postDetail(info.value(QStringLiteral("postId")).toString());
-    const QImage card = buildPostShareCardImage(info, post);
+    const QImage card = buildPostShareCardImage(info, post, m_posters);
     if (card.isNull() || !peeria_share::saveQrSharePng(card, target)) {
         toast(QStringLiteral("Could not create post share card"));
         return false;
@@ -1302,7 +1315,7 @@ void AppController::sharePostCard(const QString &postId)
     }
     const QString cleanId = info.value(QStringLiteral("postId")).toString();
     const QVariantMap post = postDetail(cleanId);
-    const QImage card = buildPostShareCardImage(info, post);
+    const QImage card = buildPostShareCardImage(info, post, m_posters);
     if (card.isNull()) {
         toast(QStringLiteral("Could not create post share card"));
         return;
