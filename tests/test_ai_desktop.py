@@ -78,9 +78,15 @@ def main() -> int:
           "desktop AI context is loaded only from selected local post/comments and explicit chat data")
     check("aiConversationExcerpt" in app_cpp and
           "Conversation with " in app_cpp and
+          "aiConversationMessages" in app_h and
+          "aiConversationMessages" in app_cpp and
+          "aiSelectedMessagesExcerpt" in app_h and
+          "aiSelectedMessagesExcerpt" in app_cpp and
+          "aiContactContext" in app_h and
+          "aiContactContext" in app_cpp and
           "aiInsertTargets" in app_cpp and
           "m_aiService->cancelRequest" in app_cpp,
-          "explicit conversation excerpt attachment and insertion targets are implemented")
+          "explicit conversation/selected-message/contact context and insertion targets are implemented")
 
     check('text: "AI assistance"' in settings and
           "Enable AI assistance" in settings and
@@ -122,10 +128,20 @@ def main() -> int:
           "aiStartChat(" in messages and
           "aiCancel(" in messages and
           "attachAiConversation()" in messages and
+          "attachAiContact()" in messages and
           "aiConversationExcerpt(" in messages and
+          "Select messages…" in messages and
+          "Attach contact" in messages and
+          "aiSelectedMessagesExcerpt(" in messages and
+          "aiContactContext(" in messages and
           "Conversation attached as explicit AI context" in messages and
-          "Attached context: conversation with" in messages,
-          "Messages has pinned AI Assistant chat with local persistence, stop and explicit context attachment")
+          "Selected messages attached as explicit AI context" in messages and
+          "Contact attached as explicit AI context" in messages and
+          "Attached context: " in messages and
+          (ROOT / "qml/dialogs/AiContextDialog.qml").is_file() and
+          "aiContextAttachButton" in read("qml/dialogs/AiContextDialog.qml") and
+          "setSelected" in read("qml/dialogs/AiContextDialog.qml"),
+          "Messages has pinned AI Assistant chat with local persistence, stop and explicit conversation/selected-message/contact context attachment")
     insert_start = messages.index("function insertLastAiReply()")
     insert_end = messages.index("Component.onCompleted", insert_start)
     insert_body = messages[insert_start:insert_end]

@@ -77,13 +77,18 @@ recommends upgrading when the latest published version is newer.
     last reply into conversation** that fills the conversation composer for
     user review and Send. Nothing is published/sent automatically, and API
     keys/chat history are device-local and excluded from own-device sync.
+  - Dedicated AI chat explicit attachments now include a per-message checkbox
+    picker that sends only selected local messages (desktop/Android and Node
+    Web UI) and contact-details attachment (display name/public key, plus
+    relation on desktop/Android). Attached context is shown explicitly and sent
+    only as `context_text`; nothing else from local history is included.
   - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
     streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
     `test_ai_desktop_service` Qt network/config/history checks,
-    `test_ai_desktop_ui` QML AI dialog/chat checks, and `test_ai_desktop.py`
-    static wiring checks. Optional encrypted own-device AI history sync and
-    selected-message/contact context pickers beyond the current-conversation
-    excerpt remain follow-ups.
+    `test_ai_desktop_ui` QML AI dialog/chat/context-picker checks, and
+    `test_ai_desktop.py` static wiring checks. Optional encrypted own-device AI
+    history sync and ongoing AI conversation in comment threads remain
+    follow-ups.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

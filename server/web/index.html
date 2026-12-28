@@ -627,11 +627,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
             <button class="btn small" data-action="ai-clear-chat">Clear history</button>
             <button class="btn small hidden" id="ai-chat-cancel-btn" data-action="ai-cancel-chat">Cancel</button>
           </div>
+          <div class="form-row" style="margin-top:6px;flex-wrap:wrap">
+            <select id="ai-chat-context-peer" aria-label="Contact for explicit AI context"></select>
+            <button class="btn small" data-action="ai-attach-contact">Attach contact</button>
+            <button class="btn small" data-action="ai-select-messages">Select messages…</button>
+          </div>
+          <div class="form-row hidden" id="ai-chat-context-attached" style="margin-top:6px">
+            <span id="ai-chat-context-label" class="hint" style="flex:1;margin:0"></span>
+            <button class="btn small ghost" data-action="ai-clear-context">Remove context</button>
+          </div>
           <div class="form-row" style="margin-top:6px">
             <select id="ai-insert-peer" aria-label="Contact conversation to insert AI reply into"></select>
             <button class="btn small" data-action="ai-insert-into-conversation">Insert last reply into conversation</button>
           </div>
-          <div class="hint" style="margin:0">AI chat history is stored only in this browser. Nothing is sent to contacts until you insert a reply, review it in the conversation composer and press Send.</div>
+          <div class="hint" style="margin:0">AI chat history and context attachments stay local and are not sent to contacts. Only the explicit post, contact or selected messages you attach are sent with AI chat; nothing is published until you insert a reply, review it in the conversation composer and press Send.</div>
         </div>
         <div class="form-row" style="margin-top:10px">
           <input id="message-input" placeholder="Write a message…" disabled>
@@ -979,6 +988,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   </div>
 </div>
 
+<div class="modal hidden" id="ai-context-modal">
+  <div class="modal-card ai-modal-card">
+    <div class="row-between">
+      <div class="card-title" id="ai-context-title" style="margin:0">Select messages as AI context</div>
+      <button class="btn small ghost" data-action="close-ai-context">Close</button>
+    </div>
+    <div class="hint" id="ai-context-hint" style="margin-top:6px">Only the messages you select are sent with AI chat requests. Nothing else from your local conversation history is included.</div>
+    <div id="ai-context-messages" class="attach-list" style="margin-top:10px;max-height:330px" aria-label="Conversation messages to attach as AI context"></div>
+    <div class="form-row" style="margin-top:10px">
+      <span id="ai-context-count" class="hint" style="flex:1;margin:0">0 messages selected</span>
+      <button class="btn small" data-action="close-ai-context">Cancel</button>
+      <button class="btn small primary" id="ai-context-attach-btn" data-action="ai-attach-selected-messages" disabled>Attach selected</button>
+    </div>
+  </div>
+</div>
+
 <script src="qrcode.js"></script>
 <script>
 (function () {
@@ -999,6 +1024,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let aiChatHistory = [];
   let aiChatStreamingText = "";
   let aiChatController = null;
+  let aiChatContextText = "";
+  let aiChatContextLabel = "";
+  let aiContextModalPeer = "";
+  let aiContextModalMessages = [];
+  let aiContextSelected = {};
   let aiModalController = null;
   let aiModalState = { task: "", postId: "", question: "", output: "", model: "", commentTarget: "" };
   try {
@@ -1694,6 +1724,161 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       sel.value = current;
   }
 
+  function syncAiContextPeerOptions() {
+    const sel = $("ai-chat-context-peer");
+    if (!sel || !state) return;
+    const current = sel.value;
+    const peers = conversationPeers();
+    sel.innerHTML = peers.length ? peers.map(function (p) {
+      return '<option value="' + esc(p.pk) + '">' +
+        esc(p.name + " (" + p.pk.substring(0, 8) + "…)") + '</option>';
+    }).join("") : '<option value="">No conversations</option>';
+    if (peers.some(function (p) { return p.pk === current; }))
+      sel.value = current;
+  }
+
+  function syncAiChatContextSummary() {
+    const row = $("ai-chat-context-attached");
+    const label = $("ai-chat-context-label");
+    if (row) row.classList.toggle("hidden", !aiChatContextText);
+    if (label)
+      label.textContent = aiChatContextText
+        ? "Attached context: " + aiChatContextLabel : "";
+  }
+
+  function clearAiChatContext() {
+    aiChatContextText = "";
+    aiChatContextLabel = "";
+    syncAiChatContextSummary();
+    showToast("AI chat context removed");
+  }
+
+  function attachAiContactContext() {
+    const sel = $("ai-chat-context-peer");
+    const pk = (sel && sel.value || "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(pk)) {
+      showToast("Select a contact with local messages first", true);
+      return;
+    }
+    const name = peerLabel(pk);
+    aiChatContextText = "Contact: " + name + "\nPublic key: " + pk;
+    aiChatContextLabel = "contact " + name;
+    syncAiChatContextSummary();
+    showToast("Contact attached as explicit AI context");
+  }
+
+  function updateAiContextSelection() {
+    aiContextSelected = {};
+    let count = 0;
+    document.querySelectorAll("#ai-context-messages .ai-context-check").forEach(function (cb) {
+      if (cb.checked) {
+        aiContextSelected[String(cb.getAttribute("data-index"))] = true;
+        count++;
+      }
+    });
+    const countEl = $("ai-context-count");
+    if (countEl)
+      countEl.textContent = count + (count === 1 ? " message selected" : " messages selected");
+    const attachBtn = $("ai-context-attach-btn");
+    if (attachBtn) attachBtn.disabled = count === 0;
+  }
+
+  function renderAiContextMessages() {
+    const box = $("ai-context-messages");
+    if (!box) return;
+    const peerName = peerLabel(aiContextModalPeer);
+    box.innerHTML = aiContextModalMessages.length
+      ? aiContextModalMessages.map(function (m, i) {
+          const text = String(m.text || ((m.media && m.media.length) ? "[media]" : "")).trim();
+          const label = (m.outgoing ? "You" : (m.peer_name || peerName)) +
+            " · " + fmtTime(m.timestamp);
+          return '<label class="attach-row" style="align-items:flex-start;margin-top:4px;cursor:pointer">' +
+            '<input type="checkbox" class="ai-context-check" data-index="' + i + '"' +
+            (aiContextSelected[String(i)] ? ' checked' : '') +
+            ' style="margin-top:3px">' +
+            '<div class="attach-meta"><div class="attach-name">' + esc(label) + '</div>' +
+            '<div class="attach-text-snippet" style="white-space:pre-wrap;overflow:visible;text-overflow:clip">' +
+            esc(text || "(empty)") + '</div></div></label>';
+        }).join("")
+      : '<div class="empty">No local messages in this conversation.</div>';
+    updateAiContextSelection();
+  }
+
+  async function openAiContextModal() {
+    const sel = $("ai-chat-context-peer");
+    const pk = (sel && sel.value || "").trim().toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(pk)) {
+      showToast("Select a contact with local messages first", true);
+      return;
+    }
+    try {
+      const data = await apiFetch("/api/messages?peer=" + encodeURIComponent(pk));
+      const raw = Array.isArray(data.messages) ? data.messages : [];
+      aiContextModalPeer = pk;
+      aiContextModalMessages = raw.slice(-80).map(function (m, i) {
+        return {
+          index: i,
+          outgoing: !!m.outgoing,
+          peer_name: m.peer_name || "",
+          timestamp: m.timestamp || 0,
+          text: String(m.text || ""),
+          media: m.media || []
+        };
+      });
+      aiContextSelected = {};
+      const name = peerLabel(pk);
+      if ($("ai-context-title"))
+        $("ai-context-title").textContent = "Select messages as AI context · " + name;
+      if ($("ai-context-hint"))
+        $("ai-context-hint").textContent = "Only the messages you select from your conversation with " +
+          name + " are sent with AI chat requests. Nothing else from your local conversation history is included.";
+      renderAiContextMessages();
+      $("ai-context-modal").classList.remove("hidden");
+    } catch (e) {
+      showToast(e.message || "Could not load local messages", true);
+    }
+  }
+
+  function buildSelectedAiContext() {
+    const indices = Object.keys(aiContextSelected)
+      .filter(function (k) { return aiContextSelected[k]; })
+      .map(Number).sort(function (a, b) { return a - b; });
+    if (!indices.length) return null;
+    const name = peerLabel(aiContextModalPeer);
+    const header = "Conversation with " + name + " (selected messages):\n";
+    const lines = [];
+    let used = header.length;
+    const budget = 12000;
+    for (const idx of indices) {
+      const m = aiContextModalMessages[idx];
+      if (!m) continue;
+      let text = String(m.text || "").trim();
+      if (!text && m.media && m.media.length) text = "[media]";
+      if (!text) text = "(empty)";
+      const line = "[" + fmtTime(m.timestamp) + "] " +
+        (m.outgoing ? "You" : (m.peer_name || name)) + ": " + text;
+      if (used + line.length + 1 > budget) break;
+      lines.push(line);
+      used += line.length + 1;
+    }
+    if (!lines.length) return null;
+    return { text: header + lines.join("\n"), count: lines.length, peerName: name };
+  }
+
+  function attachSelectedAiContext() {
+    const built = buildSelectedAiContext();
+    if (!built) {
+      showToast("Select at least one local message to attach", true);
+      return;
+    }
+    aiChatContextText = built.text;
+    aiChatContextLabel = "conversation with " + built.peerName + " (" + built.count +
+      (built.count === 1 ? " selected message)" : " selected messages)");
+    $("ai-context-modal").classList.add("hidden");
+    syncAiChatContextSummary();
+    showToast("Selected messages attached as explicit AI context");
+  }
+
   function renderAiChatMessages() {
     const listEl = $("messages-list");
     if (!listEl) return;
@@ -1740,6 +1925,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       payload.post_id = contextPost;
       payload.include_comments = !!($("ai-chat-include-comments") && $("ai-chat-include-comments").checked);
     }
+    if (aiChatContextText)
+      payload.context_text = aiChatContextText;
     streamAiRequest(payload, controller, {
       onDelta: function (chunk) {
         if (aiChatController !== controller) return;
@@ -3372,6 +3559,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const cancelBtn = $("ai-chat-cancel-btn");
       if (cancelBtn) cancelBtn.classList.toggle("hidden", !aiChatController);
       syncAiInsertPeerOptions();
+      syncAiContextPeerOptions();
+      syncAiChatContextSummary();
       const chatKey = "ai:" + JSON.stringify(aiChatHistory) + "|" + aiChatStreamingText + "|" + aiReady();
       if (chatKey !== lastMessagesKey) {
         lastMessagesKey = chatKey;
@@ -4754,6 +4943,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       showToast("AI chat history cleared");
     } else if (action === "ai-cancel-chat") {
       if (aiChatController) { try { aiChatController.abort(); } catch (e) {} }
+    } else if (action === "ai-clear-context") {
+      clearAiChatContext();
+    } else if (action === "ai-attach-contact") {
+      attachAiContactContext();
+    } else if (action === "ai-select-messages") {
+      openAiContextModal();
+    } else if (action === "close-ai-context") {
+      $("ai-context-modal").classList.add("hidden");
+    } else if (action === "ai-attach-selected-messages") {
+      attachSelectedAiContext();
     } else if (action === "ai-insert-into-conversation") {
       const reply = aiLastAssistantReply();
       const peerSel = $("ai-insert-peer");
@@ -5278,7 +5477,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       setZoom(lightboxScale * (ev.deltaY < 0 ? 1.15 : 1 / 1.15));
     }
   }, { passive: false });
+  document.addEventListener("change", function (ev) {
+    if (ev.target && ev.target.classList &&
+        ev.target.classList.contains("ai-context-check"))
+      updateAiContextSelection();
+  });
   document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Escape" && !$("ai-context-modal").classList.contains("hidden")) {
+      $("ai-context-modal").classList.add("hidden");
+      return;
+    }
     if (ev.key === "Escape" && !$("lightbox").classList.contains("hidden"))
       closeLightbox();
   });

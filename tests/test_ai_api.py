@@ -377,10 +377,16 @@ def main() -> int:
               'data-action="ai-ask"' in html and
               "summarize_discussion" in html and "draft_reply" in html and
               "ai-insert-into-conversation" in html and
+              "ai-select-messages" in html and
+              "ai-attach-contact" in html and
+              "ai-context-modal" in html and
+              "ai-attach-selected-messages" in html and
+              "buildSelectedAiContext" in html and
+              "payload.context_text = aiChatContextText" in html and
               "peeria_ai_chat_history_v1" in html and
               "AI-generated draft" in html and
               "Array.isArray(raw.requests)" in html,
-              "Web UI exposes AI settings, post/comment actions and dedicated chat")
+              "Web UI exposes AI settings, post/comment actions, selected-message/contact context and dedicated chat")
         status, headers, root_html = node.raw_get("/")
         check(status == 200 and b"AI assistance" in root_html and
               b'data-action="ai-run"' in root_html,

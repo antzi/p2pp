@@ -408,6 +408,11 @@ public:
     Q_INVOKABLE bool aiCancel(int requestId = 0);
     Q_INVOKABLE QString aiConversationExcerpt(const QString &pkHex,
                                               int maxMessages = 40) const;
+    Q_INVOKABLE QVariantList aiConversationMessages(
+        const QString &pkHex, int maxMessages = 80) const;
+    Q_INVOKABLE QString aiSelectedMessagesExcerpt(
+        const QString &pkHex, const QVariantList &indices) const;
+    Q_INVOKABLE QString aiContactContext(const QString &pkHex) const;
     Q_INVOKABLE QVariantList aiInsertTargets() const;
     Q_INVOKABLE QString aiChatHistoryJson() const;
     Q_INVOKABLE bool saveAiChatHistoryJson(const QString &jsonText);

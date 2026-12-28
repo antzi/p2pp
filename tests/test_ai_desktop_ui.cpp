@@ -202,6 +202,52 @@ public:
             return QString();
         return excerptToReturn;
     }
+    Q_INVOKABLE QVariantList aiConversationMessages(const QString &pk,
+                                                    int maxMessages)
+    {
+        Q_UNUSED(maxMessages);
+        messageListCalls.append(pk);
+        QVariantList out;
+        out.append(QVariantMap{
+            {QStringLiteral("index"), 0},
+            {QStringLiteral("outgoing"), false},
+            {QStringLiteral("sender"), QStringLiteral("Alice")},
+            {QStringLiteral("text"), QStringLiteral("first local message")},
+            {QStringLiteral("timestamp"), QStringLiteral("10:00")}});
+        out.append(QVariantMap{
+            {QStringLiteral("index"), 1},
+            {QStringLiteral("outgoing"), true},
+            {QStringLiteral("sender"), QStringLiteral("You")},
+            {QStringLiteral("text"), QStringLiteral("second local message")},
+            {QStringLiteral("timestamp"), QStringLiteral("10:01")}});
+        out.append(QVariantMap{
+            {QStringLiteral("index"), 2},
+            {QStringLiteral("outgoing"), false},
+            {QStringLiteral("sender"), QStringLiteral("Alice")},
+            {QStringLiteral("text"), QStringLiteral("third local message")},
+            {QStringLiteral("timestamp"), QStringLiteral("10:02")}});
+        return out;
+    }
+    Q_INVOKABLE QString aiSelectedMessagesExcerpt(const QString &pk,
+                                                  const QVariantList &indices)
+    {
+        selectedMessageCalls.append(pk);
+        lastSelectedIndices.clear();
+        for (const QVariant &v : indices)
+            lastSelectedIndices.append(v.toInt());
+        if (lastSelectedIndices.isEmpty())
+            return QString();
+        return QStringLiteral(
+            "Conversation with Alice (selected messages):\n"
+            "[10:00] Alice: first local message\n"
+            "[10:01] You: second local message");
+    }
+    Q_INVOKABLE QString aiContactContext(const QString &pk)
+    {
+        contactContextCalls.append(pk);
+        return QStringLiteral("Contact: Alice\nPublic key: ") + pk +
+               QStringLiteral("\nRelation: Contact");
+    }
     Q_INVOKABLE QVariantList aiInsertTargets() const
     {
         return insertTargets;
@@ -247,6 +293,17 @@ public:
     QVector<int> cancelCalls;
     QStringList savedHistoryJsons;
     QStringList excerptCalls;
+    QStringList messageListCalls;
+    QStringList selectedMessageCalls;
+    QStringList contactContextCalls;
+    QVector<int> lastSelectedIndices;
+    QString selectedExcerpt = QStringLiteral(
+        "Conversation with Alice (selected messages):\n"
+        "[10:00] Alice: first local message\n"
+        "[10:01] You: second local message");
+    QString contactContextText = QStringLiteral(
+        "Contact: Alice\nPublic key: ") + QString(64, QLatin1Char('a')) +
+        QStringLiteral("\nRelation: Contact");
 
 signals:
     void currentPeerChanged();
@@ -427,7 +484,7 @@ int main(int argc, char **argv)
     check(activePage->property("aiContextText").toString() ==
               mock.excerptToReturn &&
               activePage->property("aiContextLabel").toString() ==
-                  QStringLiteral("Alice"),
+                  QStringLiteral("conversation with Alice"),
           "Attach conversation exposes explicit AI chat context");
     if (aiChatInput)
         aiChatInput->setProperty("text", QStringLiteral("With context"));
@@ -441,6 +498,64 @@ int main(int argc, char **argv)
     check(activePage->property("aiContextText").toString().isEmpty(),
           "AI chat context can be removed explicitly");
 
+    // Explicit selected-message picker attaches only chosen messages.
+    QObject *contextDialog =
+        activePage->findChild<QObject *>(QStringLiteral("aiContextDialog"));
+    check(contextDialog != nullptr, "AI message context dialog is available");
+    if (contextDialog) {
+        evalQml(contextDialog, QStringLiteral("openFor('") + mock.alicePk +
+                                    QStringLiteral("', 'Alice')"));
+        check(contextDialog->property("messages").toList().size() == 3 &&
+                  contextDialog->property("selectedCount").toInt() == 0,
+              "AI message context picker loads local messages unselected");
+        evalQml(contextDialog, QStringLiteral("selectedMap = {'0': true, '2': true}"));
+        QObject *attachSelectedButton = contextDialog->findChild<QObject *>(
+            QStringLiteral("aiContextAttachButton"));
+        check(attachSelectedButton &&
+                  attachSelectedButton->property("enabled").toBool(),
+              "Attach selected enables when messages are checked");
+        evalQml(attachSelectedButton, QStringLiteral("clicked()"));
+        check(mock.lastSelectedIndices.size() == 2 &&
+                  mock.lastSelectedIndices.at(0) == 0 &&
+                  mock.lastSelectedIndices.at(1) == 2 &&
+                  activePage->property("aiContextText").toString().contains(
+                      QStringLiteral("selected messages")) &&
+                  activePage->property("aiContextLabel").toString() ==
+                      QStringLiteral("conversation with Alice (2 selected messages)"),
+              "Selected messages become explicit AI context with count label");
+        if (aiChatInput)
+            aiChatInput->setProperty("text", QStringLiteral("Selected context"));
+        evalQml(activePage, QStringLiteral("sendAiChat()"));
+        check(mock.lastChatContext.contains(
+                  QStringLiteral("first local message")) &&
+                  mock.lastChatContext.contains(
+                      QStringLiteral("second local message")),
+              "Selected-message context is sent with AI chat");
+        const int selectedId = activePage->property("aiChatRequestId").toInt();
+        mock.emitAiDone(selectedId, QStringLiteral("Selected answer"),
+                        QStringLiteral("mock-stream"));
+        evalQml(activePage, QStringLiteral("clearAiContext()"));
+    }
+
+    // Explicit contact attachment includes only name, public key and relation.
+    evalQml(activePage, QStringLiteral("attachAiContact()"));
+    check(!mock.contactContextCalls.isEmpty() &&
+              activePage->property("aiContextText").toString().startsWith(
+                  QStringLiteral("Contact: Alice\nPublic key: ")) &&
+              activePage->property("aiContextLabel").toString() ==
+                  QStringLiteral("contact Alice"),
+          "Attach contact exposes explicit contact context");
+    if (aiChatInput)
+        aiChatInput->setProperty("text", QStringLiteral("Contact context"));
+    evalQml(activePage, QStringLiteral("sendAiChat()"));
+    check(mock.lastChatContext.startsWith(
+              QStringLiteral("Contact: Alice\nPublic key: ")),
+          "Explicit contact context is sent with AI chat");
+    const int contactId = activePage->property("aiChatRequestId").toInt();
+    mock.emitAiDone(contactId, QStringLiteral("Contact answer"),
+                    QStringLiteral("mock-stream"));
+    evalQml(activePage, QStringLiteral("clearAiContext()"));
+
     // Inserting last reply fills the composer only; Send is not pressed.
     evalQml(activePage, QStringLiteral("insertLastAiReply()"));
     check(!activePage->property("aiChatSelected").toBool() &&
@@ -452,9 +567,12 @@ int main(int argc, char **argv)
                   QStringLiteral("messageInput"));
               return msgInput &&
                      msgInput->property("text").toString() ==
-                         QStringLiteral("Context answer");
+                         QStringLiteral("Contact answer");
           }),
           "Insert last reply fills conversation composer for review");
+    check(activePage->property("aiLastReply").toString() ==
+              QStringLiteral("Contact answer"),
+          "Last assistant reply tracks latest context-aware answer");
     check(mock.sentMessages.isEmpty() && mock.sentWithMedia.isEmpty(),
           "Insert last reply never sends the message automatically");
     QObject *sendButton = activePage->findChild<QObject *>(

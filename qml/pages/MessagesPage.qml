@@ -133,10 +133,27 @@ Item {
             return;
         }
         root.aiContextText = excerpt;
-        root.aiContextLabel = app.currentPeerName ||
-                app.currentPeerPk.substring(0, 8);
+        root.aiContextLabel = "conversation with " + (app.currentPeerName ||
+                app.currentPeerPk.substring(0, 8));
         root.aiContextPeerPk = app.currentPeerPk;
         app.showToast("Conversation attached as explicit AI context");
+    }
+
+    function attachAiContact() {
+        if (app.currentPeerPk.length === 0) {
+            app.showToast("Select a conversation first to attach its contact");
+            return;
+        }
+        var context = app.aiContactContext(app.currentPeerPk);
+        if (!context || context.trim().length === 0) {
+            app.showToast("No contact details available to attach");
+            return;
+        }
+        root.aiContextText = context;
+        root.aiContextLabel = "contact " + (app.currentPeerName ||
+                app.currentPeerPk.substring(0, 8));
+        root.aiContextPeerPk = app.currentPeerPk;
+        app.showToast("Contact attached as explicit AI context");
     }
 
     function clearAiContext() {
@@ -856,8 +873,7 @@ Item {
                                 Text {
                                     Layout.fillWidth: true
                                     Layout.minimumWidth: 0
-                                    text: "Attached context: conversation with " +
-                                          root.aiContextLabel
+                                    text: "Attached context: " + root.aiContextLabel
                                     color: theme.accent
                                     font.pixelSize: 11
                                     font.weight: Font.DemiBold
@@ -873,24 +889,50 @@ Item {
                             }
                         }
 
-                        RowLayout {
+                        ColumnLayout {
                             visible: app.currentPeerPk.length > 0 &&
                                      root.aiContextText.length === 0
                             Layout.fillWidth: true
-                            spacing: 8
-                            AppButton {
-                                text: "Attach conversation"
-                                iconName: "link"
-                                variant: "ghost"
-                                small: true
-                                keepText: true
-                                accessibleName: "Attach current conversation as explicit AI context"
-                                onClicked: root.attachAiConversation()
+                            spacing: 6
+                            Flow {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                AppButton {
+                                    text: "Attach conversation"
+                                    iconName: "link"
+                                    variant: "ghost"
+                                    small: true
+                                    keepText: true
+                                    accessibleName: "Attach current conversation as explicit AI context"
+                                    onClicked: root.attachAiConversation()
+                                }
+                                AppButton {
+                                    text: "Select messages…"
+                                    iconName: "messages"
+                                    variant: "ghost"
+                                    small: true
+                                    keepText: true
+                                    accessibleName: "Select specific conversation messages as AI context"
+                                    onClicked: aiContextDialog.openFor(
+                                        app.currentPeerPk,
+                                        app.currentPeerName.length > 0
+                                            ? app.currentPeerName
+                                            : app.currentPeerPk.substring(0, 8))
+                                }
+                                AppButton {
+                                    text: "Attach contact"
+                                    iconName: "people"
+                                    variant: "ghost"
+                                    small: true
+                                    keepText: true
+                                    accessibleName: "Attach selected contact details as AI context"
+                                    onClicked: root.attachAiContact()
+                                }
                             }
                             Text {
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                text: "Optional explicit context: only the attached conversation is sent with AI chat; nothing else."
+                                text: "Optional explicit context: attachment sends only what you choose (conversation excerpt, selected messages or contact details); nothing else."
                                 color: theme.textMuted
                                 font.pixelSize: 10
                                 wrapMode: Text.Wrap
@@ -1371,6 +1413,27 @@ Item {
                     }
                 }
             }
+        }
+    }
+
+    AiContextDialog {
+        id: aiContextDialog
+        onAttachSelected: function(indices) {
+            var pk = app.currentPeerPk;
+            var text = app.aiSelectedMessagesExcerpt(pk, indices);
+            if (!text || text.trim().length === 0) {
+                app.showToast("Select at least one local message to attach");
+                return;
+            }
+            root.aiContextText = text;
+            var peer = app.currentPeerName.length > 0
+                    ? app.currentPeerName : pk.substring(0, 8);
+            root.aiContextLabel = "conversation with " + peer + " (" +
+                    indices.length +
+                    (indices.length === 1 ? " selected message)" : " selected messages)");
+            root.aiContextPeerPk = pk;
+            aiContextDialog.close();
+            app.showToast("Selected messages attached as explicit AI context");
         }
     }
 

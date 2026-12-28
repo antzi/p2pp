@@ -12004,6 +12004,119 @@ QString AppController::aiConversationExcerpt(const QString &pkHex,
     return header + lines.join(QLatin1Char('\n'));
 }
 
+QVariantList AppController::aiConversationMessages(const QString &pkHex,
+                                                   int maxMessages) const
+{
+    QVariantList out;
+    const QString key = lowerStr(pkHex.trimmed());
+    if (!checkHexBytes(key, 32, nullptr))
+        return out;
+    const int limit = qBound(1, maxMessages, 200);
+    QVector<const StoredMessage *> selected;
+    for (int i = m_messages.size() - 1; i >= 0 && selected.size() < limit;
+         --i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (sm.peerPkHex == key)
+            selected.prepend(&sm);
+    }
+    if (selected.isEmpty())
+        return out;
+    const QString peer = peerDisplayName(key);
+    int index = 0;
+    for (const StoredMessage *sm : selected) {
+        const ParsedMessage parsed = parseMessageRaw(sm->text);
+        QString text = parsed.text.trimmed();
+        if (text.isEmpty() && !parsed.media.isEmpty())
+            text = QStringLiteral("[media]");
+        if (text.isEmpty())
+            text = QStringLiteral("(empty)");
+        QVariantMap item;
+        item.insert(QStringLiteral("index"), index++);
+        item.insert(QStringLiteral("outgoing"), sm->outgoing);
+        item.insert(QStringLiteral("sender"),
+                    sm->outgoing ? QStringLiteral("You") : peer);
+        item.insert(QStringLiteral("text"), text);
+        item.insert(QStringLiteral("timestamp"), sm->timestamp);
+        out.append(item);
+    }
+    return out;
+}
+
+QString AppController::aiSelectedMessagesExcerpt(
+    const QString &pkHex, const QVariantList &indices) const
+{
+    const QString key = lowerStr(pkHex.trimmed());
+    if (!checkHexBytes(key, 32, nullptr) || indices.isEmpty())
+        return QString();
+    QSet<int> wanted;
+    for (const QVariant &v : indices) {
+        bool ok = false;
+        const int idx = v.toInt(&ok);
+        if (ok && idx >= 0)
+            wanted.insert(idx);
+    }
+    if (wanted.isEmpty())
+        return QString();
+    QVector<const StoredMessage *> selected;
+    for (int i = m_messages.size() - 1; i >= 0 && selected.size() < 80;
+         --i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (sm.peerPkHex == key)
+            selected.prepend(&sm);
+    }
+    if (selected.isEmpty())
+        return QString();
+    const QString peer = peerDisplayName(key);
+    const QString header =
+        QStringLiteral("Conversation with ") + peer +
+        QStringLiteral(" (selected messages):\n");
+    QStringList lines;
+    int budget = m_aiService ? m_aiService->maxContextChars() : 12000;
+    if (budget < 500)
+        budget = 500;
+    int used = header.size();
+    for (int i = 0; i < selected.size(); ++i) {
+        if (!wanted.contains(i))
+            continue;
+        const StoredMessage *sm = selected.at(i);
+        const ParsedMessage parsed = parseMessageRaw(sm->text);
+        QString text = parsed.text.trimmed();
+        if (text.isEmpty() && !parsed.media.isEmpty())
+            text = QStringLiteral("[media]");
+        if (text.isEmpty())
+            continue;
+        if (text.size() > 2000)
+            text = text.left(2000) + QStringLiteral("…");
+        const QString line =
+            (sm->timestamp.isEmpty() ? QString()
+                                     : QStringLiteral("[") + sm->timestamp +
+                                           QStringLiteral("] ")) +
+            (sm->outgoing ? QStringLiteral("You: ") : peer + QStringLiteral(": ")) +
+            text;
+        if (used + line.size() + 1 > budget)
+            break;
+        lines.append(line);
+        used += line.size() + 1;
+    }
+    if (lines.isEmpty())
+        return QString();
+    return header + lines.join(QLatin1Char('\n'));
+}
+
+QString AppController::aiContactContext(const QString &pkHex) const
+{
+    const QString key = lowerStr(pkHex.trimmed());
+    if (!checkHexBytes(key, 32, nullptr))
+        return QString();
+    const QString name = peerDisplayName(key);
+    const QString relation = peerRelationLabel(key);
+    QString out = QStringLiteral("Contact: ") + name +
+                  QStringLiteral("\nPublic key: ") + key;
+    if (!relation.isEmpty())
+        out += QStringLiteral("\nRelation: ") + relation;
+    return out;
+}
+
 QVariantList AppController::aiInsertTargets() const
 {
     QVariantList out;

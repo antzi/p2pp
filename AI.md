@@ -3,8 +3,8 @@
 > Status: **first slice implemented on the shared core, Peeria Node/Web UI
 > and desktop/Android Qt Quick UI** (off by default; local-first
 > OpenAI-compatible provider config, streaming post/comment actions and
-> dedicated AI chat with explicit context and labeled drafts). No AI provider
-> is called by default.
+> dedicated AI chat with explicit post/comment/selected-message/contact
+> context and labeled drafts). No AI provider is called by default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -64,8 +64,10 @@ comment threads, and use a dedicated AI chat in Messages.
   comment box; user must still press Comment), clearly labeled **AI-generated
   draft** output modal with copy/regenerate/stop/dismiss, and pinned **AI
   Assistant** chat in Messages with browser-local history, optional explicit
-  post/comments context attachment, stop/clear, and explicit **Insert last reply
-  into conversation** before the user reviews and presses Send.
+  post/comments context attachment, explicit contact-details attachment, a
+  checkbox modal to attach only selected local messages, stop/clear, and
+  explicit **Insert last reply into conversation** before the user reviews and
+  presses Send.
 - **Desktop/Android Qt Quick (`desktop-qml/src/ai_service.{h,cpp}`,
   `AppController`, QML):** device-local OpenAI-compatible `AiService` using the
   shared config/prompt/SSE/redaction layer, mode-0600 `ai_config.json` and
@@ -76,9 +78,12 @@ comment threads, and use a dedicated AI chat in Messages.
   **Review comments**/**Draft reply** actions with a labeled **AI-generated
   draft** dialog (copy/regenerate/stop/dismiss/Use as comment draft; fills the
   comment composer only). Messages adds a pinned **AI Assistant** chat with
-  device-local history, explicit current-conversation excerpt attachment,
-  stop/clear, and **Insert last reply into conversation** that fills the
-  composer for user review and Send; nothing is auto-published/sent.
+  device-local history, explicit current-conversation excerpt attachment, a
+  checkbox picker for attaching only selected local messages, contact-details
+  attachment (name/public key/relation), stop/clear, and **Insert last reply
+  into conversation** that fills the composer for user review and Send;
+  nothing is auto-published/sent. Selected-message/contact context is shown as
+  an explicit attached-context chip and is sent only as request `context_text`.
 - **Tests:** `test_ai_assist` (config/URL policy/redaction/prompts/SSE parser/
   JSON fallback), `test_ai_api.py` (mock local streaming/JSON/error/slow
   provider, auth header, key storage/redaction, context isolation, dedicated
@@ -88,9 +93,8 @@ comment threads, and use a dedicated AI chat in Messages.
   Messages AI chat streaming/context/insert/clear behavior) plus
   `test_ai_desktop.py` static wiring checks.
 - **Follow-up:** optional encrypted own-device AI history/config sync,
-  arbitrary selected-message/contact context pickers beyond the
-  current-conversation excerpt, and richer provider-specific options. The
-  Node/shared layer intentionally does not persist AI chat history
+  ongoing AI conversation inside comment threads, and richer provider-specific
+  options. The Node/shared layer intentionally does not persist AI chat history
   server-side; Web UI history is browser-local and desktop/Android history is
   device-local mode-0600 only.
 
