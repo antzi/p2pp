@@ -267,6 +267,56 @@ int main()
     CHECK(std::filesystem::is_regular_file(dir_a + "/retention_policy.json"),
           "client retention policy is persisted on disk");
 
+    CHECK(bob.retentionNodeSettingsJson().find("\"opportunistic\"") !=
+              std::string::npos,
+          "embedded client defaults to opportunistic retention role");
+    CHECK(!bob.applyRetentionNodeRequest("{\"role\":\"bogus\"}",
+                                         retention_response, err) &&
+              err.find("role") != std::string::npos,
+          "client retention role validation rejects unknown roles");
+    CHECK(bob.applyRetentionNodeRequest("{\"role\":\"opportunistic\"}",
+                                        retention_response, err),
+          "client retention role updates");
+    CHECK(std::filesystem::is_regular_file(dir_b + "/retention_node.json"),
+          "client retention role is persisted on disk");
+    const std::string bob_inventory = bob.retentionInventorySyncJson();
+    CHECK(bob_inventory.find("\"role\":\"opportunistic\"") !=
+              std::string::npos &&
+              bob_inventory.find(manifest.id) != std::string::npos &&
+              bob_inventory.find("\"complete_collections\":1") !=
+                  std::string::npos,
+          "client inventory reports role and complete collection");
+    const std::string remote_device(64, 'd');
+    const std::string remote_inventory =
+        "{\"device_pk\":\"" + remote_device +
+        "\",\"role\":\"archive\",\"used_bytes\":4096,\"quota_bytes\":0,"
+        "\"complete_collections\":1,\"partial_collections\":0,"
+        "\"protected_collections\":1,\"updated_at\":" +
+        std::to_string(now + 10) + ",\"retained_collections\":[\"" +
+        manifest.id + "\"],\"complete_collection_ids\":[\"" + manifest.id +
+        "\"]}";
+    bool inventory_changed = false;
+    CHECK(bob.applyRetentionInventorySyncJson(remote_device, remote_inventory,
+                                              inventory_changed, err) &&
+              inventory_changed,
+          "client stores synced remote archive inventory");
+    CHECK(!bob.retentionPlacementAllowsFetch(manifest.id),
+          "opportunistic client defers duplicate auto-fetch to synced archive");
+    const std::string aggregate = bob.retentionInventoryJson();
+    CHECK(aggregate.find("\"device_count\":2") != std::string::npos &&
+              aggregate.find(remote_device) != std::string::npos &&
+              aggregate.find("\"unique_complete_collections\":1") !=
+                  std::string::npos,
+          "client aggregates local and remote owned-device inventories");
+    CHECK(bob.applyRetentionNodeRequest("{\"role\":\"limited\"}",
+                                        retention_response, err) &&
+              !bob.retentionPlacementAllowsFetch(manifest.id),
+          "limited client skips automatic media fetch");
+    CHECK(bob.applyRetentionNodeRequest("{\"role\":\"archive\"}",
+                                        retention_response, err) &&
+              bob.retentionPlacementAllowsFetch(manifest.id),
+          "archive client can perform automatic fetch");
+
     std::filesystem::remove_all(root, ec);
     if (g_failures) {
         std::fprintf(stderr, "test_catalog_client: %d failure(s)\n", g_failures);

@@ -473,6 +473,8 @@ QByteArray OwnDeviceSyncCodec::serializeState(const OwnDeviceSyncState &state)
 {
     QJsonObject obj;
     obj.insert(QStringLiteral("v"), 1);
+    if (!state.fromDevice.isEmpty())
+        obj.insert(QStringLiteral("from_device"), state.fromDevice);
     if (!state.profileName.isEmpty())
         obj.insert(QStringLiteral("profile_name"), state.profileName);
     obj.insert(QStringLiteral("contacts"), state.contacts);
@@ -484,6 +486,8 @@ QByteArray OwnDeviceSyncCodec::serializeState(const OwnDeviceSyncState &state)
     obj.insert(QStringLiteral("endorsements"), state.endorsements);
     if (!state.retention.isEmpty())
         obj.insert(QStringLiteral("retention"), state.retention);
+    if (state.hasRetentionInventory || !state.retentionInventory.isEmpty())
+        obj.insert(QStringLiteral("retention_inventory"), state.retentionInventory);
     if (!state.removedContacts.isEmpty()) {
         QJsonArray removed;
         for (const QString &pk : state.removedContacts)
@@ -517,6 +521,7 @@ bool OwnDeviceSyncCodec::parseState(const QByteArray &json, OwnDeviceSyncState &
         return false;
     }
     OwnDeviceSyncState state;
+    state.fromDevice = lowerHex(obj.value(QStringLiteral("from_device")).toString());
     state.profileName = obj.value(QStringLiteral("profile_name")).toString();
     for (const QJsonValue &cv : obj.value(QStringLiteral("contacts")).toArray()) {
         if (!cv.isObject())
@@ -563,6 +568,11 @@ bool OwnDeviceSyncCodec::parseState(const QByteArray &json, OwnDeviceSyncState &
     }
     if (obj.value(QStringLiteral("retention")).isObject())
         state.retention = obj.value(QStringLiteral("retention")).toObject();
+    if (obj.value(QStringLiteral("retention_inventory")).isObject()) {
+        state.retentionInventory =
+            obj.value(QStringLiteral("retention_inventory")).toObject();
+        state.hasRetentionInventory = true;
+    }
     for (const QJsonValue &rv : obj.value(QStringLiteral("removed_contacts")).toArray()) {
         if (!rv.isString())
             continue;

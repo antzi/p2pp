@@ -324,8 +324,30 @@ def main() -> int:
               "retentionConflicts" in settings and
               "formatRetentionConflict" in settings and
               "clearRetentionConflicts" in settings and
-              "retentionOverrideField" not in settings,
-              "Desktop Settings uses structured override fields and conflict display")
+              "retentionOverrideField" not in settings and
+              "retentionRoleCombo" in settings and
+              "setRetentionRole" in settings and
+              "retentionInventorySummary" in settings and
+              "retentionInventoryJson" in settings,
+              "Desktop Settings uses structured override fields, conflict display and retention role/inventory")
+        app_h = (ROOT / "desktop-qml/src/app_controller.h").read_text(encoding="utf-8")
+        app_cpp = (ROOT / "desktop-qml/src/app_controller.cpp").read_text(encoding="utf-8")
+        cc_h = (ROOT / "common/catalog_client.h").read_text(encoding="utf-8")
+        cc_cpp = (ROOT / "common/catalog_client.cpp").read_text(encoding="utf-8")
+        sync_h = (ROOT / "desktop-qml/src/own_device_sync.h").read_text(encoding="utf-8")
+        sync_cpp = (ROOT / "desktop-qml/src/own_device_sync.cpp").read_text(encoding="utf-8")
+        check("retentionRole" in app_h and "retentionInventoryJson" in app_h and
+              "setRetentionRole" in app_cpp and
+              "applyRetentionInventorySyncJson" in app_cpp and
+              "retentionInventory" in sync_h and
+              "retention_inventory" in sync_cpp and
+              "applyRetentionNodeRequest" in cc_h and
+              "retentionPlacementAllowsFetch" in cc_h and
+              "retention_node.json" in cc_cpp and
+              'm_retention_role = "opportunistic"' in cc_h and
+              "retentionInventorySyncJson" in cc_cpp and
+              "retentionInventoryJson" in cc_cpp,
+              "Desktop/Android retention role, inventory sync and placement gating are wired")
 
         print("test_retention_api: all checks passed")
         return 0

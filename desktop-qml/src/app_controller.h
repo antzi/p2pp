@@ -95,6 +95,8 @@ class AppController : public QObject {
     Q_PROPERTY(QString updateUrl READ updateUrl NOTIFY versionCheckChanged)
     Q_PROPERTY(QString retentionSettingsJson READ retentionSettingsJson NOTIFY retentionSettingsChanged)
     Q_PROPERTY(QString retentionStatus READ retentionStatus NOTIFY retentionSettingsChanged)
+    Q_PROPERTY(QString retentionRole READ retentionRole NOTIFY retentionSettingsChanged)
+    Q_PROPERTY(QString retentionInventoryJson READ retentionInventoryJson NOTIFY retentionSettingsChanged)
     Q_PROPERTY(QString dataDirectory READ dataDirectory CONSTANT)
     Q_PROPERTY(QString logFile READ logFile CONSTANT)
     Q_PROPERTY(bool liveBroadcastActive READ liveBroadcastActive NOTIFY liveChanged)
@@ -196,6 +198,8 @@ public:
     QString updateUrl() const { return m_updateUrl; }
     QString retentionSettingsJson() const { return m_retentionSettingsJson; }
     QString retentionStatus() const { return m_retentionStatus; }
+    QString retentionRole() const { return m_retentionRole; }
+    QString retentionInventoryJson() const { return m_retentionInventoryJson; }
     QString dataDirectory() const { return m_dataDir; }
     QString logFile() const { return m_dataDir + QStringLiteral("/peeria.log"); }
     bool liveBroadcastActive() const { return m_liveBroadcastActive; }
@@ -325,6 +329,7 @@ public:
                                                const QString &id,
                                                const QString &overrideJson);
     Q_INVOKABLE void clearRetentionConflicts();
+    Q_INVOKABLE void setRetentionRole(const QString &role);
     Q_INVOKABLE bool setIdentityAnchor(const QString &anchor);
     Q_INVOKABLE void moveIdentityToServer(const QString &serverUrl,
                                           const QString &apiToken,
@@ -743,6 +748,9 @@ private:
     QString m_versionSourceUrl = QStringLiteral("https://api.github.com/repos/antzi/p2pp/releases/latest");
     QString m_retentionSettingsJson;
     QString m_retentionStatus;
+    QString m_retentionRole = QStringLiteral("opportunistic");
+    QString m_retentionInventorySyncJson;
+    QString m_retentionInventoryJson;
     OwnDeviceDirectoryState m_ownDirectory;
     OwnDeviceSyncChunkMap m_syncChunks;
     QHash<QString, quint64> m_readState;

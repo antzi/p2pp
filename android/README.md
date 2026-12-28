@@ -226,12 +226,13 @@ the signed release APK is documented as the immediate alternative.
   Android 15's six-hour threshold is handled by `Service.onTimeout` with a
   graceful stop and "Background sync paused" notification, and the in-app
   Background sync card links to app/notification/battery settings for OEM
-  battery managers. Remaining before production: Play Store graphics (512×512
+  battery managers. Android defaults to the `opportunistic` retention role
+  (selectable archive/opportunistic/limited in Settings with owned-device
+  inventory sync). Remaining before production: Play Store graphics (512×512
   icon, feature graphic, real-device screenshots), physical-device validation
   (camera capture, QR scanning/contact card/pairing flow, media playback,
   background/timeout behavior), optional
-  biometric user-auth gating for the Keystore key, remaining touch polish, and
-  opportunistic/limited default retention role. Signed release
+  biometric user-auth gating for the Keystore key, and remaining touch polish. Signed release
   APK/AAB builds and `--aab` packaging are implemented via
   `scripts/build-android.sh`; `.github/workflows/android.yml` builds the
   x86_64 debug APK and runs the emulator smoke test in CI.

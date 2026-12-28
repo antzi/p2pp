@@ -122,12 +122,37 @@ def run_primary_to_desktop(p2ppd, desktop, root):
             "name": "Primary Profile", "publish": False})
         check(status == 200, "primary sets profile name for desktop sync")
         pair_desktop(p2ppd, server, data)
+        (data / "retention_node.json").write_text(json.dumps({
+            "role": "opportunistic"}))
+        os.chmod(data / "retention_node.json", 0o600)
         proc, log = launch_desktop(desktop, home, root / "desktop-primary.log")
         wait_until(lambda: (data / "devices.json").is_file() and
                    (data / "messages.json").is_file() and
                    (data / "read_state.json").is_file(),
                    description="desktop stores directory, messages and read state",
                    log_path=root / "desktop-primary.log")
+        wait_until(lambda: (data / "retention_inventories.json").is_file() and
+                   "archive" in (data / "retention_inventories.json").read_text(
+                       encoding="utf-8"),
+                   description="desktop stores synced primary retention inventory",
+                   log_path=root / "desktop-primary.log")
+        check(True, "desktop receives and stores synced primary retention inventory")
+
+        def primary_sees_desktop_retention():
+            status, inv = server.get("/api/retention/inventory")
+            if status != 200:
+                return None
+            for dev in inv.get("devices", []):
+                if dev.get("role") == "opportunistic":
+                    return inv
+            return None
+
+        retention_inv = wait_until(
+            primary_sees_desktop_retention, timeout=45,
+            description="primary receives desktop retention role/inventory",
+            log_path=root / "desktop-primary.log")
+        check(retention_inv.get("aggregate", {}).get("device_count", 0) >= 2,
+              "primary inventory aggregates desktop opportunistic role and inventory")
         messages = json.loads((data / "messages.json").read_text(encoding="utf-8"))
         check(any(m.get("peer") == peer_pk and
                   m.get("text") == "synced hello from primary"

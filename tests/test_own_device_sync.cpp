@@ -218,6 +218,7 @@ int main()
           "tampered signed envelope is rejected");
 
     OwnDeviceSyncState state;
+    state.fromDevice = devHex;
     state.profileName = QStringLiteral("Synced Profile");
     state.readState.insert(devHex, now);
     state.removedContacts.append(devHex);
@@ -245,6 +246,11 @@ int main()
     policy.insert(QStringLiteral("auto_fetch_on_comment"), false);
     retention.insert(QStringLiteral("policy"), policy);
     state.retention = retention;
+    QJsonObject inventory;
+    inventory.insert(QStringLiteral("role"), QStringLiteral("opportunistic"));
+    inventory.insert(QStringLiteral("used_bytes"), 123);
+    state.retentionInventory = inventory;
+    state.hasRetentionInventory = true;
     const QByteArray stateJson = OwnDeviceSyncCodec::serializeState(state);
     const QVector<QByteArray> chunks = OwnDeviceSyncCodec::encodeSyncChunks(stateJson);
     CHECK(chunks.size() > 1, "large sync state is chunked");
@@ -271,8 +277,13 @@ int main()
           parsedState.removedContacts.size() == 1 &&
           parsedState.retention.value(QStringLiteral("policy")).toObject()
                   .value(QStringLiteral("auto_fetch_on_comment")).toBool(true) == false &&
-          static_cast<qint64>(parsedState.retention.value(QStringLiteral("updated_at")).toDouble()) == now,
-          "parsed sync state preserves contacts/messages/read-state/endorsements/retention");
+          static_cast<qint64>(parsedState.retention.value(QStringLiteral("updated_at")).toDouble()) == now &&
+          parsedState.fromDevice == devHex &&
+          parsedState.hasRetentionInventory &&
+          parsedState.retentionInventory.value(QStringLiteral("role")).toString() ==
+              QStringLiteral("opportunistic") &&
+          parsedState.retentionInventory.value(QStringLiteral("used_bytes")).toInt() == 123,
+          "parsed sync state preserves contacts/messages/read-state/endorsements/retention/inventory");
 
     const QByteArray smallJson = OwnDeviceSyncCodec::serializeState(OwnDeviceSyncState{});
     const QVector<QByteArray> oneChunk = OwnDeviceSyncCodec::encodeSyncChunks(smallJson);
