@@ -4066,6 +4066,12 @@ QString AppController::linkifyText(const QString &text) const
     return QString::fromStdString(peeria::links::linkifyHtml(text.toStdString()));
 }
 
+QString AppController::stripLinkPreviews(const QString &text) const
+{
+    return QString::fromStdString(
+        peeria::links::stripLinksForDisplay(text.toStdString()));
+}
+
 void AppController::openTag(const QString &tag)
 {
     std::string canon = peeria::hashtags::canonicalize(tag.trimmed().toStdString());

@@ -637,6 +637,94 @@ std::string linkifyHtml(const std::string &text)
     return out;
 }
 
+std::string stripLinksForDisplay(const std::string &text)
+{
+    std::string raw_out;
+    size_t i = 0;
+    while (i < text.size()) {
+        const size_t http = text.find("http://", i);
+        const size_t https = text.find("https://", i);
+        const size_t start = std::min(
+            http == std::string::npos ? text.size() : http,
+            https == std::string::npos ? text.size() : https);
+        if (start >= text.size()) {
+            raw_out += text.substr(i);
+            break;
+        }
+        if (start > 0) {
+            const unsigned char prev = static_cast<unsigned char>(text[start - 1]);
+            if (std::isalnum(prev) || prev == '_' || prev == '@') {
+                raw_out += text.substr(i, start - i + 4);
+                i = start + 4;
+                continue;
+            }
+        }
+        raw_out += text.substr(i, start - i);
+        size_t end = start;
+        while (end < text.size() && isUrlChar(text[end])) ++end;
+        std::string raw = text.substr(start, end - start);
+        std::string suffix;
+        while (!raw.empty() && (raw.back() == '.' || raw.back() == ',' ||
+                                raw.back() == ';' || raw.back() == ':' ||
+                                raw.back() == '!' || raw.back() == '?')) {
+            suffix.insert(suffix.begin(), raw.back());
+            raw.pop_back();
+        }
+        while (!raw.empty() && (raw.back() == ')' || raw.back() == ']' ||
+                                raw.back() == '}')) {
+            const char open = raw.back() == ')' ? '(' : (raw.back() == ']' ? '[' : '{');
+            const char close = raw.back();
+            const size_t opens = std::count(raw.begin(), raw.end(), open);
+            const size_t closes = std::count(raw.begin(), raw.end(), close);
+            if (closes > opens) {
+                suffix.insert(suffix.begin(), raw.back());
+                raw.pop_back();
+            } else {
+                break;
+            }
+        }
+        if (!raw.empty() && isSafeHttpUrl(raw, nullptr))
+            raw_out += suffix;
+        else
+            raw_out += text.substr(start, end - start);
+        i = end;
+    }
+
+    std::string out;
+    bool pending_space = false;
+    auto trim_trailing_space = [&]() {
+        while (!out.empty() && (out.back() == ' ' || out.back() == '\t'))
+            out.pop_back();
+    };
+    for (size_t j = 0; j < raw_out.size(); ++j) {
+        const char c = raw_out[j];
+        if (c == '\r') continue;
+        if (c == '\n') {
+            trim_trailing_space();
+            if (!out.empty() && out.back() != '\n')
+                out.push_back('\n');
+            pending_space = false;
+        } else if (std::isspace(static_cast<unsigned char>(c))) {
+            pending_space = true;
+        } else {
+            if (pending_space && !out.empty() && out.back() != '\n' &&
+                c != '.' && c != ',' && c != ';' && c != ':' &&
+                c != '!' && c != '?' && c != ')' && c != ']' && c != '}')
+                out.push_back(' ');
+            pending_space = false;
+            out.push_back(c);
+        }
+    }
+    while (!out.empty() && (out.back() == '\n' || out.back() == ' ' ||
+                            out.back() == '\t'))
+        out.pop_back();
+    size_t begin = 0;
+    while (begin < out.size() && (out[begin] == '\n' || out[begin] == ' ' ||
+                                  out[begin] == '\t'))
+        ++begin;
+    return out.substr(begin);
+}
+
 bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
 {
     out = LinkPlatform();

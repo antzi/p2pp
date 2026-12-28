@@ -83,6 +83,11 @@ std::string percentDecode(const std::string &text);
 std::string escapeHtml(const std::string &text);
 std::string linkifyHtml(const std::string &text);
 
+/* Remove bare http(s) URLs from display text when the same links are shown as
+   preview cards in the post/message UI. Preserves surrounding prose,
+   punctuation, hashtags and line breaks. */
+std::string stripLinksForDisplay(const std::string &text);
+
 /* Detect known video/social platforms / direct media URLs. */
 bool detectVideoPlatform(const std::string &url, LinkPlatform &out);
 void applyPlatform(LinkPreviewData &out, const LinkPlatform &platform);

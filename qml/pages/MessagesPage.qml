@@ -474,9 +474,11 @@ Item {
                                     spacing: 8
 
                                     LinkifiedText {
-                                        visible: msgDelegate.msgText.length > 0
+                                        id: msgTextItem
+                                        visible: msgTextItem.displayText.length > 0
                                         Layout.fillWidth: true
                                         plainText: msgDelegate.msgText
+                                        hideLinks: msgDelegate.msgLinks.length > 0
                                         color: theme.text
                                         font.pixelSize: 13
                                         lineHeight: 1.2
