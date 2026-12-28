@@ -22,7 +22,7 @@
 #include "channel_block.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.8.2"
+#define PEERIA_VERSION "0.8.3"
 #endif
 
 #include <QClipboard>

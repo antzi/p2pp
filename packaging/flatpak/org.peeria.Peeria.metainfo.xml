@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.3" date="2026-12-28">
+        <description>
+            <p>Link preview layout cleanup: previewed URLs are hidden from post/message body text, redundant Play/Open buttons are removed from preview cards (tap opens the link), and a long-press context menu copies the link URL.</p>
+        </description>
+    </release>
     <release version="0.8.2" date="2026-12-28">
         <description>
             <p>Link preview bugfix: fixed HTTPS link previews on desktop/Android by using HTTP/1.1 with DNS-pinned requests so Host headers and TLS peer verification work with virtual hosts; added Rumble oEmbed metadata; stopped caching transient preview errors so stale failures retry automatically.</p>

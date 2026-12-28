@@ -11,6 +11,20 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.8.3 — 2026-12-28
+
+- **Link preview layout cleanup:**
+  - Removed previewed URLs from displayed post and message body text while
+    preserving surrounding prose, hashtags, punctuation and line breaks; the
+    stored post/message text is unchanged.
+  - Removed redundant **Play** and **Open** buttons from link/video preview
+    cards. Tapping the preview itself opens the link; **Load preview** remains
+    when automatic previews are disabled or unavailable.
+  - Added a long-press context menu on link previews (right-click on desktop)
+    with **Copy link URL**.
+  - Applied consistently to feed posts, embedded/shared posts, detailed post
+    view and message previews; updated link-preview and QML regression checks.
+
 ## 0.8.2 — 2026-12-28
 
 - **Link/video preview bugfix:**

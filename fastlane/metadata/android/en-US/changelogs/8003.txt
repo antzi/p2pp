@@ -1,0 +1,1 @@
+Link preview layout cleanup: previewed URLs are removed from post/message text, redundant Play/Open preview buttons are removed (tap preview to open), and long-press opens a context menu to copy the link URL.
