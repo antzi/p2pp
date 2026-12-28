@@ -111,6 +111,10 @@ add_executable(test_live_network test_live_network.cpp)
 target_link_libraries(test_live_network PRIVATE peeria_catalog sodium)
 add_test(NAME test_live_network COMMAND test_live_network)
 
+add_executable(test_availability test_availability.c)
+target_link_libraries(test_availability PRIVATE p2pp_core)
+add_test(NAME test_availability COMMAND test_availability)
+
 add_executable(test_bencode test_bencode.c)
 target_link_libraries(test_bencode PRIVATE p2pp_core)
 add_test(NAME test_bencode COMMAND test_bencode)

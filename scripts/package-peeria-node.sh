@@ -86,7 +86,7 @@ dht_port=6881
 http_bind=127.0.0.1
 http_port=8787
 name=Peeria Node
-backup_all=true
+backup_all=false
 # Share files placed in /var/lib/peeria-node/shared (optional):
 # auto_share=/var/lib/peeria-node/shared
 # auto_share_recursive=true

@@ -21,6 +21,11 @@
 #define P2PP_BT_BLOCK_SIZE      16384
 #define P2PP_BT_PIECE_HASH_LEN  20
 
+/* Hard per-peer buffer caps. These bound memory used by slow/greedy peers
+   that never finish a frame or stop reading responses. */
+#define P2PP_BT_RECV_MAX        (2u * 1024u * 1024u)
+#define P2PP_BT_SEND_MAX        (4u * 1024u * 1024u)
+
 typedef void (*p2pp_ext_msg_cb)(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                                 size_t ext_len, void *userdata);
 
@@ -100,6 +105,11 @@ typedef struct {
     uint8_t *send_buf;
     size_t send_len;
     size_t send_cap;
+    int send_overflow;
+
+    /* Inbound extension message rate accounting. */
+    time_t ext_rate_window;
+    uint32_t ext_rate_count;
 
     time_t last_activity;
     int is_incoming;

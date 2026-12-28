@@ -21,6 +21,17 @@ namespace catalog {
 
 namespace {
 
+/* Per-author/global row caps prevent signed spam or collector abuse from
+   growing the catalog database without bound. */
+constexpr uint64_t kMaxSegmentsPerAuthor = 4096;
+constexpr uint64_t kMaxEntriesPerAuthor = 50000;
+constexpr uint64_t kMaxCollectionsPerAuthor = 5000;
+constexpr uint64_t kMaxPostActivityPerPost = 5000;
+constexpr uint64_t kMaxPostActivityPerAuthor = 10000;
+constexpr uint64_t kMaxPostActivityTotal = 200000;
+constexpr uint64_t kMaxChannelEntriesPerAuthor = 2000;
+constexpr uint64_t kMaxChannelEntriesTotal = 200000;
+
 struct Stmt {
     sqlite3_stmt *stmt = nullptr;
     ~Stmt()
@@ -1027,6 +1038,28 @@ bool CatalogStore::addSegment(const FeedSegment &segment, uint64_t now,
         if (sqlite3_step(exists.stmt) == SQLITE_ROW)
             return true;
     }
+    {
+        Stmt cnt;
+        if (!prepare(m_db, "SELECT COUNT(*) FROM segments WHERE author = ?;",
+                     cnt, error))
+            return false;
+        bindText(cnt.stmt, 1, segment.author);
+        if (sqlite3_step(cnt.stmt) == SQLITE_ROW &&
+            colInt64(cnt.stmt, 0) >= kMaxSegmentsPerAuthor) {
+            error = "feed segment storage quota exceeded for author";
+            return false;
+        }
+        Stmt ecnt;
+        if (!prepare(m_db, "SELECT COUNT(*) FROM entries WHERE author = ?;",
+                     ecnt, error))
+            return false;
+        bindText(ecnt.stmt, 1, segment.author);
+        if (sqlite3_step(ecnt.stmt) == SQLITE_ROW &&
+            colInt64(ecnt.stmt, 0) + entries.size() > kMaxEntriesPerAuthor) {
+            error = "feed entry storage quota exceeded for author";
+            return false;
+        }
+    }
     FeedHead h;
     {
         Stmt sel;
@@ -1382,6 +1415,39 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
         }
         if (rc != SQLITE_DONE) {
             error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    {
+        Stmt pcnt;
+        if (!prepare(m_db,
+                     "SELECT COUNT(*) FROM post_activity WHERE post_id = ?;",
+                     pcnt, error))
+            return false;
+        bindText(pcnt.stmt, 1, activity.post_id);
+        if (sqlite3_step(pcnt.stmt) == SQLITE_ROW &&
+            colInt64(pcnt.stmt, 0) >= kMaxPostActivityPerPost) {
+            error = "post activity quota exceeded for post";
+            return false;
+        }
+        Stmt acnt;
+        if (!prepare(m_db,
+                     "SELECT COUNT(*) FROM post_activity WHERE author = ?;",
+                     acnt, error))
+            return false;
+        bindText(acnt.stmt, 1, activity.author);
+        if (sqlite3_step(acnt.stmt) == SQLITE_ROW &&
+            colInt64(acnt.stmt, 0) >= kMaxPostActivityPerAuthor) {
+            error = "post activity quota exceeded for author";
+            return false;
+        }
+        Stmt tcnt;
+        if (!prepare(m_db, "SELECT COUNT(*) FROM post_activity;", tcnt,
+                     error))
+            return false;
+        if (sqlite3_step(tcnt.stmt) == SQLITE_ROW &&
+            colInt64(tcnt.stmt, 0) >= kMaxPostActivityTotal) {
+            error = "post activity storage quota exceeded";
             return false;
         }
     }
@@ -3786,6 +3852,38 @@ bool CatalogStore::addChannelEntry(const FeedEntry &entry_in,
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
+    {
+        Stmt exists;
+        if (!prepare(m_db,
+                     "SELECT 1 FROM channel_entries WHERE entry_id = ?;",
+                     exists, error))
+            return false;
+        bindText(exists.stmt, 1, entry.id);
+        if (sqlite3_step(exists.stmt) == SQLITE_ROW)
+            return true;
+    }
+    {
+        Stmt acnt;
+        if (!prepare(m_db,
+                     "SELECT COUNT(*) FROM channel_entries WHERE author = ?;",
+                     acnt, error))
+            return false;
+        bindText(acnt.stmt, 1, entry.author);
+        if (sqlite3_step(acnt.stmt) == SQLITE_ROW &&
+            colInt64(acnt.stmt, 0) >= kMaxChannelEntriesPerAuthor) {
+            error = "channel cache quota exceeded for author";
+            return false;
+        }
+        Stmt tcnt;
+        if (!prepare(m_db, "SELECT COUNT(*) FROM channel_entries;", tcnt,
+                     error))
+            return false;
+        if (sqlite3_step(tcnt.stmt) == SQLITE_ROW &&
+            colInt64(tcnt.stmt, 0) >= kMaxChannelEntriesTotal) {
+            error = "channel cache storage quota exceeded";
+            return false;
+        }
+    }
     if (!exec("BEGIN IMMEDIATE;", error))
         return false;
     {
@@ -3959,6 +4057,19 @@ bool CatalogStore::addCollection(const CollectionManifest &manifest,
         }
         if (rc != SQLITE_DONE) {
             error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    {
+        Stmt cnt;
+        if (!prepare(m_db,
+                     "SELECT COUNT(*) FROM collections WHERE author = ?;",
+                     cnt, error))
+            return false;
+        bindText(cnt.stmt, 1, manifest.author);
+        if (sqlite3_step(cnt.stmt) == SQLITE_ROW &&
+            colInt64(cnt.stmt, 0) >= kMaxCollectionsPerAuthor) {
+            error = "collection storage quota exceeded for author";
             return false;
         }
     }

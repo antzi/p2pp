@@ -1106,15 +1106,47 @@ bool Node::pruneCache(std::string &response_json, std::string &error)
     return true;
 }
 
-void Node::loadMessages()
+namespace {
+
+size_t messageLogMaxBytes()
 {
-    std::ifstream f(m_cfg.data_dir + "/messages.log");
+    constexpr size_t kDefault = 8u * 1024u * 1024u;
+    const char *v = std::getenv("PEERIA_MESSAGE_LOG_MAX_BYTES");
+    if (!v || !*v)
+        return kDefault;
+    char *end = nullptr;
+    unsigned long long n = std::strtoull(v, &end, 10);
+    if (!end || *end != '\0' || n < 1024)
+        return kDefault;
+    if (n > (1ULL << 30))
+        n = (1ULL << 30);
+    return static_cast<size_t>(n);
+}
+
+void appendMessageLogFile(const std::string &path, size_t max_bytes,
+                          std::vector<MessageItem> &loaded)
+{
+    std::ifstream probe(path, std::ios::binary | std::ios::ate);
+    if (!probe)
+        return;
+    std::streamoff size = probe.tellg();
+    probe.close();
+    if (size < 0)
+        size = 0;
+    std::ifstream f(path, std::ios::binary);
     if (!f)
         return;
-    std::vector<MessageItem> loaded;
+    if (static_cast<uint64_t>(size) > max_bytes) {
+        std::streamoff skip = size - static_cast<std::streamoff>(max_bytes);
+        f.seekg(skip, std::ios::beg);
+        std::string discard;
+        std::getline(f, discard); /* drop partial first line */
+    }
     std::string line;
     while (std::getline(f, line)) {
         if (line.empty())
+            continue;
+        if (line.size() > max_bytes)
             continue;
         /* timestamp \t outgoing \t peer_hex \t hex_text */
         size_t t1 = line.find('\t');
@@ -1132,6 +1164,17 @@ void Node::loadMessages()
         m.text = raw;
         loaded.push_back(std::move(m));
     }
+}
+
+} // namespace
+
+void Node::loadMessages()
+{
+    const size_t max_bytes = messageLogMaxBytes();
+    std::vector<MessageItem> loaded;
+    const std::string base = m_cfg.data_dir + "/messages.log";
+    appendMessageLogFile(base + ".1", max_bytes, loaded);
+    appendMessageLogFile(base, max_bytes, loaded);
     if (loaded.size() > 5000)
         loaded.erase(loaded.begin(), loaded.begin() + (loaded.size() - 5000));
     std::lock_guard<std::mutex> lock(m_state_mutex);
@@ -1140,7 +1183,19 @@ void Node::loadMessages()
 
 void Node::appendMessageFile(const MessageItem &msg)
 {
-    std::ofstream f(m_cfg.data_dir + "/messages.log", std::ios::app);
+    const std::string path = m_cfg.data_dir + "/messages.log";
+    const size_t max_bytes = messageLogMaxBytes();
+    std::error_code ec;
+    uint64_t size = std::filesystem::file_size(path, ec);
+    if (!ec && size >= max_bytes) {
+        std::error_code rec;
+        std::filesystem::rename(path, path + ".1", rec);
+        if (rec) {
+            /* Fall back to truncating the active log if rotation failed. */
+            std::ofstream trunc(path, std::ios::trunc);
+        }
+    }
+    std::ofstream f(path, std::ios::app);
     if (!f)
         return;
     f << msg.timestamp << '\t' << (msg.outgoing ? 1 : 0) << '\t'
@@ -1185,6 +1240,37 @@ void Node::recordOutgoingMessage(const std::string &peer_pk_hex, const std::stri
     syncOwnDevices();
 }
 
+bool Node::allowInboundRate(const std::string &key, uint32_t limit_per_min)
+{
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    std::lock_guard<std::mutex> lock(m_state_mutex);
+    auto it = m_inbound_rates.find(key);
+    if (it == m_inbound_rates.end()) {
+        if (m_inbound_rates.size() >= 4096) {
+            for (auto rit = m_inbound_rates.begin();
+                 rit != m_inbound_rates.end();) {
+                if (now > rit->second.first + 60)
+                    rit = m_inbound_rates.erase(rit);
+                else
+                    ++rit;
+            }
+            if (m_inbound_rates.size() >= 4096)
+                m_inbound_rates.clear();
+        }
+        m_inbound_rates.emplace(key, std::make_pair(now, 1u));
+        return true;
+    }
+    if (now > it->second.first + 60) {
+        it->second.first = now;
+        it->second.second = 1;
+        return true;
+    }
+    if (it->second.second >= limit_per_min)
+        return false;
+    it->second.second++;
+    return true;
+}
+
 void Node::eventCallback(const p2pp_event_t *event, void *userdata)
 {
     if (event && userdata)
@@ -1213,6 +1299,11 @@ void Node::onEvent(const p2pp_event_t *event)
     }
     case P2PP_EVENT_MESSAGE_RECEIVED: {
         std::string sender = toHex(event->u.message.sender_pk, 32);
+        if (!allowInboundRate("msg:" + sender, 300)) {
+            P2PP_WARN("rate limiting inbound messages from %s",
+                      sender.substr(0, 12).c_str());
+            break;
+        }
         std::string raw;
         if (event->u.message.msg && event->u.message.msg_len > 0)
             raw.assign(event->u.message.msg, event->u.message.msg_len);
@@ -1370,6 +1461,11 @@ void Node::onEvent(const p2pp_event_t *event)
     }
     case P2PP_EVENT_CATALOG_MESSAGE: {
         const std::string sender = toHex(event->u.catalog.sender_pk, 32);
+        if (!allowInboundRate("catalog:" + sender, 6000)) {
+            P2PP_WARN("rate limiting inbound catalog frames from %s",
+                      sender.substr(0, 12).c_str());
+            break;
+        }
         std::string raw;
         if (event->u.catalog.data && event->u.catalog.len > 0)
             raw.assign(event->u.catalog.data, event->u.catalog.len);

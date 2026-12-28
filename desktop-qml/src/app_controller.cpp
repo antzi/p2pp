@@ -83,6 +83,16 @@ namespace cat = peeria::catalog;
 namespace live = peeria::live;
 namespace ai = peeria::ai;
 
+constexpr int kMaxStoredMessages = 5000;
+constexpr qint64 kMaxMessagesFileBytes = 32 * 1024 * 1024;
+
+template <typename T>
+void trimStoredMessages(QVector<T> &messages)
+{
+    if (messages.size() > kMaxStoredMessages)
+        messages.remove(0, messages.size() - kMaxStoredMessages);
+}
+
 struct ParsedMessage {
     QString text;
     QVariantList media;
@@ -1852,6 +1862,7 @@ void AppController::onMessageReceived(const QByteArray &senderPk, const QString 
     sm.outgoing = false;
     sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
     m_messages.append(sm);
+    trimStoredMessages(m_messages);
     savePersistedMessages();
     scheduleOwnStateSync();
 
@@ -1930,12 +1941,14 @@ void AppController::loadPersistedState()
     m_readState.clear();
     m_removedContacts.clear();
     QFile mf(m_dataDir + QStringLiteral("/messages.json"));
-    if (mf.open(QIODevice::ReadOnly)) {
+    if (mf.open(QIODevice::ReadOnly) && mf.size() <= kMaxMessagesFileBytes) {
         QJsonParseError err;
         const QJsonDocument doc = QJsonDocument::fromJson(mf.readAll(), &err);
         if (err.error == QJsonParseError::NoError && doc.isArray()) {
             const QJsonArray arr = doc.array();
-            const int start = arr.size() > 5000 ? arr.size() - 5000 : 0;
+            const int start = arr.size() > kMaxStoredMessages
+                                  ? arr.size() - kMaxStoredMessages
+                                  : 0;
             for (int i = start; i < arr.size(); ++i) {
                 if (!arr.at(i).isObject())
                     continue;
@@ -1993,7 +2006,12 @@ void AppController::savePersistedMessages() const
 {
     QDir().mkpath(m_dataDir);
     QJsonArray arr;
-    for (const StoredMessage &sm : m_messages) {
+    const int start =
+        m_messages.size() > kMaxStoredMessages
+            ? m_messages.size() - kMaxStoredMessages
+            : 0;
+    for (int i = start; i < m_messages.size(); ++i) {
+        const StoredMessage &sm = m_messages.at(i);
         QJsonObject o;
         o.insert(QStringLiteral("peer"), sm.peerPkHex);
         o.insert(QStringLiteral("text"), sm.text);
@@ -2251,6 +2269,7 @@ void AppController::applyOwnSyncState(const QByteArray &json)
                            .toString(QStringLiteral("hh:mm"));
         sm.status = outgoing ? QStringLiteral("sent") : QString();
         m_messages.append(sm);
+        trimStoredMessages(m_messages);
         messagesAdded = true;
         touchedPeers.insert(peer);
         if (!outgoing && sm.epoch >
@@ -7241,6 +7260,7 @@ void AppController::sendMessage(const QString &text)
     sm.outgoing = true;
     sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
     m_messages.append(sm);
+    trimStoredMessages(m_messages);
     savePersistedMessages();
     scheduleOwnStateSync();
     const QString peer = m_currentPeerPk;
@@ -7373,6 +7393,7 @@ void AppController::sendMessageWithMediaList(const QString &text,
                 sm.outgoing = true;
                 sm.epoch = static_cast<qint64>(QDateTime::currentSecsSinceEpoch());
                 m_messages.append(sm);
+                trimStoredMessages(m_messages);
                 savePersistedMessages();
                 scheduleOwnStateSync();
                 const ParsedMessage parsed = parseMessageRaw(rawPayload);

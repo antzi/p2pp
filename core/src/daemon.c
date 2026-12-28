@@ -51,7 +51,16 @@
 #define P2PP_CATALOG_FRAME_MAX (1024 * 1024)
 #define P2PP_CONTENT_FRAME_MAX (1024 * 1024)
 #define MAX_ANNOUNCED 256
-#define MAX_OUTBOX_SEEN 128
+#define MAX_OUTBOX_SEEN 1024
+#define P2PP_MAX_PEERS_PER_IP_DEFAULT 32
+#define P2PP_HANDSHAKE_TIMEOUT_S_DEFAULT 15
+#define P2PP_IDLE_TIMEOUT_S_DEFAULT 120
+#define P2PP_OUTBOX_FANOUT_MAX 8
+#define P2PP_OUTBOX_TEXT_MAX (64 * 1024)
+#define P2PP_OUTBOX_FORWARD_RATE_PER_S 100
+#define P2PP_UDP_PACKET_RATE_PER_S 2000
+#define P2PP_EXT_MSG_RATE_PER_S 2000
+#define P2PP_ACCEPT_RATE_PER_S 200
 
 typedef struct {
     uint8_t contact_pk[32];
@@ -159,6 +168,16 @@ struct p2pp_daemon {
 
     p2pp_bt_peer_t *peers[MAX_PEERS];
     int peer_count;
+    int max_peers_per_ip;
+    int handshake_timeout_s;
+    int idle_timeout_s;
+    time_t udp_rate_window;
+    unsigned udp_rate_count;
+    time_t outbox_forward_window;
+    unsigned outbox_forward_count;
+    time_t last_peer_sweep;
+    time_t accept_rate_window;
+    unsigned accept_rate_count;
 
     p2pp_download_t downloads[MAX_DOWNLOADS];
     int download_count;
@@ -947,11 +966,30 @@ int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
     return 0;
 }
 
+static int daemon_env_int(const char *name, int def, int min, int max)
+{
+    const char *v = getenv(name);
+    if (!v || !*v) return def;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (!end || *end != '\0' || n < min || n > max)
+        return def;
+    return (int)n;
+}
+
 /* UDP data ready: feed to DHT */
 static void on_udp_data(int fd, uint32_t events, void *userdata)
 {
     p2pp_daemon_t *d = userdata;
     (void)events;
+
+    time_t now = time(NULL);
+    if (now != d->udp_rate_window) {
+        d->udp_rate_window = now;
+        d->udp_rate_count = 0;
+    }
+    if (++d->udp_rate_count > P2PP_UDP_PACKET_RATE_PER_S)
+        return;
 
     uint8_t buf[4097]; /* +1 for null terminator required by jech/dht */
     struct sockaddr_in from;
@@ -1157,12 +1195,14 @@ static void outbox_transmit(p2pp_daemon_t *d, const uint8_t to_pk[32],
     bencode_free(dict);
     if (!enc) return;
 
-    for (int i = 0; i < MAX_PEERS; i++) {
+    int fanout = 0;
+    for (int i = 0; i < MAX_PEERS && fanout < P2PP_OUTBOX_FANOUT_MAX; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (!peer || peer->fd == skip_fd) continue;
         if (!peer->extensions_enabled || peer->ut_outbox_id <= 0) continue;
-        bt_peer_send_extended(peer, (uint8_t)peer->ut_outbox_id,
-                              (const uint8_t *)enc, len);
+        if (bt_peer_send_extended(peer, (uint8_t)peer->ut_outbox_id,
+                                  (const uint8_t *)enc, len) == 0)
+            fanout++;
     }
     bencode_encode_free(enc);
 }
@@ -1250,6 +1290,8 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
 
     int ttl = (ttl_b && ttl_b->type == BENCODE_INT) ?
         (int)ttl_b->u.integer : 0;
+    if (ttl < 0 || ttl > 4)
+        ttl = 0;
     int is_req = type_b && type_b->type == BENCODE_STRING &&
         type_b->u.string.len == 3 &&
         memcmp(type_b->u.string.data, "req", 3) == 0;
@@ -1274,12 +1316,35 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
                  memcmp(to_pk, d->device_pk, 32) == 0;
 
     if (!for_us) {
+        /* Never amplify unsigned or oversized payloads: forwarding is a
+           store-and-forward convenience for signed chat envelopes only. */
+        if (!is_req) {
+            if (!is_msg || !text || text_len <= 0 ||
+                text_len > P2PP_OUTBOX_TEXT_MAX ||
+                !outbox_payload_has_signed_envelope(text, text_len)) {
+                bencode_free(b);
+                return;
+            }
+        } else if (!have_ih) {
+            bencode_free(b);
+            return;
+        }
         if (outbox_seen_recently(d, id)) {
             bencode_free(b);
             return;
         }
         outbox_seen_add(d, id);
         if (ttl > 0) {
+            time_t now = time(NULL);
+            if (now != d->outbox_forward_window) {
+                d->outbox_forward_window = now;
+                d->outbox_forward_count = 0;
+            }
+            if (d->outbox_forward_count >= P2PP_OUTBOX_FORWARD_RATE_PER_S) {
+                bencode_free(b);
+                return;
+            }
+            d->outbox_forward_count++;
             char addrs[512] = {0};
             if (have_ih && addrs_b && addrs_b->type == BENCODE_STRING &&
                 addrs_b->u.string.len < sizeof(addrs)) {
@@ -1324,8 +1389,9 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
             }
         }
     } else if (text && text_len > 0) {
-        if (!outbox_payload_has_signed_envelope(text, text_len)) {
-            P2PP_WARN("dropping unsigned outbox message claiming sender %02x%02x",
+        if (text_len > P2PP_OUTBOX_TEXT_MAX ||
+            !outbox_payload_has_signed_envelope(text, text_len)) {
+            P2PP_WARN("dropping unsigned/oversized outbox message claiming sender %02x%02x",
                       from_pk[0], from_pk[1]);
             bencode_free(b);
             return;
@@ -1430,6 +1496,14 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
         }
     }
     if (!peer) return;
+
+    time_t rate_now = time(NULL);
+    if (rate_now != peer->ext_rate_window) {
+        peer->ext_rate_window = rate_now;
+        peer->ext_rate_count = 0;
+    }
+    if (++peer->ext_rate_count > P2PP_EXT_MSG_RATE_PER_S)
+        return;
 
     /* Handle chat messages (ext_id == P2PP_CHAT_EXT_ID) */
     if (ext_id == P2PP_CHAT_EXT_ID) {
@@ -2199,6 +2273,44 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
     }
 }
 
+static void disconnect_peer_slot(p2pp_daemon_t *d, int slot)
+{
+    p2pp_bt_peer_t *peer = d->peers[slot];
+    if (!peer) return;
+    p2pp_event_t ev = {0};
+    ev.type = P2PP_EVENT_PEER_DISCONNECTED;
+    memcpy(ev.u.peer.peer_id, peer->peer_id, 20);
+    emit_event(d, &ev);
+    int dl = find_download(d, peer->infohash);
+    if (dl >= 0 && d->downloads[dl].connected_peers > 0)
+        d->downloads[dl].connected_peers--;
+    p2pp_event_loop_del(d->loop, peer->fd);
+    bt_peer_destroy(peer);
+    d->peers[slot] = NULL;
+    d->peer_count--;
+}
+
+/* Disconnect peers stuck in handshake or idle beyond their timeouts so an
+   attacker cannot hold all peer slots open forever. */
+static void sweep_peer_timeouts(p2pp_daemon_t *d)
+{
+    time_t now = time(NULL);
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (!peer) continue;
+        int limit = peer->state < BT_STATE_BITFIELD
+                        ? d->handshake_timeout_s
+                        : d->idle_timeout_s;
+        if (limit <= 0) continue;
+        if (now - peer->last_activity > limit) {
+            P2PP_INFO("disconnecting %s peer fd=%d after %ds idle timeout",
+                      peer->state < BT_STATE_BITFIELD ? "handshake" : "idle",
+                      peer->fd, limit);
+            disconnect_peer_slot(d, i);
+        }
+    }
+}
+
 /* TCP accept */
 static void on_tcp_accept(int fd, uint32_t events, void *userdata)
 {
@@ -2210,7 +2322,65 @@ static void on_tcp_accept(int fd, uint32_t events, void *userdata)
     int client_fd = accept(d->tcp_fd, (struct sockaddr *)&addr, &addrlen);
     if (client_fd < 0) return;
 
+    {
+        time_t now = time(NULL);
+        if (now != d->accept_rate_window) {
+            d->accept_rate_window = now;
+            d->accept_rate_count = 0;
+        }
+        if (++d->accept_rate_count > P2PP_ACCEPT_RATE_PER_S) {
+            close(client_fd);
+            return;
+        }
+    }
+
+    if (d->max_peers_per_ip > 0) {
+        int same_ip = 0;
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *other = d->peers[i];
+            if (other && other->remote_ip_len == 4 &&
+                memcmp(other->remote_ip, &addr.sin_addr, 4) == 0)
+                same_ip++;
+        }
+        if (same_ip >= d->max_peers_per_ip) {
+            char ip[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
+            P2PP_WARN("rejecting peer from %s: per-IP peer limit (%d) reached",
+                      ip, d->max_peers_per_ip);
+            close(client_fd);
+            return;
+        }
+    }
+
     int slot = find_peer_slot(d);
+    if (slot < 0) {
+        /* All slots busy: evict a handshake-phase peer if one exists,
+           otherwise the least recently active peer. */
+        int victim = -1;
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *other = d->peers[i];
+            if (!other) continue;
+            if (victim < 0) {
+                victim = i;
+                continue;
+            }
+            p2pp_bt_peer_t *v = d->peers[victim];
+            int other_handshake = other->state < BT_STATE_BITFIELD;
+            int victim_handshake = v->state < BT_STATE_BITFIELD;
+            if (other_handshake && !victim_handshake) {
+                victim = i;
+            } else if (other_handshake == victim_handshake &&
+                       other->last_activity < v->last_activity) {
+                victim = i;
+            }
+        }
+        if (victim >= 0) {
+            P2PP_WARN("peer slots full, evicting least-active peer fd=%d",
+                      d->peers[victim]->fd);
+            disconnect_peer_slot(d, victim);
+            slot = victim;
+        }
+    }
     if (slot < 0) {
         P2PP_WARN("no peer slot available, rejecting");
         close(client_fd);
@@ -2780,6 +2950,14 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
     d->tcp_fd = -1;
     d->action_pipe[0] = -1;
     d->action_pipe[1] = -1;
+    d->max_peers_per_ip = daemon_env_int(
+        "P2PP_MAX_PEERS_PER_IP", P2PP_MAX_PEERS_PER_IP_DEFAULT, 1, MAX_PEERS);
+    d->handshake_timeout_s = daemon_env_int(
+        "P2PP_PEER_HANDSHAKE_TIMEOUT_S", P2PP_HANDSHAKE_TIMEOUT_S_DEFAULT,
+        1, 3600);
+    d->idle_timeout_s = daemon_env_int(
+        "P2PP_PEER_IDLE_TIMEOUT_S", P2PP_IDLE_TIMEOUT_S_DEFAULT,
+        1, 86400);
 
     /* Ensure data directory exists (recursive) and open log file early */
     mkdir(d->config.data_dir, 0755);
@@ -3260,6 +3438,14 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         time_t tosleep = 0;
         dht_periodic(NULL, 0, NULL, 0, &tosleep, dht_event_callback, d);
         d->dht_next_sleep = tosleep;
+
+        {
+            time_t now = time(NULL);
+            if (now != d->last_peer_sweep) {
+                d->last_peer_sweep = now;
+                sweep_peer_timeouts(d);
+            }
+        }
 
         /* Periodically log DHT status (every 10 seconds) */
         static time_t last_dht_log = 0;

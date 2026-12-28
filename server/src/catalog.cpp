@@ -383,6 +383,43 @@ void Node::handleCatalogMessage(const std::string &sender_pk_hex,
         requestPostModeration(entry.id, sender, daemon);
         requestPostOverlay(entry.id, sender, daemon);
     }
+    /* Enforce local channel cache limits for entries imported through every
+       ingest path (channel posts, single entries and push updates). */
+    {
+        std::vector<std::pair<std::string, uint32_t>> limits;
+        {
+            std::lock_guard<std::mutex> lock(m_channels_mutex);
+            if (!m_channel_subscriptions.empty()) {
+                for (const cat::FeedEntry &entry : imported_entries) {
+                    if (!(entry.kind == "post" || entry.kind == "repost" ||
+                          entry.kind.empty()))
+                        continue;
+                    cat::PostMetadata meta;
+                    std::string perr;
+                    if (!entry.extra.empty() &&
+                        !cat::parsePostMetadataExtra(entry.extra, meta, perr))
+                        continue;
+                    if (!meta.has_discoverable || !meta.discoverable)
+                        continue;
+                    for (const std::string &tag : meta.hashtags) {
+                        auto it = m_channel_subscriptions.find(tag);
+                        if (it != m_channel_subscriptions.end())
+                            limits.emplace_back(tag, it->second.cache_limit);
+                    }
+                }
+            }
+        }
+        std::sort(limits.begin(), limits.end());
+        limits.erase(std::unique(limits.begin(), limits.end()),
+                     limits.end());
+        for (const auto &item : limits) {
+            size_t removed = 0;
+            std::string perr;
+            std::lock_guard<std::mutex> clock(m_catalog_mutex);
+            (void)m_catalog->purgeChannelEntries(
+                item.first, item.second, now, removed, perr);
+        }
+    }
     if (incoming.type == cat::CatalogSyncType::Moderation)
         publishStreamEvent("catalog", "{\"type\":\"moderation\",\"post_id\":" +
                                           quote(incoming.post_id) + "}");

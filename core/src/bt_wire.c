@@ -14,27 +14,52 @@
 static const uint8_t BT_PROTOCOL[] = "BitTorrent protocol";
 static const size_t BT_PROTOCOL_LEN = 19;
 
-static void ensure_recv_capacity(p2pp_bt_peer_t *peer, size_t need)
+static int ensure_recv_capacity(p2pp_bt_peer_t *peer, size_t need)
 {
-    if (peer->recv_len + need <= peer->recv_cap) return;
+    if (need > P2PP_BT_RECV_MAX || peer->recv_len > P2PP_BT_RECV_MAX - need)
+        return -1;
+    if (peer->recv_len + need <= peer->recv_cap) return 0;
     size_t new_cap = (peer->recv_len + need) * 2;
     if (new_cap < 4096) new_cap = 4096;
-    peer->recv_buf = realloc(peer->recv_buf, new_cap);
+    if (new_cap > P2PP_BT_RECV_MAX) new_cap = P2PP_BT_RECV_MAX;
+    if (new_cap < peer->recv_len + need)
+        new_cap = peer->recv_len + need;
+    uint8_t *grown = realloc(peer->recv_buf, new_cap);
+    if (!grown) return -1;
+    peer->recv_buf = grown;
     peer->recv_cap = new_cap;
+    return 0;
 }
 
-static void ensure_send_capacity(p2pp_bt_peer_t *peer, size_t need)
+static int ensure_send_capacity(p2pp_bt_peer_t *peer, size_t need)
 {
-    if (peer->send_len + need <= peer->send_cap) return;
+    if (peer->send_overflow) return -1;
+    if (need > P2PP_BT_SEND_MAX || peer->send_len > P2PP_BT_SEND_MAX - need) {
+        peer->send_overflow = 1;
+        peer->state = BT_STATE_ERROR;
+        return -1;
+    }
+    if (peer->send_len + need <= peer->send_cap) return 0;
     size_t new_cap = (peer->send_len + need) * 2;
     if (new_cap < 4096) new_cap = 4096;
-    peer->send_buf = realloc(peer->send_buf, new_cap);
+    if (new_cap > P2PP_BT_SEND_MAX) new_cap = P2PP_BT_SEND_MAX;
+    if (new_cap < peer->send_len + need)
+        new_cap = peer->send_len + need;
+    uint8_t *grown = realloc(peer->send_buf, new_cap);
+    if (!grown) {
+        peer->send_overflow = 1;
+        peer->state = BT_STATE_ERROR;
+        return -1;
+    }
+    peer->send_buf = grown;
     peer->send_cap = new_cap;
+    return 0;
 }
 
 static void enqueue_send(p2pp_bt_peer_t *peer, const uint8_t *data, size_t len)
 {
-    ensure_send_capacity(peer, len);
+    if (ensure_send_capacity(peer, len) < 0)
+        return;
 
     if (peer->mse.send_final) {
         uint8_t *dst = peer->send_buf + peer->send_len;
@@ -64,6 +89,7 @@ static uint32_t read_u32(const uint8_t *p)
 
 static int flush_send_buf(p2pp_bt_peer_t *peer)
 {
+    if (peer->send_overflow) return -1;
     while (peer->send_len > 0) {
         ssize_t n = write(peer->fd, peer->send_buf, peer->send_len);
         if (n < 0) {
@@ -565,12 +591,19 @@ static int handle_message(p2pp_bt_peer_t *peer)
 int bt_peer_handle_data(p2pp_bt_peer_t *peer)
 {
     if (!peer->recv_buf) {
-        ensure_recv_capacity(peer, 4096);
+        if (ensure_recv_capacity(peer, 4096) < 0) {
+            peer->state = BT_STATE_ERROR;
+            return -1;
+        }
     }
 
     /* Grow buffer if full (large messages like piece data need room) */
     if (peer->recv_len >= peer->recv_cap) {
-        ensure_recv_capacity(peer, peer->recv_cap + 256 * 1024);
+        if (ensure_recv_capacity(peer, 256 * 1024) < 0) {
+            P2PP_WARN("peer recv buffer limit exceeded (%zu bytes)", peer->recv_len);
+            peer->state = BT_STATE_ERROR;
+            return -1;
+        }
     }
 
     size_t avail = peer->recv_cap - peer->recv_len;
@@ -617,7 +650,12 @@ int bt_peer_handle_data(p2pp_bt_peer_t *peer)
             break;
     }
 
-    if (peer->send_len > 0) flush_send_buf(peer);
+    if (peer->send_len > 0 && flush_send_buf(peer) < 0)
+        return -1;
+    if (peer->send_overflow) {
+        peer->state = BT_STATE_ERROR;
+        return -1;
+    }
     return ret;
 }
 

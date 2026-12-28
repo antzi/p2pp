@@ -747,6 +747,64 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   proxy hostname to `http_allowed_hosts` (or pass `--http-allowed-host`), and
   keep the API token configured.
 
+### Availability, anti-DoS and anti-spam hardening
+
+Peeria Node bounds work per connection, per peer and on disk so a single
+hostile peer or remote client cannot exhaust the node's slots, memory, CPU or
+disk:
+
+- **HTTP server:** only 8 fixed request workers are used; up to 128 additional
+  accepted clients may wait in the queue (later connections get `503`), and
+  SSE streams are separately capped at 64. Requests have an absolute header
+  deadline (default 5 s) and total request deadline (default 30 s), so
+  slowloris/trickled bodies are closed even if every read makes a little
+  progress. Bodies over 64 MiB are rejected from `Content-Length` before being
+  read. Overrides: `PEERIA_HTTP_HEADER_TIMEOUT_MS` and
+  `PEERIA_HTTP_REQUEST_TIMEOUT_MS`.
+- **P2P peers:** handshake/MSE connections must finish within 15 s and
+  established peers are dropped after 120 s without traffic
+  (`P2PP_PEER_HANDSHAKE_TIMEOUT_S`, `P2PP_PEER_IDLE_TIMEOUT_S`). At most 32
+  simultaneous peers are accepted per source IP (`P2PP_MAX_PEERS_PER_IP`); when
+  the global peer table is full the least-active/handshake peer is evicted
+  instead of accumulating half-open sockets. Inbound accepts are globally
+  capped at 200/s to dampen connection-churn/MSE CPU floods. Per-peer
+  receive/send buffers are hard-capped at 2 MiB / 4 MiB (`P2PP_BT_RECV_MAX`,
+  `P2PP_BT_SEND_MAX`), and inbound extension frames are rate-limited per peer.
+- **Outbox / DHT:** outbox forwarding only accepts bounded signed-envelope chat
+  payloads, drops invalid/expired TTLs, forwards to at most 8 peers, and is
+  rate-limited; the dedupe cache holds 1024 recent IDs. Inbound DHT UDP packets
+  are globally rate-limited to 2000/s so spoofed UDP floods cannot monopolise
+  the event loop.
+- **Logs and messages:** `peeria.log` rotates to `peeria.log.1` at 10 MiB
+  (`P2PP_LOG_MAX_BYTES`), and `messages.log` rotates to `messages.log.1` at
+  8 MiB (`PEERIA_MESSAGE_LOG_MAX_BYTES`). Startup reads only the bounded tail
+  of the message log. Desktop `messages.json` loading/saving is capped at 5000
+  messages and refuses oversized files.
+- **Catalog/storage:** collection manifests cap files (10 000), total size
+  (16 GiB) and block count (65 536); pending content block requests are capped
+  at 4096 globally; catalog rows are capped per author/post (feed segments,
+  entries, collections, post activity, channel entries) and channel
+  subscription cache limits are enforced for every ingest path. Node inbound
+  message and catalog frame rates are limited per identity.
+- **Compose/install defaults:** full contact mirroring (`PEERIA_BACKUP_ALL`) is
+  now opt-in (`0`) in `docker-compose.yml` and generated installs, with a
+  default 1 GiB automatic collection cache quota
+  (`PEERIA_CACHE_QUOTA_MB=1024`); raise both deliberately for a dedicated
+  backup node.
+- **Network-edge DDoS guidance:** the node is not a substitute for volumetric
+  DDoS protection. For internet-facing deployments, bind the HTTP API to
+  loopback and expose it only through a TLS reverse proxy (nginx/Caddy) with
+  connection/request rate limits, body-size limits, `proxy_read_timeout` for
+  SSE, and ACLs for `/api/*`; firewall 6881 TCP/UDP and companion SSH/tunnel
+  ports to expected peers or place them behind a DDoS-scrubbing provider;
+  restrict `--http-bind 0.0.0.0` deployments to a strong `PEERIA_API_TOKEN`,
+  run under a dedicated unprivileged user with a disk quota/volume ceiling,
+  and keep companion `--ssh-max-sessions`, `--ssh-idle-timeout`,
+  `--mailbox-max-items`, and `--mirror-quota-mb` set to deliberate values.
+  For shared hosting, also enable fail2ban/edge rate limits on repeated `401`/
+  `403`/`413` responses and monitor disk usage of `/data` (`catalog.db`,
+  collections, rotated logs).
+
 ## Companion SSH gateway (Phase 7.5 M1)
 
 Peeria Node can act as an always-online companion for its parent user: the

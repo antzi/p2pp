@@ -2639,6 +2639,8 @@ bool CatalogClient::requestBlocks(const std::string &id,
         else
             ++it;
     }
+    constexpr size_t kMaxPendingBlocksTotal = 4096;
+    bool pending_limit_hit = false;
     for (uint64_t block : wanted) {
         bool present = false;
         if (!m_store->blockPresent(id, block, present, error))
@@ -2648,6 +2650,10 @@ bool CatalogClient::requestBlocks(const std::string &id,
         const std::string key = blockKey(id, block);
         if (m_pending_blocks.count(key))
             continue;
+        if (m_pending_blocks.size() >= kMaxPendingBlocksTotal) {
+            pending_limit_hit = true;
+            break;
+        }
         PendingContentBlock pending;
         pending.collection = id;
         pending.block = block;
@@ -2657,6 +2663,12 @@ bool CatalogClient::requestBlocks(const std::string &id,
         m_pending_blocks[key] = std::move(pending);
         to_request.push_back(block);
         keys.push_back(key);
+    }
+    if (pending_limit_hit) {
+        for (const std::string &key : keys)
+            m_pending_blocks.erase(key);
+        error = "pending content block limit reached (try again later)";
+        return false;
     }
     auto pit = m_content_providers.find(id);
     if (pit != m_content_providers.end())

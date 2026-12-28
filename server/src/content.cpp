@@ -23,6 +23,8 @@ using peeria::json::quote;
 
 namespace {
 
+constexpr size_t kMaxPendingBlocksTotal = 4096;
+
 std::string blockKey(const std::string &collection, uint64_t block)
 {
     return collection + ":" + std::to_string(block);
@@ -734,6 +736,7 @@ bool Node::requestCatalogBlocks(const std::string &id,
             else
                 ++it;
         }
+        bool pending_limit_hit = false;
         for (uint64_t block : wanted) {
             bool present = false;
             if (!m_catalog->blockPresent(id, block, present, error))
@@ -743,6 +746,10 @@ bool Node::requestCatalogBlocks(const std::string &id,
             const std::string key = blockKey(id, block);
             if (m_pending_blocks.count(key))
                 continue;
+            if (m_pending_blocks.size() >= kMaxPendingBlocksTotal) {
+                pending_limit_hit = true;
+                break;
+            }
             PendingContentBlock pending;
             pending.collection = id;
             pending.block = block;
@@ -752,6 +759,12 @@ bool Node::requestCatalogBlocks(const std::string &id,
             m_pending_blocks[key] = std::move(pending);
             to_request.push_back(block);
             keys.push_back(key);
+        }
+        if (pending_limit_hit) {
+            for (const std::string &key : keys)
+                m_pending_blocks.erase(key);
+            error = "pending content block limit reached (try again later)";
+            return false;
         }
         auto pit = m_content_providers.find(id);
         if (pit != m_content_providers.end())
@@ -1220,7 +1233,8 @@ bool Node::contentStatusJson(std::string &response_json, std::string &error)
         << ",\"blocks_served\":" << m_content_blocks_served.load()
         << ",\"retries\":" << m_content_retries.load()
         << ",\"limits\":{\"max_pending_blocks_per_fetch\":2048,"
-        << "\"request_timeout_seconds\":5,\"chunk_bytes\":"
+        << "\"max_pending_blocks_total\":" << kMaxPendingBlocksTotal
+        << ",\"request_timeout_seconds\":5,\"chunk_bytes\":"
         << cat::kContentChunkSize << "},\"pending\":[";
     for (size_t i = 0; i < pending.size(); ++i) {
         if (i) out << ",";
