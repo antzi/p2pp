@@ -1,0 +1,1 @@
+Video preview bugfix: cached video posters now update reliably in shared media, message and gallery previews; placeholders stay visible until the poster image loads; shared-post details show media thumbnails; and shared post cards reuse cached video posters as preview images.

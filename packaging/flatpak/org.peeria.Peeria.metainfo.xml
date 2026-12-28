@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.1" date="2026-12-28">
+        <description>
+            <p>Video preview bugfix: cached video posters now update reliably in shared media, message and gallery previews; placeholders stay visible until the poster image loads; shared-post details show media thumbnails; and shared post cards reuse cached video posters as preview images.</p>
+        </description>
+    </release>
     <release version="0.8.0" date="2026-12-27">
         <description>
             <p>Live events release: desktop/Android video and audio broadcasts with optional scheduled start, signed announcement post and merged signed live-state feed records, audience limits (default Anyone), signed hash-chained live chunks relayed through a viewer/background-seeding swarm, local recording finalized as a signed replay catalog collection on the event post, signed replay tombstone with local/own-device/Node purge, live device capability, Peeria Node live discovery/background chunk relaying/replay seeding APIs and global seeding limits, plus the merged pen-test security hardening and CI fixes.</p>

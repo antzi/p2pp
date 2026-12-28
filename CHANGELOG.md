@@ -11,6 +11,19 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.8.1 — 2026-12-28
+
+- **Video preview bugfix:**
+  - Fixed intermittent disappearance of shared video/media previews.
+    `MediaView`, `MediaGalleryViewer` and `MediaThumb` now update video poster
+    URLs reactively when cached poster extraction completes asynchronously,
+    and thumbnails keep their placeholder visible until the poster image has
+    actually loaded (preventing blank tiles on pending/failed image loads).
+  - Detailed post views now render media previews for shared/embedded posts,
+    and exported shared-post cards reuse already-cached video posters as their
+    preview image without fetching or exporting original media.
+  - Added regression coverage in `tests/test_feed_compact_gallery.py`.
+
 ## 0.8.0 — 2026-12-27
 
 - **Live events (video/audio broadcasts, scheduled starts, replay on the announcement post):**
