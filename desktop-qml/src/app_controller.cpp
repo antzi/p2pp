@@ -86,7 +86,8 @@ namespace ai = peeria::ai;
 constexpr int kMaxStoredMessages = 5000;
 constexpr qint64 kMaxMessagesFileBytes = 32 * 1024 * 1024;
 
-void trimStoredMessages(QVector<StoredMessage> &messages)
+template <typename T>
+void trimStoredMessages(QVector<T> &messages)
 {
     if (messages.size() > kMaxStoredMessages)
         messages.remove(0, messages.size() - kMaxStoredMessages);
