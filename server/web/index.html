@@ -720,10 +720,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">AI assistance</div>
-      <div class="hint">Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this node in a mode-0600 config and are never returned by the API or synced. Optional own-device sync relays only non-secret settings and bounded desktop/device histories through the existing encrypted own-device channel; browser-local history stays in this browser.</div>
+      <div class="hint">Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this node in a mode-0600 config and are never returned by the API or synced. Optional own-device sync relays only non-secret settings and bounded desktop/device histories through the existing encrypted own-device channel; browser-local history stays in this browser. Optionally allow linked own desktop/device apps to relay explicit prompts through this node's configured provider without copying the API key.</div>
       <label class="check"><input type="checkbox" id="ai-enabled"> Enable AI assistance</label>
       <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-allow-remote"> Allow remote HTTPS provider (consent to send selected context off-device)</label>
       <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-sync-enabled"> Enable encrypted own-device AI settings/history sync (API key never syncs)</label>
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-allow-relay"> Allow linked own desktop/device apps to use this node's AI provider (relay prompts; API key never leaves this node)</label>
       <div class="form-row" style="margin-top:10px">
         <select id="ai-provider-preset" aria-label="AI provider preset">
           <option value="">Provider preset…</option>
@@ -1719,6 +1720,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     setCheck("ai-enabled", aiConfigData.enabled);
     setCheck("ai-allow-remote", aiConfigData.allow_remote);
     setCheck("ai-sync-enabled", aiConfigData.sync_enabled);
+    setCheck("ai-allow-relay", aiConfigData.allow_relay);
     setVal("ai-endpoint", aiConfigData.endpoint, "");
     setVal("ai-model", aiConfigData.model, "");
     setVal("ai-timeout", aiConfigData.timeout_ms, 30000);
@@ -5304,6 +5306,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         enabled: !!($("ai-enabled") && $("ai-enabled").checked),
         allow_remote: !!($("ai-allow-remote") && $("ai-allow-remote").checked),
         sync_enabled: !!($("ai-sync-enabled") && $("ai-sync-enabled").checked),
+        allow_relay: !!($("ai-allow-relay") && $("ai-allow-relay").checked),
         endpoint: (($("ai-endpoint") && $("ai-endpoint").value) || "").trim(),
         model: (($("ai-model") && $("ai-model").value) || "").trim(),
         system_prompt: (($("ai-system-prompt") && $("ai-system-prompt").value) || "").trim().slice(0, 4000),

@@ -16,6 +16,8 @@ struct AiConfig {
     bool enabled = false;
     bool allow_remote = false;
     bool sync_enabled = false; /* opt-in encrypted own-device sync; keys never sync */
+    bool allow_relay = false; /* server opt-in: relay prompts for linked own devices */
+    bool use_relay = false;   /* device opt-in: use linked primary server provider */
     std::string endpoint;  /* OpenAI-compatible base URL or /chat/completions */
     std::string model;
     std::string api_key;

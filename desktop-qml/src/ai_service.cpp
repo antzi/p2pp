@@ -449,6 +449,11 @@ QString AiService::systemPrompt() const
 
 bool AiService::ready() const
 {
+    if (m_config.use_relay) {
+        std::string error;
+        return m_config.enabled && relayAvailable() &&
+               ai::validateAiConfig(m_config, error);
+    }
     return ai::aiConfigReady(m_config);
 }
 
@@ -543,6 +548,42 @@ bool AiService::setSyncEnabled(bool enabled, QString &error)
     return true;
 }
 
+bool AiService::setUseRelay(bool enabled, QString &error)
+{
+    error.clear();
+    if (m_config.use_relay == enabled)
+        return true;
+    ai::AiConfig next = m_config;
+    next.use_relay = enabled;
+    std::string verr;
+    if (!ai::validateAiConfig(next, verr)) {
+        error = QString::fromStdString(verr);
+        return false;
+    }
+    if (!writePrivateFile(configPath(),
+                          QByteArray::fromStdString(
+                              ai::aiConfigToStorageJson(next)))) {
+        error = QStringLiteral("cannot write AI config");
+        return false;
+    }
+    m_config = std::move(next);
+    emit configChanged();
+    return true;
+}
+
+void AiService::setRelayConnection(const QString &url, const QString &token)
+{
+    QString clean = url.trimmed();
+    while (clean.endsWith(QLatin1Char('/')))
+        clean.chop(1);
+    const QString cleanToken = token.trimmed();
+    if (clean == m_relayUrl && cleanToken == m_relayToken)
+        return;
+    m_relayUrl = clean;
+    m_relayToken = cleanToken;
+    emit configChanged();
+}
+
 bool AiService::clearApiKey(QString &error)
 {
     error.clear();
@@ -586,7 +627,13 @@ bool AiService::startPrompt(const QString &taskName, const ai::AiPrompt &prompt,
         error = QString::fromStdString(verr);
         return false;
     }
-    if (!ai::aiConfigReady(m_config)) {
+    if (m_config.use_relay) {
+        if (!relayAvailable()) {
+            error = QStringLiteral(
+                "Linked primary server AI relay is not configured");
+            return false;
+        }
+    } else if (!ai::aiConfigReady(m_config)) {
         error = QStringLiteral("AI provider endpoint and model are required");
         return false;
     }
@@ -599,26 +646,56 @@ bool AiService::startPrompt(const QString &taskName, const ai::AiPrompt &prompt,
         return false;
     }
 
-    const QUrl url(
-        QString::fromStdString(ai::aiCompletionUrl(m_config.endpoint)));
+    QUrl url;
+    QByteArray body;
+    if (m_config.use_relay) {
+        url = QUrl(m_relayUrl + QStringLiteral("/api/ai/relay"));
+        QJsonObject relayRoot;
+        QJsonArray relayMessages;
+        auto appendRelayMessage = [&](const QString &role,
+                                      const QString &content) {
+            QJsonObject item;
+            item.insert(QStringLiteral("role"), role);
+            item.insert(QStringLiteral("content"), content);
+            relayMessages.append(item);
+        };
+        if (!QString::fromStdString(prompt.system).trimmed().isEmpty() &&
+            (prompt.messages.empty() ||
+             prompt.messages.front().role != "system")) {
+            appendRelayMessage(QStringLiteral("system"),
+                               QString::fromStdString(prompt.system));
+        }
+        for (const ai::AiMessage &msg : prompt.messages) {
+            appendRelayMessage(QString::fromStdString(msg.role),
+                               QString::fromStdString(msg.content));
+        }
+        relayRoot.insert(QStringLiteral("messages"), relayMessages);
+        body = QJsonDocument(relayRoot).toJson(QJsonDocument::Compact);
+    } else {
+        url = QUrl(QString::fromStdString(
+            ai::aiCompletionUrl(m_config.endpoint)));
+        body = QByteArray::fromStdString(
+            ai::buildAiChatRequestJson(m_config, prompt));
+    }
     if (!url.isValid()) {
-        error = QStringLiteral("AI provider endpoint is invalid");
+        error = m_config.use_relay
+                    ? QStringLiteral("Primary server relay URL is invalid")
+                    : QStringLiteral("AI provider endpoint is invalid");
         return false;
     }
     QNetworkRequest req(url);
     req.setHeader(QNetworkRequest::ContentTypeHeader,
                   QStringLiteral("application/json"));
     req.setRawHeader("Accept", "text/event-stream, application/json");
-    if (!m_config.api_key.empty()) {
+    if (m_config.use_relay) {
+        req.setRawHeader("X-Peeria-Token", m_relayToken.toUtf8());
+    } else if (!m_config.api_key.empty()) {
         req.setRawHeader("Authorization",
                          QByteArray("Bearer ") +
                              QByteArray::fromStdString(m_config.api_key));
     }
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                      QNetworkRequest::ManualRedirectPolicy);
-
-    const QByteArray body = QByteArray::fromStdString(
-        ai::buildAiChatRequestJson(m_config, prompt));
     m_nextId++;
     m_activeId = m_nextId;
     m_activeTask = taskName;
@@ -627,9 +704,11 @@ bool AiService::startPrompt(const QString &taskName, const ai::AiPrompt &prompt,
     m_activeError.clear();
     m_secret = QString::fromStdString(m_config.api_key);
     m_rawBody.clear();
+    m_relayBuffer.clear();
     m_contentType.clear();
     m_contentIsSse = false;
     m_headersChecked = false;
+    m_relayMode = m_config.use_relay;
     m_sawDelta = false;
     m_sawDone = false;
     m_sawError = false;
@@ -675,6 +754,10 @@ void AiService::handleBytes(const QByteArray &bytes)
 {
     if (!m_reply || bytes.isEmpty() || m_sawError)
         return;
+    if (m_relayMode) {
+        handleRelayBytes(bytes);
+        return;
+    }
     if (!m_headersChecked) {
         const QVariant ct =
             m_reply->header(QNetworkRequest::ContentTypeHeader);
@@ -697,6 +780,73 @@ void AiService::handleBytes(const QByteArray &bytes)
         return;
     }
     m_rawBody.append(bytes);
+}
+
+void AiService::handleRelayBytes(const QByteArray &bytes)
+{
+    if (!m_reply || bytes.isEmpty() || m_sawError)
+        return;
+    if (m_rawBody.size() + bytes.size() <= 256 * 1024)
+        m_rawBody.append(bytes);
+    m_relayBuffer.append(bytes);
+    int idx = -1;
+    while (!m_sawError && (idx = m_relayBuffer.indexOf("\n\n")) >= 0) {
+        const QByteArray frame = m_relayBuffer.left(idx);
+        m_relayBuffer.remove(0, idx + 2);
+        if (!processRelayFrame(frame))
+            return;
+    }
+}
+
+bool AiService::processRelayFrame(const QByteArray &frame)
+{
+    const QString text = QString::fromUtf8(frame);
+    if (text.trimmed().isEmpty())
+        return true;
+    QString eventName = QStringLiteral("message");
+    QString data;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (QString line : lines) {
+        if (line.endsWith(QLatin1Char('\r')))
+            line.chop(1);
+        if (line.startsWith(QStringLiteral("event:")))
+            eventName = line.mid(6).trimmed();
+        else if (line.startsWith(QStringLiteral("data:")))
+            data += (data.isEmpty() ? QString() : QStringLiteral("\n")) +
+                    line.mid(5).trimmed();
+    }
+    if (data.isEmpty())
+        return true;
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(data.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+        return true;
+    const QJsonObject obj = doc.object();
+    const int id = m_activeId;
+    if (eventName == QLatin1String("delta")) {
+        const QString model = obj.value(QStringLiteral("model")).toString();
+        if (!model.isEmpty())
+            m_activeModel = model;
+        const QString chunk = obj.value(QStringLiteral("text")).toString();
+        if (!chunk.isEmpty()) {
+            m_activeOutput += chunk;
+            m_sawDelta = true;
+            emit delta(id, chunk);
+        }
+    } else if (eventName == QLatin1String("done")) {
+        m_sawDone = true;
+        const QString model = obj.value(QStringLiteral("model")).toString();
+        if (!model.isEmpty())
+            m_activeModel = model;
+    } else if (eventName == QLatin1String("error")) {
+        m_sawError = true;
+        m_activeError = obj.value(QStringLiteral("error")).toString();
+        failActive(m_activeError.isEmpty()
+                       ? QStringLiteral("Primary server AI relay error")
+                       : m_activeError);
+        return false;
+    }
+    return true;
 }
 
 bool AiService::processEvents(const std::vector<ai::AiStreamEvent> &events)
@@ -738,7 +888,14 @@ void AiService::finishReply()
         if (reply != m_reply)
             return;
     }
-    if (!m_headersChecked) {
+    if (m_relayMode) {
+        if (!m_relayBuffer.trimmed().isEmpty()) {
+            const QByteArray leftover = m_relayBuffer;
+            m_relayBuffer.clear();
+            if (!processRelayFrame(leftover))
+                return;
+        }
+    } else if (!m_headersChecked) {
         const QVariant ct =
             reply->header(QNetworkRequest::ContentTypeHeader);
         if (ct.isValid()) {
@@ -748,7 +905,7 @@ void AiService::finishReply()
             m_headersChecked = true;
         }
     }
-    if (m_parser) {
+    if (!m_relayMode && m_parser) {
         std::vector<ai::AiStreamEvent> tail;
         m_parser->finish(tail);
         if (!tail.empty() && !processEvents(tail))
@@ -756,7 +913,8 @@ void AiService::finishReply()
     }
     if (m_sawError) {
         failActive(m_activeError.isEmpty()
-                       ? QStringLiteral("AI provider error")
+                       ? (m_relayMode ? QStringLiteral("Primary server AI relay error")
+                                      : QStringLiteral("AI provider error"))
                        : m_activeError);
         return;
     }
@@ -765,20 +923,23 @@ void AiService::finishReply()
     if (status > 0 && (status < 200 || status >= 300)) {
         QString message = providerErrorFromBody(m_rawBody);
         if (message.isEmpty())
-            message = QStringLiteral("AI provider returned HTTP %1").arg(status);
+            message = (m_relayMode ? QStringLiteral("Primary server returned HTTP %1")
+                                   : QStringLiteral("AI provider returned HTTP %1"))
+                          .arg(status);
         failActive(message);
         return;
     }
     const QNetworkReply::NetworkError netErr = reply->error();
     if (!m_sawDelta && !m_sawDone && netErr != QNetworkReply::NoError) {
         const QString err = reply->errorString();
-        failActive(err.isEmpty() ? QStringLiteral("AI provider request failed")
+        failActive(err.isEmpty() ? (m_relayMode ? QStringLiteral("Primary server request failed")
+                                               : QStringLiteral("AI provider request failed"))
                                  : err);
         return;
     }
     QString fallbackDelta;
     if (!m_sawDelta && !m_sawDone) {
-        if (!m_rawBody.trimmed().isEmpty()) {
+        if (!m_relayMode && !m_rawBody.trimmed().isEmpty()) {
             std::string content, model, perr;
             if (!ai::parseAiCompletionJson(m_rawBody.toStdString(), content,
                                            model, perr)) {
@@ -793,18 +954,23 @@ void AiService::finishReply()
             m_sawDelta = true;
             m_sawDone = true;
         } else {
-            failActive(QStringLiteral("AI provider returned an empty response"));
+            failActive(m_relayMode
+                           ? QStringLiteral("Primary server returned an empty response")
+                           : QStringLiteral("AI provider returned an empty response"));
             return;
         }
     }
     if (netErr != QNetworkReply::NoError) {
         const QString err = reply->errorString();
-        failActive(err.isEmpty() ? QStringLiteral("AI provider request failed")
+        failActive(err.isEmpty() ? (m_relayMode ? QStringLiteral("Primary server request failed")
+                                               : QStringLiteral("AI provider request failed"))
                                  : err);
         return;
     }
     if (!m_sawDelta) {
-        failActive(QStringLiteral("AI provider returned an empty response"));
+        failActive(m_relayMode
+                       ? QStringLiteral("Primary server returned an empty response")
+                       : QStringLiteral("AI provider returned an empty response"));
         return;
     }
     const int id = m_activeId;
@@ -848,6 +1014,8 @@ void AiService::cleanupActive()
     m_parser.reset();
     m_secret.clear();
     m_rawBody.clear();
+    m_relayBuffer.clear();
+    m_relayMode = false;
 }
 
 bool AiService::cancelRequest(int requestId)

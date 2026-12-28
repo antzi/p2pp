@@ -365,6 +365,9 @@ public:
     void handleAiChatStream(
         const std::string &request_json,
         const std::function<bool(const char *, size_t)> &writer);
+    void handleAiRelayStream(
+        const std::string &request_json,
+        const std::function<bool(const char *, size_t)> &writer);
     bool applyRetentionPolicyRequest(const std::string &raw,
                                      std::string &response_json,
                                      std::string &error);
@@ -1216,6 +1219,10 @@ private:
     std::map<std::string, RemoteRetentionInventory> m_remote_retention_inventories;
     void loadRetentionSettings();
     void loadAiConfig();
+    void streamAiPrompt(
+        const peeria::ai::AiConfig &config,
+        const peeria::ai::AiPrompt &prompt, const std::string &task_name,
+        const std::function<bool(const char *, size_t)> &writer);
     void saveRetentionSettingsLocked() const;
     void saveRetentionNodeSettingsLocked() const;
     void saveRemoteRetentionInventoriesLocked() const;

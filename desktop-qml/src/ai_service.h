@@ -31,6 +31,10 @@ public:
     bool enabled() const { return m_config.enabled; }
     bool allowRemote() const { return m_config.allow_remote; }
     bool syncEnabled() const { return m_config.sync_enabled; }
+    bool useRelay() const { return m_config.use_relay; }
+    bool relayAvailable() const {
+        return !m_relayUrl.isEmpty() && !m_relayToken.isEmpty();
+    }
     QString endpoint() const;
     QString model() const;
     bool hasApiKey() const { return !m_config.api_key.empty(); }
@@ -60,6 +64,8 @@ public:
                     double topP, const QString &systemPrompt,
                     int maxHistoryMessages, QString &error);
     bool setSyncEnabled(bool enabled, QString &error);
+    bool setUseRelay(bool enabled, QString &error);
+    void setRelayConnection(const QString &url, const QString &token);
     bool clearApiKey(QString &error);
 
     /* Start a prompt built with shared buildAiPrompt(). Returns false with an
@@ -110,6 +116,8 @@ private:
     void loadConfig();
     bool allowRequestNow();
     void handleBytes(const QByteArray &bytes);
+    void handleRelayBytes(const QByteArray &bytes);
+    bool processRelayFrame(const QByteArray &frame);
     bool processEvents(const std::vector<peeria::ai::AiStreamEvent> &events);
     void finishReply();
     void failActive(const QString &message);
@@ -128,10 +136,14 @@ private:
     QString m_activeModel;
     QString m_activeError;
     QString m_secret;
+    QString m_relayUrl;
+    QString m_relayToken;
     QByteArray m_rawBody;
+    QByteArray m_relayBuffer;
     QByteArray m_contentType;
     bool m_contentIsSse = false;
     bool m_headersChecked = false;
+    bool m_relayMode = false;
     bool m_sawDelta = false;
     bool m_sawDone = false;
     bool m_sawError = false;

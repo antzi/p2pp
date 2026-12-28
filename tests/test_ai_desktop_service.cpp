@@ -65,6 +65,7 @@ public:
     struct Request {
         QString path;
         QString auth;
+        QString relayToken;
         QJsonObject body;
     };
 
@@ -97,6 +98,7 @@ private:
                     int contentLength = 0;
                     QString path;
                     QString auth;
+                    QString relayToken;
                     const QList<QByteArray> lines = headers.split('\n');
                     if (!lines.isEmpty()) {
                         const QList<QByteArray> parts = lines.at(0).trimmed().split(' ');
@@ -114,6 +116,8 @@ private:
                             contentLength = value.toInt();
                         else if (key == "authorization")
                             auth = QString::fromLatin1(value);
+                        else if (key == "x-peeria-token")
+                            relayToken = QString::fromLatin1(value);
                     }
                     if (buffer->size() < headerEnd + 4 + contentLength)
                         return;
@@ -122,8 +126,8 @@ private:
                         buffer->mid(headerEnd + 4, contentLength);
                     const QJsonObject obj =
                         QJsonDocument::fromJson(body).object();
-                    requests.append({path, auth, obj});
-                    respond(sock, obj);
+                    requests.append({path, auth, relayToken, obj});
+                    respond(sock, obj, path);
                 });
         connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
     }
@@ -155,10 +159,24 @@ private:
         sock->disconnectFromHost();
     }
 
-    void respond(QTcpSocket *sock, const QJsonObject &obj)
+    void respond(QTcpSocket *sock, const QJsonObject &obj,
+                 const QString &path)
     {
         QPointer<QTcpSocket> guard(sock);
         const QString model = obj.value(QStringLiteral("model")).toString();
+        if (path == QStringLiteral("/api/ai/relay")) {
+            writeHeaders(sock, 200, "OK", "text/event-stream");
+            sock->write("event: delta\n"
+                        "data: {\"text\":\"Relay hello \"}\n\n");
+            sock->write("event: delta\n"
+                        "data: {\"model\":\"relay-model\",\"text\":\"world\"}\n\n");
+            sock->write("event: done\n"
+                        "data: {\"model\":\"relay-model\",\"task\":\"relay\","
+                        "\"label\":\"AI-generated draft\"}\n\n");
+            sock->flush();
+            sock->disconnectFromHost();
+            return;
+        }
         if (model == QStringLiteral("stream-model")) {
             writeHeaders(sock, 200, "OK", "text/event-stream");
             QTimer::singleShot(0, sock, [guard]() {
@@ -715,6 +733,91 @@ int main(int argc, char **argv)
               svc.chatHistoryJson() == QStringLiteral("[]") &&
               svc.threadHistoryJson(postA) == QStringLiteral("[]"),
           "newer AI sync clear tombstones clear local chat and thread history");
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("stream-model"),
+                         secret, false, 30000, 512, 12000, 600, err),
+          "AI request rate limit raised for relay checks");
+    check(svc.setUseRelay(true, err) && svc.useRelay(),
+          "AI primary-server relay opt-in enabled");
+    check(!svc.relayAvailable() && !svc.ready(),
+          "AI relay is not ready until a primary server connection is configured");
+    const QString relayBase =
+        QStringLiteral("http://127.0.0.1:%1").arg(provider.port());
+    svc.setRelayConnection(relayBase + QStringLiteral("/"), QStringLiteral("relay-token-123"));
+    check(svc.relayAvailable() && svc.ready(),
+          "AI relay becomes ready with linked primary server URL/token");
+    check(svc.status().value(QStringLiteral("use_relay")).toBool() &&
+              !svc.status().contains(QStringLiteral("api_key")),
+          "AI relay status exposes use_relay without API key");
+    armSignals(&svc);
+    const int beforeRelayRequests = provider.requests.size();
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId, err),
+          "AI relay prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }),
+          "AI relay prompt completes");
+    check(gotDone && !gotError &&
+              doneText == QStringLiteral("Relay hello world") &&
+              doneModel == QStringLiteral("relay-model") &&
+              deltas.join(QString()) == QStringLiteral("Relay hello world"),
+          "AI relay parses Node SSE delta/done frames");
+    check(provider.requests.size() == beforeRelayRequests + 1,
+          "relay request reached primary server mock");
+    if (provider.requests.size() > beforeRelayRequests) {
+        const MockProvider::Request &relayReq =
+            provider.requests.at(provider.requests.size() - 1);
+        const QString bodyText = QString::fromUtf8(
+            QJsonDocument(relayReq.body).toJson(QJsonDocument::Compact));
+        const QJsonArray relayMsgs =
+            relayReq.body.value(QStringLiteral("messages")).toArray();
+        check(relayReq.path == QStringLiteral("/api/ai/relay") &&
+                  relayReq.relayToken == QStringLiteral("relay-token-123") &&
+                  relayReq.auth.isEmpty() &&
+                  relayMsgs.size() == 2 &&
+                  relayMsgs.at(0).toObject().value(QStringLiteral("role")).toString() ==
+                      QStringLiteral("system") &&
+                  relayMsgs.at(1).toObject().value(QStringLiteral("role")).toString() ==
+                      QStringLiteral("user") &&
+                  bodyText.contains(QStringLiteral("UNIQUE_POST_TEXT")) &&
+                  bodyText.contains(QStringLiteral("never publish")) &&
+                  !bodyText.contains(secret),
+              "AI relay sends explicit prompt messages and primary token, never provider key");
+    }
+    {
+        QTemporaryDir relayDir;
+        AiService relayOnly(relayDir.path());
+        check(relayOnly.setUseRelay(true, err) && relayOnly.useRelay(),
+              "relay-only AI config accepts opt-in before provider setup");
+        check(relayOnly.saveConfig(true, false, QString(), QString(), QString(),
+                                   false, 30000, 512, 12000, 20, 0.2, 1.0,
+                                   QString(), 20, err) &&
+                  !relayOnly.ready(),
+              "relay-only AI saves without local endpoint/model and waits for primary");
+        int relayOnlyId = 0;
+        check(!relayOnly.startPrompt(QStringLiteral("summarize_post"), prompt,
+                                     relayOnlyId, err) &&
+                  err.contains(QStringLiteral("relay")),
+              "relay-only request rejected until primary connection exists");
+        relayOnly.setRelayConnection(relayBase,
+                                     QStringLiteral("relay-token-456"));
+        check(relayOnly.ready(), "relay-only AI ready once primary is linked");
+        check(!relayOnly.setUseRelay(false, err) &&
+                  err.contains(QStringLiteral("required")),
+              "disabling relay without a local provider endpoint/model is rejected");
+        armSignals(&relayOnly);
+        check(relayOnly.startPrompt(QStringLiteral("summarize_post"), prompt,
+                                    requestId, err),
+              "relay-only AI prompt starts through primary");
+        check(waitFor([&]() { return gotDone || gotError; }),
+              "relay-only AI prompt completes");
+        check(gotDone && doneText == QStringLiteral("Relay hello world") &&
+                  !provider.requests.isEmpty() &&
+                  provider.requests.last().path ==
+                      QStringLiteral("/api/ai/relay") &&
+                  provider.requests.last().relayToken ==
+                      QStringLiteral("relay-token-456") &&
+                  provider.requests.last().auth.isEmpty(),
+              "relay-only AI streams via primary token without local provider key");
+    }
 
     check(svc.clearApiKey(err), "API key cleared from device-local config");
     check(!svc.hasApiKey(), "API key no longer present after clear");

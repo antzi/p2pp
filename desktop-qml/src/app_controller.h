@@ -107,6 +107,8 @@ class AppController : public QObject {
     Q_PROPERTY(bool aiEnabled READ aiEnabled NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiAllowRemote READ aiAllowRemote NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiSyncEnabled READ aiSyncEnabled NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiUseRelay READ aiUseRelay NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiRelayAvailable READ aiRelayAvailable NOTIFY aiConfigChanged)
     Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY aiConfigChanged)
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiHasApiKey READ aiHasApiKey NOTIFY aiConfigChanged)
@@ -215,6 +217,8 @@ public:
     bool aiEnabled() const;
     bool aiAllowRemote() const;
     bool aiSyncEnabled() const;
+    bool aiUseRelay() const;
+    bool aiRelayAvailable() const;
     QString aiEndpoint() const;
     QString aiModel() const;
     bool aiHasApiKey() const;
@@ -420,6 +424,7 @@ public:
                                   int maxHistoryMessages);
     Q_INVOKABLE bool clearAiApiKey();
     Q_INVOKABLE bool setAiSyncEnabled(bool enabled);
+    Q_INVOKABLE bool setAiUseRelay(bool enabled);
     Q_INVOKABLE QVariantMap aiStartTask(const QString &task,
                                         const QString &postId,
                                         const QString &question = QString());
@@ -566,6 +571,7 @@ private:
     void applyOwnSyncState(const QByteArray &json);
     void scheduleOwnStateSync();
     void sendOwnStateSyncNow();
+    void updateAiRelayConnection();
     void loadLinkPreviewSettings();
     void saveLinkPreviewSettings() const;
     void loadAppPreferences();

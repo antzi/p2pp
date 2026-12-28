@@ -1533,6 +1533,17 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         };
         return resp;
     }
+    if (path == "/api/ai/relay" && method == "POST") {
+        HttpResponse resp;
+        resp.contentType = "text/event-stream; charset=utf-8";
+        resp.headers.emplace_back("X-Accel-Buffering", "no");
+        const std::string request_body = req.body;
+        resp.stream = [&node, request_body](
+                          const HttpResponse::StreamWriter &writer) {
+            node.handleAiRelayStream(request_body, writer);
+        };
+        return resp;
+    }
     if (path == "/api/events" && method == "GET") {
         HttpResponse resp;
         resp.contentType = "text/event-stream; charset=utf-8";

@@ -104,6 +104,20 @@ def main() -> int:
           "AI chat accepts only user and assistant messages" in app_cpp and
           "AI context_text is too long" in app_cpp,
           "desktop AI context is loaded only from selected local post/comments and explicit chat data")
+    check("bool useRelay() const" in svc_h and
+          "bool relayAvailable() const" in svc_h and
+          "setUseRelay" in svc_h and "setRelayConnection" in svc_h and
+          "/api/ai/relay" in svc_cpp and
+          "X-Peeria-Token" in svc_cpp and
+          "processRelayFrame" in svc_cpp and
+          "m_relayMode" in svc_cpp and
+          "Q_PROPERTY(bool aiUseRelay" in app_h and
+          "Q_PROPERTY(bool aiRelayAvailable" in app_h and
+          "setAiUseRelay" in app_h and "setAiUseRelay" in app_cpp and
+          "updateAiRelayConnection" in app_cpp and
+          "setRelayConnection" in app_cpp and
+          "setUseRelay" in app_cpp,
+          "AI primary-server relay mode is wired through AppController, WorkerController connection and AiService SSE parser")
     check("aiStartCommentChat" in app_h and "aiStartCommentChat" in app_cpp and
           "ai::AiTask::CommentChat" in app_cpp and
           "aiThreadHistoryJson" in app_h and "aiThreadHistoryJson" in app_cpp and
@@ -138,6 +152,11 @@ def main() -> int:
           "app.setAiSyncEnabled(value)" in settings and
           "Sync non-secret AI settings" in settings and
           "API key stays local" in settings and
+          "app.aiUseRelay" in settings and
+          "app.setAiUseRelay(value)" in settings and
+          "Use linked primary server AI provider" in settings and
+          "provider API key stays on the server" in settings and
+          "AI ready via linked primary server relay" in settings and
           "aiProviderPresetLabels" in settings and
           "Ollama (localhost:11434)" in settings and
           "aiMaxHistoryDraft" in settings and

@@ -48,6 +48,8 @@ int main()
     cfg.model = "mock-model";
     cfg.api_key = "sk-test-secret-123";
     cfg.sync_enabled = true;
+    cfg.allow_relay = true;
+    cfg.use_relay = true;
     cfg.temperature = 1.25;
     cfg.top_p = 0.85;
     cfg.system_prompt = "CUSTOM_SYSTEM_INSTRUCTION\nUse short bullets.";
@@ -57,11 +59,11 @@ int main()
     AiConfig parsed;
     CHECK(parseAiConfigJson(stored, parsed, err) &&
               parsed.api_key == "sk-test-secret-123" && parsed.model == "mock-model" &&
-              parsed.sync_enabled &&
+              parsed.sync_enabled && parsed.allow_relay && parsed.use_relay &&
               parsed.temperature > 1.24 && parsed.temperature < 1.26 &&
               parsed.top_p > 0.84 && parsed.top_p < 0.86 &&
               parsed.system_prompt == cfg.system_prompt,
-          "stored config round-trips including sync_enabled and provider options");
+          "stored config round-trips including sync/relay flags and provider options");
     const std::string status = aiConfigStatusJson(cfg);
     CHECK(status.find("sk-test-secret-123") == std::string::npos &&
               status.find("\"has_api_key\":true") != std::string::npos &&
@@ -84,10 +86,20 @@ int main()
         bad = cfg;
         bad.system_prompt = "bad\x01instruction";
         CHECK(!validateAiConfig(bad, err), "control chars in system_prompt are rejected");
+        AiConfig relayOnly;
+        relayOnly.enabled = true;
+        relayOnly.use_relay = true;
+        CHECK(validateAiConfig(relayOnly, err) && aiConfigReady(relayOnly),
+              "relay-only config accepts empty local endpoint/model");
+        relayOnly.use_relay = false;
+        CHECK(!validateAiConfig(relayOnly, err),
+              "non-relay enabled config still requires endpoint/model");
     }
     cfg.temperature = 0.2;
     cfg.top_p = 1.0;
     cfg.system_prompt.clear();
+    cfg.allow_relay = false;
+    cfg.use_relay = false;
     CHECK(redactAiSecret("provider said sk-test-secret-123 bad", cfg.api_key) ==
               "provider said [redacted] bad",
           "secret redaction replaces key");

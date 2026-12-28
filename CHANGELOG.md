@@ -148,13 +148,23 @@ recommends upgrading when the latest published version is newer.
     post/comment tasks now include their system instructions in the request
     messages as well. Added tests for validation, roundtrips, sync, presets,
     request JSON and system-message serialization.
+  - Added opt-in server-hosted AI provider relay for linked own devices:
+    Node `allow_relay` (default off, local-only and excluded from own-device
+    config sync) exposes authenticated `POST /api/ai/relay` SSE streaming of
+    explicit prompt messages through the node's configured provider/model/
+    options/key with validation, rate limits, redaction and node custom
+    instructions, never returning the key. Desktop/Android `AiService` adds
+    `use_relay` (local-only), uses the paired primary controller URL/token
+    (`X-Peeria-Token`), parses node delta/done/error SSE, supports relay-only
+    configs without local endpoint/model/API key, and Settings/Node Web UI add
+    relay toggles/status. Added relay API/unit/UI/static tests.
   - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
-    streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
-    `test_ai_desktop_service` Qt network/config/history/AI-sync/merge checks,
-    `test_ai_desktop_ui` QML AI dialog/chat/context-picker/thread-chat checks,
-    `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py`
-    primary/desktop and two-desktop AI sync integration checks. Optional
-    server-hosted provider mode remains a follow-up.
+    streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/relay/UI
+    tests, `test_ai_desktop_service` Qt network/config/history/AI-sync/relay
+    checks, `test_ai_desktop_ui` QML AI dialog/chat/context-picker/thread-chat
+    checks, `test_ai_desktop.py` static wiring checks and
+    `test_desktop_sync.py` primary/desktop and two-desktop AI sync integration
+    checks. Future provider-specific enhancements remain possible.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

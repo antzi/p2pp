@@ -7,9 +7,9 @@
 > per-post history, dedicated AI chat with explicit
 > post/comment/selected-message/contact context and labeled drafts,
 > configurable provider options (temperature/top_p/custom instructions/max
-> history and local presets), and opt-in encrypted own-device sync of
-> non-secret settings and bounded histories). No AI provider is called by
-> default.
+> history and local presets), opt-in server-hosted provider relay for linked
+> own devices, and opt-in encrypted own-device sync of non-secret settings and
+> bounded histories). No AI provider is called by default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -48,9 +48,11 @@ comment threads, and use a dedicated AI chat in Messages.
    locally persisted history, explicit context attachments and a final
    "insert into conversation" step before sending.
 5. **Server-hosted provider (optional) and own-device sync:** opt-in
-   provider for always-on servers, clearly indicated; optional encrypted
-   settings/history sync uses only the existing encrypted own-device channels
-   and never syncs provider API keys.
+   provider for always-on servers, clearly indicated; linked own desktop/device
+   apps may opt in to relay explicit prompts through the primary node's
+   provider without copying its API key; optional encrypted settings/history
+   sync uses only the existing encrypted own-device channels and never syncs
+   provider API keys.
 
 ## Implementation status (first slice)
 
@@ -58,7 +60,9 @@ comment threads, and use a dedicated AI chat in Messages.
   `AiConfig`, local loopback default with explicit `allow_remote` consent for
   HTTPS public providers, request timeout, context/history/output-token/rate
   limits, storage JSON vs write-only status JSON, opt-in `sync_enabled`
-  flag, provider request options (`temperature` 0–2, `top_p` 0–1, optional
+  flag, local-only relay flags (`allow_relay` server opt-in, `use_relay`
+  device opt-in; both excluded from own-device config sync), provider request
+  options (`temperature` 0–2, `top_p` 0–1, optional
   bounded `system_prompt` appended to the fixed safety rules, editable
   `max_history_messages`), API-key redaction, task prompt builders for post
   summarize/review/ask, comment/discussion summarize/review/draft-reply,
@@ -79,11 +83,19 @@ comment threads, and use a dedicated AI chat in Messages.
   primary also stores/relays merged non-secret config and bounded chat/thread
   history in mode-0600 `ai_sync_state.json` through own-device sync; the API
   key is never included, and turning sync off clears the server-side synced
-  copy. The Web UI's browser-local histories remain browser-local.
+  copy. The Web UI's browser-local histories remain browser-local. When
+  `allow_relay` is opted in, `POST /api/ai/relay` (authenticated by the node API
+  token) streams prompts from linked own devices through the node's configured
+  provider/model/options/key; it validates explicit messages (1–200 entries,
+  system only first, bounded context/size, at least one user message), appends
+  the node's custom instructions when not already present, applies node rate
+  limits/redaction and never returns or sends the provider API key to the
+  device.
 - **Node Web UI:** Settings AI card (endpoint/model/key write-only/allow remote/
   limits/sync toggle, local provider presets for Ollama/llama.cpp/LM
   Studio/vLLM, temperature, top_p, max history and custom system instructions),
-  Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
+  with an **Allow linked own desktop/device apps to use this node's AI
+  provider** relay toggle; Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
   **Summarize discussion**, **Review comments**, **Draft reply** (fills the
   comment box; user must still press Comment), clearly labeled **AI-generated
   draft** output modal with copy/regenerate/stop/dismiss, optional per-post
@@ -110,7 +122,12 @@ comment threads, and use a dedicated AI chat in Messages.
   comment threads with device-local mode-0600 bounded per-post history
   (`ai_thread_history.json`, max 20 posts/40 messages), streaming/stop/clear,
   explicit post + local comments context only, and per-reply **Use as comment
-  draft** that only fills the comment composer. `AiService` keeps local
+  draft** that only fills the comment composer. `AiService` also supports an
+  opt-in **Use linked primary server AI provider** relay mode using the paired
+  primary controller URL/token (`X-Peeria-Token`) and parsing the node's
+  delta/done/error SSE frames; relay-only configs may omit local endpoint/model
+  and local provider API keys are never sent to the relay. Settings exposes the
+  relay toggle and readiness/status. `AiService` keeps local
   histories mode-0600, merges opt-in synced settings/histories with
   last-writer-wins timestamps/deterministic tie-breaks, preserves the local
   API key and sync toggle, emits `historyChanged` for live UI reload, and
@@ -135,11 +152,16 @@ comment threads, and use a dedicated AI chat in Messages.
   `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py` primary
   <-> desktop and two-desktop AI sync integration checks. Provider option tests
   cover validation, storage/status/API/sync roundtrips, presets, request JSON
-  options and system-message serialization for plain and chat tasks.
+  options and system-message serialization for plain and chat tasks. Server
+  relay tests cover disabled-by-default opt-in, local-only flag sync exclusion,
+  authenticated prompt streaming with node provider/key/options, message
+  validation and error handling; desktop `test_ai_desktop_service` exercises
+  relay SSE parsing, primary-token headers, key exclusion and relay-only
+  configs without local endpoint/model.
   Comment-thread AI conversation/prompt/context/history tests cover
   `comment_chat`, per-post storage isolation/bounds and draft-only insertion.
-- **Follow-up:** optional server-hosted provider mode. By default the
-  Node/shared layer does not persist
+- **Follow-up:** future provider-specific enhancements (e.g. structured
+  outputs/tooling). By default the Node/shared layer does not persist
   AI chat or per-post thread history server-side; Web UI history is
   browser-local and desktop/Android history is device-local mode-0600.
   Optional encrypted own-device sync (off by default via `sync_enabled` on

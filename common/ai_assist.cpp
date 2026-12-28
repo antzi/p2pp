@@ -134,7 +134,7 @@ bool validateAiConfig(const AiConfig &config, std::string &error)
         error = "AI model name is invalid";
         return false;
     }
-    if (config.model.empty() && config.enabled) {
+    if (config.model.empty() && config.enabled && !config.use_relay) {
         error = "AI model is required when AI assistance is enabled";
         return false;
     }
@@ -159,7 +159,7 @@ bool validateAiConfig(const AiConfig &config, std::string &error)
     }
     const std::string endpoint = trim(config.endpoint);
     if (endpoint.empty()) {
-        if (config.enabled) {
+        if (config.enabled && !config.use_relay) {
             error = "AI provider endpoint is required when AI assistance is enabled";
             return false;
         }
@@ -207,6 +207,8 @@ bool parseAiConfigJson(const std::string &raw, AiConfig &out, std::string &error
     out.enabled = root.getBool("enabled", out.enabled);
     out.allow_remote = root.getBool("allow_remote", out.allow_remote);
     out.sync_enabled = root.getBool("sync_enabled", out.sync_enabled);
+    out.allow_relay = root.getBool("allow_relay", out.allow_relay);
+    out.use_relay = root.getBool("use_relay", out.use_relay);
     out.endpoint = trim(root.getString("endpoint", out.endpoint));
     out.model = trim(root.getString("model", out.model));
     out.api_key = root.getString("api_key", out.api_key);
@@ -243,6 +245,8 @@ std::string aiConfigToStorageJson(const AiConfig &config)
     out << "{\"v\":1,\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
+        << ",\"allow_relay\":" << (config.allow_relay ? "true" : "false")
+        << ",\"use_relay\":" << (config.use_relay ? "true" : "false")
         << ",\"endpoint\":" << jsonString(trim(config.endpoint))
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"api_key\":" << jsonString(config.api_key)
@@ -261,8 +265,10 @@ std::string aiConfigToStorageJson(const AiConfig &config)
 bool aiConfigReady(const AiConfig &config)
 {
     std::string error;
-    return config.enabled && !trim(config.endpoint).empty() &&
-           !trim(config.model).empty() && validateAiConfig(config, error);
+    return config.enabled &&
+           (config.use_relay ||
+            (!trim(config.endpoint).empty() && !trim(config.model).empty())) &&
+           validateAiConfig(config, error);
 }
 
 std::string aiConfigStatusJson(const AiConfig &config)
@@ -272,6 +278,8 @@ std::string aiConfigStatusJson(const AiConfig &config)
     out << "{\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
+        << ",\"allow_relay\":" << (config.allow_relay ? "true" : "false")
+        << ",\"use_relay\":" << (config.use_relay ? "true" : "false")
         << ",\"endpoint\":" << jsonString(trim(config.endpoint))
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"has_api_key\":" << (!config.api_key.empty() ? "true" : "false")

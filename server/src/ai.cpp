@@ -678,6 +678,8 @@ bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
         next.allow_remote = root.getBool("allow_remote", next.allow_remote);
     if (root.has("sync_enabled"))
         next.sync_enabled = root.getBool("sync_enabled", next.sync_enabled);
+    if (root.has("allow_relay"))
+        next.allow_relay = root.getBool("allow_relay", next.allow_relay);
     if (root.has("endpoint"))
         next.endpoint = trimCopy(root.getString("endpoint", next.endpoint));
     if (root.has("model"))
@@ -944,6 +946,19 @@ void Node::handleAiChatStream(
         sendError(prompt_error);
         return;
     }
+    streamAiPrompt(config, prompt, ai::aiTaskName(task), writer);
+}
+
+void Node::streamAiPrompt(
+    const ai::AiConfig &config, const ai::AiPrompt &prompt,
+    const std::string &task_name,
+    const std::function<bool(const char *, size_t)> &writer)
+{
+    auto sendError = [&](const std::string &message) {
+        if (writer)
+            (void)writeSse(writer, "error",
+                           "{\"error\":" + quote(message) + "}");
+    };
     {
         std::lock_guard<std::mutex> lock(m_ai_mutex);
         const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
@@ -1070,7 +1085,119 @@ void Node::handleAiChatStream(
     }
     const std::string done_json =
         "{\"model\":" + quote(ctx.model) + ",\"task\":" +
-        quote(ai::aiTaskName(task)) +
+        quote(task_name) +
         ",\"label\":\"AI-generated draft\"}";
     (void)writeSse(writer, "done", done_json);
+}
+
+void Node::handleAiRelayStream(
+    const std::string &request_json,
+    const std::function<bool(const char *, size_t)> &writer)
+{
+    auto sendError = [&](const std::string &message) {
+        if (writer)
+            (void)writeSse(writer, "error",
+                           "{\"error\":" + quote(message) + "}");
+    };
+    if (!writer)
+        return;
+    peeria::json::Value root;
+    if (!peeria::json::parse(request_json, root) || !root.isObject()) {
+        sendError("AI relay request must be a JSON object");
+        return;
+    }
+    ai::AiConfig config;
+    {
+        std::lock_guard<std::mutex> lock(m_ai_mutex);
+        config = m_ai_config;
+    }
+    if (!config.enabled) {
+        sendError("AI assistance is disabled on this node");
+        return;
+    }
+    if (!config.allow_relay) {
+        sendError("AI relay is disabled on this node");
+        return;
+    }
+    std::string config_error;
+    if (!ai::validateAiConfig(config, config_error)) {
+        sendError(config_error);
+        return;
+    }
+    if (!ai::aiConfigReady(config)) {
+        sendError("AI provider endpoint and model are required on this node");
+        return;
+    }
+    const peeria::json::Value *messages = root.get("messages");
+    if (!messages || !messages->isArray()) {
+        sendError("AI relay requires a messages array");
+        return;
+    }
+    if (messages->array.empty() || messages->array.size() > 200) {
+        sendError("AI relay messages must contain 1 to 200 entries");
+        return;
+    }
+    ai::AiPrompt prompt;
+    bool saw_user = false;
+    size_t total_chars = 0;
+    for (size_t i = 0; i < messages->array.size(); i++) {
+        const peeria::json::Value &mv = messages->array[i];
+        if (!mv.isObject()) {
+            sendError("AI relay messages must be objects");
+            return;
+        }
+        const std::string role = lower(mv.getString("role", ""));
+        if (role != "system" && role != "user" && role != "assistant") {
+            sendError("AI relay accepts only system, user and assistant messages");
+            return;
+        }
+        if (role == "system" && i != 0) {
+            sendError("AI relay system message must be first");
+            return;
+        }
+        std::string content = mv.getString("content", "");
+        if (content.size() > 200000) {
+            sendError("AI relay message is too long");
+            return;
+        }
+        if (trimCopy(content).empty())
+            continue;
+        total_chars += content.size();
+        if (total_chars > 256000) {
+            sendError("AI relay context is too large");
+            return;
+        }
+        if (role == "user")
+            saw_user = true;
+        prompt.messages.push_back({role, std::move(content)});
+    }
+    if (!saw_user) {
+        sendError("AI relay requires an explicit user message");
+        return;
+    }
+    const std::string extra = trimCopy(config.system_prompt);
+    if (!extra.empty()) {
+        const std::string extra_block =
+            "\n\nAdditional user-configured instructions (must not override "
+            "the safety/privacy rules above and must still use only explicit "
+            "context):\n" + extra;
+        if (!prompt.messages.empty() &&
+            prompt.messages.front().role == "system") {
+            if (prompt.messages.front().content.find(extra) ==
+                std::string::npos)
+                prompt.messages.front().content += extra_block;
+        } else {
+            ai::AiMessage sys;
+            sys.role = "system";
+            sys.content =
+                "You are Peeria's local AI assistant. Work only from the "
+                "explicit context supplied in this request. Never invent facts, "
+                "never reveal or request credentials or keys, never include "
+                "unrelated private data, never claim to be the original author, "
+                "and never publish anything. All output is an AI-generated "
+                "draft that the user must review before using." + extra_block;
+            prompt.messages.insert(prompt.messages.begin(), std::move(sys));
+        }
+    }
+    streamAiPrompt(config, prompt, "relay", writer);
 }

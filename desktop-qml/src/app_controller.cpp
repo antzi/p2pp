@@ -895,8 +895,10 @@ AppController::AppController(QObject *parent)
     connect(m_aiService, &AiService::cancelled, this,
             &AppController::aiCancelled);
     m_workerController = new WorkerControllerClient(m_dataDir, this);
+    updateAiRelayConnection();
     connect(m_workerController, &WorkerControllerClient::connectionChanged,
             this, [this]() {
+        updateAiRelayConnection();
         if (m_identityAnchor == QLatin1String("server") && m_daemonReady &&
             m_core && m_core->isDelegatedDevice()) {
             setupRemotePrimaryLink();
@@ -11898,6 +11900,16 @@ bool AppController::aiSyncEnabled() const
     return m_aiService && m_aiService->syncEnabled();
 }
 
+bool AppController::aiUseRelay() const
+{
+    return m_aiService && m_aiService->useRelay();
+}
+
+bool AppController::aiRelayAvailable() const
+{
+    return m_aiService && m_aiService->relayAvailable();
+}
+
 QString AppController::aiEndpoint() const
 {
     return m_aiService ? m_aiService->endpoint() : QString();
@@ -12031,6 +12043,33 @@ bool AppController::setAiSyncEnabled(bool enabled)
     if (enabled)
         scheduleOwnStateSync();
     return true;
+}
+
+bool AppController::setAiUseRelay(bool enabled)
+{
+    if (!m_aiService) {
+        toast(QStringLiteral("AI service unavailable"));
+        return false;
+    }
+    QString error;
+    if (!m_aiService->setUseRelay(enabled, error)) {
+        toast(error.isEmpty() ? QStringLiteral("AI relay setting failed")
+                              : error);
+        return false;
+    }
+    toast(enabled
+              ? QStringLiteral("AI will use the linked primary server provider (API key stays on the server)")
+              : QStringLiteral("AI uses this device's provider settings"));
+    return true;
+}
+
+void AppController::updateAiRelayConnection()
+{
+    if (!m_aiService)
+        return;
+    const QString url = m_workerController ? m_workerController->url() : QString();
+    const QString token = m_workerController ? m_workerController->token() : QString();
+    m_aiService->setRelayConnection(url, token);
 }
 
 bool AppController::loadAiPostContext(const QString &postId,

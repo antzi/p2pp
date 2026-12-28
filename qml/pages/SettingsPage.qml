@@ -1807,6 +1807,25 @@ Item {
                             wrapMode: Text.Wrap
                         }
                     }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.aiUseRelay
+                            accessibleName: "Use linked primary server AI provider"
+                            onToggled: function(value) {
+                                app.setAiUseRelay(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Use linked primary server AI provider (explicit context is relayed to the paired primary node; provider API key stays on the server)"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
                     GridLayout {
                         Layout.fillWidth: true
                         columns: root.narrow ? 1 : 2
@@ -2077,13 +2096,19 @@ Item {
                         Layout.minimumWidth: 0
                         text: !app.aiEnabled
                               ? "AI assistance is disabled (off by default)."
-                              : (!app.aiReady
-                                 ? "AI assistance is enabled but needs a valid local endpoint and model (remote endpoints require HTTPS consent)."
-                                 : "AI ready · " + app.aiEndpoint + " · model " +
-                                   app.aiModel +
-                                   (app.aiAllowRemote
-                                    ? " · remote providers allowed"
-                                    : " · local/loopback only"))
+                              : (app.aiUseRelay
+                                 ? (app.aiReady
+                                    ? "AI ready via linked primary server relay (provider API key stays on the primary node)"
+                                    : (!app.aiRelayAvailable
+                                       ? "AI relay enabled but no linked primary server connection is configured."
+                                       : "AI relay enabled but the primary node provider is not ready; enable and configure AI on the primary node."))
+                                 : (!app.aiReady
+                                    ? "AI assistance is enabled but needs a valid local endpoint and model (remote endpoints require HTTPS consent)."
+                                    : "AI ready · " + app.aiEndpoint + " · model " +
+                                      app.aiModel +
+                                      (app.aiAllowRemote
+                                       ? " · remote providers allowed"
+                                       : " · local/loopback only")))
                         color: app.aiReady ? theme.green : theme.textMuted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap

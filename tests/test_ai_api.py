@@ -190,12 +190,14 @@ def main() -> int:
         status, res = node.api("GET", "/api/ai/config")
         check(status == 200 and res.get("ai", {}).get("enabled") is False and
               res["ai"].get("sync_enabled") is False and
+              res["ai"].get("allow_relay") is False and
+              res["ai"].get("use_relay") is False and
               res["ai"].get("temperature") == 0.2 and
               res["ai"].get("top_p") == 1.0 and
               res["ai"].get("system_prompt") == "" and
               res["ai"].get("has_api_key") is False and
               res["ai"].get("ready") is False,
-              "AI config defaults off with no key, sync disabled and provider option defaults")
+              "AI config defaults off with no key, sync/relay disabled and provider option defaults")
 
         status, raw = node.api("POST", "/api/ai/chat", {
             "task": "summarize_post", "post_id": post_one
@@ -267,6 +269,22 @@ def main() -> int:
               res["ai"].get("has_api_key") is True and
               res["ai"].get("sync_enabled") is True,
               "AI config GET stays write-only for API keys")
+        status, raw = node.api("POST", "/api/ai/relay", {
+            "messages": [{"role": "user", "content": "relay disabled check"}],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        check(any(e == "error" and "relay is disabled" in d.get("error", "")
+                  for e, d in events),
+              "AI relay is refused unless explicitly enabled")
+        status, res = node.api("POST", "/api/ai/config", {
+            "allow_relay": True,
+        })
+        check(status == 200 and
+              res.get("ai", {}).get("allow_relay") is True and
+              '"allow_relay":true' in cfg_path.read_text() and
+              '"allow_relay"' not in sync_state_path.read_text() and
+              '"use_relay"' not in sync_state_path.read_text(),
+              "AI relay opt-in stored locally and excluded from own-device config sync")
 
         status, res = node.api("POST", "/api/ai/config", {
             "enabled": True, "endpoint": "http://example.com/v1",
@@ -402,6 +420,49 @@ def main() -> int:
               "client-supplied system role is rejected in AI chat")
 
         ProviderHandler.requests = []
+        status, raw = node.api("POST", "/api/ai/relay", {
+            "messages": [
+                {"role": "system", "content": "CLIENT_SYSTEM_RULES"},
+                {"role": "user", "content": "RELAY_USER_CONTEXT"},
+            ],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        deltas = "".join(d.get("text", "") for e, d in events if e == "delta")
+        done = [d for e, d in events if e == "done"]
+        check(status == 200 and deltas == "Hello world" and done and
+              done[0].get("task") == "relay" and
+              done[0].get("label") == "AI-generated draft",
+              "AI relay streams through the node provider with labeled draft completion")
+        req = ProviderHandler.requests[-1]
+        sent = json.dumps(req["body"])
+        check(req["path"] == "/v1/chat/completions" and
+              req["auth"] == "Bearer " + SECRET and
+              "CLIENT_SYSTEM_RULES" in sent and
+              "RELAY_USER_CONTEXT" in sent and
+              "UNIQUE_CUSTOM_INSTRUCTIONS" in sent and
+              "OTHER_POST_TEXT_TWO" not in sent and
+              req["body"].get("model") == "stream-model" and
+              abs(float(req["body"].get("temperature", -1)) - 0.35) < 1e-6 and
+              abs(float(req["body"].get("top_p", -1)) - 0.9) < 1e-6 and
+              SECRET not in sent,
+              "AI relay uses server provider/key/options and explicit relay messages only")
+        status, raw = node.api("POST", "/api/ai/relay", {
+            "messages": [
+                {"role": "user", "content": "first"},
+                {"role": "system", "content": "late system"},
+            ],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        check(any(e == "error" for e, _ in events),
+              "AI relay rejects non-leading system messages")
+        status, raw = node.api("POST", "/api/ai/relay", {
+            "messages": [{"role": "assistant", "content": "no user"}],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        check(any(e == "error" for e, _ in events),
+              "AI relay requires an explicit user message")
+
+        ProviderHandler.requests = []
         status, raw = node.api("POST", "/api/ai/chat", {
             "task": "comment_chat",
             "post_id": post_one,
@@ -483,6 +544,9 @@ def main() -> int:
               "payload.context_text = aiChatContextText" in html and
               "ai-sync-enabled" in html and
               "sync_enabled" in html and
+              "ai-allow-relay" in html and
+              "allow_relay" in html and
+              "relay prompts; API key never leaves this node" in html and
               "ai-provider-preset" in html and
               "ai-max-history" in html and
               "ai-temperature" in html and
