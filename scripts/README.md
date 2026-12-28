@@ -391,7 +391,9 @@ flags > environment > persisted `.env`/config > defaults.
   script (also stored in `/opt/peeria-node/.env`).
 - Put files to share in `/opt/peeria-node/shared` (make them readable, e.g.
   `chmod -R a+rX /opt/peeria-node/shared`); they are auto-shared because
-  `PEERIA_AUTO_SHARE=/shared` and `PEERIA_BACKUP_ALL=1` by default.
+  `PEERIA_AUTO_SHARE=/shared` by default; full contact mirroring is opt-in
+  (`PEERIA_BACKUP_ALL=1`) and automatic collection caching defaults to a
+  1 GiB quota (`PEERIA_CACHE_QUOTA_MB=1024`).
 - Logs: `sudo docker compose -f /opt/peeria-node/docker-compose.yml [ -f /opt/peeria-node/docker-compose.companion.yml ] --env-file /opt/peeria-node/.env logs -f`
 - Update: re-run the installer (or `... pull && ... up -d`).
 - Data is stored in the Docker volume `peeria-node-data` (`/data` in the

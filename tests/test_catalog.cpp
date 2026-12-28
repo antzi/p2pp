@@ -161,6 +161,26 @@ int main()
         bad = manifest;
         bad.files[0].block_end = 99;
         CHECK(!validateCollectionFiles(bad, e), "bad block range rejected");
+        bad = manifest;
+        bad.files.assign(10001, CollectionFile());
+        CHECK(!validateCollectionFiles(bad, e),
+              "collection with too many files rejected");
+        bad = manifest;
+        bad.block_size = 1;
+        bad.total_size = 70000;
+        bad.files.clear();
+        CollectionFile big;
+        big.path = "big.bin";
+        big.name = "big.bin";
+        big.size = 70000;
+        big.offset = 0;
+        big.block_start = 0;
+        big.block_end = 69999;
+        bad.files.push_back(big);
+        std::string block_err;
+        CHECK(!validateCollectionFiles(bad, block_err) &&
+                  block_err.find("too many blocks") != std::string::npos,
+              "collection with too many blocks rejected");
         CollectionManifest worker_manifest = manifest;
         worker_manifest.author = root_pk;
         worker_manifest.auth = bad_auth;

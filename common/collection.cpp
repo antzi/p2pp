@@ -8,6 +8,14 @@
 namespace peeria {
 namespace catalog {
 
+namespace {
+/* Bound peer-supplied manifests so a single signed collection cannot demand
+   unbounded disk/IO or metadata processing. */
+constexpr size_t kMaxCollectionFiles = 10000;
+constexpr uint64_t kMaxCollectionTotalBytes = 16ULL * 1024ULL * 1024ULL * 1024ULL;
+constexpr uint64_t kMaxCollectionBlocks = 65536;
+} // namespace
+
 bool isSafeCollectionPath(const std::string &path)
 {
     if (path.empty() || path.size() > 1024)
@@ -87,8 +95,12 @@ bool validateCollectionFiles(const CollectionManifest &manifest,
         error = "collection must contain at least one file";
         return false;
     }
-    if (manifest.files.size() > 100000) {
+    if (manifest.files.size() > kMaxCollectionFiles) {
         error = "collection contains too many files";
+        return false;
+    }
+    if (manifest.total_size > kMaxCollectionTotalBytes) {
+        error = "collection total size is too large";
         return false;
     }
     std::vector<std::string> paths;
@@ -141,6 +153,16 @@ bool validateCollectionFiles(const CollectionManifest &manifest,
     }
     if (manifest.total_size != expected_offset) {
         error = "collection total_size does not match files";
+        return false;
+    }
+    if (manifest.total_size > kMaxCollectionTotalBytes) {
+        error = "collection total size is too large";
+        return false;
+    }
+    const uint64_t block_count =
+        (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+    if (block_count == 0 || block_count > kMaxCollectionBlocks) {
+        error = "collection has too many blocks";
         return false;
     }
     if (!isHex(manifest.author, 64)) {

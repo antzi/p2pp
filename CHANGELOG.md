@@ -13,6 +13,28 @@ recommends upgrading when the latest published version is newer.
 
 ## Unreleased
 
+- **Availability, anti-DoS and anti-spam hardening:**
+  - Core P2P enforces handshake (15s) and idle (120s) peer timeouts, a per-IP
+    peer cap (32), least-active peer eviction when full, a global accept rate
+    limit (200/s), per-peer 2 MiB receive / 4 MiB send buffer caps, per-peer
+    extension frame rate limits and DHT UDP packet rate limiting (2000/s). Outbox forwarding now requires bounded
+    signed-envelope payloads, drops invalid TTLs, caps fan-out at 8 peers,
+    rate-limits forwarding and keeps a 1024-ID dedupe cache.
+  - HTTP server adds absolute header/request deadlines (blocking slowloris and
+    trickled bodies), a bounded accepted-client queue with `503` rejection and
+    early oversized `Content-Length` rejection; SSE remains capped at 64.
+  - Logs rotate (`peeria.log` 10 MiB, `messages.log` 8 MiB with bounded tail
+    loading); desktop message persistence is capped at 5000 messages and
+    rejects oversized files.
+  - Catalog/storage quotas bound collection manifests (files/total size/blocks),
+    global pending content blocks (4096), per-author feed segments/entries/
+    collections/post activity and channel cache entries; channel subscription
+    cache limits are applied on all ingest paths. Node limits inbound message
+    and catalog frame rates per identity.
+  - `docker-compose.yml` and generated installs default `PEERIA_BACKUP_ALL=0`
+    (opt-in mirroring) and `PEERIA_CACHE_QUOTA_MB=1024`; operations docs add
+    reverse-proxy/firewall/DDoS guidance. Added `test_availability` and
+    expanded `test_security_hardening.py`/`test_catalog` regressions.
 - **Retention UI polish (structured override editor + conflict display):**
   - Desktop Settings and the Node Web UI now edit per-post/per-author retention
     overrides with structured fields (scope/target, pin, stop seeding,

@@ -8,6 +8,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <utility>
 #include <mutex>
 #include <set>
 #include <string>
@@ -261,6 +262,7 @@ public:
     bool publishProfile(std::string &entry_id, std::string &error);
     void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
     void addActivity(const std::string &type, const std::string &text);
+    bool allowInboundRate(const std::string &key, uint32_t limit_per_min);
 
     /* Phase 7.8 catalog sync (new signed feed segments/collections). */
     bool publishCatalogPost(const std::string &text,
@@ -1055,6 +1057,7 @@ private:
     std::map<std::string, ChannelSubscription> m_channel_subscriptions;
     std::vector<MessageItem> m_messages;
     std::vector<ActivityItem> m_activity;
+    std::map<std::string, std::pair<uint64_t, uint32_t>> m_inbound_rates;
     std::string m_identity_pk_hex;
     std::string m_root_pk_hex;
     std::string m_device_pk_hex;

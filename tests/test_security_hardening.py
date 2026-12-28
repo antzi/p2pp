@@ -35,19 +35,21 @@ def check(cond, message):
 
 
 class Node:
-    def __init__(self, p2ppd: str, root: Path):
+    def __init__(self, p2ppd: str, root: Path, extra_env=None):
         self.dir = root / "data"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.http = free_port()
         self.tcp = free_port()
         self.udp = free_port(socket.SOCK_DGRAM)
         self.base = f"http://127.0.0.1:{self.http}"
+        env = os.environ.copy()
+        env.update(extra_env or {})
         self.proc = subprocess.Popen(
             [p2ppd, "--data-dir", str(self.dir), "--http-bind", "127.0.0.1",
              "--http-port", str(self.http), "--listen-port", str(self.tcp),
              "--dht-port", str(self.udp), "--no-lan-discovery", "--no-upnp",
              "--log-level", "warn"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         deadline = time.time() + 25
         while time.time() < deadline:
             if self.proc.poll() is not None:
@@ -150,6 +152,21 @@ def drain(sock, seconds=0.3):
     return data
 
 
+def wait_closed(sock, timeout):
+    deadline = time.time() + timeout
+    sock.settimeout(0.1)
+    while time.time() < deadline:
+        try:
+            chunk = sock.recv(4096)
+            if chunk == b"":
+                return True
+        except socket.timeout:
+            continue
+        except (ConnectionResetError, OSError):
+            return True
+    return False
+
+
 def main():
     if len(sys.argv) < 2:
         raise SystemExit("usage: test_security_hardening.py /path/to/p2ppd")
@@ -158,7 +175,14 @@ def main():
     node = None
     relay_server = None
     try:
-        node = Node(p2ppd, root)
+        node = Node(p2ppd, root, extra_env={
+            "PEERIA_HTTP_HEADER_TIMEOUT_MS": "600",
+            "PEERIA_HTTP_REQUEST_TIMEOUT_MS": "2000",
+            "PEERIA_MESSAGE_LOG_MAX_BYTES": "1024",
+            "P2PP_PEER_HANDSHAKE_TIMEOUT_S": "2",
+            "P2PP_PEER_IDLE_TIMEOUT_S": "3",
+            "P2PP_MAX_PEERS_PER_IP": "4",
+        })
         victim = bytes.fromhex("ab" * 32)
         victim_hex = victim.hex()
 
@@ -302,6 +326,118 @@ def main():
         time.sleep(0.2)
         check(node.proc.poll() is None and node.get("/api/health").get("ok") is True,
               "deeply nested bencode frame does not crash the node")
+
+        # HTTP slowloris: incomplete headers are closed at the header deadline.
+        s = socket.create_connection(("127.0.0.1", node.http), timeout=3)
+        s.sendall(
+            f"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1:{node.http}\r\n"
+            .encode())
+        check(wait_closed(s, 2.5),
+              "slowloris connection is closed by the header deadline")
+        s.close()
+        # Trickled body bytes cannot extend the absolute request deadline.
+        s = socket.create_connection(("127.0.0.1", node.http), timeout=3)
+        s.sendall(
+            (f"POST /api/contacts HTTP/1.1\r\nHost: 127.0.0.1:{node.http}\r\n"
+             "Content-Type: application/json\r\nContent-Length: 1000\r\n\r\n")
+            .encode() + b"{")
+        for _ in range(6):
+            time.sleep(0.25)
+            try:
+                s.sendall(b"x")
+            except OSError:
+                break
+        check(wait_closed(s, 1.5),
+              "trickled request body is closed by the total request deadline")
+        s.close()
+        # Oversized declared body is rejected before reading the body.
+        s = socket.create_connection(("127.0.0.1", node.http), timeout=3)
+        s.sendall(
+            (f"POST /api/contacts HTTP/1.1\r\nHost: 127.0.0.1:{node.http}\r\n"
+             "Content-Type: application/json\r\nContent-Length: 100000000\r\n\r\n")
+            .encode())
+        s.settimeout(2)
+        try:
+            reply = s.recv(4096)
+        except Exception:
+            reply = b""
+        s.close()
+        check(b" 413 " in reply,
+              "oversized Content-Length is rejected before body upload")
+        check(node.get("/api/health").get("ok") is True,
+              "HTTP API remains healthy after slow/oversized requests")
+
+        # Peer idle/handshake timeout and per-IP connection cap.
+        s = socket.create_connection(("127.0.0.1", node.tcp), timeout=3)
+        check(wait_closed(s, 4.5),
+              "silent handshake connection is closed by the peer timeout")
+        s.close()
+        peers = []
+        try:
+            for _ in range(4):
+                p = socket.create_connection(("127.0.0.1", node.tcp), timeout=3)
+                p.sendall(bt_handshake())
+                peers.append(p)
+            time.sleep(0.3)
+            extra = socket.create_connection(("127.0.0.1", node.tcp), timeout=3)
+            extra.sendall(bt_handshake())
+            check(wait_closed(extra, 1.5),
+                  "excess peer connections from one IP are rejected")
+            extra.close()
+        finally:
+            for p in peers:
+                p.close()
+        time.sleep(0.3)
+
+        # Outbox forwarding must not amplify unsigned payloads.
+        sock_a = socket.create_connection(("127.0.0.1", node.tcp), timeout=3)
+        sock_b = socket.create_connection(("127.0.0.1", node.tcp), timeout=3)
+        try:
+            for sock in (sock_a, sock_b):
+                sock.sendall(bt_handshake())
+                time.sleep(0.15)
+                drain(sock, 0.15)
+                send_ext(sock, 0, bencode({
+                    b"m": {b"outbox": 5}, b"p2pp_conn": 2, b"p2pp_port": 1}))
+            time.sleep(0.2)
+            drain(sock_a, 0.15)
+            drain(sock_b, 0.15)
+            from_pk = b"\x11" * 32
+            to_pk = b"\x22" * 32
+            unsigned = bencode({
+                b"from": from_pk, b"to": to_pk, b"id": b"U" * 16,
+                b"ttl": 4, b"type": b"msg",
+                b"text": b"UNSIGNED-OUTBOX-SPAM"})
+            send_ext(sock_a, 5, unsigned)
+            time.sleep(0.3)
+            got_b = drain(sock_b, 0.3)
+            check(b"UNSIGNED-OUTBOX-SPAM" not in got_b,
+                  "unsigned outbox payload is not forwarded")
+            signed = bencode({
+                b"from": from_pk, b"to": to_pk, b"id": b"S" * 16,
+                b"ttl": 4, b"type": b"msg",
+                b"text": b'{"peeria_envelope":"test"}'})
+            send_ext(sock_a, 5, signed)
+            time.sleep(0.3)
+            got_b = drain(sock_b, 0.5)
+            check(b"peeria_envelope" in got_b,
+                  "signed-envelope outbox payload still forwards")
+        finally:
+            sock_a.close()
+            sock_b.close()
+
+        # Message log rotation keeps on-disk chat history bounded.
+        for i in range(6):
+            status, _ = node.post("/api/messages", {
+                "peer": victim_hex, "text": f"rotation-{i}-" + "x" * 300})
+            if status != 200:
+                break
+        rotated = node.dir / "messages.log.1"
+        active = node.dir / "messages.log"
+        check(status == 200 and rotated.is_file() and
+              0 < rotated.stat().st_size <= 4096 and
+              active.is_file() and 0 < active.stat().st_size <= 4096,
+              "messages.log rotates and stays bounded")
 
         # Non-loopback binds require an explicit API token.
         bad_dir = root / "badtoken"

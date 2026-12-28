@@ -22,8 +22,11 @@ services:
       PEERIA_HTTP_PORT: "8787"
       PEERIA_LISTEN_PORT: "6881"
       PEERIA_DHT_PORT: "6881"
-      # Backup node mode: mirror everything shared by contacts
-      PEERIA_BACKUP_ALL: "1"
+      # Backup node mode is opt-in: mirroring everything shared by contacts
+      # can consume substantial disk/bandwidth. Enable with PEERIA_BACKUP_ALL=1.
+      PEERIA_BACKUP_ALL: "${PEERIA_BACKUP_ALL:-0}"
+      # Cap automatically cached contact collections (MiB; 0 = unlimited).
+      PEERIA_CACHE_QUOTA_MB: "${PEERIA_CACHE_QUOTA_MB:-1024}"
       # Seed every file placed in ./shared (mounted at /shared)
       PEERIA_AUTO_SHARE: "/shared"
       PEERIA_AUTO_SHARE_RECURSIVE: "1"

@@ -23,6 +23,12 @@ int p2pp_log_set_file(const char *path);
 /* Get the current log file handle (NULL if no file logging). */
 FILE *p2pp_log_get_file(void);
 
+/* Cap the log file size; when the active file would exceed max_bytes it is
+ * rotated to <path>.1 and a fresh file is started. 0 disables the cap.
+ * Default is 10 MiB (override with P2PP_LOG_MAX_BYTES). */
+void p2pp_log_set_max_bytes(size_t max_bytes);
+size_t p2pp_log_get_max_bytes(void);
+
 void p2pp_log(p2pp_log_level_t level, const char *file, int line,
               const char *fmt, ...);
 

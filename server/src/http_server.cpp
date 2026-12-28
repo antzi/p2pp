@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <netdb.h>
@@ -60,6 +62,18 @@ bool writeAll(int fd, const char *data, size_t len)
         sent += static_cast<size_t>(n);
     }
     return true;
+}
+
+int envTimeoutMs(const char *name, int fallback, int min_ms, int max_ms)
+{
+    const char *v = std::getenv(name);
+    if (!v || !*v)
+        return fallback;
+    char *end = nullptr;
+    long n = std::strtol(v, &end, 10);
+    if (!end || *end != '\0' || n < min_ms || n > max_ms)
+        return fallback;
+    return static_cast<int>(n);
 }
 
 } // namespace
@@ -251,9 +265,29 @@ void HttpServer::run()
                 tv.tv_usec = 0;
                 setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
                 setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                bool rejected = false;
                 {
+                    constexpr size_t kMaxQueuedClients = 128;
                     std::lock_guard<std::mutex> lock(m_queue_mutex);
-                    m_clients.push(client);
+                    if (m_clients.size() >= kMaxQueuedClients)
+                        rejected = true;
+                    else
+                        m_clients.push(client);
+                }
+                if (rejected) {
+                    const std::string body =
+                        "{\"ok\":false,\"error\":\"server busy\"}\n";
+                    std::ostringstream out;
+                    out << "HTTP/1.1 503 Service Unavailable\r\n"
+                        << "Content-Type: application/json; charset=utf-8\r\n"
+                        << "Content-Length: " << body.size() << "\r\n"
+                        << "Connection: close\r\n"
+                        << "Cache-Control: no-store\r\n\r\n"
+                        << body;
+                    const std::string raw = out.str();
+                    writeAll(client, raw.data(), raw.size());
+                    close(client);
+                    continue;
                 }
                 m_queue_cv.notify_one();
             }
@@ -291,6 +325,15 @@ bool HttpServer::handleClient(int fd)
     /* Accommodates parent media uploads for the companion mirror API. */
     constexpr size_t kMaxBody = 64 * 1024 * 1024;
     constexpr size_t kMaxTotal = kMaxHeaders + kMaxBody;
+    static const int header_timeout_ms =
+        envTimeoutMs("PEERIA_HTTP_HEADER_TIMEOUT_MS", 5000, 100, 60000);
+    static const int request_timeout_ms =
+        envTimeoutMs("PEERIA_HTTP_REQUEST_TIMEOUT_MS", 30000, 100, 300000);
+    const auto started = std::chrono::steady_clock::now();
+    const auto header_deadline =
+        started + std::chrono::milliseconds(header_timeout_ms);
+    const auto request_deadline =
+        started + std::chrono::milliseconds(request_timeout_ms);
 
     std::string data;
     size_t header_end = std::string::npos;
@@ -368,6 +411,32 @@ bool HttpServer::handleClient(int fd)
             writeAll(fd, raw.data(), raw.size());
             return false;
         }
+        /* Enforce an absolute deadline: a client that trickles headers or
+           body bytes cannot keep a worker parked indefinitely. */
+        const auto deadline =
+            (header_end == std::string::npos) ? header_deadline
+                                              : request_deadline;
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            return false;
+        int remaining_ms = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(
+                deadline - now)
+                .count());
+        if (remaining_ms < 1)
+            remaining_ms = 1;
+        struct pollfd read_pfd;
+        read_pfd.fd = fd;
+        read_pfd.events = POLLIN;
+        read_pfd.revents = 0;
+        int poll_rc = poll(&read_pfd, 1, remaining_ms);
+        if (poll_rc < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (poll_rc == 0)
+            return false;
         ssize_t n = recv(fd, buf, sizeof(buf), 0);
         if (n < 0) {
             if (errno == EINTR)
