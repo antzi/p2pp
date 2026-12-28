@@ -404,8 +404,10 @@ void LinkPreviewService::failPreview(const QString &url, const QString &key,
     data.host = QUrl(url).host().toStdString();
     QVariantMap out = previewToMap(url, data, QString(), QStringLiteral("error"), error);
     m_previews.insert(url, out);
+    /* Do not persist transient failures: a later app launch or click-to-load
+       should retry instead of showing a stale error for 24 hours. */
     if (!key.isEmpty())
-        saveCached(key, out, QByteArray(), QString());
+        QFile::remove(cachePathForKey(key, QStringLiteral(".json")));
     m_pending.remove(url);
     emit previewUpdated(url, out);
 }
@@ -437,6 +439,8 @@ void LinkPreviewService::fetchUrl(
                                                 : "text/html,application/xhtml+xml,*/*;q=0.5");
             req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                              QNetworkRequest::ManualRedirectPolicy);
+            req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+            req.setAttribute(QNetworkRequest::Http2DirectAttribute, false);
             QNetworkReply *reply = m_nam->get(req);
             auto *timer = new QTimer(reply);
             timer->setSingleShot(true);
@@ -550,6 +554,11 @@ void LinkPreviewService::fetchUrl(
                                             : "text/html,application/xhtml+xml,*/*;q=0.5");
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
                          QNetworkRequest::ManualRedirectPolicy);
+        /* HTTP/2 derives :authority from the URL host (the pinned IP) and
+           ignores raw Host headers, so HTTPS virtual hosts answer 403/404.
+           HTTP/1.1 preserves both Host and TLS SNI/peer verification. */
+        req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+        req.setAttribute(QNetworkRequest::Http2DirectAttribute, false);
         QNetworkReply *reply = m_nam->get(req);
         auto *timer = new QTimer(reply);
         timer->setSingleShot(true);
@@ -697,7 +706,11 @@ bool LinkPreviewService::loadCached(const QString &url, const QString &key,
     if (fetched <= 0 || now - fetched > kCacheTtlSeconds || fetched > now + 300)
         return false;
     out.clear();
-    return parseStoredPreview(url, obj, m_cacheDir, out);
+    if (!parseStoredPreview(url, obj, m_cacheDir, out))
+        return false;
+    /* Older builds could cache errors; ignore them and retry cleanly. */
+    return out.value(QStringLiteral("state")).toString() ==
+           QLatin1String("ready");
 }
 
 void LinkPreviewService::saveCached(const QString &key, const QVariantMap &preview,

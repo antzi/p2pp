@@ -726,8 +726,10 @@ bool detectVideoPlatform(const std::string &url, LinkPlatform &out)
         }
         if (id.empty()) return false;
         out.video_id = id;
-        return finish("rumble", "Rumble", normalizeUrlForCache(url), "",
-                      "", "", "https://rumble.com/embed/" + id + "/", "video");
+        const std::string canonical = normalizeUrlForCache(url);
+        return finish("rumble", "Rumble", canonical, "",
+                      "https://rumble.com/api/Media/oembed.json?url=" + percentEncode(canonical),
+                      "", "https://rumble.com/embed/" + id + "/", "video");
     }
     if (host == "bitchute.com") {
         std::string id;
