@@ -204,6 +204,11 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .link-preview-card.compact.has-embed { flex-direction: column; align-items: stretch; }
 .link-preview-thumb { position: relative; width: 100%; max-height: 220px; aspect-ratio: 16 / 9; border-radius: 8px; overflow: hidden; background: var(--bg); border: 1px solid var(--border); }
 .link-embed-frame { display: block; width: 100%; aspect-ratio: 16 / 9; min-height: 220px; max-height: 520px; border: 1px solid var(--border); border-radius: 9px; background: #000; }
+.ai-modal-card { width: min(760px, 100%); max-height: 94vh; overflow: auto; }
+.ai-output { margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-alt); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 84px; font-size: 13px; line-height: 1.5; }
+.ai-output.ai-error { color: #ffb4ad; border-color: #5b2a2e; }
+.ai-chat-extra { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.msg.ai-label .bubble::before { content: "AI-generated draft · "; color: var(--accent); font-weight: 600; }
 .link-preview-card.compact .link-preview-thumb { width: 58px; height: 58px; aspect-ratio: auto; flex: none; }
 .link-preview-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .link-preview-body { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 3px; }
@@ -615,11 +620,24 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         </div>
         <div class="hint hidden" id="message-request-hint" style="margin-bottom:8px">This sender is not currently allowed to start a direct conversation. Allow conversation adds them to your allowlist (not contacts/friends); Decline hides the request without blocking future messages; Block stops future messages.</div>
         <div class="messages" id="messages-list"></div>
+        <div id="ai-chat-extra" class="ai-chat-extra hidden">
+          <div class="form-row">
+            <input id="ai-chat-context-post" class="mono" maxlength="64" placeholder="Attach post ID (optional explicit context)" aria-label="Optional post ID context for AI chat">
+            <label class="check"><input type="checkbox" id="ai-chat-include-comments"> Include comments</label>
+            <button class="btn small" data-action="ai-clear-chat">Clear history</button>
+            <button class="btn small hidden" id="ai-chat-cancel-btn" data-action="ai-cancel-chat">Cancel</button>
+          </div>
+          <div class="form-row" style="margin-top:6px">
+            <select id="ai-insert-peer" aria-label="Contact conversation to insert AI reply into"></select>
+            <button class="btn small" data-action="ai-insert-into-conversation">Insert last reply into conversation</button>
+          </div>
+          <div class="hint" style="margin:0">AI chat history is stored only in this browser. Nothing is sent to contacts until you insert a reply, review it in the conversation composer and press Send.</div>
+        </div>
         <div class="form-row" style="margin-top:10px">
           <input id="message-input" placeholder="Write a message…" disabled>
           <button class="btn primary" id="message-send" disabled>Send</button>
         </div>
-        <div class="form-row" style="margin-top:8px">
+        <div class="form-row" id="message-media-row" style="margin-top:8px">
           <input id="message-media-path" class="mono" list="shared-files" placeholder="Embed media (optional): /shared/photo.jpg, /shared/clip.mp4" disabled>
         </div>
       </div>
@@ -685,6 +703,30 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <input id="live-seed-chunks" type="number" min="1" max="32" step="1" placeholder="Chunks per relay" style="max-width:160px" aria-label="Maximum chunks served per relay request">
         <button class="btn primary small" data-action="save-live-seed">Save live limits</button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">AI assistance</div>
+      <div class="hint">Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this node in a mode-0600 config and are never returned by the API or synced.</div>
+      <label class="check"><input type="checkbox" id="ai-enabled"> Enable AI assistance</label>
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-allow-remote"> Allow remote HTTPS provider (consent to send selected context off-device)</label>
+      <div class="form-row" style="margin-top:10px">
+        <input id="ai-endpoint" placeholder="http://127.0.0.1:11434/v1 or https://…" style="min-width:260px" aria-label="AI provider endpoint">
+        <input id="ai-model" placeholder="Model name (e.g. llama3.2)" aria-label="AI model name">
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="ai-api-key" type="password" autocomplete="off" placeholder="API key (optional; write-only)" aria-label="AI provider API key">
+        <span id="ai-key-status" class="hint" style="margin:0"></span>
+        <button class="btn small" data-action="ai-clear-key">Clear key</button>
+      </div>
+      <div class="form-row" style="margin-top:8px">
+        <input id="ai-timeout" type="number" min="1000" max="300000" step="1000" placeholder="Timeout ms" style="max-width:130px" aria-label="AI request timeout milliseconds">
+        <input id="ai-max-output" type="number" min="1" max="8192" step="1" placeholder="Max output tokens" style="max-width:150px" aria-label="AI maximum output tokens">
+        <input id="ai-max-context" type="number" min="500" max="200000" step="500" placeholder="Max context chars" style="max-width:150px" aria-label="AI maximum context characters">
+        <input id="ai-rate" type="number" min="1" max="600" step="1" placeholder="Requests/min" style="max-width:120px" aria-label="AI maximum requests per minute">
+        <button class="btn primary small" data-action="save-ai-config">Save AI settings</button>
+      </div>
+      <div id="ai-ready-status" class="hint" style="margin-top:8px"></div>
     </div>
 
     <div class="card">
@@ -899,6 +941,29 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   </div>
 </div>
 
+<div class="modal hidden" id="ai-modal">
+  <div class="modal-card ai-modal-card">
+    <div class="row-between">
+      <div class="card-title" id="ai-modal-title" style="margin:0">AI draft</div>
+      <button class="btn small ghost" data-action="close-ai-modal">Close</button>
+    </div>
+    <div class="hint" id="ai-modal-context" style="margin-top:6px"></div>
+    <div class="form-row hidden" id="ai-question-row" style="margin-top:8px">
+      <input id="ai-question-input" maxlength="4000" placeholder="Ask a question about this post…" aria-label="Question about this post">
+      <button class="btn primary small" id="ai-question-run" data-action="ai-ask-submit">Ask</button>
+    </div>
+    <div class="ai-output" id="ai-output" aria-live="polite"></div>
+    <div class="hint" style="margin-top:8px"><b>AI-generated draft</b> · Model: <span id="ai-modal-model">—</span> · Nothing is published automatically; review before using or copying.</div>
+    <div class="form-row" style="margin-top:10px">
+      <button class="btn small" data-action="ai-copy">Copy</button>
+      <button class="btn small" data-action="ai-regenerate">Regenerate</button>
+      <button class="btn small hidden" id="ai-use-comment-btn" data-action="ai-use-comment">Use as comment draft</button>
+      <button class="btn small hidden" id="ai-modal-cancel-btn" data-action="ai-cancel-modal">Stop</button>
+      <button class="btn small" data-action="close-ai-modal">Dismiss</button>
+    </div>
+  </div>
+</div>
+
 <script src="qrcode.js"></script>
 <script>
 (function () {
@@ -915,6 +980,21 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let liveEventsData = null;
   let liveEventsRenderKey = "";
   let liveRefreshInFlight = false;
+  let aiConfigData = null;
+  let aiChatHistory = [];
+  let aiChatStreamingText = "";
+  let aiChatController = null;
+  let aiModalController = null;
+  let aiModalState = { task: "", postId: "", question: "", output: "", model: "", commentTarget: "" };
+  try {
+    const savedAiChat = JSON.parse(localStorage.getItem("peeria_ai_chat_history_v1") || "[]");
+    if (Array.isArray(savedAiChat)) {
+      aiChatHistory = savedAiChat.filter(function (m) {
+        return m && (m.role === "user" || m.role === "assistant") &&
+          typeof m.content === "string" && m.content.length > 0;
+      }).map(function (m) { return { role: m.role, content: m.content }; });
+    }
+  } catch (e) { aiChatHistory = []; }
   let selectedPeer = "";
   let activeTab = "overview";
   let refreshing = false;
@@ -1285,6 +1365,407 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   function apiUrlWithToken(path) {
     if (!token) return path;
     return path + (path.indexOf("?") >= 0 ? "&" : "?") + "token=" + encodeURIComponent(token);
+  }
+
+  const AI_TASK_LABELS = {
+    summarize_post: "Summarize post",
+    review_post: "Review post",
+    ask_post: "Ask about post",
+    summarize_discussion: "Summarize discussion",
+    review_comments: "Review comments",
+    draft_reply: "Draft reply",
+    chat: "AI Assistant"
+  };
+
+  function aiReady() {
+    return !!(aiConfigData && aiConfigData.ready);
+  }
+
+  function aiTaskLabel(task) {
+    return AI_TASK_LABELS[String(task || "")] || "AI draft";
+  }
+
+  function persistAiChatHistory() {
+    try {
+      localStorage.setItem("peeria_ai_chat_history_v1", JSON.stringify(aiChatHistory.slice(-100)));
+    } catch (e) {}
+  }
+
+  function syncAiConfigUi() {
+    if (!aiConfigData) return;
+    const setCheck = function (id, value) {
+      const el = $(id);
+      if (el && document.activeElement !== el) el.checked = !!value;
+    };
+    const setVal = function (id, value, fallback) {
+      const el = $(id);
+      if (el && document.activeElement !== el)
+        el.value = value == null ? String(fallback) : String(value);
+    };
+    setCheck("ai-enabled", aiConfigData.enabled);
+    setCheck("ai-allow-remote", aiConfigData.allow_remote);
+    setVal("ai-endpoint", aiConfigData.endpoint, "");
+    setVal("ai-model", aiConfigData.model, "");
+    setVal("ai-timeout", aiConfigData.timeout_ms, 30000);
+    setVal("ai-max-output", aiConfigData.max_output_tokens, 512);
+    setVal("ai-max-context", aiConfigData.max_context_chars, 12000);
+    setVal("ai-rate", aiConfigData.max_requests_per_minute, 20);
+    const keyStatus = $("ai-key-status");
+    if (keyStatus)
+      keyStatus.textContent = aiConfigData.has_api_key
+        ? "API key configured (write-only)" : "No API key configured";
+    const status = $("ai-ready-status");
+    if (status) {
+      if (!aiConfigData.enabled) {
+        status.textContent = "AI assistance is disabled (off by default).";
+      } else if (!aiConfigData.ready) {
+        status.textContent = "AI assistance is enabled but needs a valid local endpoint and model (remote endpoints require HTTPS consent).";
+      } else {
+        status.textContent = "AI ready · " + (aiConfigData.endpoint || "") +
+          " · model " + (aiConfigData.model || "") +
+          (aiConfigData.allow_remote ? " · remote providers allowed" : " · local/loopback only");
+      }
+    }
+  }
+
+  async function refreshAiConfig() {
+    try {
+      const beforeReady = aiReady();
+      const res = await apiFetch("/api/ai/config");
+      aiConfigData = res.ai || null;
+      syncAiConfigUi();
+      if (beforeReady !== aiReady()) {
+        refreshCatalog();
+        if (selectedPeer === "__ai__" || state) renderMessages();
+      }
+    } catch (e) {
+      if (!aiConfigData) {
+        const status = $("ai-ready-status");
+        if (status) status.textContent = "AI config unavailable: " + (e.message || "error");
+      }
+    }
+  }
+
+  function setAiOutput(text, isError) {
+    const el = $("ai-output");
+    if (!el) return;
+    el.textContent = text || "";
+    el.classList.toggle("ai-error", !!isError);
+  }
+
+  function abortAiModal() {
+    if (aiModalController) {
+      const controller = aiModalController;
+      aiModalController = null;
+      try { controller.abort(); } catch (e) {}
+    }
+  }
+
+  function openAiModal(task, postId, opts) {
+    opts = opts || {};
+    abortAiModal();
+    aiModalState = {
+      task: task,
+      postId: postId || "",
+      question: opts.question || "",
+      output: "",
+      model: "",
+      commentTarget: opts.commentTarget || ""
+    };
+    $("ai-modal-title").textContent = aiTaskLabel(task);
+    $("ai-modal-context").textContent = "Context: selected post and its local comments only. Output is an AI-generated draft; nothing is published automatically.";
+    $("ai-modal-model").textContent = "—";
+    $("ai-use-comment-btn").classList.toggle("hidden", task !== "draft_reply" || !postId);
+    $("ai-modal-cancel-btn").classList.add("hidden");
+    $("ai-question-row").classList.toggle("hidden", task !== "ask_post");
+    $("ai-question-input").value = opts.question || "";
+    $("ai-question-run").disabled = false;
+    setAiOutput(task === "ask_post" ? "Enter a question and click Ask." : "Generating…", false);
+    $("ai-modal").classList.remove("hidden");
+    if (task === "ask_post") {
+      setTimeout(function () { $("ai-question-input").focus(); }, 30);
+    } else {
+      runAiModalTask();
+    }
+  }
+
+  function closeAiModal() {
+    abortAiModal();
+    $("ai-modal").classList.add("hidden");
+  }
+
+  function runAiModalTask() {
+    if (!aiReady()) {
+      setAiOutput("AI assistance is disabled or not configured. Enable it in Settings first.", true);
+      return;
+    }
+    const state = aiModalState;
+    const question = String($("ai-question-input") ? $("ai-question-input").value : "").trim();
+    if (state.task === "ask_post" && !question) {
+      showToast("Enter a question first", true);
+      return;
+    }
+    state.question = question;
+    abortAiModal();
+    const controller = new AbortController();
+    aiModalController = controller;
+    state.output = "";
+    state.model = "";
+    setAiOutput("Generating…", false);
+    $("ai-modal-model").textContent = "…";
+    $("ai-question-run").disabled = true;
+    $("ai-modal-cancel-btn").classList.remove("hidden");
+    const payload = { task: state.task, post_id: state.postId };
+    if (state.task === "ask_post")
+      payload.question = question;
+    streamAiRequest(payload, controller, {
+      onDelta: function (text) {
+        if (aiModalController !== controller) return;
+        state.output += text;
+        setAiOutput(state.output, false);
+      },
+      onDone: function (info) {
+        if (aiModalController !== controller) return;
+        aiModalController = null;
+        if (info && info.model) state.model = info.model;
+        $("ai-modal-model").textContent = state.model || "local provider";
+        $("ai-question-run").disabled = false;
+        $("ai-modal-cancel-btn").classList.add("hidden");
+        if (!state.output.trim()) setAiOutput("AI provider returned an empty response.", true);
+        else setAiOutput(state.output, false);
+      },
+      onAbort: function () {
+        if (aiModalController !== controller) return;
+        aiModalController = null;
+        $("ai-question-run").disabled = false;
+        $("ai-modal-cancel-btn").classList.add("hidden");
+        if (state.output.trim()) setAiOutput(state.output, false);
+        else setAiOutput("Cancelled.", false);
+        showToast("AI request cancelled");
+      }
+    }).catch(function (err) {
+      if (aiModalController !== controller) return;
+      aiModalController = null;
+      $("ai-question-run").disabled = false;
+      $("ai-modal-cancel-btn").classList.add("hidden");
+      const message = String((err && err.message) || err || "AI request failed");
+      setAiOutput("Error: " + message, true);
+      showToast(message, true);
+    });
+  }
+
+  async function streamAiRequest(payload, controller, callbacks) {
+    const headers = { "Content-Type": "application/json" };
+    if (token) headers["X-Peeria-Token"] = token;
+    let res;
+    try {
+      res = await fetch("/api/ai/chat", {
+        method: "POST",
+        headers: headers,
+        body: JSON.stringify(payload || {}),
+        signal: controller.signal
+      });
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        if (callbacks.onAbort) callbacks.onAbort();
+        return;
+      }
+      throw e;
+    }
+    if (res.status === 401) {
+      showTokenModal("The API token is missing or incorrect.");
+      throw new Error("unauthorized");
+    }
+    if (!res.ok) {
+      let message = "HTTP " + res.status;
+      try {
+        const parsed = await res.json();
+        if (parsed && parsed.error) message = parsed.error;
+      } catch (e) {}
+      throw new Error(message);
+    }
+    let sawDone = false;
+    const handleFrame = function (frame) {
+      let eventName = "message";
+      let data = "";
+      frame.split("\n").forEach(function (line) {
+        if (line.indexOf("event:") === 0)
+          eventName = line.slice(6).trim();
+        else if (line.indexOf("data:") === 0)
+          data += (data ? "\n" : "") + line.slice(5).trim();
+      });
+      if (!data) return;
+      let parsed = {};
+      try { parsed = JSON.parse(data); } catch (e) { return; }
+      if (eventName === "delta" && parsed.text)
+        callbacks.onDelta(parsed.text);
+      else if (eventName === "done") {
+        sawDone = true;
+        if (callbacks.onDone) callbacks.onDone(parsed);
+      } else if (eventName === "error") {
+        throw new Error(parsed.error || "AI provider error");
+      }
+    };
+    let buffer = "";
+    const drain = function (final) {
+      let idx;
+      while ((idx = buffer.indexOf("\n\n")) >= 0) {
+        const frame = buffer.slice(0, idx);
+        buffer = buffer.slice(idx + 2);
+        handleFrame(frame);
+      }
+      if (final && buffer.trim()) {
+        handleFrame(buffer);
+        buffer = "";
+      }
+    };
+    try {
+      if (res.body && res.body.getReader) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        while (true) {
+          const piece = await reader.read();
+          if (piece.done) break;
+          buffer += decoder.decode(piece.value, { stream: true });
+          drain(false);
+        }
+        buffer += decoder.decode();
+        drain(true);
+      } else {
+        buffer = await res.text();
+        drain(true);
+      }
+      if (!sawDone && callbacks.onDone) callbacks.onDone({});
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        if (callbacks.onAbort) callbacks.onAbort();
+        return;
+      }
+      throw e;
+    }
+  }
+
+  function aiUseCommentDraft() {
+    const state = aiModalState;
+    const text = String(state.output || "").trim();
+    if (!text) { showToast("No AI reply to use yet", true); return; }
+    const input = state.commentTarget ? $("comment-input-" + state.commentTarget) : null;
+    if (!input) { showToast("Comment box is not available on this view", true); return; }
+    input.value = text;
+    input.focus();
+    closeAiModal();
+    showToast("Inserted as comment draft — review and click Comment to publish");
+  }
+
+  function aiLastAssistantReply() {
+    for (let i = aiChatHistory.length - 1; i >= 0; i--)
+      if (aiChatHistory[i].role === "assistant")
+        return aiChatHistory[i].content;
+    return "";
+  }
+
+  function syncAiInsertPeerOptions() {
+    const sel = $("ai-insert-peer");
+    if (!sel || !state) return;
+    const current = sel.value;
+    const contacts = (state.contacts || []).filter(function (c) {
+      return c && /^[0-9a-f]{64}$/i.test(c.pk || "");
+    });
+    sel.innerHTML = contacts.map(function (c) {
+      return '<option value="' + esc(c.pk) + '">' +
+        esc(c.name || c.pk.substring(0, 12) + "…") + '</option>';
+    }).join("");
+    if (contacts.some(function (c) { return c.pk === current; }))
+      sel.value = current;
+  }
+
+  function renderAiChatMessages() {
+    const listEl = $("messages-list");
+    if (!listEl) return;
+    const rows = aiChatHistory.map(function (m) {
+      return '<div class="msg ' + (m.role === "user" ? "outgoing" : "incoming ai-label") + '">' +
+        '<div class="bubble">' + linkifyText(m.content) + '</div></div>';
+    });
+    if (aiChatStreamingText) {
+      rows.push('<div class="msg incoming ai-label"><div class="bubble">' +
+        linkifyText(aiChatStreamingText) + '</div></div>');
+    }
+    listEl.innerHTML = rows.length ? rows.join("") : '<div class="empty">Ask the local AI assistant. History stays in this browser and is never sent to contacts automatically. Enable AI assistance in Settings first.</div>';
+    listEl.scrollTop = listEl.scrollHeight;
+  }
+
+  function sendAiChatMessage() {
+    const input = $("message-input");
+    if (!input) return;
+    const text = input.value.trim();
+    if (!text || aiChatController) return;
+    if (!aiReady()) {
+      showToast("Enable AI assistance in Settings first", true);
+      return;
+    }
+    const contextPost = ($("ai-chat-context-post") && $("ai-chat-context-post").value || "").trim().toLowerCase();
+    if (contextPost && !/^[0-9a-f]{64}$/.test(contextPost)) {
+      showToast("Attached post ID must be 64 hex characters", true);
+      return;
+    }
+    aiChatHistory.push({ role: "user", content: text });
+    input.value = "";
+    persistAiChatHistory();
+    aiChatStreamingText = "";
+    lastMessagesKey = "";
+    renderMessages();
+    const controller = new AbortController();
+    aiChatController = controller;
+    $("ai-chat-cancel-btn").classList.remove("hidden");
+    const payload = {
+      task: "chat",
+      messages: aiChatHistory.map(function (m) { return { role: m.role, content: m.content }; })
+    };
+    if (contextPost) {
+      payload.post_id = contextPost;
+      payload.include_comments = !!($("ai-chat-include-comments") && $("ai-chat-include-comments").checked);
+    }
+    streamAiRequest(payload, controller, {
+      onDelta: function (chunk) {
+        if (aiChatController !== controller) return;
+        aiChatStreamingText += chunk;
+        renderAiChatMessages();
+      },
+      onDone: function () {
+        if (aiChatController !== controller) return;
+        aiChatController = null;
+        $("ai-chat-cancel-btn").classList.add("hidden");
+        if (aiChatStreamingText.trim())
+          aiChatHistory.push({ role: "assistant", content: aiChatStreamingText });
+        aiChatStreamingText = "";
+        persistAiChatHistory();
+        lastMessagesKey = "";
+        renderMessages();
+      },
+      onAbort: function () {
+        if (aiChatController !== controller) return;
+        aiChatController = null;
+        $("ai-chat-cancel-btn").classList.add("hidden");
+        if (aiChatStreamingText.trim())
+          aiChatHistory.push({ role: "assistant", content: aiChatStreamingText + "\n\n[stopped]" });
+        aiChatStreamingText = "";
+        persistAiChatHistory();
+        lastMessagesKey = "";
+        renderMessages();
+        showToast("AI response stopped");
+      }
+    }).catch(function (err) {
+      if (aiChatController !== controller) return;
+      aiChatController = null;
+      $("ai-chat-cancel-btn").classList.add("hidden");
+      aiChatStreamingText = "";
+      const message = String((err && err.message) || err || "AI request failed");
+      aiChatHistory.push({ role: "assistant", content: "Error: " + message });
+      persistAiChatHistory();
+      lastMessagesKey = "";
+      renderMessages();
+      showToast(message, true);
+    });
   }
 
   const LIVE_AUDIENCE_LABELS = {
@@ -2115,6 +2596,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const postId = esc(e.id || "");
       const records = catalogActivityData[e.id] || [];
       const comments = records.filter(function (a) { return a.kind === "comment"; });
+      const aiPostActions = aiReady()
+        ? '<div class="form-row" style="margin-top:6px"><span class="hint" style="margin:0">AI draft (not published):</span>' +
+          '<button class="btn small" data-action="ai-run" data-task="summarize_post" data-post-id="' + postId + '">Summarize</button>' +
+          '<button class="btn small" data-action="ai-run" data-task="review_post" data-post-id="' + postId + '">Review</button>' +
+          '<button class="btn small" data-action="ai-ask" data-post-id="' + postId + '">Ask</button></div>'
+        : '';
+      const aiCommentActions = aiReady()
+        ? '<div class="form-row" style="margin-top:6px">' +
+          '<button class="btn small" data-action="ai-run" data-task="summarize_discussion" data-post-id="' + postId + '">Summarize discussion</button>' +
+          '<button class="btn small" data-action="ai-run" data-task="review_comments" data-post-id="' + postId + '">Review comments</button>' +
+          '<button class="btn small" data-action="ai-run" data-task="draft_reply" data-post-id="' + postId + '">Draft reply</button></div>'
+        : '';
       const commentHtml = comments.length ? comments.map(function (c) {
         const isReply = !!(c.parent_id && c.parent_id.length);
         const fromContact = !!(state && (state.contacts || []).some(function (ct) {
@@ -2138,8 +2631,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '<div class="form-row" style="margin-top:8px">' +
           '<button class="btn small ghost" data-action="catalog-share" data-post-id="' +
           postId + '">Share to…</button></div>' +
+        aiPostActions +
         '<div class="comment-section" data-post-id="' + postId + '">' +
         '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
+        aiCommentActions +
         '<div class="form-row" style="margin-top:8px">' +
         '<input id="comment-input-' + postId + '" maxlength="4000" placeholder="Write a comment…">' +
         '<button class="btn small primary" data-action="catalog-comment" data-post-id="' + postId + '">Comment</button>' +
@@ -2491,7 +2986,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   function messageRequestPeers() {
     const out = {};
-    ((state && state.message_requests) || []).forEach(function (r) {
+    const raw = state && state.message_requests;
+    const list = Array.isArray(raw) ? raw :
+      (raw && Array.isArray(raw.requests) ? raw.requests : []);
+    list.forEach(function (r) {
       if (r && r.peer) out[r.peer] = r;
     });
     return out;
@@ -2798,10 +3296,20 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!state) return;
     const peers = conversationPeers();
     const conv = $("conversations");
+    const aiLast = aiChatHistory.length ? aiChatHistory[aiChatHistory.length - 1] : null;
+    const aiPreview = aiLast
+      ? ((aiLast.role === "user" ? "You: " : "AI: ") +
+         String(aiLast.content || "").replace(/\s+/g, " ").substring(0, 120))
+      : (aiReady() ? "Ask the local AI assistant…" : "Disabled — enable in Settings");
+    const aiPinned = '<div class="conv-item' + (selectedPeer === "__ai__" ? " active" : "") +
+      '" data-action="select-ai-chat">' +
+      '<div class="avatar small">AI</div>' +
+      '<div class="conv-meta"><div class="conv-name">AI Assistant <span class="pill accent">Local</span></div>' +
+      '<div class="conv-preview">' + esc(aiPreview) + '</div></div></div>';
     if (!peers.length) {
-      conv.innerHTML = '<div class="empty">No contacts yet. Add people to start messaging.</div>';
+      conv.innerHTML = aiPinned + '<div class="empty">No contacts yet. Add people to start messaging.</div>';
     } else {
-      conv.innerHTML = peers.map(function (p) {
+      conv.innerHTML = aiPinned + peers.map(function (p) {
         const preview = p.last
           ? ((p.last.outgoing ? "You: " : "") +
              (p.last.text || ((p.last.media && p.last.media.length) ? "[media]" : "")))
@@ -2831,6 +3339,35 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     const input = $("message-input");
     const mediaInput = $("message-media-path");
     const sendBtn = $("message-send");
+    const mediaRow = $("message-media-row");
+    const aiExtra = $("ai-chat-extra");
+    if (selectedPeer === "__ai__") {
+      header.textContent = "AI Assistant · local history · AI-generated drafts (not sent to contacts)";
+      if (addContactBtn) addContactBtn.classList.add("hidden");
+      if (requestRow) requestRow.classList.add("hidden");
+      if (requestHint) requestHint.classList.add("hidden");
+      if (aiExtra) aiExtra.classList.remove("hidden");
+      if (mediaRow) mediaRow.classList.add("hidden");
+      sendBtn.textContent = "Ask AI";
+      input.placeholder = aiReady() ? "Ask AI Assistant…" : "Enable AI assistance in Settings first";
+      input.disabled = !aiReady();
+      mediaInput.disabled = true;
+      mediaInput.value = "";
+      sendBtn.disabled = !aiReady() || input.value.trim().length === 0;
+      const cancelBtn = $("ai-chat-cancel-btn");
+      if (cancelBtn) cancelBtn.classList.toggle("hidden", !aiChatController);
+      syncAiInsertPeerOptions();
+      const chatKey = "ai:" + JSON.stringify(aiChatHistory) + "|" + aiChatStreamingText + "|" + aiReady();
+      if (chatKey !== lastMessagesKey) {
+        lastMessagesKey = chatKey;
+        renderAiChatMessages();
+      }
+      return;
+    }
+    if (aiExtra) aiExtra.classList.add("hidden");
+    if (mediaRow) mediaRow.classList.remove("hidden");
+    sendBtn.textContent = "Send";
+    input.placeholder = "Write a message…";
     if (!selectedPeer) {
       header.textContent = "Select a conversation";
       if (addContactBtn) addContactBtn.classList.add("hidden");
@@ -3356,6 +3893,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     syncCache();
     syncCompanion();
     syncDevices();
+    syncAiConfigUi();
     renderProfileCatalogState();
   }
 
@@ -3427,6 +3965,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       renderAll();
       refreshCatalog();
       refreshLiveEvents();
+      refreshAiConfig();
       refreshRecoveryInfo();
     } catch (e) {
       if (String(e.message) !== "unauthorized") {
@@ -3968,6 +4507,104 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       selectedPeer = el.getAttribute("data-pk");
       lastMessagesKey = "";
       renderMessages();
+    } else if (action === "select-ai-chat") {
+      selectedPeer = "__ai__";
+      lastMessagesKey = "";
+      renderMessages();
+      if (aiReady() && $("message-input")) $("message-input").focus();
+    } else if (action === "save-ai-config") {
+      const num = function (id, fallback, min, max) {
+        const raw = (($(id) && $(id).value) || "").trim();
+        if (raw === "") return fallback;
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, Math.round(n)));
+      };
+      const body = {
+        enabled: !!($("ai-enabled") && $("ai-enabled").checked),
+        allow_remote: !!($("ai-allow-remote") && $("ai-allow-remote").checked),
+        endpoint: (($("ai-endpoint") && $("ai-endpoint").value) || "").trim(),
+        model: (($("ai-model") && $("ai-model").value) || "").trim(),
+        timeout_ms: num("ai-timeout", 30000, 1000, 300000),
+        max_output_tokens: num("ai-max-output", 512, 1, 8192),
+        max_context_chars: num("ai-max-context", 12000, 500, 200000),
+        max_requests_per_minute: num("ai-rate", 20, 1, 600)
+      };
+      const keyInput = $("ai-api-key");
+      if (keyInput && keyInput.value.trim()) body.api_key = keyInput.value.trim();
+      try {
+        const res = await postJson("/api/ai/config", body);
+        aiConfigData = res.ai || null;
+        if (keyInput) keyInput.value = "";
+        syncAiConfigUi();
+        showToast("AI settings saved");
+        await refreshCatalog();
+        if (selectedPeer === "__ai__") { lastMessagesKey = ""; renderMessages(); }
+      } catch (e) { showToast(e.message || "AI settings save failed", true); }
+    } else if (action === "ai-clear-key") {
+      try {
+        const res = await postJson("/api/ai/config", { clear_api_key: true });
+        aiConfigData = res.ai || null;
+        syncAiConfigUi();
+        showToast("AI API key cleared");
+      } catch (e) { showToast(e.message || "Could not clear AI key", true); }
+    } else if (action === "ai-run") {
+      const task = el.getAttribute("data-task") || "";
+      const postId = el.getAttribute("data-post-id") || "";
+      if (!aiReady()) { showToast("Enable AI assistance in Settings first", true); return; }
+      openAiModal(task, postId, { commentTarget: postId });
+    } else if (action === "ai-ask") {
+      const postId = el.getAttribute("data-post-id") || "";
+      if (!aiReady()) { showToast("Enable AI assistance in Settings first", true); return; }
+      openAiModal("ask_post", postId, { commentTarget: postId });
+    } else if (action === "ai-ask-submit") {
+      if (aiModalState.task !== "ask_post") return;
+      runAiModalTask();
+    } else if (action === "close-ai-modal") {
+      closeAiModal();
+    } else if (action === "ai-regenerate") {
+      if (!aiModalState.task) return;
+      runAiModalTask();
+    } else if (action === "ai-cancel-modal") {
+      if (aiModalController) {
+        try { aiModalController.abort(); } catch (e) {}
+      }
+    } else if (action === "ai-copy") {
+      if (!aiModalState.output) { showToast("Nothing to copy yet", true); return; }
+      copyText(aiModalState.output);
+    } else if (action === "ai-use-comment") {
+      aiUseCommentDraft();
+    } else if (action === "ai-clear-chat") {
+      if (aiChatController) {
+        const controller = aiChatController;
+        aiChatController = null;
+        try { controller.abort(); } catch (e) {}
+      }
+      aiChatHistory = [];
+      aiChatStreamingText = "";
+      persistAiChatHistory();
+      lastMessagesKey = "";
+      renderMessages();
+      showToast("AI chat history cleared");
+    } else if (action === "ai-cancel-chat") {
+      if (aiChatController) { try { aiChatController.abort(); } catch (e) {} }
+    } else if (action === "ai-insert-into-conversation") {
+      const reply = aiLastAssistantReply();
+      const peerSel = $("ai-insert-peer");
+      const peer = peerSel ? peerSel.value : "";
+      if (!reply) { showToast("No AI reply to insert yet", true); return; }
+      if (!peer) { showToast("Add a contact to start a conversation first", true); return; }
+      selectedPeer = peer;
+      lastMessagesKey = "";
+      renderMessages();
+      const input = $("message-input");
+      if (input) {
+        input.value = reply;
+        input.disabled = false;
+        input.dispatchEvent(new Event("input"));
+        input.focus();
+      }
+      showToast("AI reply inserted as draft — review and press Send");
     } else if (action === "create-catalog-post") {
       const text = ($("catalog-post-text") && $("catalog-post-text").value || "").trim();
       if (!text) { showToast("Write something to publish", true); return; }
@@ -4408,10 +5045,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     });
   }
   $("message-input").addEventListener("input", function () {
+    if (selectedPeer === "__ai__") {
+      $("message-send").disabled = !aiReady() || aiChatController || this.value.trim().length === 0;
+      return;
+    }
     $("message-send").disabled = !selectedPeer ||
       (this.value.trim().length === 0 && $("message-media-path").value.trim().length === 0);
   });
   $("message-media-path").addEventListener("input", function () {
+    if (selectedPeer === "__ai__") return;
     $("message-send").disabled = !selectedPeer ||
       (this.value.trim().length === 0 && $("message-input").value.trim().length === 0);
   });
@@ -4419,6 +5061,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (ev.key === "Enter") { ev.preventDefault(); $("message-send").click(); }
   });
   $("message-send").addEventListener("click", async function () {
+    if (selectedPeer === "__ai__") {
+      sendAiChatMessage();
+      return;
+    }
     const input = $("message-input");
     const mediaInput = $("message-media-path");
     const text = input.value.trim();

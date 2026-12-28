@@ -33,6 +33,26 @@ recommends upgrading when the latest published version is newer.
     `hideGalleryTooltip` scroll listener that aborted Web UI script startup.
   - `test_live_events_api.py` covers Node ingest/recording/streaming/finalization/
     purge, scheduled start/cancel states, and embedded Web UI live checks.
+- **Local-first AI assistance (first slice: Node/shared core + Web UI):**
+  - Added shared `common/ai_assist.{h,cpp}` provider/config/prompt/SSE layer:
+    off by default, loopback-first validation, explicit remote HTTPS consent,
+    write-only key handling/redaction, context/history/token/rate limits,
+    task-specific prompts for posts/comments/draft reply/chat, OpenAI-compatible
+    streaming SSE parser with finish/error/`[DONE]` handling and JSON fallback.
+  - Peeria Node adds mode-0600 `ai_config.json` with `GET/POST /api/ai/config`
+    (API key never returned or synced) and streaming `POST /api/ai/chat` with
+    explicit post/comment/chat context, client-disconnect cancellation,
+    timeout/rate limits and redacted provider errors.
+  - Node Web UI adds Settings AI controls, Feed post Summarize/Review/Ask
+    actions, comment-thread Summarize discussion/Review comments/Draft reply
+    (fills comment composer only), labeled AI-generated draft output modal with
+    copy/regenerate/stop/dismiss, and pinned Messages AI Assistant chat with
+    browser-local history, explicit post/comments context attachment, stop/clear
+    and explicit insert-last-reply-into-conversation step. Nothing is published
+    or sent automatically.
+  - Added `test_ai_assist` C++ unit checks and `test_ai_api.py` mock-provider
+    streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests.
+    Desktop/Android QML AI surfaces remain a follow-up.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

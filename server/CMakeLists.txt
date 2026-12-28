@@ -39,6 +39,7 @@ add_executable(p2ppd
     src/api.cpp
     src/link_preview.cpp
     src/live.cpp
+    src/ai.cpp
 )
 
 target_include_directories(p2ppd PRIVATE

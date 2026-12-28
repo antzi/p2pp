@@ -54,6 +54,10 @@ add_executable(test_link_preview test_link_preview.cpp)
 target_link_libraries(test_link_preview PRIVATE peeria_catalog)
 add_test(NAME test_link_preview COMMAND test_link_preview)
 
+add_executable(test_ai_assist test_ai_assist.cpp)
+target_link_libraries(test_ai_assist PRIVATE peeria_catalog)
+add_test(NAME test_ai_assist COMMAND test_ai_assist)
+
 add_executable(test_qr_payload test_qr_payload.cpp)
 target_link_libraries(test_qr_payload PRIVATE peeria_catalog)
 add_test(NAME test_qr_payload COMMAND test_qr_payload)
@@ -198,6 +202,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_live_events_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_live_events_api PROPERTIES TIMEOUT 90)
+            add_test(NAME test_ai_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_ai_api PROPERTIES TIMEOUT 120)
             add_test(NAME test_worker_controller_api
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_worker_controller_api.py
                         $<TARGET_FILE:p2ppd>)

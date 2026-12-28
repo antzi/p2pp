@@ -49,6 +49,13 @@ NAS, Raspberry Pi or a Docker container.
   HTTP Range while blocks are still downloading: missing blocks are requested
   by range and awaited on demand, only needed blocks are fetched, and active
   streams are excluded from cache pruning.
+- **Local-first AI assistance (off by default):** optional OpenAI-compatible
+  local provider (Ollama/llama.cpp) or explicitly-consented remote HTTPS
+  provider; Settings AI card, Feed post Summarize/Review/Ask actions,
+  comment-thread Summarize discussion/Review comments/Draft reply actions and a
+  pinned browser-local AI Assistant chat in Messages. Only explicit selected
+  context is sent; API keys stay write-only in mode-0600 `ai_config.json`; output
+  is labeled as an AI-generated draft and never published automatically.
 - Stores a local message log (`messages.log`) of incoming and outgoing chat
   messages (including structured media messages) so you can test messaging with
   the desktop app headlessly.
@@ -308,6 +315,9 @@ is explicitly enabled for a trusted local relay.
 | GET | `/api/link-preview?url=<url>` | optional `fetch=0`, `force=1` | Cached OpenGraph/oEmbed/PeerTube link preview metadata (state, title, description, host, thumbnail endpoint, platform/media kind); `force=1` fetches even when automatic previews are disabled (Load preview). Private/local addresses, credentials and non-http(s) URLs are rejected. |
 | GET | `/api/link-preview/image/<key>` | — | Serves a cached preview thumbnail with its detected image MIME type |
 | POST | `/api/link-preview/resolve` | `{"url":"https://…"}` | Resolves a direct media URL or optional `yt-dlp` platform page to `{"stream_url","media_kind","title"}`; returns an error when `yt-dlp` is missing/fails so clients fall back to the browser |
+| GET | `/api/ai/config` | — | AI assistance status/config without API key (`enabled`, `allow_remote`, `endpoint`, `model`, `has_api_key`, `ready`, limits) |
+| POST | `/api/ai/config` | partial config JSON (`enabled`, `allow_remote`, `endpoint`, `model`, `api_key`, `clear_api_key`, limits) | Validate/save mode-0600 `<data_dir>/ai_config.json`; remote endpoints require explicit `allow_remote` + HTTPS; API key is write-only |
+| POST | `/api/ai/chat` | `{"task":"…","post_id":"…","question":"…","messages":[…],"post_id":"…","include_comments":false,"context_text":"…"}` | Streaming SSE (`event: delta/done/error`) OpenAI-compatible AI draft completion over explicit selected post/comment/chat context; supports client-disconnect cancellation, timeout/rate limits and key redaction |
 | GET | `/api/search` | `?q=<text>&scope=all\|posts\|tags\|comments\|people\|messages\|files&limit=N` | Local FTS5 catalog search (posts, comments, collections, hashtags, contacts, messages) with Unicode hashtag canonicalization and discoverability-aware tag results |
 | GET | `/api/peer-policy` | — | Current message/comment audience policies, `allow_conversation`, `blocked` and `declined_requests` state (persisted mode 0600) |
 | GET | `/api/relations` | — | Current relation model sets: `followers`, `following`, `friends` (follower/followee signed follow records + contacts) with names |
@@ -512,6 +522,40 @@ curl -s -X POST -H 'Content-Type: application/json' \
 curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
   -d '{"link_previews":false}' http://127.0.0.1:8787/api/settings
 ```
+
+### Local-first AI assistance (off by default)
+
+The Web UI includes an optional AI assistance layer backed by an
+OpenAI-compatible `/chat/completions` endpoint. It is disabled by default and
+prefers local Ollama (`http://127.0.0.1:11434/v1`) or llama.cpp
+(`http://127.0.0.1:8080/v1`) providers. Remote public HTTPS providers require
+explicit `allow_remote` consent; HTTP/private/credentialed remote endpoints are
+rejected. Provider config (including the write-only API key) is stored in
+mode-0600 `<data_dir>/ai_config.json`; `/api/ai/config` never returns the key,
+and request errors are redacted before streaming.
+
+Explicit context only: post actions send only the selected post text; comment
+actions send the selected post plus its local comments; dedicated AI chat sends
+the browser-local conversation history plus any explicitly attached post/
+comments/context text. Output is streamed as SSE deltas, labeled as an
+AI-generated draft, and never posted/sent automatically (Draft reply fills the
+comment box; AI chat has an explicit **Insert last reply into conversation**
+step before the user reviews and presses Send). Timeout, max context/output
+tokens and per-minute request rate limits are enforced.
+
+```sh
+# Example: configure a local OpenAI-compatible provider
+curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"enabled":true,"endpoint":"http://127.0.0.1:11434/v1","model":"llama3.2","max_context_chars":12000}' \
+  http://127.0.0.1:8787/api/ai/config
+# Stream a post summary draft
+curl -s -N -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"task":"summarize_post","post_id":"<64-hex-post-id>"}' \
+  http://127.0.0.1:8787/api/ai/chat
+```
+
+Desktop/Android QML AI UI surfaces remain a follow-up; see
+[../AI.md](../AI.md).
 
 ### Live events background seeding, ingest/recording and playback (0.8.0 + follow-up)
 

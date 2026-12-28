@@ -1511,6 +1511,28 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         node.addActivity("settings", "Live background seeding settings updated");
         return jsonResponse(200, response);
     }
+    if (path == "/api/ai/config" && method == "GET") {
+        return jsonResponse(200, "{\"ok\":true,\"ai\":" +
+                                     node.aiConfigStatusJson() + "}\n");
+    }
+    if (path == "/api/ai/config" && method == "POST") {
+        std::string response, err;
+        if (!node.setAiConfigJson(req.body, response, err))
+            return jsonError(400, err);
+        node.addActivity("settings", "AI assistance settings updated");
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/ai/chat" && method == "POST") {
+        HttpResponse resp;
+        resp.contentType = "text/event-stream; charset=utf-8";
+        resp.headers.emplace_back("X-Accel-Buffering", "no");
+        const std::string request_body = req.body;
+        resp.stream = [&node, request_body](
+                          const HttpResponse::StreamWriter &writer) {
+            node.handleAiChatStream(request_body, writer);
+        };
+        return resp;
+    }
     if (path == "/api/events" && method == "GET") {
         HttpResponse resp;
         resp.contentType = "text/event-stream; charset=utf-8";

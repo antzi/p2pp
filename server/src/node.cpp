@@ -166,6 +166,7 @@ bool Node::start(std::string &error)
     loadChannelSubscriptions();
     loadContactAutoDownloadPrefs();
     loadRetentionSettings();
+    loadAiConfig();
     m_live_chunks = peeria::live::LiveChunkStore(m_cfg.data_dir);
     loadLiveSeedSettings();
     loadDirectContactShares();

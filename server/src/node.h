@@ -15,6 +15,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "ai_assist.h"
 #include "catalog_store.h"
 #include "collection_content.h"
 #include "content_sync.h"
@@ -350,6 +351,14 @@ public:
     bool handleLiveFrame(const std::string &sender_pk_hex,
                          const std::string &raw, uint64_t now,
                          p2pp_daemon_t *daemon);
+    /* Local-first AI assistance: mode-0600 local provider config, explicit
+       context prompt builders and streaming OpenAI-compatible completion. */
+    std::string aiConfigStatusJson() const;
+    bool setAiConfigJson(const std::string &raw, std::string &response_json,
+                         std::string &error);
+    void handleAiChatStream(
+        const std::string &request_json,
+        const std::function<bool(const char *, size_t)> &writer);
     bool applyRetentionPolicyRequest(const std::string &raw,
                                      std::string &response_json,
                                      std::string &error);
@@ -1135,6 +1144,9 @@ private:
     std::mutex m_catalog_publish_mutex;
     mutable std::mutex m_retention_mutex;
     peeria::catalog::RetentionSettings m_retention_settings;
+    mutable std::mutex m_ai_mutex;
+    peeria::ai::AiConfig m_ai_config;
+    std::deque<uint64_t> m_ai_request_times;
     struct RetentionCollectionPlan {
         std::string collection;
         bool has_references = false;
@@ -1186,6 +1198,7 @@ private:
     std::string m_retention_role = "archive";
     std::map<std::string, RemoteRetentionInventory> m_remote_retention_inventories;
     void loadRetentionSettings();
+    void loadAiConfig();
     void saveRetentionSettingsLocked() const;
     void saveRetentionNodeSettingsLocked() const;
     void saveRemoteRetentionInventoriesLocked() const;
