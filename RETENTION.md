@@ -215,5 +215,10 @@ Implemented in this slice (`0.3.0`):
 Completed UI polish follow-up: structured per-field override editors (replacing
 the raw override JSON input), human-readable saved-override summaries, and
 cross-device override conflict detection/display/dismissal are implemented in
-both desktop Settings and the Node Web UI; the default policy editor remains
-JSON-backed while per-post/per-author overrides use structured fields.
+both desktop Settings and the Node Web UI. Structured default-policy editors
+now cover auto-fetch/neutral-reaction toggles, availability freshness/
+hysteresis/jitter, peer-review settings, engagement TTL/priority defaults and
+all author/share tier defaults (TTL, priority, protected flag, auto-fetch and
+minimum complete replicas) in both UIs; an advanced JSON policy fallback
+remains available (desktop now edits/saves the policy object rather than the
+full settings envelope).

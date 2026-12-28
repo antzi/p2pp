@@ -313,6 +313,19 @@ def main() -> int:
               "formatRetentionConflict" in web and
               "clear-retention-conflicts" in web,
               "Node Web UI uses structured override fields and conflict display")
+        check("retention-policy-structured" in web and
+              "save-retention-policy-structured" in web and
+              "renderRetentionPolicyStructured" in web and
+              "buildRetentionPolicyStructuredPayload" in web and
+              "RETENTION_TIER_DEFS" in web and
+              "RETENTION_ENGAGEMENT_DEFS" in web and
+              "ret-policy-auto-fetch-share" in web and
+              "ret-policy-freshness" in web and
+              "ret-tier-" in web and
+              "ret-eng-" in web and
+              "Default policy (structured)" in web and
+              "Advanced policy JSON" in web,
+              "Node Web UI edits default retention policy with structured fields and JSON fallback")
         check("Structured override editor" in settings and
               "retPinDraft" in settings and "retStopDraft" in settings and
               "retAutoFetchDraft" in settings and
@@ -330,6 +343,21 @@ def main() -> int:
               "retentionInventorySummary" in settings and
               "retentionInventoryJson" in settings,
               "Desktop Settings uses structured override fields, conflict display and retention role/inventory")
+        check("Default policy (structured)" in settings and
+              "retPolicyAutoShare" in settings and
+              "retPolicyPeerReview" in settings and
+              "retPolicyFreshnessDraft" in settings and
+              "retTierDrafts" in settings and
+              "retEngagementDrafts" in settings and
+              "loadRetentionPolicyDraft" in settings and
+              "updateRetTierDraft" in settings and
+              "updateRetEngagementDraft" in settings and
+              "saveRetentionPolicyStructured" in settings and
+              "retPolicyJsonText" in settings and
+              "saveRetentionPolicyJsonText" in settings and
+              "parsed.policy && typeof parsed.policy" in settings and
+              "Advanced policy JSON" in settings,
+              "Desktop Settings edits default retention policy with structured fields and fixed JSON fallback")
         app_h = (ROOT / "desktop-qml/src/app_controller.h").read_text(encoding="utf-8")
         app_cpp = (ROOT / "desktop-qml/src/app_controller.cpp").read_text(encoding="utf-8")
         cc_h = (ROOT / "common/catalog_client.h").read_text(encoding="utf-8")

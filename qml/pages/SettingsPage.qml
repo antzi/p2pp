@@ -106,6 +106,33 @@ Item {
     property string retPriorityDraft: ""
     property string retTtlDraft: ""
     property string retExpiresDraft: ""
+    readonly property var retTierDefs: [
+        { key: "own", label: "Own posts" },
+        { key: "endorsed_contact", label: "Endorsed contact" },
+        { key: "regular_contact", label: "Regular contact" },
+        { key: "shared_by_endorsed", label: "Shared by endorsed contact" },
+        { key: "shared_by_regular", label: "Shared by regular contact" },
+        { key: "unknown", label: "Unknown / other" }
+    ]
+    readonly property var retEngagementDefs: [
+        { key: "shared", label: "Shared by me" },
+        { key: "commented", label: "Commented by me" },
+        { key: "positive_reaction", label: "Positive content reaction" },
+        { key: "positive_assessment", label: "Positive post assessment" },
+        { key: "negative_assessment", label: "Negative post assessment" }
+    ]
+    property var retTierDrafts: []
+    property var retEngagementDrafts: []
+    property string retPolicyJsonText: "{}"
+    property bool retPolicyAutoShare: true
+    property bool retPolicyAutoComment: true
+    property bool retPolicyAutoReaction: true
+    property bool retPolicyNegativeNeutral: true
+    property bool retPolicyPeerReview: false
+    property string retPolicyThresholdDraft: "2"
+    property string retPolicyFreshnessDraft: "1800"
+    property string retPolicyHysteresisDraft: "21600"
+    property string retPolicyJitterDraft: "10"
 
     function policyIndex(name) {
         var idx = root.policyValues.indexOf(String(name || ""));
@@ -207,6 +234,172 @@ Item {
                 " · remote: " + root.formatRetentionOverrideJson(c.remote_value) +
                 " · " + (c.kept_remote ? "remote value kept"
                                        : "local value kept");
+    }
+
+    function retentionPolicyObject() {
+        try {
+            var parsed = JSON.parse(app.retentionSettingsJson || "{}") || {};
+            return parsed.policy && typeof parsed.policy === "object"
+                    ? parsed.policy : {};
+        } catch (e) {
+            return {};
+        }
+    }
+
+    function loadRetentionPolicyDraft() {
+        var p = root.retentionPolicyObject();
+        var tiers = p.tiers || {};
+        var tierList = [];
+        for (var ti = 0; ti < root.retTierDefs.length; ti++) {
+            var td = root.retTierDefs[ti];
+            var t = tiers[td.key] || {};
+            tierList.push({
+                key: td.key,
+                label: td.label,
+                ttl: t.ttl_seconds !== undefined ? String(t.ttl_seconds) : "0",
+                priority: t.priority !== undefined ? String(t.priority) : "0",
+                replicas: t.min_complete_replicas !== undefined
+                          ? String(t.min_complete_replicas) : "0",
+                protectedTier: !!t.protected_tier,
+                autoFetch: !!t.auto_fetch
+            });
+        }
+        root.retTierDrafts = tierList;
+        var engagementList = [];
+        for (var ei = 0; ei < root.retEngagementDefs.length; ei++) {
+            var ed = root.retEngagementDefs[ei];
+            engagementList.push({
+                key: ed.key,
+                label: ed.label,
+                ttl: p[ed.key + "_retention_seconds"] !== undefined
+                     ? String(p[ed.key + "_retention_seconds"]) : "0",
+                priority: p[ed.key + "_priority"] !== undefined
+                          ? String(p[ed.key + "_priority"]) : "0"
+            });
+        }
+        root.retEngagementDrafts = engagementList;
+        root.retPolicyAutoShare = p.auto_fetch_on_share !== false;
+        root.retPolicyAutoComment = p.auto_fetch_on_comment !== false;
+        root.retPolicyAutoReaction = p.auto_fetch_on_positive_reaction !== false;
+        root.retPolicyNegativeNeutral = p.negative_content_reaction_neutral !== false;
+        root.retPolicyPeerReview = !!p.peer_review_in_retention;
+        root.retPolicyThresholdDraft = String(
+            p.peer_review_negative_threshold !== undefined
+            ? p.peer_review_negative_threshold : 2);
+        root.retPolicyFreshnessDraft = String(
+            p.availability_freshness_seconds !== undefined
+            ? p.availability_freshness_seconds : 1800);
+        root.retPolicyHysteresisDraft = String(
+            p.availability_hysteresis_seconds !== undefined
+            ? p.availability_hysteresis_seconds : 21600);
+        root.retPolicyJitterDraft = String(
+            p.availability_jitter_percent !== undefined
+            ? p.availability_jitter_percent : 10);
+        root.retPolicyJsonText = JSON.stringify(p, null, 2);
+    }
+
+    function updateRetEngagementDraft(index, field, value) {
+        var list = root.retEngagementDrafts.slice();
+        var item = list[index];
+        if (!item)
+            return;
+        var updated = {
+            key: item.key,
+            label: item.label,
+            ttl: item.ttl,
+            priority: item.priority
+        };
+        updated[field] = value;
+        list[index] = updated;
+        root.retEngagementDrafts = list;
+    }
+
+    function updateRetTierDraft(index, field, value) {
+        var list = root.retTierDrafts.slice();
+        var item = list[index];
+        if (!item)
+            return;
+        var updated = {
+            key: item.key,
+            label: item.label,
+            ttl: item.ttl,
+            priority: item.priority,
+            replicas: item.replicas,
+            protectedTier: item.protectedTier,
+            autoFetch: item.autoFetch
+        };
+        updated[field] = value;
+        list[index] = updated;
+        root.retTierDrafts = list;
+    }
+
+    function retPolicyInt(raw, label, min, max, allowNegative) {
+        var s = String(raw || "").trim();
+        if (!/^-?\d+$/.test(s))
+            throw new Error(label + " must be an integer");
+        var value = parseInt(s, 10);
+        if (!allowNegative && value < min)
+            throw new Error(label + " must be >= " + min);
+        if (max !== null && value > max)
+            throw new Error(label + " must be <= " + max);
+        return value;
+    }
+
+    function saveRetentionPolicyStructured() {
+        var payload = {
+            auto_fetch_on_share: root.retPolicyAutoShare,
+            auto_fetch_on_comment: root.retPolicyAutoComment,
+            auto_fetch_on_positive_reaction: root.retPolicyAutoReaction,
+            negative_content_reaction_neutral: root.retPolicyNegativeNeutral,
+            peer_review_in_retention: root.retPolicyPeerReview,
+            tiers: {}
+        };
+        try {
+            payload.peer_review_negative_threshold = root.retPolicyInt(
+                root.retPolicyThresholdDraft, "Peer review threshold", 1, 100, false);
+            payload.availability_freshness_seconds = root.retPolicyInt(
+                root.retPolicyFreshnessDraft, "Availability freshness", 0, null, false);
+            payload.availability_hysteresis_seconds = root.retPolicyInt(
+                root.retPolicyHysteresisDraft, "Availability hysteresis", 0, null, false);
+            payload.availability_jitter_percent = root.retPolicyInt(
+                root.retPolicyJitterDraft, "Availability jitter", 0, 50, false);
+            for (var ei = 0; ei < root.retEngagementDrafts.length; ei++) {
+                var e = root.retEngagementDrafts[ei];
+                payload[e.key + "_retention_seconds"] = root.retPolicyInt(
+                    e.ttl, e.label + " TTL", 0, null, false);
+                payload[e.key + "_priority"] = root.retPolicyInt(
+                    e.priority, e.label + " priority", 0, null, true);
+            }
+            for (var ti = 0; ti < root.retTierDrafts.length; ti++) {
+                var t = root.retTierDrafts[ti];
+                payload.tiers[t.key] = {
+                    ttl_seconds: root.retPolicyInt(
+                        t.ttl, t.label + " TTL", 0, null, false),
+                    priority: root.retPolicyInt(
+                        t.priority, t.label + " priority", 0, null, true),
+                    min_complete_replicas: root.retPolicyInt(
+                        t.replicas, t.label + " min replicas", 0, null, false),
+                    protected_tier: !!t.protectedTier,
+                    auto_fetch: !!t.autoFetch
+                };
+            }
+        } catch (e) {
+            app.showToast(String(e.message || e));
+            return;
+        }
+        app.saveRetentionPolicyJson(JSON.stringify(payload));
+    }
+
+    function saveRetentionPolicyJsonText() {
+        var raw = retentionPolicyArea.text.trim();
+        try {
+            var parsed = JSON.parse(raw);
+            if (parsed && parsed.policy && typeof parsed.policy === "object")
+                parsed = parsed.policy;
+            app.saveRetentionPolicyJson(JSON.stringify(parsed));
+        } catch (e) {
+            app.showToast("Invalid retention policy JSON");
+        }
     }
 
     function loadRetentionOverrideForm(value, scope, id) {
@@ -329,6 +522,7 @@ Item {
         liveStorageDraft = String(app.liveSeedMaxStorageMb);
         liveEventsDraft = String(app.liveSeedMaxEvents);
         root.syncAiDraftFromApp();
+        root.loadRetentionPolicyDraft();
     }
 
     function syncAiDraftFromApp() {
@@ -2147,15 +2341,332 @@ Item {
                             font.weight: Font.DemiBold
                         }
                         InfoTip {
-                            text: "Defaults for seeding/retention tiers and auto-fetch. Edit the JSON policy, or use the structured per-post/per-author override editor for pin, stop seeding, auto-fetch, priority, TTL and expiry. Concurrent cross-device override conflicts are shown above the editor and resolved by the newest/deterministic value."
+                            text: "Defaults for seeding/retention tiers and auto-fetch, with structured default-policy fields, structured per-post/per-author overrides for pin, stop seeding, auto-fetch, priority, TTL and expiry, and an advanced JSON fallback. Concurrent cross-device override conflicts are shown above the editor and resolved by the newest/deterministic value."
                         }
+                    }
+                    Text {
+                        text: "Default policy (structured)"
+                        color: theme.text
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: 14
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPolicyAutoShare
+                                accessibleName: "Auto-fetch media when sharing"
+                                onToggled: function(value) {
+                                    root.retPolicyAutoShare = value;
+                                }
+                            }
+                            Text {
+                                text: "Auto-fetch on share"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPolicyAutoComment
+                                accessibleName: "Auto-fetch media when commenting"
+                                onToggled: function(value) {
+                                    root.retPolicyAutoComment = value;
+                                }
+                            }
+                            Text {
+                                text: "Auto-fetch on comment"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPolicyAutoReaction
+                                accessibleName: "Auto-fetch media on positive reaction"
+                                onToggled: function(value) {
+                                    root.retPolicyAutoReaction = value;
+                                }
+                            }
+                            Text {
+                                text: "Auto-fetch on positive reaction"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPolicyNegativeNeutral
+                                accessibleName: "Negative content reaction is neutral"
+                                onToggled: function(value) {
+                                    root.retPolicyNegativeNeutral = value;
+                                }
+                            }
+                            Text {
+                                text: "Negative content reaction neutral"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                        RowLayout {
+                            spacing: 8
+                            Toggle {
+                                checked: root.retPolicyPeerReview
+                                accessibleName: "Use trusted peer review in retention"
+                                onToggled: function(value) {
+                                    root.retPolicyPeerReview = value;
+                                }
+                            }
+                            Text {
+                                text: "Peer review in retention"
+                                color: theme.text
+                                font.pixelSize: 12
+                            }
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 10
+                        rowSpacing: 8
+                        Text {
+                            text: "Availability freshness (seconds)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            text: root.retPolicyFreshnessDraft
+                            accessibleName: "Retention availability freshness seconds"
+                            onTextChanged: {
+                                if (root.retPolicyFreshnessDraft !== text)
+                                    root.retPolicyFreshnessDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Availability hysteresis (seconds)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            text: root.retPolicyHysteresisDraft
+                            accessibleName: "Retention availability hysteresis seconds"
+                            onTextChanged: {
+                                if (root.retPolicyHysteresisDraft !== text)
+                                    root.retPolicyHysteresisDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Availability jitter (0–50%)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            text: root.retPolicyJitterDraft
+                            accessibleName: "Retention availability jitter percent"
+                            onTextChanged: {
+                                if (root.retPolicyJitterDraft !== text)
+                                    root.retPolicyJitterDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Peer review negative threshold"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            text: root.retPolicyThresholdDraft
+                            accessibleName: "Retention peer review negative threshold"
+                            onTextChanged: {
+                                if (root.retPolicyThresholdDraft !== text)
+                                    root.retPolicyThresholdDraft = text;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Engagement defaults (TTL seconds; priority)"
+                        color: theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: root.retEngagementDefs
+                        delegate: GridLayout {
+                            Layout.fillWidth: true
+                            columns: root.narrow ? 1 : 3
+                            columnSpacing: 10
+                            rowSpacing: 4
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: modelData.label
+                                color: theme.text
+                                font.pixelSize: 12
+                                wrapMode: Text.Wrap
+                            }
+                            AppTextField {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.maximumWidth: root.narrow ? 9999 : 170
+                                placeholderText: "TTL seconds"
+                                text: root.retEngagementDrafts[index]
+                                      ? root.retEngagementDrafts[index].ttl : "0"
+                                accessibleName: modelData.label + " TTL seconds"
+                                onEditingFinished: root.updateRetEngagementDraft(
+                                                       index, "ttl", text)
+                            }
+                            AppTextField {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                Layout.maximumWidth: root.narrow ? 9999 : 140
+                                placeholderText: "Priority"
+                                text: root.retEngagementDrafts[index]
+                                      ? root.retEngagementDrafts[index].priority : "0"
+                                accessibleName: modelData.label + " priority"
+                                onEditingFinished: root.updateRetEngagementDraft(
+                                                       index, "priority", text)
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Author / share tier defaults"
+                        color: theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: root.retTierDefs
+                        delegate: ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 10
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: modelData.label
+                                    color: theme.text
+                                    font.pixelSize: 12
+                                    font.weight: Font.DemiBold
+                                    wrapMode: Text.Wrap
+                                }
+                                Toggle {
+                                    checked: root.retTierDrafts[index]
+                                             ? root.retTierDrafts[index].protectedTier
+                                             : false
+                                    accessibleName: modelData.label + " protected tier"
+                                    onToggled: function(value) {
+                                        root.updateRetTierDraft(index, "protectedTier", value);
+                                    }
+                                }
+                                Text {
+                                    text: "Protected"
+                                    color: theme.text
+                                    font.pixelSize: 11
+                                }
+                                Toggle {
+                                    checked: root.retTierDrafts[index]
+                                             ? root.retTierDrafts[index].autoFetch
+                                             : false
+                                    accessibleName: modelData.label + " auto-fetch"
+                                    onToggled: function(value) {
+                                        root.updateRetTierDraft(index, "autoFetch", value);
+                                    }
+                                }
+                                Text {
+                                    text: "Auto-fetch"
+                                    color: theme.text
+                                    font.pixelSize: 11
+                                }
+                            }
+                            GridLayout {
+                                Layout.fillWidth: true
+                                columns: root.narrow ? 1 : 3
+                                columnSpacing: 10
+                                rowSpacing: 4
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.maximumWidth: root.narrow ? 9999 : 170
+                                    placeholderText: "TTL seconds"
+                                    text: root.retTierDrafts[index]
+                                          ? root.retTierDrafts[index].ttl : "0"
+                                    accessibleName: modelData.label + " TTL seconds"
+                                    onEditingFinished: root.updateRetTierDraft(
+                                                           index, "ttl", text)
+                                }
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.maximumWidth: root.narrow ? 9999 : 140
+                                    placeholderText: "Priority"
+                                    text: root.retTierDrafts[index]
+                                          ? root.retTierDrafts[index].priority : "0"
+                                    accessibleName: modelData.label + " priority"
+                                    onEditingFinished: root.updateRetTierDraft(
+                                                           index, "priority", text)
+                                }
+                                AppTextField {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    Layout.maximumWidth: root.narrow ? 9999 : 170
+                                    placeholderText: "Min replicas"
+                                    text: root.retTierDrafts[index]
+                                          ? root.retTierDrafts[index].replicas : "0"
+                                    accessibleName: modelData.label + " minimum complete replicas"
+                                    onEditingFinished: root.updateRetTierDraft(
+                                                           index, "replicas", text)
+                                }
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Save default policy"
+                            variant: "primary"
+                            small: true
+                            accessibleName: "Save structured retention default policy"
+                            onClicked: root.saveRetentionPolicyStructured()
+                        }
+                        AppButton {
+                            text: "Reload defaults"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Reload structured retention default policy"
+                            onClicked: root.loadRetentionPolicyDraft()
+                        }
+                    }
+                    Text {
+                        text: "Advanced policy JSON (full policy object fallback)"
+                        color: theme.text
+                        font.pixelSize: 12
+                        font.weight: Font.DemiBold
                     }
                     TextArea {
                         id: retentionPolicyArea
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
                         Layout.preferredHeight: 150
-                        text: app.retentionSettingsJson
+                        text: root.retPolicyJsonText
                         color: theme.text
                         selectionColor: theme.accent
                         selectByMouse: true
@@ -2182,7 +2693,7 @@ Item {
                                 variant: "primary"
                                 small: true
                                 accessibleName: "Save retention policy"
-                                onClicked: app.saveRetentionPolicyJson(retentionPolicyArea.text)
+                                onClicked: root.saveRetentionPolicyJsonText()
                             }
                             Item { Layout.fillWidth: true }
                         }
@@ -2710,8 +3221,9 @@ Item {
             root.syncAiDraftFromApp();
         }
         function onRetentionSettingsChanged() {
+            root.loadRetentionPolicyDraft();
             if (!retentionPolicyArea.activeFocus)
-                retentionPolicyArea.text = app.retentionSettingsJson;
+                retentionPolicyArea.text = root.retPolicyJsonText;
         }
         function onFolderPicked(path, name) {
             root.draftFolder = path;

@@ -50,6 +50,13 @@ recommends upgrading when the latest published version is newer.
   - Extended `test_retention_policy`, `test_retention_api.py` and
     `test_retention_sync.py` (including two-device conflict propagation and
     dismissal).
+  - Desktop Settings and the Node Web UI now include structured editors for
+    the default retention policy (auto-fetch/neutral-reaction toggles,
+    availability freshness/hysteresis/jitter, peer-review toggle/threshold,
+    engagement TTL/priority defaults and all author/share tiers' TTL, priority,
+    protected flag, auto-fetch and minimum complete replicas); the advanced
+    JSON fallback remains available and desktop now edits/saves the policy
+    object itself.
   - Desktop/Android clients now persist a retention node role (embedded default
     `opportunistic`; archive/opportunistic/limited selectable in Settings),
     show local/aggregate owned-device inventory, send their inventory and

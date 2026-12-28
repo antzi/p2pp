@@ -817,7 +817,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">Retention policy</div>
-      <div class="hint">Defaults for seeding decisions and auto-fetch, with structured per-post/per-author overrides for pin, stop seeding, auto-fetch, priority, TTL and expiry. Concurrent cross-device override conflicts are shown below and resolved by the newest/deterministic rule.</div>
+      <div class="hint">Defaults for seeding decisions and auto-fetch, with structured default-policy fields, structured per-post/per-author overrides for pin, stop seeding, auto-fetch, priority, TTL and expiry, and an advanced JSON fallback. Concurrent cross-device override conflicts are shown below and resolved by the newest/deterministic rule.</div>
+      <div class="hint" style="margin-top:10px"><b>Default policy (structured)</b></div>
+      <div id="retention-policy-structured"></div>
+      <div class="form-row" style="margin-top:8px">
+        <button class="btn primary" data-action="save-retention-policy-structured">Save default policy</button>
+      </div>
+      <div class="hint" style="margin-top:10px"><b>Advanced policy JSON</b> (full policy object fallback)</div>
       <textarea id="retention-policy-json" class="mono" rows="7" style="width:100%;margin-top:8px" aria-label="Retention policy JSON"></textarea>
       <div class="form-row" style="margin-top:8px">
         <button class="btn primary" data-action="save-retention-policy">Save policy</button>
@@ -3994,6 +4000,142 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       " · " + (c.kept_remote ? "remote value kept" : "local value kept");
   }
 
+  const RETENTION_TIER_DEFS = [
+    ["own", "Own posts"],
+    ["endorsed_contact", "Endorsed contact"],
+    ["regular_contact", "Regular contact"],
+    ["shared_by_endorsed", "Shared by endorsed contact"],
+    ["shared_by_regular", "Shared by regular contact"],
+    ["unknown", "Unknown / other"]
+  ];
+  const RETENTION_ENGAGEMENT_DEFS = [
+    ["shared", "Shared by me"],
+    ["commented", "Commented by me"],
+    ["positive_reaction", "Positive content reaction"],
+    ["positive_assessment", "Positive post assessment"],
+    ["negative_assessment", "Negative post assessment"]
+  ];
+
+  function renderRetentionPolicyStructured(policy) {
+    const box = $("retention-policy-structured");
+    if (!box) return;
+    const p = policy || {};
+    const tiers = p.tiers || {};
+    const num = function (value, fallback) {
+      return value === undefined || value === null ? String(fallback) : String(value);
+    };
+    const checked = function (flag) { return flag ? " checked" : ""; };
+    let html = '<div class="form-row" style="margin-top:6px;flex-wrap:wrap">' +
+      '<label class="check"><input type="checkbox" id="ret-policy-auto-fetch-share"' +
+      checked(p.auto_fetch_on_share !== false) + '> Auto-fetch on share</label>' +
+      '<label class="check"><input type="checkbox" id="ret-policy-auto-fetch-comment"' +
+      checked(p.auto_fetch_on_comment !== false) + '> Auto-fetch on comment</label>' +
+      '<label class="check"><input type="checkbox" id="ret-policy-auto-fetch-reaction"' +
+      checked(p.auto_fetch_on_positive_reaction !== false) + '> Auto-fetch on positive reaction</label>' +
+      '<label class="check"><input type="checkbox" id="ret-policy-negative-neutral"' +
+      checked(p.negative_content_reaction_neutral !== false) + '> Negative content reaction neutral</label>' +
+      '</div>' +
+      '<div class="form-row" style="margin-top:6px;flex-wrap:wrap">' +
+      '<input id="ret-policy-freshness" type="number" min="0" step="1" placeholder="Freshness seconds" value="' +
+      esc(num(p.availability_freshness_seconds, 1800)) + '" style="max-width:160px" aria-label="Availability freshness seconds">' +
+      '<input id="ret-policy-hysteresis" type="number" min="0" step="1" placeholder="Hysteresis seconds" value="' +
+      esc(num(p.availability_hysteresis_seconds, 21600)) + '" style="max-width:160px" aria-label="Availability hysteresis seconds">' +
+      '<input id="ret-policy-jitter" type="number" min="0" max="50" step="1" placeholder="Jitter %" value="' +
+      esc(num(p.availability_jitter_percent, 10)) + '" style="max-width:100px" aria-label="Availability jitter percent">' +
+      '<label class="check"><input type="checkbox" id="ret-policy-peer-review"' +
+      checked(p.peer_review_in_retention) + '> Peer review in retention</label>' +
+      '<input id="ret-policy-peer-threshold" type="number" min="1" max="100" step="1" placeholder="Threshold" value="' +
+      esc(num(p.peer_review_negative_threshold, 2)) + '" style="max-width:110px" aria-label="Peer review negative threshold">' +
+      '</div>';
+    html += '<div class="hint" style="margin-top:8px">Engagement defaults (TTL seconds; 0 = indefinite)</div>';
+    html += RETENTION_ENGAGEMENT_DEFS.map(function (def) {
+      const key = def[0];
+      const label = def[1];
+      return '<div class="form-row" style="margin-top:4px;flex-wrap:wrap">' +
+        '<span class="small" style="min-width:200px">' + esc(label) + '</span>' +
+        '<input id="ret-eng-' + key + '-ttl" type="number" min="0" step="1" placeholder="TTL seconds" value="' +
+        esc(num(p[key + "_retention_seconds"], 0)) +
+        '" style="max-width:150px" aria-label="' + esc(label) + ' TTL seconds">' +
+        '<input id="ret-eng-' + key + '-priority" type="number" step="1" placeholder="Priority" value="' +
+        esc(num(p[key + "_priority"], 0)) +
+        '" style="max-width:120px" aria-label="' + esc(label) + ' priority">' +
+        '</div>';
+    }).join("");
+    html += '<div class="hint" style="margin-top:8px">Author / share tier defaults</div>';
+    html += RETENTION_TIER_DEFS.map(function (def) {
+      const key = def[0];
+      const label = def[1];
+      const t = tiers[key] || {};
+      return '<div class="form-row" style="margin-top:4px;flex-wrap:wrap">' +
+        '<span class="small" style="min-width:200px">' + esc(label) + '</span>' +
+        '<input id="ret-tier-' + key + '-ttl" type="number" min="0" step="1" placeholder="TTL seconds" value="' +
+        esc(num(t.ttl_seconds, 0)) +
+        '" style="max-width:150px" aria-label="' + esc(label) + ' TTL seconds">' +
+        '<input id="ret-tier-' + key + '-priority" type="number" step="1" placeholder="Priority" value="' +
+        esc(num(t.priority, 0)) +
+        '" style="max-width:110px" aria-label="' + esc(label) + ' priority">' +
+        '<input id="ret-tier-' + key + '-replicas" type="number" min="0" step="1" placeholder="Min replicas" value="' +
+        esc(num(t.min_complete_replicas, 0)) +
+        '" style="max-width:130px" aria-label="' + esc(label) + ' minimum complete replicas">' +
+        '<label class="check"><input type="checkbox" id="ret-tier-' + key + '-protected"' +
+        checked(t.protected_tier) + '> Protected</label>' +
+        '<label class="check"><input type="checkbox" id="ret-tier-' + key + '-autofetch"' +
+        checked(t.auto_fetch) + '> Auto-fetch</label>' +
+        '</div>';
+    }).join("");
+    box.innerHTML = html;
+  }
+
+  function readRetentionPolicyInt(id, label, min, max, allowNegative) {
+    const raw = (($(id) && $(id).value) || "").trim();
+    if (!/^-?\d+$/.test(raw))
+      throw new Error(label + " must be an integer");
+    const value = parseInt(raw, 10);
+    if (!allowNegative && value < min)
+      throw new Error(label + " must be >= " + min);
+    if (max !== null && value > max)
+      throw new Error(label + " must be <= " + max);
+    return value;
+  }
+
+  function buildRetentionPolicyStructuredPayload() {
+    const payload = {
+      auto_fetch_on_share: !!($("ret-policy-auto-fetch-share") && $("ret-policy-auto-fetch-share").checked),
+      auto_fetch_on_comment: !!($("ret-policy-auto-fetch-comment") && $("ret-policy-auto-fetch-comment").checked),
+      auto_fetch_on_positive_reaction: !!($("ret-policy-auto-fetch-reaction") && $("ret-policy-auto-fetch-reaction").checked),
+      negative_content_reaction_neutral: !!($("ret-policy-negative-neutral") && $("ret-policy-negative-neutral").checked),
+      peer_review_in_retention: !!($("ret-policy-peer-review") && $("ret-policy-peer-review").checked),
+      peer_review_negative_threshold: readRetentionPolicyInt("ret-policy-peer-threshold", "Peer review threshold", 1, 100, false),
+      availability_freshness_seconds: readRetentionPolicyInt("ret-policy-freshness", "Availability freshness", 0, null, false),
+      availability_hysteresis_seconds: readRetentionPolicyInt("ret-policy-hysteresis", "Availability hysteresis", 0, null, false),
+      availability_jitter_percent: readRetentionPolicyInt("ret-policy-jitter", "Availability jitter", 0, 50, false),
+      tiers: {}
+    };
+    RETENTION_ENGAGEMENT_DEFS.forEach(function (def) {
+      const key = def[0];
+      const label = def[1];
+      payload[key + "_retention_seconds"] = readRetentionPolicyInt(
+        "ret-eng-" + key + "-ttl", label + " TTL", 0, null, false);
+      payload[key + "_priority"] = readRetentionPolicyInt(
+        "ret-eng-" + key + "-priority", label + " priority", 0, null, true);
+    });
+    RETENTION_TIER_DEFS.forEach(function (def) {
+      const key = def[0];
+      const label = def[1];
+      payload.tiers[key] = {
+        ttl_seconds: readRetentionPolicyInt(
+          "ret-tier-" + key + "-ttl", label + " TTL", 0, null, false),
+        priority: readRetentionPolicyInt(
+          "ret-tier-" + key + "-priority", label + " priority", 0, null, true),
+        min_complete_replicas: readRetentionPolicyInt(
+          "ret-tier-" + key + "-replicas", label + " min replicas", 0, null, false),
+        protected_tier: !!($("ret-tier-" + key + "-protected") && $("ret-tier-" + key + "-protected").checked),
+        auto_fetch: !!($("ret-tier-" + key + "-autofetch") && $("ret-tier-" + key + "-autofetch").checked)
+      };
+    });
+    return payload;
+  }
+
   function resetRetentionOverrideForm() {
     if ($("retention-override-scope")) $("retention-override-scope").value = "post";
     if ($("retention-override-id")) $("retention-override-id").value = "";
@@ -4070,6 +4212,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       ]);
       retentionSettingsData = results[0];
       const inventory = results[1];
+      renderRetentionPolicyStructured(retentionSettingsData.policy || {});
       const ta = $("retention-policy-json");
       if (ta && document.activeElement !== ta && retentionSettingsData.policy)
         ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
@@ -5317,6 +5460,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         await refreshCatalog();
         await refresh();
       } catch (e) { showToast(e.message || "Folder share failed", true); }
+    } else if (action === "save-retention-policy-structured") {
+      let parsed;
+      try { parsed = buildRetentionPolicyStructuredPayload(); }
+      catch (e) { showToast(e.message || "Invalid retention policy fields", true); return; }
+      try {
+        retentionSettingsData = await postJson("/api/retention/policy", parsed);
+        const ta = $("retention-policy-json");
+        if (ta && retentionSettingsData.policy)
+          ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
+        renderRetentionPolicyStructured(retentionSettingsData.policy || {});
+        showToast("Retention default policy saved");
+        refreshRetentionSettings();
+      } catch (e) { showToast(e.message || "Retention policy failed", true); }
     } else if (action === "save-retention-policy") {
       const ta = $("retention-policy-json");
       let parsed;
@@ -5326,6 +5482,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         retentionSettingsData = await postJson("/api/retention/policy", parsed);
         if (ta && retentionSettingsData.policy)
           ta.value = JSON.stringify(retentionSettingsData.policy, null, 2);
+        renderRetentionPolicyStructured(retentionSettingsData.policy || {});
         showToast("Retention policy saved");
         refreshRetentionSettings();
       } catch (e) { showToast(e.message || "Retention policy failed", true); }
