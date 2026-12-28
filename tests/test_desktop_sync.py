@@ -15,6 +15,7 @@ import os
 import secrets
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -267,6 +268,163 @@ def run_desktop_to_primary(p2ppd, desktop, root):
         server.stop()
 
 
+def run_ai_sync(p2ppd, desktop, root):
+    server = Node(p2ppd, root / "primary-ai", "desktop-sync-ai-token")
+    home_a = root / "home-ai-a"
+    data_a = home_a / ".peeria"
+    data_a.mkdir(parents=True)
+    home_b = root / "home-ai-b"
+    data_b = home_b / ".peeria"
+    data_b.mkdir(parents=True)
+    proc_a = None
+    log_a = None
+    proc_b = None
+    log_b = None
+    try:
+        server.start()
+        status, res = server.post("/api/ai/config", {
+            "enabled": True,
+            "allow_remote": False,
+            "sync_enabled": True,
+            "endpoint": "http://127.0.0.1:11434/v1",
+            "model": "primary-model",
+            "api_key": "sk-primary-secret",
+            "timeout_ms": 30000,
+            "max_output_tokens": 512,
+            "max_context_chars": 12000,
+            "max_requests_per_minute": 20,
+        })
+        check(status == 200 and res.get("ai", {}).get("sync_enabled") is True,
+              "primary enables opt-in encrypted AI sync config")
+        pair_desktop(p2ppd, server, data_a)
+        future = int(time.time()) + 1000
+        post_id = secrets.token_hex(32)
+        (data_a / "ai_config.json").write_text(json.dumps({
+            "v": 1,
+            "enabled": True,
+            "allow_remote": False,
+            "sync_enabled": True,
+            "endpoint": "http://127.0.0.1:11434/v1",
+            "model": "desktop-model",
+            "api_key": "sk-desktop-a-secret",
+            "timeout_ms": 15000,
+            "max_context_chars": 6000,
+            "max_history_messages": 20,
+            "max_output_tokens": 128,
+            "max_requests_per_minute": 10,
+        }), encoding="utf-8")
+        os.chmod(data_a / "ai_config.json", 0o600)
+        (data_a / "ai_sync_meta.json").write_text(json.dumps({
+            "v": 1,
+            "config_updated_at": future,
+            "chat_updated_at": future,
+            "thread_updated_at": {post_id: future},
+        }), encoding="utf-8")
+        os.chmod(data_a / "ai_sync_meta.json", 0o600)
+        (data_a / "ai_chat_history.json").write_text(json.dumps([
+            {"role": "user", "content": "desktop synced chat"},
+            {"role": "assistant", "content": "desktop synced answer"},
+        ]), encoding="utf-8")
+        os.chmod(data_a / "ai_chat_history.json", 0o600)
+        (data_a / "ai_thread_history.json").write_text(json.dumps({
+            "v": 1,
+            "posts": {
+                post_id: {
+                    "updated_at": future,
+                    "messages": [
+                        {"role": "user", "content": "desktop synced thread"},
+                    ],
+                },
+            },
+        }), encoding="utf-8")
+        os.chmod(data_a / "ai_thread_history.json", 0o600)
+        proc_a, log_a = launch_desktop(desktop, home_a, root / "desktop-ai-a.log")
+
+        server_ai_state = server.data_dir / "ai_sync_state.json"
+
+        def primary_has_ai_sync():
+            if not server_ai_state.is_file():
+                return None
+            text = server_ai_state.read_text(encoding="utf-8")
+            if ("desktop synced chat" in text and
+                    "desktop synced thread" in text and
+                    "desktop-model" in text):
+                return text
+            return None
+
+        state_text = wait_until(
+            primary_has_ai_sync, timeout=45,
+            description="primary receives encrypted desktop AI sync state",
+            log_path=root / "desktop-ai-a.log")
+        mode = stat.S_IMODE(server_ai_state.stat().st_mode)
+        check(mode == 0o600 and
+              "sk-desktop-a-secret" not in state_text and
+              "sk-primary-secret" not in state_text and
+              "api_key" not in state_text,
+              "primary AI sync state is mode 0600 and never stores API keys")
+        status, cfg = server.get("/api/ai/config")
+        check(status == 200 and
+              cfg.get("ai", {}).get("model") == "desktop-model" and
+              cfg.get("ai", {}).get("max_requests_per_minute") == 10 and
+              cfg.get("ai", {}).get("has_api_key") is True and
+              cfg.get("ai", {}).get("sync_enabled") is True,
+              "primary applies synced non-secret AI config while preserving its local key")
+        primary_cfg_file = server.data_dir / "ai_config.json"
+        check("sk-primary-secret" in primary_cfg_file.read_text(encoding="utf-8") and
+              "sk-desktop-a-secret" not in primary_cfg_file.read_text(encoding="utf-8"),
+              "synced AI config never overwrites primary local API key")
+
+        pair_desktop(p2ppd, server, data_b)
+        (data_b / "ai_config.json").write_text(json.dumps({
+            "v": 1,
+            "enabled": True,
+            "allow_remote": False,
+            "sync_enabled": True,
+            "endpoint": "http://127.0.0.1:11434/v1",
+            "model": "second-device-model",
+            "api_key": "sk-desktop-b-secret",
+            "timeout_ms": 30000,
+            "max_context_chars": 12000,
+            "max_history_messages": 20,
+            "max_output_tokens": 512,
+            "max_requests_per_minute": 20,
+        }), encoding="utf-8")
+        os.chmod(data_b / "ai_config.json", 0o600)
+        proc_b, log_b = launch_desktop(desktop, home_b, root / "desktop-ai-b.log")
+
+        def second_desktop_got_ai_sync():
+            chat = data_b / "ai_chat_history.json"
+            threads = data_b / "ai_thread_history.json"
+            cfg_file = data_b / "ai_config.json"
+            if not (chat.is_file() and threads.is_file() and cfg_file.is_file()):
+                return None
+            chat_text = chat.read_text(encoding="utf-8")
+            thread_text = threads.read_text(encoding="utf-8")
+            cfg_text = cfg_file.read_text(encoding="utf-8")
+            if ("desktop synced chat" in chat_text and
+                    "desktop synced thread" in thread_text and
+                    "desktop-model" in cfg_text):
+                return cfg_text
+            return None
+
+        second_cfg = wait_until(
+            second_desktop_got_ai_sync, timeout=45,
+            description="second desktop receives synced AI config/history from primary",
+            log_path=root / "desktop-ai-b.log")
+        check("sk-desktop-b-secret" in second_cfg and
+              "sk-primary-secret" not in second_cfg and
+              "sk-desktop-a-secret" not in second_cfg,
+              "second desktop applies synced AI config/history and keeps its own API key local")
+        check(stat.S_IMODE((data_b / "ai_chat_history.json").stat().st_mode) == 0o600 and
+              stat.S_IMODE((data_b / "ai_thread_history.json").stat().st_mode) == 0o600 and
+              stat.S_IMODE((data_b / "ai_config.json").stat().st_mode) == 0o600,
+              "synced AI files remain mode 0600 on the second desktop")
+    finally:
+        stop_desktop(proc_a, log_a)
+        stop_desktop(proc_b, log_b)
+        server.stop()
+
+
 def main() -> int:
     p2ppd = sys.argv[1]
     desktop = sys.argv[2]
@@ -274,6 +432,7 @@ def main() -> int:
     try:
         run_primary_to_desktop(p2ppd, desktop, root)
         run_desktop_to_primary(p2ppd, desktop, root)
+        run_ai_sync(p2ppd, desktop, root)
         print("test_desktop_sync: all checks passed")
         return 0
     finally:

@@ -190,6 +190,12 @@ Dialog {
 
     Connections {
         target: app
+        function onAiHistoryChanged() {
+            if (root.opened && !root.busy) {
+                root.loadHistory();
+                root.rebuildRows();
+            }
+        }
         function onAiDelta(requestId, text) {
             if (!root.busy || requestId !== root.requestId)
                 return;

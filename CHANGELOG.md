@@ -121,12 +121,23 @@ recommends upgrading when the latest published version is newer.
     with stop/clear, and labels replies as AI-generated drafts that are never
     posted automatically; **Use as comment draft** only fills the comment
     composer for review. Both histories are excluded from own-device sync.
+  - Added opt-in encrypted own-device AI settings/history sync
+    (`sync_enabled`, default off, on Node config and desktop/Android AI
+    settings): linked devices exchange non-secret AI provider settings and
+    bounded AI Assistant/per-post thread histories through the existing
+    encrypted own-device sync channel; provider API keys are never included
+    or overwritten. Merges use monotonic timestamps with deterministic
+    tie-breaks and clear tombstones; Node persists the relayed state only
+    while opted in in mode-0600 `ai_sync_state.json` and clears it when sync is
+    disabled. Settings exposes the toggle, and synced history reloads open AI
+    UIs.
   - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
     streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
-    `test_ai_desktop_service` Qt network/config/history checks,
+    `test_ai_desktop_service` Qt network/config/history/AI-sync merge checks,
     `test_ai_desktop_ui` QML AI dialog/chat/context-picker/thread-chat checks,
-    and `test_ai_desktop.py` static wiring checks. Optional encrypted
-    own-device AI history sync remains a follow-up.
+    `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py`
+    primary/desktop and two-desktop AI sync integration checks. Optional
+    server-hosted provider mode and richer provider options remain follow-ups.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

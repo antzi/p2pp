@@ -1463,6 +1463,10 @@ Item {
 
     Connections {
         target: app
+        function onAiHistoryChanged() {
+            if (!root.aiChatBusy)
+                root.loadAiHistory();
+        }
         function onConversationReset() {
             Qt.callLater(function() {
                 if (msgList.count > 0)

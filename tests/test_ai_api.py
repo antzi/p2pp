@@ -189,9 +189,10 @@ def main() -> int:
 
         status, res = node.api("GET", "/api/ai/config")
         check(status == 200 and res.get("ai", {}).get("enabled") is False and
+              res["ai"].get("sync_enabled") is False and
               res["ai"].get("has_api_key") is False and
               res["ai"].get("ready") is False,
-              "AI config defaults off with no key")
+              "AI config defaults off with no key and sync disabled")
 
         status, raw = node.api("POST", "/api/ai/chat", {
             "task": "summarize_post", "post_id": post_one
@@ -204,6 +205,7 @@ def main() -> int:
         status, res = node.api("POST", "/api/ai/config", {
             "enabled": True,
             "allow_remote": False,
+            "sync_enabled": True,
             "endpoint": base_endpoint,
             "model": "stream-model",
             "api_key": SECRET,
@@ -213,18 +215,42 @@ def main() -> int:
             "max_requests_per_minute": 20,
         })
         check(status == 200 and res.get("ai", {}).get("enabled") is True and
+              res["ai"].get("sync_enabled") is True and
               res["ai"].get("has_api_key") is True and res["ai"].get("ready") is True,
-              "AI config enables local loopback provider")
+              "AI config enables local loopback provider and opt-in sync flag")
         check(SECRET not in json.dumps(res),
               "AI config response never returns the API key")
         cfg_path = node.dir / "ai_config.json"
         check(cfg_path.is_file() and
               stat.S_IMODE(cfg_path.stat().st_mode) == 0o600 and
-              SECRET in cfg_path.read_text(),
-              "AI config persisted mode 0600 with device-local key")
+              SECRET in cfg_path.read_text() and
+              '"sync_enabled":true' in cfg_path.read_text(),
+              "AI config persisted mode 0600 with device-local key and sync flag")
+        sync_state_path = node.dir / "ai_sync_state.json"
+        check(sync_state_path.is_file() and
+              stat.S_IMODE(sync_state_path.stat().st_mode) == 0o600 and
+              SECRET not in sync_state_path.read_text() and
+              '"config"' in sync_state_path.read_text() and
+              '"endpoint"' in sync_state_path.read_text(),
+              "opt-in AI sync state is mode 0600 and excludes the API key")
+        status, res = node.api("POST", "/api/ai/config", {
+            "sync_enabled": False,
+        })
+        check(status == 200 and
+              res.get("ai", {}).get("sync_enabled") is False and
+              not sync_state_path.exists(),
+              "disabling AI sync clears server-side synced AI state")
+        status, res = node.api("POST", "/api/ai/config", {
+            "sync_enabled": True,
+        })
+        check(status == 200 and
+              res.get("ai", {}).get("sync_enabled") is True and
+              sync_state_path.is_file(),
+              "re-enabling AI sync recreates non-secret sync state")
         status, res = node.api("GET", "/api/ai/config")
         check(status == 200 and SECRET not in json.dumps(res) and
-              res["ai"].get("has_api_key") is True,
+              res["ai"].get("has_api_key") is True and
+              res["ai"].get("sync_enabled") is True,
               "AI config GET stays write-only for API keys")
 
         status, res = node.api("POST", "/api/ai/config", {
@@ -421,10 +447,12 @@ def main() -> int:
               "ai-attach-selected-messages" in html and
               "buildSelectedAiContext" in html and
               "payload.context_text = aiChatContextText" in html and
+              "ai-sync-enabled" in html and
+              "sync_enabled" in html and
               "peeria_ai_chat_history_v1" in html and
               "AI-generated draft" in html and
               "Array.isArray(raw.requests)" in html,
-              "Web UI exposes AI settings, post/comment actions, selected-message/contact context and dedicated chat")
+              "Web UI exposes AI settings, opt-in sync toggle, post/comment actions, selected-message/contact context and dedicated chat")
         check("ai-thread-toggle" in html and "ai-thread-send" in html and
               "ai-thread-use-draft" in html and
               "AI conversation about this thread" in html and

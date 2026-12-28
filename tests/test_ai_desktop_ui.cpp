@@ -347,6 +347,7 @@ public:
 signals:
     void currentPeerChanged();
     void aiConfigChanged();
+    void aiHistoryChanged();
     void conversationReset();
     void mediaFilePicked(const QString &purpose, const QString &path,
                          const QString &name);

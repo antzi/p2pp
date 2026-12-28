@@ -717,7 +717,13 @@ std::string Node::buildSyncStateJson()
         << ",\"peer_policy\":" << peerPolicyStateJson()
         << ",\"channels\":" << channels_json
         << ",\"follow_records\":" << followRecordsSyncJson()
-        << ",\"channel_blocks\":" << channelBlocksSyncJson() << "}";
+        << ",\"channel_blocks\":" << channelBlocksSyncJson();
+    if (aiSyncEnabled()) {
+        const std::string ai_json = aiSyncStateJson();
+        if (!ai_json.empty())
+            out << ",\"ai_sync\":" << ai_json;
+    }
+    out << "}";
     return out.str();
 }
 
@@ -728,6 +734,11 @@ void Node::applySyncStateJson(const std::string &json)
     if (!peeria::json::parse(json, root) || !root.isObject()) return;
     if (root.getInt("v", 0) != 1) return;
     const std::string from_device = lower(root.getString("from_device", ""));
+    bool ai_sync_changed = false;
+    if (const Value *ai = root.get("ai_sync")) {
+        if (ai->isObject() && aiSyncEnabled())
+            ai_sync_changed = applyAiSyncState(*ai);
+    }
     if (const Value *inv = root.get("retention_inventory")) {
         if (inv->isObject() && peeria::catalog::isHex(from_device, 64)) {
             RemoteRetentionInventory item;
@@ -1093,6 +1104,10 @@ void Node::applySyncStateJson(const std::string &json)
                 }
             }
         }
+    }
+    if (ai_sync_changed) {
+        addActivity("settings", "AI settings/history synced from linked device");
+        sendOwnStateSync();
     }
     addActivity("sync", "Synced encrypted state from linked device");
 }

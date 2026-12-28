@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
@@ -37,6 +38,124 @@ std::string trimCopy(const std::string &text)
     while (a < b && std::isspace(static_cast<unsigned char>(text[a]))) ++a;
     while (b > a && std::isspace(static_cast<unsigned char>(text[b - 1]))) --b;
     return text.substr(a, b - a);
+}
+
+uint64_t aiNowUnix()
+{
+    return static_cast<uint64_t>(std::time(nullptr));
+}
+
+std::string withAiSyncTimestamp(uint64_t updated_at,
+                                const std::string &fields_json)
+{
+    std::string out = "{\"updated_at\":" + std::to_string(updated_at);
+    if (fields_json.size() > 1 && fields_json.front() == '{')
+        out += "," + fields_json.substr(1);
+    else
+        out += "}";
+    return out;
+}
+
+std::string aiConfigSyncFieldsJson(const ai::AiConfig &config)
+{
+    std::ostringstream out;
+    out << "{\"enabled\":" << (config.enabled ? "true" : "false")
+        << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
+        << ",\"endpoint\":" << quote(trimCopy(config.endpoint))
+        << ",\"model\":" << quote(trimCopy(config.model))
+        << ",\"timeout_ms\":" << config.timeout_ms
+        << ",\"max_context_chars\":" << config.max_context_chars
+        << ",\"max_history_messages\":" << config.max_history_messages
+        << ",\"max_output_tokens\":" << config.max_output_tokens
+        << ",\"max_requests_per_minute\":" << config.max_requests_per_minute
+        << "}";
+    return out.str();
+}
+
+bool applyAiConfigSyncFields(const peeria::json::Value &cfg,
+                             const ai::AiConfig &current, ai::AiConfig &out,
+                             std::string &fields_json, std::string &error)
+{
+    out = current;
+    if (cfg.has("enabled"))
+        out.enabled = cfg.getBool("enabled", out.enabled);
+    if (cfg.has("allow_remote"))
+        out.allow_remote = cfg.getBool("allow_remote", out.allow_remote);
+    if (cfg.has("endpoint"))
+        out.endpoint = trimCopy(cfg.getString("endpoint", out.endpoint));
+    if (cfg.has("model"))
+        out.model = trimCopy(cfg.getString("model", out.model));
+    if (cfg.has("timeout_ms"))
+        out.timeout_ms = static_cast<int>(
+            cfg.getInt("timeout_ms", out.timeout_ms));
+    if (cfg.has("max_context_chars"))
+        out.max_context_chars = static_cast<int>(
+            cfg.getInt("max_context_chars", out.max_context_chars));
+    if (cfg.has("max_history_messages"))
+        out.max_history_messages = static_cast<int>(
+            cfg.getInt("max_history_messages", out.max_history_messages));
+    if (cfg.has("max_output_tokens"))
+        out.max_output_tokens = static_cast<int>(
+            cfg.getInt("max_output_tokens", out.max_output_tokens));
+    if (cfg.has("max_requests_per_minute"))
+        out.max_requests_per_minute = static_cast<int>(
+            cfg.getInt("max_requests_per_minute",
+                       out.max_requests_per_minute));
+    out.api_key = current.api_key;
+    out.sync_enabled = current.sync_enabled;
+    if (!ai::validateAiConfig(out, error))
+        return false;
+    fields_json = aiConfigSyncFieldsJson(out);
+    return true;
+}
+
+std::string sanitizeAiSyncMessagesJson(const peeria::json::Value *raw,
+                                       size_t max_messages)
+{
+    peeria::json::Value out;
+    out.type = peeria::json::Type::Array;
+    if (!raw || !raw->isArray())
+        return "[]";
+    const size_t start =
+        raw->array.size() > max_messages ? raw->array.size() - max_messages : 0;
+    for (size_t i = start; i < raw->array.size(); i++) {
+        const peeria::json::Value &mv = raw->array[i];
+        if (!mv.isObject())
+            continue;
+        const std::string role = lower(mv.getString("role", ""));
+        if (role != "user" && role != "assistant")
+            continue;
+        std::string content = mv.getString("content", "");
+        if (trimCopy(content).empty())
+            continue;
+        if (content.size() > 32000)
+            content = content.substr(0, 32000) + "…";
+        peeria::json::Value item;
+        item.type = peeria::json::Type::Object;
+        peeria::json::Value rv;
+        rv.type = peeria::json::Type::String;
+        rv.string = role;
+        item.object["role"] = std::move(rv);
+        peeria::json::Value cv;
+        cv.type = peeria::json::Type::String;
+        cv.string = content;
+        item.object["content"] = std::move(cv);
+        out.array.push_back(std::move(item));
+    }
+    return peeria::json::serialize(out);
+}
+
+bool writePrivateAiFile(const std::string &path, const std::string &data)
+{
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out)
+        return false;
+    out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    out.close();
+    if (!out)
+        return false;
+    ::chmod(path.c_str(), 0600);
+    return true;
 }
 
 bool writeSse(const std::function<bool(const char *, size_t)> &writer,
@@ -204,6 +323,320 @@ std::string Node::aiConfigStatusJson() const
     return ai::aiConfigStatusJson(m_ai_config);
 }
 
+bool Node::aiSyncEnabled() const
+{
+    std::lock_guard<std::mutex> lock(m_ai_mutex);
+    return m_ai_config.sync_enabled;
+}
+
+void Node::saveAiSyncStateLocked() const
+{
+    std::ostringstream out;
+    out << "{\"v\":1";
+    bool any = false;
+    if (m_ai_sync_chat_updated > 0) {
+        out << ",\"chat\":{\"updated_at\":" << m_ai_sync_chat_updated
+            << ",\"messages\":" << m_ai_sync_chat_messages_json << "}";
+        any = true;
+    }
+    if (!m_ai_sync_threads.empty()) {
+        out << ",\"threads\":{";
+        bool first = true;
+        for (const auto &kv : m_ai_sync_threads) {
+            if (!first)
+                out << ",";
+            first = false;
+            out << quote(kv.first) << ":{\"updated_at\":" << kv.second.first
+                << ",\"messages\":" << kv.second.second << "}";
+        }
+        out << "}";
+        any = true;
+    }
+    if (m_ai_sync_config_updated > 0 && !m_ai_sync_config_json.empty()) {
+        out << ",\"config\":" << m_ai_sync_config_json;
+        any = true;
+    }
+    out << "}\n";
+    const std::string path = m_cfg.data_dir + "/ai_sync_state.json";
+    if (!any) {
+        std::remove(path.c_str());
+        return;
+    }
+    if (!writePrivateAiFile(path, out.str()))
+        P2PP_WARN("ai: failed writing synced AI state");
+}
+
+void Node::loadAiSyncState()
+{
+    ai::AiConfig config;
+    {
+        std::lock_guard<std::mutex> lock(m_ai_mutex);
+        config = m_ai_config;
+    }
+    const std::string path = m_cfg.data_dir + "/ai_sync_state.json";
+    if (!config.sync_enabled) {
+        std::remove(path.c_str());
+        return;
+    }
+    std::string raw;
+    {
+        std::ifstream f(path, std::ios::binary);
+        if (f) {
+            std::ostringstream buf;
+            buf << f.rdbuf();
+            raw = buf.str();
+        }
+    }
+    if (!raw.empty() && raw.size() <= 2 * 1024 * 1024) {
+        peeria::json::Value root;
+        if (peeria::json::parse(raw, root) && root.isObject()) {
+            std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+            if (const peeria::json::Value *chat = root.get("chat")) {
+                if (chat->isObject()) {
+                    const uint64_t ts = static_cast<uint64_t>(
+                        std::max<long long>(0, chat->getInt("updated_at", 0)));
+                    if (ts > 0) {
+                        m_ai_sync_chat_updated = ts;
+                        m_ai_sync_chat_messages_json =
+                            sanitizeAiSyncMessagesJson(chat->get("messages"), 100);
+                    }
+                }
+            }
+            if (const peeria::json::Value *threads = root.get("threads")) {
+                if (threads->isObject()) {
+                    for (const auto &kv : threads->object) {
+                        const std::string key = lower(kv.first);
+                        if (!peeria::catalog::isHex(key, 64) ||
+                            !kv.second.isObject())
+                            continue;
+                        const uint64_t ts = static_cast<uint64_t>(
+                            std::max<long long>(
+                                0, kv.second.getInt("updated_at", 0)));
+                        if (ts == 0)
+                            continue;
+                        m_ai_sync_threads[key] = {
+                            ts, sanitizeAiSyncMessagesJson(
+                                    kv.second.get("messages"), 40)};
+                        if (m_ai_sync_threads.size() > 100)
+                            break;
+                    }
+                }
+            }
+            if (const peeria::json::Value *cfg = root.get("config")) {
+                if (cfg->isObject()) {
+                    const uint64_t ts = static_cast<uint64_t>(
+                        std::max<long long>(0, cfg->getInt("updated_at", 0)));
+                    ai::AiConfig next;
+                    std::string fields;
+                    std::string verr;
+                    if (ts > 0 &&
+                        applyAiConfigSyncFields(*cfg, config, next, fields,
+                                                verr)) {
+                        m_ai_sync_config_updated = ts;
+                        m_ai_sync_config_json =
+                            withAiSyncTimestamp(ts, fields);
+                    }
+                }
+            }
+        }
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+        if (m_ai_sync_config_updated == 0 ||
+            m_ai_sync_config_json.empty()) {
+            struct stat st {};
+            const std::string cfg_path = m_cfg.data_dir + "/ai_config.json";
+            if (::stat(cfg_path.c_str(), &st) == 0) {
+                uint64_t ts = st.st_mtime > 0
+                                  ? static_cast<uint64_t>(st.st_mtime)
+                                  : 1;
+                m_ai_sync_config_updated = ts;
+                m_ai_sync_config_json =
+                    withAiSyncTimestamp(ts, aiConfigSyncFieldsJson(config));
+                saveAiSyncStateLocked();
+            }
+        }
+    }
+}
+
+std::string Node::aiSyncStateJson() const
+{
+    std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+    std::ostringstream out;
+    out << "{\"v\":1";
+    bool any = false;
+    if (m_ai_sync_chat_updated > 0) {
+        out << ",\"chat\":{\"updated_at\":" << m_ai_sync_chat_updated
+            << ",\"messages\":" << m_ai_sync_chat_messages_json << "}";
+        any = true;
+    }
+    if (!m_ai_sync_threads.empty()) {
+        out << ",\"threads\":{";
+        bool first = true;
+        for (const auto &kv : m_ai_sync_threads) {
+            if (!first)
+                out << ",";
+            first = false;
+            out << quote(kv.first) << ":{\"updated_at\":" << kv.second.first
+                << ",\"messages\":" << kv.second.second << "}";
+        }
+        out << "}";
+        any = true;
+    }
+    if (m_ai_sync_config_updated > 0 && !m_ai_sync_config_json.empty()) {
+        out << ",\"config\":" << m_ai_sync_config_json;
+        any = true;
+    }
+    out << "}";
+    return any ? out.str() : std::string();
+}
+
+bool Node::applyAiSyncState(const peeria::json::Value &ai)
+{
+    if (!ai.isObject())
+        return false;
+    ai::AiConfig current;
+    {
+        std::lock_guard<std::mutex> lock(m_ai_mutex);
+        current = m_ai_config;
+    }
+    if (!current.sync_enabled)
+        return false;
+
+    uint64_t remote_chat_ts = 0;
+    std::string remote_chat_json = "[]";
+    if (const peeria::json::Value *chat = ai.get("chat")) {
+        if (chat->isObject()) {
+            remote_chat_ts = static_cast<uint64_t>(
+                std::max<long long>(0, chat->getInt("updated_at", 0)));
+            if (remote_chat_ts > 0)
+                remote_chat_json =
+                    sanitizeAiSyncMessagesJson(chat->get("messages"), 100);
+        }
+    }
+    std::map<std::string, std::pair<uint64_t, std::string>> remote_threads;
+    if (const peeria::json::Value *threads = ai.get("threads")) {
+        if (threads->isObject()) {
+            for (const auto &kv : threads->object) {
+                if (remote_threads.size() >= 100)
+                    break;
+                const std::string key = lower(kv.first);
+                if (!peeria::catalog::isHex(key, 64) || !kv.second.isObject())
+                    continue;
+                const uint64_t ts = static_cast<uint64_t>(std::max<long long>(
+                    0, kv.second.getInt("updated_at", 0)));
+                if (ts == 0)
+                    continue;
+                remote_threads[key] = {
+                    ts, sanitizeAiSyncMessagesJson(kv.second.get("messages"),
+                                                   40)};
+            }
+        }
+    }
+
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+        if (remote_chat_ts > 0) {
+            const bool newer = remote_chat_ts > m_ai_sync_chat_updated ||
+                               (remote_chat_ts == m_ai_sync_chat_updated &&
+                                remote_chat_json >
+                                    m_ai_sync_chat_messages_json);
+            if (newer &&
+                (remote_chat_ts != m_ai_sync_chat_updated ||
+                 remote_chat_json != m_ai_sync_chat_messages_json)) {
+                m_ai_sync_chat_updated = remote_chat_ts;
+                m_ai_sync_chat_messages_json = remote_chat_json;
+                changed = true;
+            }
+        }
+        for (const auto &kv : remote_threads) {
+            auto it = m_ai_sync_threads.find(kv.first);
+            const uint64_t local_ts =
+                it == m_ai_sync_threads.end() ? 0 : it->second.first;
+            const std::string &local_json =
+                it == m_ai_sync_threads.end() ? std::string("[]")
+                                              : it->second.second;
+            const bool newer =
+                kv.second.first > local_ts ||
+                (kv.second.first == local_ts && kv.second.second > local_json);
+            if (newer && (kv.second.first != local_ts ||
+                          kv.second.second != local_json)) {
+                m_ai_sync_threads[kv.first] = kv.second;
+                changed = true;
+            }
+        }
+        if (m_ai_sync_threads.size() > 20) {
+            std::vector<std::pair<uint64_t, std::string>> order;
+            order.reserve(m_ai_sync_threads.size());
+            for (const auto &kv : m_ai_sync_threads)
+                order.emplace_back(kv.second.first, kv.first);
+            std::sort(order.begin(), order.end(),
+                      [](const auto &a, const auto &b) {
+                          if (a.first != b.first)
+                              return a.first > b.first;
+                          return a.second > b.second;
+                      });
+            for (size_t i = 20; i < order.size(); i++)
+                m_ai_sync_threads.erase(order[i].second);
+            changed = true;
+        }
+        if (changed)
+            saveAiSyncStateLocked();
+    }
+
+    if (const peeria::json::Value *cfg = ai.get("config")) {
+        if (cfg->isObject()) {
+            const uint64_t remote_ts = static_cast<uint64_t>(
+                std::max<long long>(0, cfg->getInt("updated_at", 0)));
+            if (remote_ts > 0) {
+                ai::AiConfig local;
+                {
+                    std::lock_guard<std::mutex> lock(m_ai_mutex);
+                    local = m_ai_config;
+                }
+                ai::AiConfig next;
+                std::string fields;
+                std::string verr;
+                if (applyAiConfigSyncFields(*cfg, local, next, fields,
+                                            verr)) {
+                    uint64_t sync_ts = 0;
+                    {
+                        std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+                        sync_ts = m_ai_sync_config_updated;
+                    }
+                    const std::string local_fields =
+                        aiConfigSyncFieldsJson(local);
+                    const bool newer =
+                        remote_ts > sync_ts ||
+                        (remote_ts == sync_ts && fields > local_fields);
+                    if (newer &&
+                        (fields != local_fields || remote_ts != sync_ts)) {
+                        if (writePrivateAiFile(
+                                m_cfg.data_dir + "/ai_config.json",
+                                ai::aiConfigToStorageJson(next))) {
+                            {
+                                std::lock_guard<std::mutex> lock(m_ai_mutex);
+                                m_ai_config = next;
+                            }
+                            {
+                                std::lock_guard<std::mutex> lock(
+                                    m_ai_sync_mutex);
+                                m_ai_sync_config_updated = remote_ts;
+                                m_ai_sync_config_json =
+                                    withAiSyncTimestamp(remote_ts, fields);
+                                saveAiSyncStateLocked();
+                            }
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return changed;
+}
+
 bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
                            std::string &error)
 {
@@ -214,14 +647,18 @@ bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
         return false;
     }
     ai::AiConfig next;
+    bool was_sync = false;
     {
         std::lock_guard<std::mutex> lock(m_ai_mutex);
         next = m_ai_config;
+        was_sync = next.sync_enabled;
     }
     if (root.has("enabled"))
         next.enabled = root.getBool("enabled", next.enabled);
     if (root.has("allow_remote"))
         next.allow_remote = root.getBool("allow_remote", next.allow_remote);
+    if (root.has("sync_enabled"))
+        next.sync_enabled = root.getBool("sync_enabled", next.sync_enabled);
     if (root.has("endpoint"))
         next.endpoint = trimCopy(root.getString("endpoint", next.endpoint));
     if (root.has("model"))
@@ -248,23 +685,34 @@ bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
     }
     if (!ai::validateAiConfig(next, error))
         return false;
+    const std::string path = m_cfg.data_dir + "/ai_config.json";
+    if (!writePrivateAiFile(path, ai::aiConfigToStorageJson(next))) {
+        error = "cannot write AI config";
+        return false;
+    }
     {
         std::lock_guard<std::mutex> lock(m_ai_mutex);
         m_ai_config = next;
     }
-    const std::string path = m_cfg.data_dir + "/ai_config.json";
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        error = "cannot write AI config";
-        return false;
+    {
+        std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
+        if (next.sync_enabled) {
+            m_ai_sync_config_updated =
+                std::max(aiNowUnix(), m_ai_sync_config_updated + 1);
+            m_ai_sync_config_json = withAiSyncTimestamp(
+                m_ai_sync_config_updated, aiConfigSyncFieldsJson(next));
+            saveAiSyncStateLocked();
+        } else if (was_sync) {
+            m_ai_sync_chat_updated = 0;
+            m_ai_sync_chat_messages_json = "[]";
+            m_ai_sync_threads.clear();
+            m_ai_sync_config_updated = 0;
+            m_ai_sync_config_json.clear();
+            saveAiSyncStateLocked();
+        }
     }
-    out << ai::aiConfigToStorageJson(next);
-    out.close();
-    if (!out) {
-        error = "failed writing AI config";
-        return false;
-    }
-    ::chmod(path.c_str(), 0600);
+    if (next.sync_enabled)
+        syncOwnDevices();
     response_json = "{\"ok\":true,\"ai\":" + ai::aiConfigStatusJson(next) +
                     "}\n";
     return true;

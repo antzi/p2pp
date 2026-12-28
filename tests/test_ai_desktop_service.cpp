@@ -2,6 +2,7 @@
 #include "ai_assist.h"
 
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
@@ -555,6 +556,138 @@ int main(int argc, char **argv)
     svc.clearThreadHistory(postB);
     check(!QFile::exists(threadPath),
           "cleared last AI thread history removes device-local file");
+
+    check(svc.setSyncEnabled(true, err) && svc.syncEnabled(),
+          "AI cross-device sync opt-in enabled");
+    {
+        QFile cfgFile(configPath);
+        check(fileMode(configPath) == 0600 &&
+                  cfgFile.open(QIODevice::ReadOnly) &&
+                  cfgFile.readAll().contains("\"sync_enabled\":true"),
+              "AI sync flag stored in mode-0600 config");
+    }
+    check(!svc.status().contains(QStringLiteral("api_key")) &&
+              svc.status().value(QStringLiteral("sync_enabled")).toBool() &&
+              svc.hasApiKey(),
+          "AI status exposes sync flag without API key");
+    check(svc.saveChatHistoryJson(
+              QStringLiteral(
+                  "[{\"role\":\"user\",\"content\":\"local chat alpha\"},"
+                  "{\"role\":\"assistant\",\"content\":\"local chat reply\"}]"),
+              err) &&
+              svc.saveThreadHistoryJson(
+                  postA,
+                  QStringLiteral(
+                      "[{\"role\":\"user\",\"content\":\"local thread alpha\"}]"),
+                  err),
+          "local AI histories saved before sync export");
+    const QString exported = svc.syncStateJson();
+    {
+        const QJsonObject obj =
+            QJsonDocument::fromJson(exported.toUtf8()).object();
+        check(obj.value(QStringLiteral("v")).toInt() == 1 &&
+                  obj.value(QStringLiteral("config")).isObject() &&
+                  obj.value(QStringLiteral("chat")).isObject() &&
+                  obj.value(QStringLiteral("threads")).isObject() &&
+                  exported.contains(QStringLiteral("local chat alpha")) &&
+                  exported.contains(QStringLiteral("local thread alpha")) &&
+                  !exported.contains(QStringLiteral("api_key")) &&
+                  !exported.contains(QStringLiteral("sync_enabled")) &&
+                  !exported.contains(secret),
+              "AI sync state exports non-secret config and bounded histories without API key");
+    }
+    const qint64 future = QDateTime::currentSecsSinceEpoch() + 1000;
+    QJsonObject remote;
+    remote.insert(QStringLiteral("v"), 1);
+    QJsonObject rcfg;
+    rcfg.insert(QStringLiteral("updated_at"), static_cast<double>(future));
+    rcfg.insert(QStringLiteral("enabled"), true);
+    rcfg.insert(QStringLiteral("allow_remote"), false);
+    rcfg.insert(QStringLiteral("endpoint"),
+                QStringLiteral("http://127.0.0.1:9999/v1"));
+    rcfg.insert(QStringLiteral("model"), QStringLiteral("synced-model"));
+    rcfg.insert(QStringLiteral("timeout_ms"), 12000);
+    rcfg.insert(QStringLiteral("max_context_chars"), 3000);
+    rcfg.insert(QStringLiteral("max_history_messages"), 7);
+    rcfg.insert(QStringLiteral("max_output_tokens"), 99);
+    rcfg.insert(QStringLiteral("max_requests_per_minute"), 5);
+    remote.insert(QStringLiteral("config"), rcfg);
+    QJsonObject um;
+    um.insert(QStringLiteral("role"), QStringLiteral("user"));
+    um.insert(QStringLiteral("content"), QStringLiteral("synced chat"));
+    QJsonObject am;
+    am.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+    am.insert(QStringLiteral("content"), QStringLiteral("synced answer"));
+    QJsonArray syncedMsgs{um, am};
+    QJsonObject rchat;
+    rchat.insert(QStringLiteral("updated_at"), static_cast<double>(future));
+    rchat.insert(QStringLiteral("messages"), syncedMsgs);
+    remote.insert(QStringLiteral("chat"), rchat);
+    QJsonObject rt;
+    rt.insert(QStringLiteral("updated_at"), static_cast<double>(future));
+    rt.insert(QStringLiteral("messages"), syncedMsgs);
+    QJsonObject rthreads;
+    rthreads.insert(postA, rt);
+    remote.insert(QStringLiteral("threads"), rthreads);
+    bool syncChanged = false;
+    check(svc.applySyncStateJson(
+              QJsonDocument(remote).toJson(QJsonDocument::Compact),
+              syncChanged, err) &&
+              syncChanged,
+          "valid AI sync state applies remote config and histories");
+    check(svc.model() == QStringLiteral("synced-model") &&
+              svc.timeoutMs() == 12000 &&
+              svc.maxRequestsPerMinute() == 5 &&
+              svc.hasApiKey() && svc.syncEnabled() &&
+              svc.chatHistoryJson().contains(QStringLiteral("synced chat")) &&
+              svc.threadHistoryJson(postA).contains(
+                  QStringLiteral("synced answer")),
+          "AI sync applies config/histories while preserving local key and sync opt-in");
+    {
+        QFile f(configPath);
+        check(f.open(QIODevice::ReadOnly) &&
+                  f.readAll().contains(secret.toUtf8()) &&
+                  !svc.syncStateJson().contains(secret),
+              "synced AI config keeps local API key out of sync state");
+    }
+    QJsonObject stale = remote;
+    QJsonObject staleCfg = rcfg;
+    staleCfg.insert(QStringLiteral("updated_at"),
+                    static_cast<double>(future - 100));
+    staleCfg.insert(QStringLiteral("model"), QStringLiteral("stale-model"));
+    stale.insert(QStringLiteral("config"), staleCfg);
+    QJsonObject staleChat = rchat;
+    staleChat.insert(QStringLiteral("updated_at"),
+                     static_cast<double>(future - 100));
+    stale.insert(QStringLiteral("chat"), staleChat);
+    syncChanged = true;
+    check(svc.applySyncStateJson(
+              QJsonDocument(stale).toJson(QJsonDocument::Compact),
+              syncChanged, err) &&
+              !syncChanged &&
+              svc.model() == QStringLiteral("synced-model") &&
+              svc.chatHistoryJson().contains(QStringLiteral("synced chat")),
+          "stale AI sync state is ignored");
+    QJsonObject cleared = remote;
+    QJsonObject clearedChat = rchat;
+    clearedChat.insert(QStringLiteral("updated_at"),
+                       static_cast<double>(future + 10));
+    clearedChat.insert(QStringLiteral("messages"), QJsonArray());
+    cleared.insert(QStringLiteral("chat"), clearedChat);
+    QJsonObject clearedThread;
+    clearedThread.insert(QStringLiteral("updated_at"),
+                         static_cast<double>(future + 10));
+    clearedThread.insert(QStringLiteral("messages"), QJsonArray());
+    QJsonObject clearedThreads;
+    clearedThreads.insert(postA, clearedThread);
+    cleared.insert(QStringLiteral("threads"), clearedThreads);
+    check(svc.applySyncStateJson(
+              QJsonDocument(cleared).toJson(QJsonDocument::Compact),
+              syncChanged, err) &&
+              syncChanged &&
+              svc.chatHistoryJson() == QStringLiteral("[]") &&
+              svc.threadHistoryJson(postA) == QStringLiteral("[]"),
+          "newer AI sync clear tombstones clear local chat and thread history");
 
     check(svc.clearApiKey(err), "API key cleared from device-local config");
     check(!svc.hasApiKey(), "API key no longer present after clear");

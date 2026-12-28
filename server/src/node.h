@@ -358,6 +358,10 @@ public:
     std::string aiConfigStatusJson() const;
     bool setAiConfigJson(const std::string &raw, std::string &response_json,
                          std::string &error);
+    bool aiSyncEnabled() const;
+    std::string aiSyncStateJson() const;
+    bool applyAiSyncState(const peeria::json::Value &ai);
+    void loadAiSyncState();
     void handleAiChatStream(
         const std::string &request_json,
         const std::function<bool(const char *, size_t)> &writer);
@@ -1153,6 +1157,13 @@ private:
     mutable std::mutex m_ai_mutex;
     peeria::ai::AiConfig m_ai_config;
     std::deque<uint64_t> m_ai_request_times;
+    mutable std::mutex m_ai_sync_mutex;
+    uint64_t m_ai_sync_chat_updated = 0;
+    std::string m_ai_sync_chat_messages_json = "[]";
+    std::map<std::string, std::pair<uint64_t, std::string>> m_ai_sync_threads;
+    uint64_t m_ai_sync_config_updated = 0;
+    std::string m_ai_sync_config_json;
+    void saveAiSyncStateLocked() const;
     struct RetentionCollectionPlan {
         std::string collection;
         bool has_references = false;

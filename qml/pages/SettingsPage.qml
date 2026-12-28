@@ -1509,13 +1509,13 @@ Item {
                             Accessible.name: text
                         }
                         InfoTip {
-                            text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device in a mode-0600 config and are never returned or synced."
+                            text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device in a mode-0600 config and are never returned or synced. Optional cross-device sync sends only non-secret settings and bounded histories through the existing encrypted own-device channel."
                         }
                     }
                     Text {
                         Layout.fillWidth: true
                         Layout.minimumWidth: 0
-                        text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device and are never returned or synced."
+                        text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device and are never returned or synced. Optional cross-device sync sends only non-secret settings and bounded histories through the existing encrypted own-device channel."
                         color: theme.textMuted
                         font.pixelSize: 11
                         wrapMode: Text.Wrap
@@ -1553,6 +1553,25 @@ Item {
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
                             text: "Allow remote HTTPS provider (consent to send selected context off-device)"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.aiSyncEnabled
+                            accessibleName: "Sync AI settings and local history across linked devices"
+                            onToggled: function(value) {
+                                app.setAiSyncEnabled(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Sync non-secret AI settings, AI Assistant chat history and per-post thread histories across my linked devices through the encrypted own-device channel (API key stays local)"
                             color: theme.text
                             font.pixelSize: 13
                             wrapMode: Text.Wrap

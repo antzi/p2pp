@@ -8,14 +8,18 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonParseError>
+#include <QMap>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QPair>
 #include <QSaveFile>
 #include <QStringList>
 #include <QTimer>
 #include <QUrl>
+#include <QVector>
 
+#include <algorithm>
 #include <sys/stat.h>
 
 namespace ai = peeria::ai;
@@ -111,6 +115,143 @@ bool writeThreadHistoryPosts(const QString &path, const QJsonObject &posts)
                             QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
+constexpr int kMaxChatHistoryMessages = 100;
+constexpr int kMaxSyncMetaThreads = 40;
+
+qint64 jsonTimeStamp(const QJsonValue &value)
+{
+    if (!value.isDouble())
+        return 0;
+    const double d = value.toDouble();
+    if (d <= 0)
+        return 0;
+    return static_cast<qint64>(d);
+}
+
+qint64 nextSyncTimestamp(qint64 current)
+{
+    const qint64 now = QDateTime::currentSecsSinceEpoch();
+    return qMax(now, current + 1);
+}
+
+QJsonObject configSyncFields(const ai::AiConfig &config)
+{
+    QJsonObject out;
+    out.insert(QStringLiteral("enabled"), config.enabled);
+    out.insert(QStringLiteral("allow_remote"), config.allow_remote);
+    out.insert(QStringLiteral("endpoint"),
+               QString::fromStdString(config.endpoint).trimmed());
+    out.insert(QStringLiteral("model"),
+               QString::fromStdString(config.model).trimmed());
+    out.insert(QStringLiteral("timeout_ms"), config.timeout_ms);
+    out.insert(QStringLiteral("max_context_chars"), config.max_context_chars);
+    out.insert(QStringLiteral("max_history_messages"),
+               config.max_history_messages);
+    out.insert(QStringLiteral("max_output_tokens"), config.max_output_tokens);
+    out.insert(QStringLiteral("max_requests_per_minute"),
+               config.max_requests_per_minute);
+    return out;
+}
+
+QString configSyncCanonical(const ai::AiConfig &config)
+{
+    return QString::fromUtf8(
+        QJsonDocument(configSyncFields(config)).toJson(QJsonDocument::Compact));
+}
+
+QJsonObject configSyncObject(qint64 updatedAt, const ai::AiConfig &config)
+{
+    QJsonObject out = configSyncFields(config);
+    out.insert(QStringLiteral("updated_at"), static_cast<double>(updatedAt));
+    return out;
+}
+
+bool applyConfigSyncFields(const QJsonObject &cfg, const ai::AiConfig &current,
+                           ai::AiConfig &out, QString &fieldsCanonical,
+                           QString &error)
+{
+    error.clear();
+    out = current;
+    if (cfg.contains(QStringLiteral("enabled")))
+        out.enabled =
+            cfg.value(QStringLiteral("enabled")).toBool(out.enabled);
+    if (cfg.contains(QStringLiteral("allow_remote")))
+        out.allow_remote =
+            cfg.value(QStringLiteral("allow_remote")).toBool(out.allow_remote);
+    if (cfg.contains(QStringLiteral("endpoint")))
+        out.endpoint =
+            cfg.value(QStringLiteral("endpoint")).toString().trimmed().toStdString();
+    if (cfg.contains(QStringLiteral("model")))
+        out.model =
+            cfg.value(QStringLiteral("model")).toString().trimmed().toStdString();
+    if (cfg.contains(QStringLiteral("timeout_ms")))
+        out.timeout_ms =
+            cfg.value(QStringLiteral("timeout_ms")).toInt(out.timeout_ms);
+    if (cfg.contains(QStringLiteral("max_context_chars")))
+        out.max_context_chars = cfg.value(QStringLiteral("max_context_chars"))
+                                    .toInt(out.max_context_chars);
+    if (cfg.contains(QStringLiteral("max_history_messages")))
+        out.max_history_messages =
+            cfg.value(QStringLiteral("max_history_messages"))
+                .toInt(out.max_history_messages);
+    if (cfg.contains(QStringLiteral("max_output_tokens")))
+        out.max_output_tokens = cfg.value(QStringLiteral("max_output_tokens"))
+                                    .toInt(out.max_output_tokens);
+    if (cfg.contains(QStringLiteral("max_requests_per_minute")))
+        out.max_requests_per_minute =
+            cfg.value(QStringLiteral("max_requests_per_minute"))
+                .toInt(out.max_requests_per_minute);
+    // Provider API keys and the local opt-in toggle never sync.
+    out.api_key = current.api_key;
+    out.sync_enabled = current.sync_enabled;
+    std::string verr;
+    if (!ai::validateAiConfig(out, verr)) {
+        error = QString::fromStdString(verr);
+        return false;
+    }
+    fieldsCanonical = configSyncCanonical(out);
+    return true;
+}
+
+QString arrayCanonical(const QJsonArray &array)
+{
+    return QString::fromUtf8(
+        QJsonDocument(array).toJson(QJsonDocument::Compact));
+}
+
+QJsonArray truncateSyncMessages(const QJsonArray &clean, int maxMessages,
+                                int maxChars)
+{
+    QVector<QJsonObject> reversed;
+    int used = 0;
+    for (int i = clean.size() - 1; i >= 0 && reversed.size() < maxMessages;
+         --i) {
+        QJsonObject item = clean.at(i).toObject();
+        QString content = item.value(QStringLiteral("content")).toString();
+        if (content.size() > 4000)
+            content = content.left(4000) + QStringLiteral("…");
+        if (!reversed.isEmpty() && used + content.size() > maxChars)
+            break;
+        if (reversed.isEmpty() && content.size() > maxChars)
+            content = content.left(maxChars) + QStringLiteral("…");
+        item.insert(QStringLiteral("content"), content);
+        used += content.size();
+        reversed.append(item);
+    }
+    QJsonArray out;
+    for (int i = reversed.size() - 1; i >= 0; --i)
+        out.append(reversed.at(i));
+    return out;
+}
+
+int arrayContentChars(const QJsonArray &array)
+{
+    int total = 0;
+    for (const QJsonValue &v : array)
+        total += v.toObject().value(QStringLiteral("content")).toString().size();
+    return total;
+}
+
 QString providerErrorFromBody(const QByteArray &raw)
 {
     const QString text = QString::fromUtf8(raw).trimmed();
@@ -166,6 +307,76 @@ QString AiService::threadHistoryPath() const
     return m_dataDir + QStringLiteral("/ai_thread_history.json");
 }
 
+QString AiService::syncMetaPath() const
+{
+    return m_dataDir + QStringLiteral("/ai_sync_meta.json");
+}
+
+QJsonObject AiService::loadSyncMeta() const
+{
+    QFile f(syncMetaPath());
+    if (!f.open(QIODevice::ReadOnly))
+        return QJsonObject();
+    const QByteArray raw = f.readAll();
+    if (raw.size() > 1024 * 1024)
+        return QJsonObject();
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+        return QJsonObject();
+    return doc.object();
+}
+
+bool AiService::saveSyncMeta(const QJsonObject &meta) const
+{
+    QJsonObject root;
+    root.insert(QStringLiteral("v"), 1);
+    const qint64 configTs =
+        jsonTimeStamp(meta.value(QStringLiteral("config_updated_at")));
+    const qint64 chatTs =
+        jsonTimeStamp(meta.value(QStringLiteral("chat_updated_at")));
+    if (configTs > 0)
+        root.insert(QStringLiteral("config_updated_at"),
+                    static_cast<double>(configTs));
+    if (chatTs > 0)
+        root.insert(QStringLiteral("chat_updated_at"),
+                    static_cast<double>(chatTs));
+    QJsonObject threads;
+    const QJsonObject rawThreads =
+        meta.value(QStringLiteral("thread_updated_at")).toObject();
+    for (auto it = rawThreads.constBegin(); it != rawThreads.constEnd();
+         ++it) {
+        const QString key = normalizePostIdHex(it.key());
+        const qint64 ts = jsonTimeStamp(it.value());
+        if (key.isEmpty() || ts <= 0)
+            continue;
+        threads.insert(key, static_cast<double>(ts));
+    }
+    if (threads.size() > kMaxSyncMetaThreads) {
+        QVector<QPair<qint64, QString>> order;
+        order.reserve(threads.size());
+        for (auto it = threads.constBegin(); it != threads.constEnd(); ++it)
+            order.append({jsonTimeStamp(it.value()), it.key()});
+        std::sort(order.begin(), order.end(),
+                  [](const QPair<qint64, QString> &a,
+                     const QPair<qint64, QString> &b) {
+                      if (a.first != b.first)
+                          return a.first > b.first;
+                      return a.second > b.second;
+                  });
+        for (int i = kMaxSyncMetaThreads; i < order.size(); ++i)
+            threads.remove(order.at(i).second);
+    }
+    if (!threads.isEmpty())
+        root.insert(QStringLiteral("thread_updated_at"), threads);
+    if (root.size() <= 1) {
+        QFile::remove(syncMetaPath());
+        return true;
+    }
+    return writePrivateFile(syncMetaPath(),
+                            QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
 void AiService::loadConfig()
 {
     ai::AiConfig config = ai::defaultAiConfig();
@@ -183,6 +394,17 @@ void AiService::loadConfig()
         }
     }
     m_config = std::move(config);
+    if (QFile::exists(configPath())) {
+        QJsonObject meta = loadSyncMeta();
+        if (jsonTimeStamp(meta.value(QStringLiteral("config_updated_at"))) <= 0) {
+            qint64 ts = QFileInfo(configPath()).lastModified().toSecsSinceEpoch();
+            if (ts <= 0)
+                ts = QDateTime::currentSecsSinceEpoch();
+            meta.insert(QStringLiteral("config_updated_at"),
+                        static_cast<double>(ts));
+            saveSyncMeta(meta);
+        }
+    }
 }
 
 QString AiService::endpoint() const
@@ -227,6 +449,35 @@ bool AiService::saveConfig(bool enabled, bool allowRemote,
     next.max_output_tokens = maxOutputTokens;
     next.max_context_chars = maxContextChars;
     next.max_requests_per_minute = maxRate;
+    std::string verr;
+    if (!ai::validateAiConfig(next, verr)) {
+        error = QString::fromStdString(verr);
+        return false;
+    }
+    if (!writePrivateFile(configPath(),
+                          QByteArray::fromStdString(
+                              ai::aiConfigToStorageJson(next)))) {
+        error = QStringLiteral("cannot write AI config");
+        return false;
+    }
+    m_config = std::move(next);
+    QJsonObject meta = loadSyncMeta();
+    meta.insert(
+        QStringLiteral("config_updated_at"),
+        static_cast<double>(nextSyncTimestamp(
+            jsonTimeStamp(meta.value(QStringLiteral("config_updated_at"))))));
+    saveSyncMeta(meta);
+    emit configChanged();
+    return true;
+}
+
+bool AiService::setSyncEnabled(bool enabled, QString &error)
+{
+    error.clear();
+    if (m_config.sync_enabled == enabled)
+        return true;
+    ai::AiConfig next = m_config;
+    next.sync_enabled = enabled;
     std::string verr;
     if (!ai::validateAiConfig(next, verr)) {
         error = QString::fromStdString(verr);
@@ -572,29 +823,17 @@ QString AiService::chatHistoryJson() const
     const QByteArray raw = f.readAll();
     QJsonParseError pe;
     const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
-    if (pe.error != QJsonParseError::NoError || !doc.isArray())
+    if (pe.error != QJsonParseError::NoError)
         return QStringLiteral("[]");
-    QJsonArray clean;
-    const QJsonArray arr = doc.array();
-    const int start = qMax(0, arr.size() - 100);
-    for (int i = start; i < arr.size(); ++i) {
-        if (!arr.at(i).isObject())
-            continue;
-        const QJsonObject o = arr.at(i).toObject();
-        const QString role = o.value(QStringLiteral("role")).toString();
-        if (role != QStringLiteral("user") &&
-            role != QStringLiteral("assistant"))
-            continue;
-        QString content = o.value(QStringLiteral("content")).toString();
-        if (content.trimmed().isEmpty())
-            continue;
-        if (content.size() > 32000)
-            content = content.left(32000) + QStringLiteral("…");
-        QJsonObject item;
-        item.insert(QStringLiteral("role"), role);
-        item.insert(QStringLiteral("content"), content);
-        clean.append(item);
-    }
+    QJsonArray arr;
+    if (doc.isArray())
+        arr = doc.array();
+    else if (doc.isObject())
+        arr = doc.object().value(QStringLiteral("messages")).toArray();
+    else
+        return QStringLiteral("[]");
+    const QJsonArray clean =
+        sanitizeHistoryMessages(arr, kMaxChatHistoryMessages);
     return QString::fromUtf8(
         QJsonDocument(clean).toJson(QJsonDocument::Compact));
 }
@@ -609,38 +848,33 @@ bool AiService::saveChatHistoryJson(const QString &jsonText, QString &error)
         error = QStringLiteral("AI chat history must be a JSON array");
         return false;
     }
-    QJsonArray clean;
-    const QJsonArray arr = doc.array();
-    const int start = qMax(0, arr.size() - 100);
-    for (int i = start; i < arr.size(); ++i) {
-        if (!arr.at(i).isObject())
-            continue;
-        const QJsonObject o = arr.at(i).toObject();
-        const QString role = o.value(QStringLiteral("role")).toString();
-        if (role != QStringLiteral("user") &&
-            role != QStringLiteral("assistant"))
-            continue;
-        QString content = o.value(QStringLiteral("content")).toString();
-        if (content.trimmed().isEmpty())
-            continue;
-        if (content.size() > 32000)
-            content = content.left(32000) + QStringLiteral("…");
-        QJsonObject item;
-        item.insert(QStringLiteral("role"), role);
-        item.insert(QStringLiteral("content"), content);
-        clean.append(item);
-    }
+    const QJsonArray clean =
+        sanitizeHistoryMessages(doc.array(), kMaxChatHistoryMessages);
     if (!writePrivateFile(chatHistoryPath(),
                           QJsonDocument(clean).toJson(QJsonDocument::Compact))) {
         error = QStringLiteral("cannot write AI chat history");
         return false;
     }
+    QJsonObject meta = loadSyncMeta();
+    meta.insert(
+        QStringLiteral("chat_updated_at"),
+        static_cast<double>(nextSyncTimestamp(
+            jsonTimeStamp(meta.value(QStringLiteral("chat_updated_at"))))));
+    saveSyncMeta(meta);
+    emit historyChanged();
     return true;
 }
 
 void AiService::clearChatHistory()
 {
     QFile::remove(chatHistoryPath());
+    QJsonObject meta = loadSyncMeta();
+    meta.insert(
+        QStringLiteral("chat_updated_at"),
+        static_cast<double>(nextSyncTimestamp(
+            jsonTimeStamp(meta.value(QStringLiteral("chat_updated_at"))))));
+    saveSyncMeta(meta);
+    emit historyChanged();
 }
 
 QString AiService::threadHistoryJson(const QString &postId) const
@@ -677,8 +911,20 @@ bool AiService::saveThreadHistoryJson(const QString &postId,
     }
     const QJsonArray clean =
         sanitizeHistoryMessages(doc.array(), kMaxThreadHistoryMessages);
-    QJsonObject kept;
+    QJsonObject meta = loadSyncMeta();
+    QJsonObject threadMeta =
+        meta.value(QStringLiteral("thread_updated_at")).toObject();
     const QJsonObject existing = readThreadHistoryPosts(threadHistoryPath());
+    qint64 existingTs =
+        jsonTimeStamp(threadMeta.value(key));
+    if (existing.value(key).isObject()) {
+        existingTs = qMax(
+            existingTs,
+            jsonTimeStamp(existing.value(key).toObject().value(
+                QStringLiteral("updated_at"))));
+    }
+    const qint64 newTs = nextSyncTimestamp(existingTs);
+    QJsonObject kept;
     const QStringList existingKeys = existing.keys();
     for (const QString &rawKey : existingKeys) {
         const QString existingKey = normalizePostIdHex(rawKey);
@@ -701,7 +947,7 @@ bool AiService::saveThreadHistoryJson(const QString &postId,
     if (!clean.isEmpty()) {
         QJsonObject entry;
         entry.insert(QStringLiteral("updated_at"),
-                     static_cast<double>(QDateTime::currentSecsSinceEpoch()));
+                     static_cast<double>(newTs));
         entry.insert(QStringLiteral("messages"), clean);
         kept.insert(key, entry);
     }
@@ -724,6 +970,10 @@ bool AiService::saveThreadHistoryJson(const QString &postId,
         error = QStringLiteral("cannot write AI thread history");
         return false;
     }
+    threadMeta.insert(key, static_cast<double>(newTs));
+    meta.insert(QStringLiteral("thread_updated_at"), threadMeta);
+    saveSyncMeta(meta);
+    emit historyChanged();
     return true;
 }
 
@@ -733,8 +983,336 @@ void AiService::clearThreadHistory(const QString &postId)
     if (key.isEmpty())
         return;
     QJsonObject posts = readThreadHistoryPosts(threadHistoryPath());
-    if (!posts.contains(key))
+    QJsonObject meta = loadSyncMeta();
+    QJsonObject threadMeta =
+        meta.value(QStringLiteral("thread_updated_at")).toObject();
+    const bool hadPost = posts.contains(key);
+    if (!hadPost && !threadMeta.contains(key))
         return;
+    qint64 existingTs = jsonTimeStamp(threadMeta.value(key));
+    if (hadPost && posts.value(key).isObject()) {
+        existingTs = qMax(
+            existingTs,
+            jsonTimeStamp(posts.value(key).toObject().value(
+                QStringLiteral("updated_at"))));
+    }
+    const qint64 newTs = nextSyncTimestamp(existingTs);
     posts.remove(key);
     (void)writeThreadHistoryPosts(threadHistoryPath(), posts);
+    threadMeta.insert(key, static_cast<double>(newTs));
+    meta.insert(QStringLiteral("thread_updated_at"), threadMeta);
+    saveSyncMeta(meta);
+    emit historyChanged();
+}
+
+QString AiService::syncStateJson() const
+{
+    if (!m_config.sync_enabled)
+        return QString();
+    const QJsonObject meta = loadSyncMeta();
+    qint64 configTs =
+        jsonTimeStamp(meta.value(QStringLiteral("config_updated_at")));
+    if (configTs <= 0 && QFile::exists(configPath())) {
+        configTs = QFileInfo(configPath()).lastModified().toSecsSinceEpoch();
+        if (configTs <= 0)
+            configTs = QDateTime::currentSecsSinceEpoch();
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("v"), 1);
+    root.insert(QStringLiteral("config"), configSyncObject(configTs, m_config));
+
+    qint64 chatTs =
+        jsonTimeStamp(meta.value(QStringLiteral("chat_updated_at")));
+    if (chatTs <= 0 && QFile::exists(chatHistoryPath())) {
+        chatTs =
+            QFileInfo(chatHistoryPath()).lastModified().toSecsSinceEpoch();
+        if (chatTs <= 0)
+            chatTs = QDateTime::currentSecsSinceEpoch();
+    }
+    QJsonArray chatMessages;
+    {
+        const QJsonDocument doc =
+            QJsonDocument::fromJson(chatHistoryJson().toUtf8());
+        chatMessages = truncateSyncMessages(
+            sanitizeHistoryMessages(doc.array(), kMaxChatHistoryMessages),
+            40, 8000);
+    }
+    QJsonObject chat;
+    chat.insert(QStringLiteral("updated_at"), static_cast<double>(chatTs));
+    chat.insert(QStringLiteral("messages"), chatMessages);
+    root.insert(QStringLiteral("chat"), chat);
+
+    struct ThreadSyncEntry {
+        QString key;
+        qint64 updatedAt = 0;
+        QJsonArray messages;
+    };
+    QMap<QString, ThreadSyncEntry> combined;
+    const QJsonObject threadPosts = readThreadHistoryPosts(threadHistoryPath());
+    const QJsonObject threadMeta =
+        meta.value(QStringLiteral("thread_updated_at")).toObject();
+    for (auto it = threadPosts.constBegin(); it != threadPosts.constEnd();
+         ++it) {
+        const QString key = normalizePostIdHex(it.key());
+        if (key.isEmpty() || !it.value().isObject())
+            continue;
+        const QJsonArray messages = sanitizeHistoryMessages(
+            it.value().toObject().value(QStringLiteral("messages")).toArray(),
+            kMaxThreadHistoryMessages);
+        const qint64 ts = qMax(
+            jsonTimeStamp(
+                it.value().toObject().value(QStringLiteral("updated_at"))),
+            jsonTimeStamp(threadMeta.value(key)));
+        if (messages.isEmpty() && ts <= 0)
+            continue;
+        ThreadSyncEntry entry;
+        entry.key = key;
+        entry.updatedAt = ts;
+        entry.messages = messages;
+        combined.insert(key, entry);
+    }
+    for (auto it = threadMeta.constBegin(); it != threadMeta.constEnd(); ++it) {
+        const QString key = normalizePostIdHex(it.key());
+        const qint64 ts = jsonTimeStamp(it.value());
+        if (key.isEmpty() || ts <= 0 || combined.contains(key))
+            continue;
+        ThreadSyncEntry entry;
+        entry.key = key;
+        entry.updatedAt = ts;
+        entry.messages = QJsonArray();
+        combined.insert(key, entry);
+    }
+    QVector<ThreadSyncEntry> ordered;
+    ordered.reserve(combined.size());
+    for (const ThreadSyncEntry &entry : combined)
+        ordered.append(entry);
+    std::sort(ordered.begin(), ordered.end(),
+              [](const ThreadSyncEntry &a, const ThreadSyncEntry &b) {
+                  if (a.updatedAt != b.updatedAt)
+                      return a.updatedAt > b.updatedAt;
+                  return a.key > b.key;
+              });
+    QJsonObject threads;
+    const int count = qMin(static_cast<int>(ordered.size()),
+                           kMaxThreadHistoryPosts);
+    int threadChars = 0;
+    for (int i = 0; i < count; ++i) {
+        const QJsonArray messages = truncateSyncMessages(
+            ordered.at(i).messages, 20, 4000);
+        const int chars = arrayContentChars(messages);
+        if (chars > 0 && threadChars + chars > 10000)
+            continue;
+        threadChars += chars;
+        QJsonObject entry;
+        entry.insert(QStringLiteral("updated_at"),
+                     static_cast<double>(ordered.at(i).updatedAt));
+        entry.insert(QStringLiteral("messages"), messages);
+        threads.insert(ordered.at(i).key, entry);
+    }
+    root.insert(QStringLiteral("threads"), threads);
+    return QString::fromUtf8(
+        QJsonDocument(root).toJson(QJsonDocument::Compact));
+}
+
+bool AiService::applySyncStateJson(const QByteArray &json, bool &changed,
+                                   QString &error)
+{
+    changed = false;
+    error.clear();
+    if (json.size() > 2 * 1024 * 1024) {
+        error = QStringLiteral("AI sync state is too large");
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(json, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject()) {
+        error = QStringLiteral("AI sync state must be a JSON object");
+        return false;
+    }
+    const QJsonObject root = doc.object();
+    QJsonObject meta = loadSyncMeta();
+    bool metaChanged = false;
+    bool configWasChanged = false;
+    bool historyWasChanged = false;
+
+    const QJsonObject remoteConfig =
+        root.value(QStringLiteral("config")).toObject();
+    if (!remoteConfig.isEmpty()) {
+        const qint64 ts =
+            jsonTimeStamp(remoteConfig.value(QStringLiteral("updated_at")));
+        ai::AiConfig candidate;
+        QString remoteFields;
+        QString verr;
+        if (ts > 0 &&
+            applyConfigSyncFields(remoteConfig, m_config, candidate,
+                                  remoteFields, verr)) {
+            const qint64 localTs =
+                jsonTimeStamp(meta.value(QStringLiteral("config_updated_at")));
+            const QString localFields = configSyncCanonical(m_config);
+            if (ts > localTs ||
+                (ts == localTs && remoteFields > localFields)) {
+                if (remoteFields != localFields) {
+                    if (!writePrivateFile(
+                            configPath(),
+                            QByteArray::fromStdString(
+                                ai::aiConfigToStorageJson(candidate)))) {
+                        error = QStringLiteral("cannot write AI config");
+                        return false;
+                    }
+                    m_config = candidate;
+                    configWasChanged = true;
+                }
+                meta.insert(QStringLiteral("config_updated_at"),
+                            static_cast<double>(ts));
+                metaChanged = true;
+            }
+        }
+    }
+
+    const QJsonObject remoteChat =
+        root.value(QStringLiteral("chat")).toObject();
+    if (!remoteChat.isEmpty()) {
+        const qint64 ts =
+            jsonTimeStamp(remoteChat.value(QStringLiteral("updated_at")));
+        if (ts > 0) {
+            const QJsonArray clean = sanitizeHistoryMessages(
+                remoteChat.value(QStringLiteral("messages")).toArray(),
+                kMaxChatHistoryMessages);
+            const QString remoteCanon = arrayCanonical(clean);
+            const QJsonDocument localDoc =
+                QJsonDocument::fromJson(chatHistoryJson().toUtf8());
+            const QJsonArray localClean = sanitizeHistoryMessages(
+                localDoc.array(), kMaxChatHistoryMessages);
+            const QString localCanon = arrayCanonical(localClean);
+            const qint64 localTs =
+                jsonTimeStamp(meta.value(QStringLiteral("chat_updated_at")));
+            if (ts > localTs ||
+                (ts == localTs && remoteCanon > localCanon)) {
+                if (remoteCanon != localCanon) {
+                    if (!writePrivateFile(
+                            chatHistoryPath(),
+                            QJsonDocument(clean).toJson(QJsonDocument::Compact))) {
+                        error = QStringLiteral("cannot write AI chat history");
+                        return false;
+                    }
+                    historyWasChanged = true;
+                }
+                meta.insert(QStringLiteral("chat_updated_at"),
+                            static_cast<double>(ts));
+                metaChanged = true;
+            }
+        }
+    }
+
+    const QJsonObject remoteThreads =
+        root.value(QStringLiteral("threads")).toObject();
+    if (!remoteThreads.isEmpty()) {
+        QJsonObject posts = readThreadHistoryPosts(threadHistoryPath());
+        QJsonObject normalizedPosts;
+        for (auto it = posts.constBegin(); it != posts.constEnd(); ++it) {
+            const QString key = normalizePostIdHex(it.key());
+            if (key.isEmpty() || !it.value().isObject())
+                continue;
+            const QJsonArray messages = sanitizeHistoryMessages(
+                it.value().toObject().value(QStringLiteral("messages")).toArray(),
+                kMaxThreadHistoryMessages);
+            if (messages.isEmpty())
+                continue;
+            QJsonObject entry;
+            entry.insert(QStringLiteral("updated_at"),
+                         it.value().toObject().value(QStringLiteral("updated_at")));
+            entry.insert(QStringLiteral("messages"), messages);
+            normalizedPosts.insert(key, entry);
+        }
+        QJsonObject threadMeta =
+            meta.value(QStringLiteral("thread_updated_at")).toObject();
+        bool threadFileChanged = false;
+        bool threadMetaTouched = false;
+        for (auto it = remoteThreads.constBegin();
+             it != remoteThreads.constEnd(); ++it) {
+            const QString key = normalizePostIdHex(it.key());
+            if (key.isEmpty() || !it.value().isObject())
+                continue;
+            const QJsonObject remoteEntry = it.value().toObject();
+            const qint64 ts = jsonTimeStamp(
+                remoteEntry.value(QStringLiteral("updated_at")));
+            if (ts <= 0)
+                continue;
+            const QJsonArray clean = sanitizeHistoryMessages(
+                remoteEntry.value(QStringLiteral("messages")).toArray(),
+                kMaxThreadHistoryMessages);
+            const QString remoteCanon = arrayCanonical(clean);
+            const QJsonObject localEntry =
+                normalizedPosts.value(key).toObject();
+            const QJsonArray localClean = sanitizeHistoryMessages(
+                localEntry.value(QStringLiteral("messages")).toArray(),
+                kMaxThreadHistoryMessages);
+            const QString localCanon = arrayCanonical(localClean);
+            const qint64 localTs = qMax(
+                jsonTimeStamp(localEntry.value(QStringLiteral("updated_at"))),
+                jsonTimeStamp(threadMeta.value(key)));
+            if (ts > localTs ||
+                (ts == localTs && remoteCanon > localCanon)) {
+                if (remoteCanon != localCanon) {
+                    if (clean.isEmpty()) {
+                        normalizedPosts.remove(key);
+                    } else {
+                        QJsonObject entry;
+                        entry.insert(QStringLiteral("updated_at"),
+                                     static_cast<double>(ts));
+                        entry.insert(QStringLiteral("messages"), clean);
+                        normalizedPosts.insert(key, entry);
+                    }
+                    threadFileChanged = true;
+                }
+                threadMeta.insert(key, static_cast<double>(ts));
+                threadMetaTouched = true;
+            }
+        }
+        if (threadFileChanged) {
+            if (normalizedPosts.size() > kMaxThreadHistoryPosts) {
+                QVector<QPair<qint64, QString>> order;
+                order.reserve(normalizedPosts.size());
+                for (auto it = normalizedPosts.constBegin();
+                     it != normalizedPosts.constEnd(); ++it) {
+                    order.append({
+                        jsonTimeStamp(it.value().toObject().value(
+                            QStringLiteral("updated_at"))),
+                        it.key()});
+                }
+                std::sort(order.begin(), order.end(),
+                          [](const QPair<qint64, QString> &a,
+                             const QPair<qint64, QString> &b) {
+                              if (a.first != b.first)
+                                  return a.first > b.first;
+                              return a.second < b.second;
+                          });
+                for (int i = kMaxThreadHistoryPosts; i < order.size(); ++i)
+                    normalizedPosts.remove(order.at(i).second);
+            }
+            if (!writeThreadHistoryPosts(threadHistoryPath(),
+                                         normalizedPosts)) {
+                error = QStringLiteral("cannot write AI thread history");
+                return false;
+            }
+            historyWasChanged = true;
+        }
+        if (threadMetaTouched) {
+            meta.insert(QStringLiteral("thread_updated_at"), threadMeta);
+            metaChanged = true;
+        }
+    }
+
+    if (metaChanged) {
+        if (!saveSyncMeta(meta)) {
+            error = QStringLiteral("cannot write AI sync metadata");
+            return false;
+        }
+    }
+    changed = configWasChanged || historyWasChanged;
+    if (configWasChanged)
+        emit configChanged();
+    if (historyWasChanged)
+        emit historyChanged();
+    return true;
 }

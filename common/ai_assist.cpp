@@ -172,6 +172,7 @@ bool parseAiConfigJson(const std::string &raw, AiConfig &out, std::string &error
     }
     out.enabled = root.getBool("enabled", out.enabled);
     out.allow_remote = root.getBool("allow_remote", out.allow_remote);
+    out.sync_enabled = root.getBool("sync_enabled", out.sync_enabled);
     out.endpoint = trim(root.getString("endpoint", out.endpoint));
     out.model = trim(root.getString("model", out.model));
     out.api_key = root.getString("api_key", out.api_key);
@@ -192,6 +193,7 @@ std::string aiConfigToStorageJson(const AiConfig &config)
     std::ostringstream out;
     out << "{\"v\":1,\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
+        << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
         << ",\"endpoint\":" << jsonString(trim(config.endpoint))
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"api_key\":" << jsonString(config.api_key)
@@ -217,6 +219,7 @@ std::string aiConfigStatusJson(const AiConfig &config)
     std::ostringstream out;
     out << "{\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
+        << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
         << ",\"endpoint\":" << jsonString(trim(config.endpoint))
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"has_api_key\":" << (!config.api_key.empty() ? "true" : "false")

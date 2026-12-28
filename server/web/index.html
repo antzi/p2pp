@@ -720,9 +720,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">AI assistance</div>
-      <div class="hint">Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this node in a mode-0600 config and are never returned by the API or synced.</div>
+      <div class="hint">Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this node in a mode-0600 config and are never returned by the API or synced. Optional own-device sync relays only non-secret settings and bounded desktop/device histories through the existing encrypted own-device channel; browser-local history stays in this browser.</div>
       <label class="check"><input type="checkbox" id="ai-enabled"> Enable AI assistance</label>
       <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-allow-remote"> Allow remote HTTPS provider (consent to send selected context off-device)</label>
+      <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-sync-enabled"> Enable encrypted own-device AI settings/history sync (API key never syncs)</label>
       <div class="form-row" style="margin-top:10px">
         <input id="ai-endpoint" placeholder="http://127.0.0.1:11434/v1 or https://…" style="min-width:260px" aria-label="AI provider endpoint">
         <input id="ai-model" placeholder="Model name (e.g. llama3.2)" aria-label="AI model name">
@@ -1695,6 +1696,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     };
     setCheck("ai-enabled", aiConfigData.enabled);
     setCheck("ai-allow-remote", aiConfigData.allow_remote);
+    setCheck("ai-sync-enabled", aiConfigData.sync_enabled);
     setVal("ai-endpoint", aiConfigData.endpoint, "");
     setVal("ai-model", aiConfigData.model, "");
     setVal("ai-timeout", aiConfigData.timeout_ms, 30000);
@@ -5131,6 +5133,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const body = {
         enabled: !!($("ai-enabled") && $("ai-enabled").checked),
         allow_remote: !!($("ai-allow-remote") && $("ai-allow-remote").checked),
+        sync_enabled: !!($("ai-sync-enabled") && $("ai-sync-enabled").checked),
         endpoint: (($("ai-endpoint") && $("ai-endpoint").value) || "").trim(),
         model: (($("ai-model") && $("ai-model").value) || "").trim(),
         timeout_ms: num("ai-timeout", 30000, 1000, 300000),

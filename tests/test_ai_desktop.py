@@ -42,12 +42,15 @@ def main() -> int:
           "AppController owns AiService, exposes config/request properties and streams signals")
     check("Q_INVOKABLE bool saveAiConfig(" in app_h and
           "saveAiConfig(" in app_cpp and "clearAiApiKey" in app_cpp and
+          "aiSyncEnabled" in app_h and "setAiSyncEnabled" in app_h and
+          "setAiSyncEnabled" in app_cpp and
           "Q_INVOKABLE QVariantMap aiStartTask(" in app_h and
           "Q_INVOKABLE QVariantMap aiStartChat(" in app_h and
           "Q_INVOKABLE bool aiCancel(" in app_h and
           "Q_INVOKABLE QString aiChatHistoryJson(" in app_h and
-          "saveAiChatHistoryJson(" in app_h,
-          "AppController exposes AI config, task/chat, cancel and local history bridge")
+          "saveAiChatHistoryJson(" in app_h and
+          "aiHistoryChanged" in app_h and "aiHistoryChanged" in app_cpp,
+          "AppController exposes AI config/sync, task/chat, cancel and local history bridge")
 
     check("ai::validateAiConfig" in svc_cpp and
           "ai::aiConfigToStorageJson" in svc_cpp and
@@ -67,9 +70,18 @@ def main() -> int:
           "aiConfigStatusJson(m_config)" in svc_cpp,
           "device-local AI config and chat history paths are separate and status omits key")
     own_sync = read("desktop-qml/src/own_device_sync.cpp")
+    own_sync_h = read("desktop-qml/src/own_device_sync.h")
     check("ai_config" not in own_sync and "ai_chat_history" not in own_sync and
-          "ai_thread_history" not in own_sync,
-          "AI config/key, chat history and per-post thread history are not added to own-device sync")
+          "ai_thread_history" not in own_sync and
+          "api_key" not in own_sync and "api_key" not in own_sync_h and
+          '"ai_sync"' in own_sync and "hasAiSync" in own_sync_h and
+          "state.aiSync" in app_cpp and "applySyncStateJson" in app_cpp and
+          "m_aiService->syncStateJson()" in app_cpp and
+          "syncStateJson" in svc_h and "applySyncStateJson" in svc_h and
+          "ai_sync_meta.json" in svc_cpp and
+          "out.api_key = current.api_key" in svc_cpp and
+          "out.sync_enabled = current.sync_enabled" in svc_cpp,
+          "AI sync state travels only through encrypted own-device sync via AiService and never includes UI API key fields")
 
     check("loadAiPostContext" in app_cpp and
           "getEntryById(key.toStdString()" in app_cpp and
@@ -107,10 +119,14 @@ def main() -> int:
           'echoMode: TextInput.Password' in settings and
           "saveAiConfig(" in settings and
           "clearAiApiKey()" in settings and
+          "app.aiSyncEnabled" in settings and
+          "app.setAiSyncEnabled(value)" in settings and
+          "Sync non-secret AI settings" in settings and
+          "API key stays local" in settings and
           "onAiConfigChanged" in settings and
           "local/loopback only" in settings and
           "remote providers allowed" in settings,
-          "Settings AI card configures local/consented-remote provider and write-only key")
+          "Settings AI card configures local/consented-remote provider, write-only key and opt-in encrypted sync")
 
     check("openAiDraft(\"summarize_post\"" in feed and
           "openAiDraft(\"review_post\"" in feed and
@@ -164,6 +180,8 @@ def main() -> int:
 
     check("AI Assistant" in messages and
           "aiAssistantRow" in messages and
+          "onAiHistoryChanged" in messages and
+          "onAiHistoryChanged" in read("qml/dialogs/AiThreadDialog.qml") and
           "aiChatHistoryJson()" in messages and
           "saveAiChatHistoryJson(" in messages and
           "clearAiChatHistory()" in messages and

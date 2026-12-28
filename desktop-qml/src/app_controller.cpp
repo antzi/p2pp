@@ -875,6 +875,16 @@ AppController::AppController(QObject *parent)
     m_aiService = new AiService(m_dataDir, this);
     connect(m_aiService, &AiService::configChanged, this,
             &AppController::aiConfigChanged);
+    connect(m_aiService, &AiService::historyChanged, this,
+            &AppController::aiHistoryChanged);
+    connect(m_aiService, &AiService::configChanged, this, [this]() {
+        if (m_aiService && m_aiService->syncEnabled())
+            scheduleOwnStateSync();
+    });
+    connect(m_aiService, &AiService::historyChanged, this, [this]() {
+        if (m_aiService && m_aiService->syncEnabled())
+            scheduleOwnStateSync();
+    });
     connect(m_aiService, &AiService::activeChanged, this,
             &AppController::aiRequestActiveChanged);
     connect(m_aiService, &AiService::requestStarted, this,
@@ -2543,6 +2553,16 @@ void AppController::applyOwnSyncState(const QByteArray &json)
         if (m_currentPeerPk.isEmpty() || touchedPeers.contains(m_currentPeerPk))
             rebuildConversation();
     }
+    if (state.hasAiSync && m_aiService && m_aiService->syncEnabled()) {
+        bool aiChanged = false;
+        QString aiError;
+        const QByteArray aiRaw =
+            QJsonDocument(state.aiSync).toJson(QJsonDocument::Compact);
+        if (m_aiService->applySyncStateJson(aiRaw, aiChanged, aiError)) {
+            if (aiChanged)
+                scheduleOwnStateSync();
+        }
+    }
     updateUnreadTotal();
     m_applyingSyncState = false;
     if (messagesAdded)
@@ -2649,6 +2669,15 @@ void AppController::sendOwnStateSyncNow()
     state.hasFollowRecords = true;
     state.channelBlocks = QJsonArray::fromStringList(m_channelBlockRecords);
     state.hasChannelBlocks = true;
+    if (m_aiService && m_aiService->syncEnabled()) {
+        const QString aiRaw = m_aiService->syncStateJson();
+        QJsonParseError aerr;
+        const QJsonDocument adoc = QJsonDocument::fromJson(aiRaw.toUtf8(), &aerr);
+        if (aerr.error == QJsonParseError::NoError && adoc.isObject()) {
+            state.aiSync = adoc.object();
+            state.hasAiSync = true;
+        }
+    }
     const QByteArray json = OwnDeviceSyncCodec::serializeState(state);
     const QByteArray digest =
         QCryptographicHash::hash(json, QCryptographicHash::Sha256).toHex();
@@ -11858,6 +11887,11 @@ bool AppController::aiAllowRemote() const
     return m_aiService && m_aiService->allowRemote();
 }
 
+bool AppController::aiSyncEnabled() const
+{
+    return m_aiService && m_aiService->syncEnabled();
+}
+
 QString AppController::aiEndpoint() const
 {
     return m_aiService ? m_aiService->endpoint() : QString();
@@ -11946,6 +11980,26 @@ bool AppController::clearAiApiKey()
         return false;
     }
     toast(QStringLiteral("AI API key cleared"));
+    return true;
+}
+
+bool AppController::setAiSyncEnabled(bool enabled)
+{
+    if (!m_aiService) {
+        toast(QStringLiteral("AI service unavailable"));
+        return false;
+    }
+    QString error;
+    if (!m_aiService->setSyncEnabled(enabled, error)) {
+        toast(error.isEmpty() ? QStringLiteral("AI sync setting failed")
+                              : error);
+        return false;
+    }
+    toast(enabled
+              ? QStringLiteral("AI cross-device sync enabled (encrypted own-device channel; API key stays local)")
+              : QStringLiteral("AI cross-device sync disabled"));
+    if (enabled)
+        scheduleOwnStateSync();
     return true;
 }
 

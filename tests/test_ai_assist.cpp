@@ -45,17 +45,20 @@ int main()
     cfg.endpoint = "http://127.0.0.1:11434/v1";
     cfg.model = "mock-model";
     cfg.api_key = "sk-test-secret-123";
+    cfg.sync_enabled = true;
     const std::string stored = aiConfigToStorageJson(cfg);
     CHECK(stored.find("sk-test-secret-123") != std::string::npos,
           "storage JSON includes device-local key");
     AiConfig parsed;
     CHECK(parseAiConfigJson(stored, parsed, err) &&
-              parsed.api_key == "sk-test-secret-123" && parsed.model == "mock-model",
-          "stored config round-trips");
+              parsed.api_key == "sk-test-secret-123" && parsed.model == "mock-model" &&
+              parsed.sync_enabled,
+          "stored config round-trips including sync_enabled");
     const std::string status = aiConfigStatusJson(cfg);
     CHECK(status.find("sk-test-secret-123") == std::string::npos &&
               status.find("\"has_api_key\":true") != std::string::npos &&
-              status.find("\"ready\":true") != std::string::npos,
+              status.find("\"ready\":true") != std::string::npos &&
+              status.find("\"sync_enabled\":true") != std::string::npos,
           "status JSON hides API key and exposes flags");
     CHECK(redactAiSecret("provider said sk-test-secret-123 bad", cfg.api_key) ==
               "provider said [redacted] bad",

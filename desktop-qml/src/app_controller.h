@@ -106,6 +106,7 @@ class AppController : public QObject {
     Q_PROPERTY(int liveSeedMaxEvents READ liveSeedMaxEvents NOTIFY liveSettingsChanged)
     Q_PROPERTY(bool aiEnabled READ aiEnabled NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiAllowRemote READ aiAllowRemote NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiSyncEnabled READ aiSyncEnabled NOTIFY aiConfigChanged)
     Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY aiConfigChanged)
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiHasApiKey READ aiHasApiKey NOTIFY aiConfigChanged)
@@ -209,6 +210,7 @@ public:
     int liveSeedMaxEvents() const { return m_liveSeedMaxEvents; }
     bool aiEnabled() const;
     bool aiAllowRemote() const;
+    bool aiSyncEnabled() const;
     QString aiEndpoint() const;
     QString aiModel() const;
     bool aiHasApiKey() const;
@@ -405,6 +407,7 @@ public:
                                   int timeoutMs, int maxOutputTokens,
                                   int maxContextChars, int maxRate);
     Q_INVOKABLE bool clearAiApiKey();
+    Q_INVOKABLE bool setAiSyncEnabled(bool enabled);
     Q_INVOKABLE QVariantMap aiStartTask(const QString &task,
                                         const QString &postId,
                                         const QString &question = QString());
@@ -505,6 +508,7 @@ signals:
     void liveChanged();
     void liveSettingsChanged();
     void aiConfigChanged();
+    void aiHistoryChanged();
     void aiRequestActiveChanged();
     void aiRequestStarted(int requestId, const QString &task);
     void aiDelta(int requestId, const QString &text);

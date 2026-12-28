@@ -4,9 +4,10 @@
 > desktop/Android Qt Quick UI** (off by default; local-first
 > OpenAI-compatible provider config, streaming post/comment actions, optional
 > clearly labeled ongoing AI conversations in comment threads with local
-> per-post history, and dedicated AI chat with explicit
-> post/comment/selected-message/contact context and labeled drafts). No AI
-> provider is called by default.
+> per-post history, dedicated AI chat with explicit
+> post/comment/selected-message/contact context and labeled drafts, and
+> opt-in encrypted own-device sync of non-secret settings and bounded
+> histories). No AI provider is called by default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -44,19 +45,20 @@ comment threads, and use a dedicated AI chat in Messages.
 4. **Dedicated AI chat in Messages:** pinned AI Assistant conversation with
    locally persisted history, explicit context attachments and a final
    "insert into conversation" step before sending.
-5. **Server-hosted provider (optional):** opt-in provider for always-on servers,
-   clearly indicated; encrypted history sync only through existing encrypted
-   own-device channels.
+5. **Server-hosted provider (optional) and own-device sync:** opt-in
+   provider for always-on servers, clearly indicated; optional encrypted
+   settings/history sync uses only the existing encrypted own-device channels
+   and never syncs provider API keys.
 
 ## Implementation status (first slice)
 
 - **Shared provider/config layer (`common/ai_assist.{h,cpp}`):** off-by-default
   `AiConfig`, local loopback default with explicit `allow_remote` consent for
   HTTPS public providers, request timeout, context/history/output-token/rate
-  limits, storage JSON vs write-only status JSON, API-key redaction, task
-  prompt builders for post summarize/review/ask, comment/discussion
-  summarize/review/draft-reply, per-post comment-thread AI conversation
-  (`comment_chat`) and AI chat, streaming SSE parser with provider
+  limits, storage JSON vs write-only status JSON, opt-in `sync_enabled`
+  flag, API-key redaction, task prompt builders for post summarize/review/ask,
+  comment/discussion summarize/review/draft-reply, per-post comment-thread AI
+  conversation (`comment_chat`) and AI chat, streaming SSE parser with provider
   error/`[DONE]`/finish-reason handling, and non-streaming JSON fallback.
 - **Peeria Node (`server/src/ai.cpp`, `/api/ai/*`):** `GET/POST /api/ai/config`
   (key stored in mode-0600 `<data>/ai_config.json`, never returned/synced;
@@ -67,7 +69,11 @@ comment threads, and use a dedicated AI chat in Messages.
   history only from the request, and provider-error redaction. The
   `comment_chat` task always loads only the selected post and its local
   comments, accepts explicit user/assistant history, and rejects extra
-  `context_text` or unknown post IDs.
+  `context_text` or unknown post IDs. When `sync_enabled` is opted in, the
+  primary also stores/relays merged non-secret config and bounded chat/thread
+  history in mode-0600 `ai_sync_state.json` through own-device sync; the API
+  key is never included, and turning sync off clears the server-side synced
+  copy. The Web UI's browser-local histories remain browser-local.
 - **Node Web UI:** Settings AI card (endpoint/model/key write-only/allow remote/
   limits), Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
   **Summarize discussion**, **Review comments**, **Draft reply** (fills the
@@ -95,8 +101,13 @@ comment threads, and use a dedicated AI chat in Messages.
   comment threads with device-local mode-0600 bounded per-post history
   (`ai_thread_history.json`, max 20 posts/40 messages), streaming/stop/clear,
   explicit post + local comments context only, and per-reply **Use as comment
-  draft** that only fills the comment composer. Messages adds a pinned **AI
-  Assistant** chat with
+  draft** that only fills the comment composer. `AiService` keeps local
+  histories mode-0600, merges opt-in synced settings/histories with
+  last-writer-wins timestamps/deterministic tie-breaks, preserves the local
+  API key and sync toggle, emits `historyChanged` for live UI reload, and
+  truncates exported histories to a bounded payload while keeping local
+  history bounds. Settings exposes the opt-in sync toggle. Messages adds a
+  pinned **AI Assistant** chat with
   device-local history, explicit current-conversation excerpt attachment, a
   checkbox picker for attaching only selected local messages, contact-details
   attachment (name/public key/relation), stop/clear, and **Insert last reply
@@ -108,18 +119,21 @@ comment threads, and use a dedicated AI chat in Messages.
   provider, auth header, key storage/redaction, context isolation, dedicated
   chat, cancellation, rate limit, embedded Web UI checks),
   `test_ai_desktop_service` (Qt network SSE/JSON/error/cancel/timeout/rate
-  limit/key/chat-history and per-post thread-history storage) and
+  limit/key/chat-history/per-post thread-history plus opt-in AI sync
+  export/import/tombstone/key-preservation checks) and
   `test_ai_desktop_ui` (QML draft dialog, per-post AI thread conversation and
   Messages AI chat streaming/context/insert/clear behavior) plus
-  `test_ai_desktop.py` static wiring checks. Comment-thread AI
+  `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py` primary
+  <-> desktop and two-desktop AI sync integration checks. Comment-thread AI
   conversation/prompt/context/history tests cover `comment_chat`, per-post
   storage isolation/bounds and draft-only insertion.
-- **Follow-up:** optional encrypted own-device AI history/config sync and
-  richer provider-specific options. The Node/shared layer intentionally does
-  not persist AI chat or per-post thread history server-side; Web UI history
-  is browser-local and desktop/Android history is device-local mode-0600 only
-  (neither `ai_chat_history.json` nor `ai_thread_history.json` is added to
-  own-device sync).
+- **Follow-up:** optional server-hosted provider mode and richer
+  provider-specific options. By default the Node/shared layer does not persist
+  AI chat or per-post thread history server-side; Web UI history is
+  browser-local and desktop/Android history is device-local mode-0600.
+  Optional encrypted own-device sync (off by default via `sync_enabled` on
+  each node/device) is the only path that exchanges non-secret settings and
+  bounded histories, always excluding provider API keys.
 
 ## Testing expectations
 

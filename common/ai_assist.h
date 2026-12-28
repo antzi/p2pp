@@ -15,6 +15,7 @@ namespace ai {
 struct AiConfig {
     bool enabled = false;
     bool allow_remote = false;
+    bool sync_enabled = false; /* opt-in encrypted own-device sync; keys never sync */
     std::string endpoint;  /* OpenAI-compatible base URL or /chat/completions */
     std::string model;
     std::string api_key;

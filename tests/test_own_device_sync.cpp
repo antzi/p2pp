@@ -251,7 +251,20 @@ int main()
     inventory.insert(QStringLiteral("used_bytes"), 123);
     state.retentionInventory = inventory;
     state.hasRetentionInventory = true;
+    QJsonObject aiSync;
+    aiSync.insert(QStringLiteral("v"), 1);
+    aiSync.insert(QStringLiteral("chat"), QJsonObject{
+        {QStringLiteral("updated_at"), 42},
+        {QStringLiteral("messages"), QJsonArray{QJsonObject{
+            {QStringLiteral("role"), QStringLiteral("user")},
+            {QStringLiteral("content"), QStringLiteral("synced AI chat")}}}}});
+    state.aiSync = aiSync;
+    state.hasAiSync = true;
     const QByteArray stateJson = OwnDeviceSyncCodec::serializeState(state);
+    CHECK(stateJson.contains("ai_sync") &&
+              !stateJson.contains("api_key") &&
+              !stateJson.contains("sk-"),
+          "own-device sync serializes AI sync state without provider keys");
     const QVector<QByteArray> chunks = OwnDeviceSyncCodec::encodeSyncChunks(stateJson);
     CHECK(chunks.size() > 1, "large sync state is chunked");
     OwnDeviceSyncChunkMap assembly;
@@ -282,8 +295,13 @@ int main()
           parsedState.hasRetentionInventory &&
           parsedState.retentionInventory.value(QStringLiteral("role")).toString() ==
               QStringLiteral("opportunistic") &&
-          parsedState.retentionInventory.value(QStringLiteral("used_bytes")).toInt() == 123,
-          "parsed sync state preserves contacts/messages/read-state/endorsements/retention/inventory");
+          parsedState.retentionInventory.value(QStringLiteral("used_bytes")).toInt() == 123 &&
+          parsedState.hasAiSync &&
+          parsedState.aiSync.value(QStringLiteral("chat")).toObject()
+                  .value(QStringLiteral("messages")).toArray().at(0).toObject()
+                  .value(QStringLiteral("content")).toString() ==
+              QStringLiteral("synced AI chat"),
+          "parsed sync state preserves contacts/messages/read-state/endorsements/retention/inventory/AI");
 
     const QByteArray smallJson = OwnDeviceSyncCodec::serializeState(OwnDeviceSyncState{});
     const QVector<QByteArray> oneChunk = OwnDeviceSyncCodec::encodeSyncChunks(smallJson);

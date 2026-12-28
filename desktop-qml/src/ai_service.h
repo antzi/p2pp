@@ -1,6 +1,7 @@
 #ifndef PEERIA_AI_SERVICE_H
 #define PEERIA_AI_SERVICE_H
 
+#include <QJsonObject>
 #include <QObject>
 #include <QString>
 #include <QVariantMap>
@@ -16,8 +17,11 @@ class QTimer;
 
 /* Device-local AI provider client used by the Qt Quick desktop and Android
    apps. Configuration and the write-only API key are stored in mode-0600
-   <data-dir>/ai_config.json and are never exposed to QML or own-device sync.
-   Requests stream OpenAI-compatible SSE through the shared ai_assist parser. */
+   <data-dir>/ai_config.json and are never exposed to QML. The API key is never
+   included in own-device sync; optional cross-device sync of non-secret
+   settings and bounded histories only runs when sync_enabled is opted in and
+   uses the existing encrypted own-device channel. Requests stream
+   OpenAI-compatible SSE through the shared ai_assist parser. */
 class AiService : public QObject {
     Q_OBJECT
 public:
@@ -26,6 +30,7 @@ public:
 
     bool enabled() const { return m_config.enabled; }
     bool allowRemote() const { return m_config.allow_remote; }
+    bool syncEnabled() const { return m_config.sync_enabled; }
     QString endpoint() const;
     QString model() const;
     bool hasApiKey() const { return !m_config.api_key.empty(); }
@@ -45,6 +50,7 @@ public:
                     const QString &model, const QString &apiKey,
                     bool clearApiKey, int timeoutMs, int maxOutputTokens,
                     int maxContextChars, int maxRate, QString &error);
+    bool setSyncEnabled(bool enabled, QString &error);
     bool clearApiKey(QString &error);
 
     /* Start a prompt built with shared buildAiPrompt(). Returns false with an
@@ -55,20 +61,29 @@ public:
                      int &requestId, QString &error);
     bool cancelRequest(int requestId = 0);
 
-    /* Device-local AI chat history (mode-0600 JSON, never synced). */
+    /* Device-local AI chat history (mode-0600 JSON; optional encrypted
+       own-device sync when sync_enabled). */
     QString chatHistoryJson() const;
     bool saveChatHistoryJson(const QString &jsonText, QString &error);
     void clearChatHistory();
 
     /* Device-local per-post AI thread conversation history (mode-0600 JSON,
-       bounded and never synced). */
+       bounded; optional encrypted own-device sync when sync_enabled). */
     QString threadHistoryJson(const QString &postId) const;
     bool saveThreadHistoryJson(const QString &postId, const QString &jsonText,
                                QString &error);
     void clearThreadHistory(const QString &postId);
 
+    /* Opt-in encrypted own-device sync payload helpers. The exported object
+       never contains the API key; config/history merges use last-writer-wins
+       with deterministic timestamp/canonical tie-breaks and bounded sizes. */
+    QString syncStateJson() const;
+    bool applySyncStateJson(const QByteArray &json, bool &changed,
+                            QString &error);
+
 signals:
     void configChanged();
+    void historyChanged();
     void activeChanged();
     void requestStarted(int requestId, const QString &task);
     void delta(int requestId, const QString &text);
@@ -80,6 +95,9 @@ private:
     QString configPath() const;
     QString chatHistoryPath() const;
     QString threadHistoryPath() const;
+    QString syncMetaPath() const;
+    QJsonObject loadSyncMeta() const;
+    bool saveSyncMeta(const QJsonObject &meta) const;
     void loadConfig();
     bool allowRequestNow();
     void handleBytes(const QByteArray &bytes);
