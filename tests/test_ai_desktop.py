@@ -62,6 +62,21 @@ def main() -> int:
           "QNetworkRequest::ManualRedirectPolicy" in svc_cpp and
           "writePrivateFile" in svc_cpp and "0600" in svc_cpp,
           "AiService reuses shared config/prompt/SSE/redaction policy and disables redirects")
+    check("double temperature() const" in svc_h and "double topP() const" in svc_h and
+          "QString systemPrompt() const" in svc_h and
+          "double temperature" in svc_h and "double topP" in svc_h and
+          "system_prompt" in svc_cpp and "top_p" in svc_cpp and
+          "Q_PROPERTY(double aiTemperature" in app_h and
+          "Q_PROPERTY(double aiTopP" in app_h and
+          "Q_PROPERTY(QString aiSystemPrompt" in app_h and
+          "Q_PROPERTY(int aiMaxHistoryMessages" in app_h and
+          "AppController::aiTemperature" in app_cpp and
+          "AppController::aiTopP" in app_cpp and
+          "AppController::aiSystemPrompt" in app_cpp and
+          "AppController::aiMaxHistoryMessages" in app_cpp and
+          "temperature, topP, systemPrompt" in app_cpp and
+          "maxHistoryMessages" in app_cpp,
+          "AI provider options temperature/top_p/custom system prompt/max history are exposed and synced")
 
     check("ai_config.json" in svc_cpp and
           "ai_chat_history.json" in svc_cpp and
@@ -123,10 +138,19 @@ def main() -> int:
           "app.setAiSyncEnabled(value)" in settings and
           "Sync non-secret AI settings" in settings and
           "API key stays local" in settings and
+          "aiProviderPresetLabels" in settings and
+          "Ollama (localhost:11434)" in settings and
+          "aiMaxHistoryDraft" in settings and
+          "aiTemperatureDraft" in settings and
+          "aiTopPDraft" in settings and
+          "aiSystemPromptDraft" in settings and
+          "aiSystemPromptArea" in settings and
+          "Custom system instructions (optional)" in settings and
+          "root.aiSystemPromptDraft.substring(0, 4000).trim()" in settings and
           "onAiConfigChanged" in settings and
           "local/loopback only" in settings and
           "remote providers allowed" in settings,
-          "Settings AI card configures local/consented-remote provider, write-only key and opt-in encrypted sync")
+          "Settings AI card configures local/consented-remote provider, write-only key, opt-in encrypted sync/options and presets")
 
     check("openAiDraft(\"summarize_post\"" in feed and
           "openAiDraft(\"review_post\"" in feed and

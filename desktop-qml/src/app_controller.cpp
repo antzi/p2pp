@@ -11912,6 +11912,26 @@ bool AppController::aiReady() const
     return m_aiService && m_aiService->ready();
 }
 
+double AppController::aiTemperature() const
+{
+    return m_aiService ? m_aiService->temperature() : 0.2;
+}
+
+double AppController::aiTopP() const
+{
+    return m_aiService ? m_aiService->topP() : 1.0;
+}
+
+QString AppController::aiSystemPrompt() const
+{
+    return m_aiService ? m_aiService->systemPrompt() : QString();
+}
+
+int AppController::aiMaxHistoryMessages() const
+{
+    return m_aiService ? m_aiService->maxHistoryMessages() : 20;
+}
+
 int AppController::aiTimeoutMs() const
 {
     return m_aiService ? m_aiService->timeoutMs() : 30000;
@@ -11948,7 +11968,10 @@ bool AppController::saveAiConfig(bool enabled, bool allowRemote,
                                  const QString &endpoint, const QString &model,
                                  const QString &apiKey, bool clearApiKey,
                                  int timeoutMs, int maxOutputTokens,
-                                 int maxContextChars, int maxRate)
+                                 int maxContextChars, int maxRate,
+                                 double temperature, double topP,
+                                 const QString &systemPrompt,
+                                 int maxHistoryMessages)
 {
     if (!m_aiService) {
         toast(QStringLiteral("AI service unavailable"));
@@ -11958,7 +11981,8 @@ bool AppController::saveAiConfig(bool enabled, bool allowRemote,
     if (!m_aiService->saveConfig(enabled, allowRemote, endpoint, model,
                                  apiKey, clearApiKey, timeoutMs,
                                  maxOutputTokens, maxContextChars, maxRate,
-                                 error)) {
+                                 temperature, topP, systemPrompt,
+                                 maxHistoryMessages, error)) {
         toast(error.isEmpty() ? QStringLiteral("AI settings save failed")
                               : error);
         return false;

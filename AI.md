@@ -5,9 +5,11 @@
 > OpenAI-compatible provider config, streaming post/comment actions, optional
 > clearly labeled ongoing AI conversations in comment threads with local
 > per-post history, dedicated AI chat with explicit
-> post/comment/selected-message/contact context and labeled drafts, and
-> opt-in encrypted own-device sync of non-secret settings and bounded
-> histories). No AI provider is called by default.
+> post/comment/selected-message/contact context and labeled drafts,
+> configurable provider options (temperature/top_p/custom instructions/max
+> history and local presets), and opt-in encrypted own-device sync of
+> non-secret settings and bounded histories). No AI provider is called by
+> default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -56,9 +58,13 @@ comment threads, and use a dedicated AI chat in Messages.
   `AiConfig`, local loopback default with explicit `allow_remote` consent for
   HTTPS public providers, request timeout, context/history/output-token/rate
   limits, storage JSON vs write-only status JSON, opt-in `sync_enabled`
-  flag, API-key redaction, task prompt builders for post summarize/review/ask,
-  comment/discussion summarize/review/draft-reply, per-post comment-thread AI
-  conversation (`comment_chat`) and AI chat, streaming SSE parser with provider
+  flag, provider request options (`temperature` 0–2, `top_p` 0–1, optional
+  bounded `system_prompt` appended to the fixed safety rules, editable
+  `max_history_messages`), API-key redaction, task prompt builders for post
+  summarize/review/ask, comment/discussion summarize/review/draft-reply,
+  per-post comment-thread AI conversation (`comment_chat`) and AI chat,
+  system prompt serialization for all provider tasks, streaming SSE parser with
+  provider
   error/`[DONE]`/finish-reason handling, and non-streaming JSON fallback.
 - **Peeria Node (`server/src/ai.cpp`, `/api/ai/*`):** `GET/POST /api/ai/config`
   (key stored in mode-0600 `<data>/ai_config.json`, never returned/synced;
@@ -75,7 +81,9 @@ comment threads, and use a dedicated AI chat in Messages.
   key is never included, and turning sync off clears the server-side synced
   copy. The Web UI's browser-local histories remain browser-local.
 - **Node Web UI:** Settings AI card (endpoint/model/key write-only/allow remote/
-  limits), Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
+  limits/sync toggle, local provider presets for Ollama/llama.cpp/LM
+  Studio/vLLM, temperature, top_p, max history and custom system instructions),
+  Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
   **Summarize discussion**, **Review comments**, **Draft reply** (fills the
   comment box; user must still press Comment), clearly labeled **AI-generated
   draft** output modal with copy/regenerate/stop/dismiss, optional per-post
@@ -93,7 +101,8 @@ comment threads, and use a dedicated AI chat in Messages.
   shared config/prompt/SSE/redaction layer, mode-0600 `ai_config.json` and
   `ai_chat_history.json`, redirects disabled, timeout/rate limits and
   cancellation. Settings adds the AI card (local/consented-remote provider,
-  write-only key, limits); feed cards and post detail add post
+  write-only key, limits, local provider presets, temperature, top_p, max
+  history and custom system instructions); feed cards and post detail add post
   **Summarize**/**Review**/**Ask** and comment-thread **Summarize discussion**/
   **Review comments**/**Draft reply** actions with a labeled **AI-generated
   draft** dialog (copy/regenerate/stop/dismiss/Use as comment draft; fills the
@@ -124,11 +133,13 @@ comment threads, and use a dedicated AI chat in Messages.
   `test_ai_desktop_ui` (QML draft dialog, per-post AI thread conversation and
   Messages AI chat streaming/context/insert/clear behavior) plus
   `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py` primary
-  <-> desktop and two-desktop AI sync integration checks. Comment-thread AI
-  conversation/prompt/context/history tests cover `comment_chat`, per-post
-  storage isolation/bounds and draft-only insertion.
-- **Follow-up:** optional server-hosted provider mode and richer
-  provider-specific options. By default the Node/shared layer does not persist
+  <-> desktop and two-desktop AI sync integration checks. Provider option tests
+  cover validation, storage/status/API/sync roundtrips, presets, request JSON
+  options and system-message serialization for plain and chat tasks.
+  Comment-thread AI conversation/prompt/context/history tests cover
+  `comment_chat`, per-post storage isolation/bounds and draft-only insertion.
+- **Follow-up:** optional server-hosted provider mode. By default the
+  Node/shared layer does not persist
   AI chat or per-post thread history server-side; Web UI history is
   browser-local and desktop/Android history is device-local mode-0600.
   Optional encrypted own-device sync (off by default via `sync_enabled` on

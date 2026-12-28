@@ -143,6 +143,10 @@ QJsonObject configSyncFields(const ai::AiConfig &config)
                QString::fromStdString(config.endpoint).trimmed());
     out.insert(QStringLiteral("model"),
                QString::fromStdString(config.model).trimmed());
+    out.insert(QStringLiteral("temperature"), config.temperature);
+    out.insert(QStringLiteral("top_p"), config.top_p);
+    out.insert(QStringLiteral("system_prompt"),
+               QString::fromStdString(config.system_prompt).trimmed());
     out.insert(QStringLiteral("timeout_ms"), config.timeout_ms);
     out.insert(QStringLiteral("max_context_chars"), config.max_context_chars);
     out.insert(QStringLiteral("max_history_messages"),
@@ -184,6 +188,27 @@ bool applyConfigSyncFields(const QJsonObject &cfg, const ai::AiConfig &current,
     if (cfg.contains(QStringLiteral("model")))
         out.model =
             cfg.value(QStringLiteral("model")).toString().trimmed().toStdString();
+    if (cfg.contains(QStringLiteral("temperature"))) {
+        if (!cfg.value(QStringLiteral("temperature")).isDouble()) {
+            error = QStringLiteral("AI temperature must be a number");
+            return false;
+        }
+        out.temperature =
+            cfg.value(QStringLiteral("temperature")).toDouble();
+    }
+    if (cfg.contains(QStringLiteral("top_p"))) {
+        if (!cfg.value(QStringLiteral("top_p")).isDouble()) {
+            error = QStringLiteral("AI top_p must be a number");
+            return false;
+        }
+        out.top_p = cfg.value(QStringLiteral("top_p")).toDouble();
+    }
+    if (cfg.contains(QStringLiteral("system_prompt")))
+        out.system_prompt =
+            cfg.value(QStringLiteral("system_prompt"))
+                .toString()
+                .trimmed()
+                .toStdString();
     if (cfg.contains(QStringLiteral("timeout_ms")))
         out.timeout_ms =
             cfg.value(QStringLiteral("timeout_ms")).toInt(out.timeout_ms);
@@ -417,6 +442,11 @@ QString AiService::model() const
     return QString::fromStdString(m_config.model);
 }
 
+QString AiService::systemPrompt() const
+{
+    return QString::fromStdString(m_config.system_prompt);
+}
+
 bool AiService::ready() const
 {
     return ai::aiConfigReady(m_config);
@@ -435,6 +465,21 @@ bool AiService::saveConfig(bool enabled, bool allowRemote,
                            int timeoutMs, int maxOutputTokens,
                            int maxContextChars, int maxRate, QString &error)
 {
+    return saveConfig(enabled, allowRemote, endpointIn, modelIn, apiKey,
+                      clearApiKey, timeoutMs, maxOutputTokens, maxContextChars,
+                      maxRate, m_config.temperature, m_config.top_p,
+                      QString::fromStdString(m_config.system_prompt),
+                      m_config.max_history_messages, error);
+}
+
+bool AiService::saveConfig(bool enabled, bool allowRemote,
+                           const QString &endpointIn, const QString &modelIn,
+                           const QString &apiKey, bool clearApiKey,
+                           int timeoutMs, int maxOutputTokens,
+                           int maxContextChars, int maxRate, double temperature,
+                           double topP, const QString &systemPrompt,
+                           int maxHistoryMessages, QString &error)
+{
     error.clear();
     ai::AiConfig next = m_config;
     next.enabled = enabled;
@@ -445,9 +490,13 @@ bool AiService::saveConfig(bool enabled, bool allowRemote,
         next.api_key.clear();
     else if (!apiKey.isEmpty())
         next.api_key = apiKey.toStdString();
+    next.temperature = temperature;
+    next.top_p = topP;
+    next.system_prompt = systemPrompt.trimmed().toStdString();
     next.timeout_ms = timeoutMs;
     next.max_output_tokens = maxOutputTokens;
     next.max_context_chars = maxContextChars;
+    next.max_history_messages = maxHistoryMessages;
     next.max_requests_per_minute = maxRate;
     std::string verr;
     if (!ai::validateAiConfig(next, verr)) {

@@ -23,6 +23,24 @@ Item {
     property string aiMaxOutputDraft: "512"
     property string aiMaxContextDraft: "12000"
     property string aiRateDraft: "20"
+    property string aiMaxHistoryDraft: "20"
+    property string aiTemperatureDraft: "0.2"
+    property string aiTopPDraft: "1.0"
+    property string aiSystemPromptDraft: ""
+    readonly property var aiProviderPresetLabels: [
+        "Provider preset…",
+        "Ollama (localhost:11434)",
+        "llama.cpp (localhost:8080)",
+        "LM Studio (localhost:1234)",
+        "vLLM (localhost:8000)"
+    ]
+    readonly property var aiProviderPresetUrls: [
+        "",
+        "http://127.0.0.1:11434/v1",
+        "http://127.0.0.1:8080/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://127.0.0.1:8000/v1"
+    ]
     readonly property var policyNames: ["Anyone", "Nobody", "Followers", "Following", "Followers + Following", "Friends"]
     readonly property var policyValues: ["anyone", "nobody", "followers", "following", "followers+following", "friends"]
     readonly property var channelCacheValues: [50, 100, 200, 500]
@@ -324,6 +342,10 @@ Item {
         aiMaxOutputDraft = String(app.aiMaxOutputTokens);
         aiMaxContextDraft = String(app.aiMaxContextChars);
         aiRateDraft = String(app.aiMaxRequestsPerMinute);
+        aiMaxHistoryDraft = String(app.aiMaxHistoryMessages);
+        aiTemperatureDraft = String(app.aiTemperature);
+        aiTopPDraft = String(app.aiTopP);
+        aiSystemPromptDraft = app.aiSystemPrompt;
         if (aiApiKeyField)
             aiApiKeyField.text = "";
     }
@@ -338,6 +360,16 @@ Item {
         return Math.max(min, Math.min(max, Math.round(n)));
     }
 
+    function floatOr(raw, fallback, min, max) {
+        var s = String(raw || "").trim();
+        if (s.length === 0)
+            return fallback;
+        var n = Number(s);
+        if (!isFinite(n))
+            return fallback;
+        return Math.max(min, Math.min(max, n));
+    }
+
     function saveAiDraft() {
         var ok = app.saveAiConfig(
             root.aiEnabledDraft,
@@ -349,7 +381,11 @@ Item {
             root.intOr(root.aiTimeoutDraft, 30000, 1000, 300000),
             root.intOr(root.aiMaxOutputDraft, 512, 1, 8192),
             root.intOr(root.aiMaxContextDraft, 12000, 500, 200000),
-            root.intOr(root.aiRateDraft, 20, 1, 600));
+            root.intOr(root.aiRateDraft, 20, 1, 600),
+            root.floatOr(root.aiTemperatureDraft, 0.2, 0.0, 2.0),
+            root.floatOr(root.aiTopPDraft, 1.0, 0.0, 1.0),
+            root.aiSystemPromptDraft.substring(0, 4000).trim(),
+            root.intOr(root.aiMaxHistoryDraft, 20, 0, 200));
         if (ok) {
             aiApiKeyField.text = "";
             root.syncAiDraftFromApp();
@@ -1583,6 +1619,23 @@ Item {
                         columnSpacing: 12
                         rowSpacing: 8
                         Text {
+                            text: "Provider preset"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        ComboBox {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            model: root.aiProviderPresetLabels
+                            Accessible.role: Accessible.ComboBox
+                            Accessible.name: "Fill AI provider endpoint from a local preset"
+                            onActivated: function(index) {
+                                var url = root.aiProviderPresetUrls[index] || "";
+                                if (url.length > 0)
+                                    root.aiEndpointDraft = url;
+                            }
+                        }
+                        Text {
                             text: "Provider endpoint"
                             color: theme.text
                             font.pixelSize: 12
@@ -1728,6 +1781,89 @@ Item {
                                     root.aiRateDraft = text;
                             }
                         }
+                        Text {
+                            text: "Max history messages"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "20"
+                            accessibleName: "AI maximum history messages"
+                            text: root.aiMaxHistoryDraft
+                            onTextChanged: {
+                                if (root.aiMaxHistoryDraft !== text)
+                                    root.aiMaxHistoryDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Temperature (0–2)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "0.2"
+                            accessibleName: "AI sampling temperature"
+                            text: root.aiTemperatureDraft
+                            onTextChanged: {
+                                if (root.aiTemperatureDraft !== text)
+                                    root.aiTemperatureDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Top-p (0–1)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "1.0"
+                            accessibleName: "AI nucleus sampling top-p"
+                            text: root.aiTopPDraft
+                            onTextChanged: {
+                                if (root.aiTopPDraft !== text)
+                                    root.aiTopPDraft = text;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Custom system instructions (optional)"
+                        color: theme.text
+                        font.pixelSize: 12
+                    }
+                    TextArea {
+                        id: aiSystemPromptArea
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        Layout.preferredHeight: 90
+                        text: root.aiSystemPromptDraft
+                        color: theme.text
+                        selectionColor: theme.accent
+                        selectByMouse: true
+                        wrapMode: TextArea.Wrap
+                        font.pixelSize: 12
+                        Accessible.role: Accessible.EditableText
+                        Accessible.name: "AI custom system instructions"
+                        onTextChanged: {
+                            var bounded = text.length > 4000 ? text.substring(0, 4000) : text;
+                            if (root.aiSystemPromptDraft !== bounded)
+                                root.aiSystemPromptDraft = bounded;
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Optional instructions are appended to the fixed local-first safety rules and still use only explicit request context. They are non-secret and sync with AI settings only when sync is enabled."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
                     }
                     RowLayout {
                         Layout.fillWidth: true

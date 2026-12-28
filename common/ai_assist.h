@@ -19,6 +19,9 @@ struct AiConfig {
     std::string endpoint;  /* OpenAI-compatible base URL or /chat/completions */
     std::string model;
     std::string api_key;
+    double temperature = 0.2; /* 0.0..2.0 */
+    double top_p = 1.0;       /* 0.0..1.0 */
+    std::string system_prompt; /* optional local user instructions (<=4000) */
     int timeout_ms = 30000;
     int max_context_chars = 12000;
     int max_history_messages = 20;

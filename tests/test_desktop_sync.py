@@ -307,6 +307,9 @@ def run_ai_sync(p2ppd, desktop, root):
             "endpoint": "http://127.0.0.1:11434/v1",
             "model": "desktop-model",
             "api_key": "sk-desktop-a-secret",
+            "temperature": 0.55,
+            "top_p": 0.85,
+            "system_prompt": "DESKTOP_SYNC_INSTRUCTIONS",
             "timeout_ms": 15000,
             "max_context_chars": 6000,
             "max_history_messages": 20,
@@ -348,7 +351,8 @@ def run_ai_sync(p2ppd, desktop, root):
             text = server_ai_state.read_text(encoding="utf-8")
             if ("desktop synced chat" in text and
                     "desktop synced thread" in text and
-                    "desktop-model" in text):
+                    "desktop-model" in text and
+                    "DESKTOP_SYNC_INSTRUCTIONS" in text):
                 return text
             return None
 
@@ -365,10 +369,14 @@ def run_ai_sync(p2ppd, desktop, root):
         status, cfg = server.get("/api/ai/config")
         check(status == 200 and
               cfg.get("ai", {}).get("model") == "desktop-model" and
+              cfg.get("ai", {}).get("temperature") == 0.55 and
+              cfg.get("ai", {}).get("top_p") == 0.85 and
+              cfg.get("ai", {}).get("system_prompt") ==
+                  "DESKTOP_SYNC_INSTRUCTIONS" and
               cfg.get("ai", {}).get("max_requests_per_minute") == 10 and
               cfg.get("ai", {}).get("has_api_key") is True and
               cfg.get("ai", {}).get("sync_enabled") is True,
-              "primary applies synced non-secret AI config while preserving its local key")
+              "primary applies synced non-secret AI config/options while preserving its local key")
         primary_cfg_file = server.data_dir / "ai_config.json"
         check("sk-primary-secret" in primary_cfg_file.read_text(encoding="utf-8") and
               "sk-desktop-a-secret" not in primary_cfg_file.read_text(encoding="utf-8"),
@@ -403,7 +411,8 @@ def run_ai_sync(p2ppd, desktop, root):
             cfg_text = cfg_file.read_text(encoding="utf-8")
             if ("desktop synced chat" in chat_text and
                     "desktop synced thread" in thread_text and
-                    "desktop-model" in cfg_text):
+                    "desktop-model" in cfg_text and
+                    "DESKTOP_SYNC_INSTRUCTIONS" in cfg_text):
                 return cfg_text
             return None
 

@@ -725,6 +725,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-allow-remote"> Allow remote HTTPS provider (consent to send selected context off-device)</label>
       <label class="check" style="margin-top:6px"><input type="checkbox" id="ai-sync-enabled"> Enable encrypted own-device AI settings/history sync (API key never syncs)</label>
       <div class="form-row" style="margin-top:10px">
+        <select id="ai-provider-preset" aria-label="AI provider preset">
+          <option value="">Provider preset…</option>
+          <option value="http://127.0.0.1:11434/v1">Ollama (localhost:11434)</option>
+          <option value="http://127.0.0.1:8080/v1">llama.cpp (localhost:8080)</option>
+          <option value="http://127.0.0.1:1234/v1">LM Studio (localhost:1234)</option>
+          <option value="http://127.0.0.1:8000/v1">vLLM (localhost:8000)</option>
+        </select>
         <input id="ai-endpoint" placeholder="http://127.0.0.1:11434/v1 or https://…" style="min-width:260px" aria-label="AI provider endpoint">
         <input id="ai-model" placeholder="Model name (e.g. llama3.2)" aria-label="AI model name">
       </div>
@@ -738,7 +745,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         <input id="ai-max-output" type="number" min="1" max="8192" step="1" placeholder="Max output tokens" style="max-width:150px" aria-label="AI maximum output tokens">
         <input id="ai-max-context" type="number" min="500" max="200000" step="500" placeholder="Max context chars" style="max-width:150px" aria-label="AI maximum context characters">
         <input id="ai-rate" type="number" min="1" max="600" step="1" placeholder="Requests/min" style="max-width:120px" aria-label="AI maximum requests per minute">
+        <input id="ai-max-history" type="number" min="0" max="200" step="1" placeholder="Max history messages" style="max-width:150px" aria-label="AI maximum history messages">
+        <input id="ai-temperature" type="number" min="0" max="2" step="0.1" placeholder="Temperature" style="max-width:120px" aria-label="AI sampling temperature">
+        <input id="ai-top-p" type="number" min="0" max="1" step="0.05" placeholder="Top-p" style="max-width:100px" aria-label="AI nucleus sampling top-p">
+      </div>
+      <div style="margin-top:8px">
+        <textarea id="ai-system-prompt" rows="3" maxlength="4000" style="width:100%" placeholder="Custom system instructions (optional; appended to fixed local-first safety rules)" aria-label="AI custom system instructions"></textarea>
+      </div>
+      <div class="form-row" style="margin-top:8px">
         <button class="btn primary small" data-action="save-ai-config">Save AI settings</button>
+        <span class="hint">Optional instructions cannot override the fixed local-first safety/privacy rules; API keys are never returned or synced.</span>
       </div>
       <div id="ai-ready-status" class="hint" style="margin-top:8px"></div>
     </div>
@@ -1703,6 +1719,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     setVal("ai-max-output", aiConfigData.max_output_tokens, 512);
     setVal("ai-max-context", aiConfigData.max_context_chars, 12000);
     setVal("ai-rate", aiConfigData.max_requests_per_minute, 20);
+    setVal("ai-max-history", aiConfigData.max_history_messages, 20);
+    setVal("ai-temperature", aiConfigData.temperature, 0.2);
+    setVal("ai-top-p", aiConfigData.top_p, 1.0);
+    setVal("ai-system-prompt", aiConfigData.system_prompt, "");
     const keyStatus = $("ai-key-status");
     if (keyStatus)
       keyStatus.textContent = aiConfigData.has_api_key
@@ -5130,15 +5150,26 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         if (!Number.isFinite(n)) return fallback;
         return Math.max(min, Math.min(max, Math.round(n)));
       };
+      const flt = function (id, fallback, min, max) {
+        const raw = (($(id) && $(id).value) || "").trim();
+        if (raw === "") return fallback;
+        const n = Number(raw);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+      };
       const body = {
         enabled: !!($("ai-enabled") && $("ai-enabled").checked),
         allow_remote: !!($("ai-allow-remote") && $("ai-allow-remote").checked),
         sync_enabled: !!($("ai-sync-enabled") && $("ai-sync-enabled").checked),
         endpoint: (($("ai-endpoint") && $("ai-endpoint").value) || "").trim(),
         model: (($("ai-model") && $("ai-model").value) || "").trim(),
+        system_prompt: (($("ai-system-prompt") && $("ai-system-prompt").value) || "").trim().slice(0, 4000),
+        temperature: flt("ai-temperature", 0.2, 0.0, 2.0),
+        top_p: flt("ai-top-p", 1.0, 0.0, 1.0),
         timeout_ms: num("ai-timeout", 30000, 1000, 300000),
         max_output_tokens: num("ai-max-output", 512, 1, 8192),
         max_context_chars: num("ai-max-context", 12000, 500, 200000),
+        max_history_messages: num("ai-max-history", 20, 0, 200),
         max_requests_per_minute: num("ai-rate", 20, 1, 600)
       };
       const keyInput = $("ai-api-key");
@@ -5766,6 +5797,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
   }, { passive: false });
   document.addEventListener("change", function (ev) {
+    if (ev.target && ev.target.id === "ai-provider-preset") {
+      const url = ev.target.value || "";
+      if (url && $("ai-endpoint")) $("ai-endpoint").value = url;
+      return;
+    }
     if (ev.target && ev.target.classList &&
         ev.target.classList.contains("ai-context-check"))
       updateAiContextSelection();

@@ -292,9 +292,20 @@ int main(int argc, char **argv)
                           QStringLiteral("m"), QString(), false, 30000, 512,
                           12000, 20, err),
           "remote HTTP provider rejected without explicit consent");
+    check(!svc.saveConfig(true, false, endpoint, QStringLiteral("stream-model"),
+                          secret, false, 30000, 512, 12000, 20, 2.5, 1.0,
+                          QString(), 20, err),
+          "invalid AI temperature rejected by service");
     check(svc.saveConfig(true, false, endpoint, QStringLiteral("stream-model"),
-                         secret, false, 30000, 512, 12000, 20, err),
-          "local provider config saved");
+                         secret, false, 30000, 512, 12000, 20, 0.65, 0.8,
+                         QStringLiteral("DESKTOP_CUSTOM_INSTRUCTIONS"), 12,
+                         err),
+          "local provider config with options saved");
+    check(svc.temperature() == 0.65 && svc.topP() == 0.8 &&
+              svc.systemPrompt() ==
+                  QStringLiteral("DESKTOP_CUSTOM_INSTRUCTIONS") &&
+              svc.maxHistoryMessages() == 12,
+          "AI provider options exposed by service");
     const QString configPath = dir.path() + QStringLiteral("/ai_config.json");
     check(fileMode(configPath) == 0600,
           "ai_config.json stored mode 0600");
@@ -307,8 +318,13 @@ int main(int argc, char **argv)
     status = svc.status();
     check(!status.contains(QStringLiteral("api_key")) &&
               status.value(QStringLiteral("has_api_key")).toBool() &&
-              status.value(QStringLiteral("ready")).toBool(),
-          "safe status reports has_api_key/ready without key");
+              status.value(QStringLiteral("ready")).toBool() &&
+              status.value(QStringLiteral("temperature")).toDouble() == 0.65 &&
+              status.value(QStringLiteral("top_p")).toDouble() == 0.8 &&
+              status.value(QStringLiteral("system_prompt")).toString() ==
+                  QStringLiteral("DESKTOP_CUSTOM_INSTRUCTIONS") &&
+              status.value(QStringLiteral("max_history_messages")).toInt() == 12,
+          "safe status reports options/has_api_key/ready without key");
     {
         AiService reloaded(dir.path());
         check(reloaded.ready() && reloaded.hasApiKey(),
@@ -387,8 +403,10 @@ int main(int argc, char **argv)
               "Authorization header carries device-local API key");
         check(req.body.value(QStringLiteral("model")).toString() ==
                   QStringLiteral("stream-model") &&
-                  req.body.value(QStringLiteral("stream")).toBool(),
-              "provider request uses selected model and stream=true");
+                  req.body.value(QStringLiteral("stream")).toBool() &&
+                  req.body.value(QStringLiteral("temperature")).toDouble() == 0.65 &&
+                  req.body.value(QStringLiteral("top_p")).toDouble() == 0.8,
+              "provider request uses selected model/stream/options");
         const QString bodyText = QString::fromUtf8(
             QJsonDocument(req.body).toJson(QJsonDocument::Compact));
         check(!bodyText.contains(secret),
@@ -591,10 +609,12 @@ int main(int argc, char **argv)
                   obj.value(QStringLiteral("threads")).isObject() &&
                   exported.contains(QStringLiteral("local chat alpha")) &&
                   exported.contains(QStringLiteral("local thread alpha")) &&
+                  exported.contains(QStringLiteral("DESKTOP_CUSTOM_INSTRUCTIONS")) &&
+                  exported.contains(QStringLiteral("\"temperature\":0.65")) &&
                   !exported.contains(QStringLiteral("api_key")) &&
                   !exported.contains(QStringLiteral("sync_enabled")) &&
                   !exported.contains(secret),
-              "AI sync state exports non-secret config and bounded histories without API key");
+              "AI sync state exports non-secret config/options and bounded histories without API key");
     }
     const qint64 future = QDateTime::currentSecsSinceEpoch() + 1000;
     QJsonObject remote;
@@ -606,6 +626,10 @@ int main(int argc, char **argv)
     rcfg.insert(QStringLiteral("endpoint"),
                 QStringLiteral("http://127.0.0.1:9999/v1"));
     rcfg.insert(QStringLiteral("model"), QStringLiteral("synced-model"));
+    rcfg.insert(QStringLiteral("temperature"), 1.1);
+    rcfg.insert(QStringLiteral("top_p"), 0.75);
+    rcfg.insert(QStringLiteral("system_prompt"),
+                QStringLiteral("SYNCED_INSTRUCTIONS"));
     rcfg.insert(QStringLiteral("timeout_ms"), 12000);
     rcfg.insert(QStringLiteral("max_context_chars"), 3000);
     rcfg.insert(QStringLiteral("max_history_messages"), 7);
@@ -636,13 +660,16 @@ int main(int argc, char **argv)
               syncChanged,
           "valid AI sync state applies remote config and histories");
     check(svc.model() == QStringLiteral("synced-model") &&
+              svc.temperature() == 1.1 && svc.topP() == 0.75 &&
+              svc.systemPrompt() == QStringLiteral("SYNCED_INSTRUCTIONS") &&
+              svc.maxHistoryMessages() == 7 &&
               svc.timeoutMs() == 12000 &&
               svc.maxRequestsPerMinute() == 5 &&
               svc.hasApiKey() && svc.syncEnabled() &&
               svc.chatHistoryJson().contains(QStringLiteral("synced chat")) &&
               svc.threadHistoryJson(postA).contains(
                   QStringLiteral("synced answer")),
-          "AI sync applies config/histories while preserving local key and sync opt-in");
+          "AI sync applies config/options/histories while preserving local key and sync opt-in");
     {
         QFile f(configPath);
         check(f.open(QIODevice::ReadOnly) &&

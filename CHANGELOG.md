@@ -131,13 +131,23 @@ recommends upgrading when the latest published version is newer.
     while opted in in mode-0600 `ai_sync_state.json` and clears it when sync is
     disabled. Settings exposes the toggle, and synced history reloads open AI
     UIs.
+  - Added richer provider options across shared config, Node API/Web UI and
+    desktop/Android Settings/AiService: local provider presets (Ollama,
+    llama.cpp, LM Studio, vLLM), editable `max_history_messages`,
+    `temperature` (0–2), `top_p` (0–1) and a bounded non-secret custom
+    `system_prompt` appended to the fixed local-first safety rules. Options are
+    validated, returned in write-only status (never API keys), included in
+    opt-in own-device config sync and sent in provider request JSON; plain
+    post/comment tasks now include their system instructions in the request
+    messages as well. Added tests for validation, roundtrips, sync, presets,
+    request JSON and system-message serialization.
   - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
     streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
-    `test_ai_desktop_service` Qt network/config/history/AI-sync merge checks,
+    `test_ai_desktop_service` Qt network/config/history/AI-sync/merge checks,
     `test_ai_desktop_ui` QML AI dialog/chat/context-picker/thread-chat checks,
     `test_ai_desktop.py` static wiring checks and `test_desktop_sync.py`
     primary/desktop and two-desktop AI sync integration checks. Optional
-    server-hosted provider mode and richer provider options remain follow-ups.
+    server-hosted provider mode remains a follow-up.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

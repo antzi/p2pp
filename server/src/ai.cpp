@@ -63,6 +63,9 @@ std::string aiConfigSyncFieldsJson(const ai::AiConfig &config)
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"endpoint\":" << quote(trimCopy(config.endpoint))
         << ",\"model\":" << quote(trimCopy(config.model))
+        << ",\"temperature\":" << config.temperature
+        << ",\"top_p\":" << config.top_p
+        << ",\"system_prompt\":" << quote(trimCopy(config.system_prompt))
         << ",\"timeout_ms\":" << config.timeout_ms
         << ",\"max_context_chars\":" << config.max_context_chars
         << ",\"max_history_messages\":" << config.max_history_messages
@@ -85,6 +88,22 @@ bool applyAiConfigSyncFields(const peeria::json::Value &cfg,
         out.endpoint = trimCopy(cfg.getString("endpoint", out.endpoint));
     if (cfg.has("model"))
         out.model = trimCopy(cfg.getString("model", out.model));
+    if (const peeria::json::Value *tv = cfg.get("temperature")) {
+        if (!tv->isNumber()) {
+            error = "AI temperature must be a number";
+            return false;
+        }
+        out.temperature = tv->number;
+    }
+    if (const peeria::json::Value *tv = cfg.get("top_p")) {
+        if (!tv->isNumber()) {
+            error = "AI top_p must be a number";
+            return false;
+        }
+        out.top_p = tv->number;
+    }
+    if (cfg.has("system_prompt"))
+        out.system_prompt = trimCopy(cfg.getString("system_prompt", out.system_prompt));
     if (cfg.has("timeout_ms"))
         out.timeout_ms = static_cast<int>(
             cfg.getInt("timeout_ms", out.timeout_ms));
@@ -663,6 +682,23 @@ bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
         next.endpoint = trimCopy(root.getString("endpoint", next.endpoint));
     if (root.has("model"))
         next.model = trimCopy(root.getString("model", next.model));
+    if (root.has("system_prompt"))
+        next.system_prompt =
+            trimCopy(root.getString("system_prompt", next.system_prompt));
+    if (const peeria::json::Value *v = root.get("temperature")) {
+        if (!v->isNumber()) {
+            error = "AI temperature must be a number";
+            return false;
+        }
+        next.temperature = v->number;
+    }
+    if (const peeria::json::Value *v = root.get("top_p")) {
+        if (!v->isNumber()) {
+            error = "AI top_p must be a number";
+            return false;
+        }
+        next.top_p = v->number;
+    }
     if (root.has("timeout_ms"))
         next.timeout_ms = static_cast<int>(
             root.getInt("timeout_ms", next.timeout_ms));

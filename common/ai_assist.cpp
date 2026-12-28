@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <sstream>
 
@@ -28,6 +29,24 @@ bool hasControlChars(const std::string &text)
         if (c < 0x20 || c == 0x7f)
             return true;
     return false;
+}
+
+bool hasUnsafePromptChars(const std::string &text)
+{
+    for (unsigned char c : text) {
+        if (c == '\n' || c == '\r' || c == '\t')
+            continue;
+        if (c < 0x20 || c == 0x7f)
+            return true;
+    }
+    return false;
+}
+
+std::string formatJsonNumber(double value)
+{
+    std::ostringstream out;
+    out << value;
+    return out.str();
 }
 
 bool isLoopbackHost(const std::string &host_in)
@@ -123,6 +142,21 @@ bool validateAiConfig(const AiConfig &config, std::string &error)
         error = "AI API key is invalid";
         return false;
     }
+    if (!std::isfinite(config.temperature) || config.temperature < 0.0 ||
+        config.temperature > 2.0) {
+        error = "AI temperature must be between 0.0 and 2.0";
+        return false;
+    }
+    if (!std::isfinite(config.top_p) || config.top_p < 0.0 ||
+        config.top_p > 1.0) {
+        error = "AI top_p must be between 0.0 and 1.0";
+        return false;
+    }
+    if (config.system_prompt.size() > 4000 ||
+        hasUnsafePromptChars(config.system_prompt)) {
+        error = "AI system_prompt is invalid (max 4000 characters; control characters are not allowed)";
+        return false;
+    }
     const std::string endpoint = trim(config.endpoint);
     if (endpoint.empty()) {
         if (config.enabled) {
@@ -176,6 +210,21 @@ bool parseAiConfigJson(const std::string &raw, AiConfig &out, std::string &error
     out.endpoint = trim(root.getString("endpoint", out.endpoint));
     out.model = trim(root.getString("model", out.model));
     out.api_key = root.getString("api_key", out.api_key);
+    out.system_prompt = trim(root.getString("system_prompt", out.system_prompt));
+    if (const json::Value *v = root.get("temperature")) {
+        if (!v->isNumber()) {
+            error = "AI temperature must be a number";
+            return false;
+        }
+        out.temperature = v->number;
+    }
+    if (const json::Value *v = root.get("top_p")) {
+        if (!v->isNumber()) {
+            error = "AI top_p must be a number";
+            return false;
+        }
+        out.top_p = v->number;
+    }
     out.timeout_ms = static_cast<int>(root.getInt("timeout_ms", out.timeout_ms));
     out.max_context_chars = static_cast<int>(
         root.getInt("max_context_chars", out.max_context_chars));
@@ -197,6 +246,9 @@ std::string aiConfigToStorageJson(const AiConfig &config)
         << ",\"endpoint\":" << jsonString(trim(config.endpoint))
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"api_key\":" << jsonString(config.api_key)
+        << ",\"temperature\":" << formatJsonNumber(config.temperature)
+        << ",\"top_p\":" << formatJsonNumber(config.top_p)
+        << ",\"system_prompt\":" << jsonString(trim(config.system_prompt))
         << ",\"timeout_ms\":" << config.timeout_ms
         << ",\"max_context_chars\":" << config.max_context_chars
         << ",\"max_history_messages\":" << config.max_history_messages
@@ -224,6 +276,9 @@ std::string aiConfigStatusJson(const AiConfig &config)
         << ",\"model\":" << jsonString(trim(config.model))
         << ",\"has_api_key\":" << (!config.api_key.empty() ? "true" : "false")
         << ",\"ready\":" << (ready ? "true" : "false")
+        << ",\"temperature\":" << formatJsonNumber(config.temperature)
+        << ",\"top_p\":" << formatJsonNumber(config.top_p)
+        << ",\"system_prompt\":" << jsonString(trim(config.system_prompt))
         << ",\"timeout_ms\":" << config.timeout_ms
         << ",\"max_context_chars\":" << config.max_context_chars
         << ",\"max_history_messages\":" << config.max_history_messages
@@ -356,13 +411,20 @@ bool buildAiPrompt(const AiPromptInput &input, const AiConfig &config,
         error = config_error;
         return false;
     }
-    const std::string base_system =
+    std::string base_system =
         "You are Peeria's local AI assistant. Work only from the explicit "
         "context supplied in this request. Never invent facts, never reveal or "
         "request credentials or keys, never include unrelated private data, "
         "never claim to be the original author, and never publish anything. "
         "All output is an AI-generated draft that the user must review before "
         "using.";
+    if (!trim(config.system_prompt).empty()) {
+        base_system +=
+            "\n\nAdditional user-configured instructions (must not override "
+            "the safety/privacy rules above and must still use only explicit "
+            "context):\n";
+        base_system += trim(config.system_prompt);
+    }
 
     std::string context;
     auto addContext = [&](const std::string &value) {
@@ -597,9 +659,13 @@ std::string buildAiChatRequestJson(const AiConfig &config,
     setString("model", trim(config.model));
     setBool("stream", true);
     setNum("max_tokens", config.max_output_tokens);
-    setNum("temperature", 0.2);
+    setNum("temperature", config.temperature);
+    setNum("top_p", config.top_p);
     json::Value messages;
     messages.type = json::Type::Array;
+    if (!trim(prompt.system).empty() &&
+        (prompt.messages.empty() || prompt.messages.front().role != "system"))
+        addMessageJson(messages, "system", prompt.system);
     for (const AiMessage &m : prompt.messages)
         addMessageJson(messages, m.role, m.content);
     root.object["messages"] = std::move(messages);

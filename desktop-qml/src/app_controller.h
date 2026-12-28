@@ -111,6 +111,10 @@ class AppController : public QObject {
     Q_PROPERTY(QString aiModel READ aiModel NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiHasApiKey READ aiHasApiKey NOTIFY aiConfigChanged)
     Q_PROPERTY(bool aiReady READ aiReady NOTIFY aiConfigChanged)
+    Q_PROPERTY(double aiTemperature READ aiTemperature NOTIFY aiConfigChanged)
+    Q_PROPERTY(double aiTopP READ aiTopP NOTIFY aiConfigChanged)
+    Q_PROPERTY(QString aiSystemPrompt READ aiSystemPrompt NOTIFY aiConfigChanged)
+    Q_PROPERTY(int aiMaxHistoryMessages READ aiMaxHistoryMessages NOTIFY aiConfigChanged)
     Q_PROPERTY(int aiTimeoutMs READ aiTimeoutMs NOTIFY aiConfigChanged)
     Q_PROPERTY(int aiMaxOutputTokens READ aiMaxOutputTokens NOTIFY aiConfigChanged)
     Q_PROPERTY(int aiMaxContextChars READ aiMaxContextChars NOTIFY aiConfigChanged)
@@ -215,6 +219,10 @@ public:
     QString aiModel() const;
     bool aiHasApiKey() const;
     bool aiReady() const;
+    double aiTemperature() const;
+    double aiTopP() const;
+    QString aiSystemPrompt() const;
+    int aiMaxHistoryMessages() const;
     int aiTimeoutMs() const;
     int aiMaxOutputTokens() const;
     int aiMaxContextChars() const;
@@ -405,7 +413,10 @@ public:
                                   const QString &endpoint, const QString &model,
                                   const QString &apiKey, bool clearApiKey,
                                   int timeoutMs, int maxOutputTokens,
-                                  int maxContextChars, int maxRate);
+                                  int maxContextChars, int maxRate,
+                                  double temperature, double topP,
+                                  const QString &systemPrompt,
+                                  int maxHistoryMessages);
     Q_INVOKABLE bool clearAiApiKey();
     Q_INVOKABLE bool setAiSyncEnabled(bool enabled);
     Q_INVOKABLE QVariantMap aiStartTask(const QString &task,

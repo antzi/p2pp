@@ -190,9 +190,12 @@ def main() -> int:
         status, res = node.api("GET", "/api/ai/config")
         check(status == 200 and res.get("ai", {}).get("enabled") is False and
               res["ai"].get("sync_enabled") is False and
+              res["ai"].get("temperature") == 0.2 and
+              res["ai"].get("top_p") == 1.0 and
+              res["ai"].get("system_prompt") == "" and
               res["ai"].get("has_api_key") is False and
               res["ai"].get("ready") is False,
-              "AI config defaults off with no key and sync disabled")
+              "AI config defaults off with no key, sync disabled and provider option defaults")
 
         status, raw = node.api("POST", "/api/ai/chat", {
             "task": "summarize_post", "post_id": post_one
@@ -209,30 +212,42 @@ def main() -> int:
             "endpoint": base_endpoint,
             "model": "stream-model",
             "api_key": SECRET,
+            "temperature": 0.35,
+            "top_p": 0.9,
+            "system_prompt": "UNIQUE_CUSTOM_INSTRUCTIONS",
             "timeout_ms": 5000,
             "max_output_tokens": 256,
             "max_context_chars": 4000,
+            "max_history_messages": 12,
             "max_requests_per_minute": 20,
         })
         check(status == 200 and res.get("ai", {}).get("enabled") is True and
               res["ai"].get("sync_enabled") is True and
+              res["ai"].get("temperature") == 0.35 and
+              res["ai"].get("top_p") == 0.9 and
+              res["ai"].get("system_prompt") == "UNIQUE_CUSTOM_INSTRUCTIONS" and
+              res["ai"].get("max_history_messages") == 12 and
               res["ai"].get("has_api_key") is True and res["ai"].get("ready") is True,
-              "AI config enables local loopback provider and opt-in sync flag")
+              "AI config enables local provider, sync flag and provider options")
         check(SECRET not in json.dumps(res),
               "AI config response never returns the API key")
         cfg_path = node.dir / "ai_config.json"
         check(cfg_path.is_file() and
               stat.S_IMODE(cfg_path.stat().st_mode) == 0o600 and
               SECRET in cfg_path.read_text() and
-              '"sync_enabled":true' in cfg_path.read_text(),
-              "AI config persisted mode 0600 with device-local key and sync flag")
+              '"sync_enabled":true' in cfg_path.read_text() and
+              '"temperature":0.35' in cfg_path.read_text() and
+              "UNIQUE_CUSTOM_INSTRUCTIONS" in cfg_path.read_text(),
+              "AI config persisted mode 0600 with device-local key, sync flag and provider options")
         sync_state_path = node.dir / "ai_sync_state.json"
         check(sync_state_path.is_file() and
               stat.S_IMODE(sync_state_path.stat().st_mode) == 0o600 and
               SECRET not in sync_state_path.read_text() and
               '"config"' in sync_state_path.read_text() and
-              '"endpoint"' in sync_state_path.read_text(),
-              "opt-in AI sync state is mode 0600 and excludes the API key")
+              '"endpoint"' in sync_state_path.read_text() and
+              '"temperature":0.35' in sync_state_path.read_text() and
+              "UNIQUE_CUSTOM_INSTRUCTIONS" in sync_state_path.read_text(),
+              "opt-in AI sync state is mode 0600, excludes API key and syncs non-secret options")
         status, res = node.api("POST", "/api/ai/config", {
             "sync_enabled": False,
         })
@@ -275,6 +290,18 @@ def main() -> int:
         })
         check(status == 400, "invalid AI usage limit rejected")
         status, res = node.api("POST", "/api/ai/config", {
+            "temperature": 2.5,
+        })
+        check(status == 400, "invalid AI temperature rejected")
+        status, res = node.api("POST", "/api/ai/config", {
+            "top_p": 1.5,
+        })
+        check(status == 400, "invalid AI top_p rejected")
+        status, res = node.api("POST", "/api/ai/config", {
+            "system_prompt": "x" * 4001,
+        })
+        check(status == 400, "oversized AI system prompt rejected")
+        status, res = node.api("POST", "/api/ai/config", {
             "enabled": True, "endpoint": base_endpoint,
             "model": "stream-model", "allow_remote": False,
             "max_requests_per_minute": 20,
@@ -295,12 +322,19 @@ def main() -> int:
         req = ProviderHandler.requests[-1]
         sent = json.dumps(req["body"])
         check(req["path"] == "/v1/chat/completions" and
-              req["auth"] == "Bearer " + SECRET and
-              "UNIQUE_POST_TEXT_ONE" in sent and
+              req["auth"] == "Bearer " + SECRET,
+              "AI provider request uses completion URL and auth header")
+        check("UNIQUE_POST_TEXT_ONE" in sent and
               "OTHER_POST_TEXT_TWO" not in sent and
-              "UNIQUE_COMMENT_TEXT" not in sent and
-              SECRET not in sent,
-              "AI provider request has auth header and explicit selected post context only")
+              "UNIQUE_COMMENT_TEXT" not in sent,
+              "AI provider request has explicit selected post context only")
+        check("UNIQUE_CUSTOM_INSTRUCTIONS" in sent,
+              "AI provider request includes custom system instructions")
+        check(abs(float(req["body"].get("temperature", -1)) - 0.35) < 1e-6 and
+              abs(float(req["body"].get("top_p", -1)) - 0.9) < 1e-6,
+              "AI provider request includes configured temperature and top_p")
+        check(SECRET not in sent,
+              "AI provider request body excludes API key")
 
         ProviderHandler.requests = []
         status, raw = node.api("POST", "/api/ai/chat", {
@@ -449,6 +483,13 @@ def main() -> int:
               "payload.context_text = aiChatContextText" in html and
               "ai-sync-enabled" in html and
               "sync_enabled" in html and
+              "ai-provider-preset" in html and
+              "ai-max-history" in html and
+              "ai-temperature" in html and
+              "ai-top-p" in html and
+              "ai-system-prompt" in html and
+              "system_prompt" in html and
+              "Optional instructions cannot override" in html and
               "peeria_ai_chat_history_v1" in html and
               "AI-generated draft" in html and
               "Array.isArray(raw.requests)" in html,

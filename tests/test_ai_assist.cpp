@@ -1,5 +1,7 @@
 #include "ai_assist.h"
+#include "json.h"
 
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -46,20 +48,46 @@ int main()
     cfg.model = "mock-model";
     cfg.api_key = "sk-test-secret-123";
     cfg.sync_enabled = true;
+    cfg.temperature = 1.25;
+    cfg.top_p = 0.85;
+    cfg.system_prompt = "CUSTOM_SYSTEM_INSTRUCTION\nUse short bullets.";
     const std::string stored = aiConfigToStorageJson(cfg);
     CHECK(stored.find("sk-test-secret-123") != std::string::npos,
           "storage JSON includes device-local key");
     AiConfig parsed;
     CHECK(parseAiConfigJson(stored, parsed, err) &&
               parsed.api_key == "sk-test-secret-123" && parsed.model == "mock-model" &&
-              parsed.sync_enabled,
-          "stored config round-trips including sync_enabled");
+              parsed.sync_enabled &&
+              parsed.temperature > 1.24 && parsed.temperature < 1.26 &&
+              parsed.top_p > 0.84 && parsed.top_p < 0.86 &&
+              parsed.system_prompt == cfg.system_prompt,
+          "stored config round-trips including sync_enabled and provider options");
     const std::string status = aiConfigStatusJson(cfg);
     CHECK(status.find("sk-test-secret-123") == std::string::npos &&
               status.find("\"has_api_key\":true") != std::string::npos &&
               status.find("\"ready\":true") != std::string::npos &&
-              status.find("\"sync_enabled\":true") != std::string::npos,
-          "status JSON hides API key and exposes flags");
+              status.find("\"sync_enabled\":true") != std::string::npos &&
+              status.find("\"temperature\":1.25") != std::string::npos &&
+              status.find("\"top_p\":0.85") != std::string::npos &&
+              status.find("CUSTOM_SYSTEM_INSTRUCTION") != std::string::npos,
+          "status JSON hides API key and exposes flags/options");
+    {
+        AiConfig bad = cfg;
+        bad.temperature = 2.5;
+        CHECK(!validateAiConfig(bad, err), "temperature above 2 is rejected");
+        bad = cfg;
+        bad.top_p = -0.1;
+        CHECK(!validateAiConfig(bad, err), "top_p below 0 is rejected");
+        bad = cfg;
+        bad.system_prompt = std::string(4001, 'x');
+        CHECK(!validateAiConfig(bad, err), "oversized system_prompt is rejected");
+        bad = cfg;
+        bad.system_prompt = "bad\x01instruction";
+        CHECK(!validateAiConfig(bad, err), "control chars in system_prompt are rejected");
+    }
+    cfg.temperature = 0.2;
+    cfg.top_p = 1.0;
+    cfg.system_prompt.clear();
     CHECK(redactAiSecret("provider said sk-test-secret-123 bad", cfg.api_key) ==
               "provider said [redacted] bad",
           "secret redaction replaces key");
@@ -123,12 +151,50 @@ int main()
               prompt.messages[1].content == "first question" &&
               prompt.messages[3].content == "second question",
           "chat includes system instruction, strips client system role and keeps explicit history");
-    const std::string req = buildAiChatRequestJson(cfg, prompt);
+    cfg.temperature = 0.7;
+    cfg.top_p = 0.9;
+    cfg.system_prompt = "CUSTOM_SYSTEM_INSTRUCTION";
+    AiPrompt optionPrompt;
+    CHECK(buildAiPrompt(chat, cfg, optionPrompt, err) &&
+              optionPrompt.system.find("CUSTOM_SYSTEM_INSTRUCTION") != std::string::npos &&
+              optionPrompt.system.find("safety/privacy rules") != std::string::npos,
+          "custom system instructions are appended to fixed safety rules");
+    const std::string req = buildAiChatRequestJson(cfg, optionPrompt);
+    peeria::json::Value reqJson;
+    const bool reqParsed = peeria::json::parse(req, reqJson);
+    const peeria::json::Value *tempV = reqJson.get("temperature");
+    const peeria::json::Value *topPV = reqJson.get("top_p");
     CHECK(req.find("\"stream\":true") != std::string::npos &&
               req.find("\"model\":\"mock-model\"") != std::string::npos &&
+              reqParsed && tempV && tempV->isNumber() &&
+              std::fabs(tempV->number - 0.7) < 1e-9 &&
+              topPV && topPV->isNumber() &&
+              std::fabs(topPV->number - 0.9) < 1e-9 &&
               req.find("sk-test-secret-123") == std::string::npos &&
               req.find("second question") != std::string::npos,
-          "chat request JSON contains model/stream/messages without API key");
+          "chat request JSON contains model/stream/options/messages without API key");
+    AiPromptInput plainPost;
+    plainPost.task = AiTask::SummarizePost;
+    plainPost.post_text = "PLAIN_POST_CONTEXT";
+    AiPrompt plainPrompt;
+    CHECK(buildAiPrompt(plainPost, cfg, plainPrompt, err),
+          "plain post prompt builds with system instructions");
+    const std::string plainReq =
+        buildAiChatRequestJson(cfg, plainPrompt);
+    peeria::json::Value plainJson;
+    const bool plainParsed = peeria::json::parse(plainReq, plainJson);
+    const peeria::json::Value *msgs = plainJson.get("messages");
+    CHECK(plainParsed && msgs && msgs->isArray() && msgs->array.size() == 2 &&
+              msgs->array[0].getString("role", "") == "system" &&
+              msgs->array[0].getString("content", "").find(
+                  "CUSTOM_SYSTEM_INSTRUCTION") != std::string::npos &&
+              msgs->array[1].getString("role", "") == "user" &&
+              msgs->array[1].getString("content", "").find(
+                  "PLAIN_POST_CONTEXT") != std::string::npos,
+          "plain task request includes system rules/custom instructions and user context");
+    cfg.temperature = 0.2;
+    cfg.top_p = 1.0;
+    cfg.system_prompt.clear();
 
     AiPromptInput thread;
     thread.task = AiTask::CommentChat;

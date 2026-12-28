@@ -35,6 +35,9 @@ public:
     QString model() const;
     bool hasApiKey() const { return !m_config.api_key.empty(); }
     bool ready() const;
+    double temperature() const { return m_config.temperature; }
+    double topP() const { return m_config.top_p; }
+    QString systemPrompt() const;
     int timeoutMs() const { return m_config.timeout_ms; }
     int maxOutputTokens() const { return m_config.max_output_tokens; }
     int maxContextChars() const { return m_config.max_context_chars; }
@@ -50,6 +53,12 @@ public:
                     const QString &model, const QString &apiKey,
                     bool clearApiKey, int timeoutMs, int maxOutputTokens,
                     int maxContextChars, int maxRate, QString &error);
+    bool saveConfig(bool enabled, bool allowRemote, const QString &endpoint,
+                    const QString &model, const QString &apiKey,
+                    bool clearApiKey, int timeoutMs, int maxOutputTokens,
+                    int maxContextChars, int maxRate, double temperature,
+                    double topP, const QString &systemPrompt,
+                    int maxHistoryMessages, QString &error);
     bool setSyncEnabled(bool enabled, QString &error);
     bool clearApiKey(QString &error);
 
