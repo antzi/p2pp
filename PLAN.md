@@ -673,6 +673,27 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 
 ---
 
+### Release 0.9.0 (2026-12-29)
+
+- Integrated the 0.8.4 feed/post view refinements into main development and
+  shipped them with the completed local-first AI assistance stage so the
+  current master can be released as 0.9.0.
+- Scope since 0.8.0: local-first AI assistance across Node/Web UI and
+  desktop/Android (off by default, explicit context only, no auto-publish,
+  device/server-local write-only keys), comment-thread AI conversations,
+  provider presets/options, opt-in encrypted own-device AI settings/history
+  sync, and opt-in server-hosted provider relay; structured retention
+  override/default policy editors, node roles and own-device inventory sync;
+  Node live ingest/recording and Web UI playback; click-to-load provider
+  embeds; availability/anti-spam hardening; plus the 0.8.1-0.8.4 preview fixes
+  and feed/post view refinements (post-quality dropdown, see more expansion,
+  comment thread dialog, endorsed-contact comments, full-width post views,
+  combined Share dropdown, contact-card author click).
+- Release verification: targeted container builds/tests, desktop QML offscreen
+  load, full AI/post-view tests; tag `v0.9.0` workflow publishes Linux/Node/
+  Android/Docker assets, F-Droid recipe pinned to the tag commit, VPS Node
+  upgraded and website news announced.
+
 ## Known Remaining Work
 
 High priority (programme):

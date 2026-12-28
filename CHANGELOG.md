@@ -11,7 +11,18 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
-## Unreleased
+## 0.9.0 — 2026-12-29
+
+- **Includes all fixes and refinements released in 0.8.1–0.8.4:**
+  - Video preview poster refresh/caching fixes and shared-post media previews.
+  - Link-preview fixes for YouTube/Rumble/HTTPS sites (HTTP/1.1 DNS pinning and
+    Rumble oEmbed) and failed-preview retry behavior.
+  - Link-preview layout cleanup (hidden previewed URLs, no redundant Play/Open
+    buttons, tap-to-open, long-press Copy link URL).
+  - Feed/post view refinements: unified Post quality dropdown, inline see more
+    expansion, comment thread drill-down view, endorsed-contact-only main-feed
+    comments, full-width post-view link preview cards, combined Share dropdown
+    and contact-card author click.
 
 - **Availability, anti-DoS and anti-spam hardening:**
   - Core P2P enforces handshake (15s) and idle (120s) peer timeouts, a per-IP
@@ -178,6 +189,67 @@ recommends upgrading when the latest published version is newer.
     origins (shared `approvedEmbedFrameSources()`/`isApprovedEmbedUrl()` helper);
     `test_link_preview` and `test_link_preview_api.py` cover the allowlist, CSP
     and click-to-load UI contract.
+
+## 0.8.4 — 2026-12-29
+
+- **Feed and post view refinement:**
+  - Combined the three post-quality buttons into one **Post quality** dropdown
+    with **Neutral** as the default and an inline explanation shown when the
+    dropdown opens; removed the question-mark hint icon.
+  - Added **see more...** after feed post text when multiple links/media are
+    attached; clicking it expands the full text and all media/link previews
+    inline. Clicking post text opens the extended post view.
+  - Clicking a comment opens a dedicated thread view showing its responses
+    below with a **Return** button (and nested drill-down on response clicks).
+  - Main-feed post comments are limited to endorsed contacts (plus your own);
+    removed the View post and View all links/shared-posts buttons.
+  - Post-view link previews now render as full-width cards with the picture
+    above the headline, replacing the stripped link URL in the post text.
+  - Combined Repost and Share to… into one **Share** dropdown; removed the
+    post-view Message button and made the author row open the same contact
+    card as the feed.
+
+## 0.8.3 — 2026-12-28
+
+- **Link preview layout cleanup:**
+  - Removed previewed URLs from displayed post and message body text while
+    preserving surrounding prose, hashtags, punctuation and line breaks; the
+    stored post/message text is unchanged.
+  - Removed redundant **Play** and **Open** buttons from link/video preview
+    cards. Tapping the preview itself opens the link; **Load preview** remains
+    when automatic previews are disabled or unavailable.
+  - Added a long-press context menu on link previews (right-click on desktop)
+    with **Copy link URL**.
+  - Applied consistently to feed posts, embedded/shared posts, detailed post
+    view and message previews; updated link-preview and QML regression checks.
+
+## 0.8.2 — 2026-12-28
+
+- **Link/video preview bugfix:**
+  - Fixed link previews for YouTube, Rumble and other HTTPS sites on desktop and
+    Android. DNS-pinned preview requests now force HTTP/1.1 so the preserved
+    `Host` header and TLS peer verification are honored; HTTP/2 previously used
+    the pinned IP as `:authority`, causing 404/403 responses and leaving cards
+    without thumbnails or metadata.
+  - Added Rumble oEmbed metadata support (`rumble.com/api/Media/oembed.json`)
+    for title, author and thumbnail extraction when the Rumble watch page is
+    blocked by Cloudflare.
+  - Preview errors are no longer persisted, and older cached error entries are
+    ignored so links retry automatically instead of staying blank for 24 hours.
+  - Added/updated link-preview unit and static regression checks.
+
+## 0.8.1 — 2026-12-28
+
+- **Video preview bugfix:**
+  - Fixed intermittent disappearance of shared video/media previews.
+    `MediaView`, `MediaGalleryViewer` and `MediaThumb` now update video poster
+    URLs reactively when cached poster extraction completes asynchronously,
+    and thumbnails keep their placeholder visible until the poster image has
+    actually loaded (preventing blank tiles on pending/failed image loads).
+  - Detailed post views now render media previews for shared/embedded posts,
+    and exported shared-post cards reuse already-cached video posters as their
+    preview image without fetching or exporting original media.
+  - Added regression coverage in `tests/test_feed_compact_gallery.py`.
 
 ## 0.8.0 — 2026-12-27
 

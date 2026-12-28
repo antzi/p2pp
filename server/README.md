@@ -56,6 +56,9 @@ NAS, Raspberry Pi or a Docker container.
   pinned browser-local AI Assistant chat in Messages. Only explicit selected
   context is sent; API keys stay write-only in mode-0600 `ai_config.json`; output
   is labeled as an AI-generated draft and never published automatically.
+  Optional encrypted own-device sync covers non-secret settings/histories, and
+  an opt-in relay endpoint lets linked own devices use this node's provider
+  without receiving its API key.
 - Stores a local message log (`messages.log`) of incoming and outgoing chat
   messages (including structured media messages) so you can test messaging with
   the desktop app headlessly.
@@ -316,9 +319,10 @@ is explicitly enabled for a trusted local relay.
 | GET | `/api/link-preview?url=<url>` | optional `fetch=0`, `force=1` | Cached OpenGraph/oEmbed/PeerTube link preview metadata (state, title, description, host, thumbnail endpoint, platform/media kind); `force=1` fetches even when automatic previews are disabled (Load preview). Private/local addresses, credentials and non-http(s) URLs are rejected. |
 | GET | `/api/link-preview/image/<key>` | — | Serves a cached preview thumbnail with its detected image MIME type |
 | POST | `/api/link-preview/resolve` | `{"url":"https://…"}` | Resolves a direct media URL or optional `yt-dlp` platform page to `{"stream_url","media_kind","title"}`; returns an error when `yt-dlp` is missing/fails so clients fall back to the browser |
-| GET | `/api/ai/config` | — | AI assistance status/config without API key (`enabled`, `allow_remote`, `endpoint`, `model`, `has_api_key`, `ready`, limits) |
-| POST | `/api/ai/config` | partial config JSON (`enabled`, `allow_remote`, `endpoint`, `model`, `api_key`, `clear_api_key`, limits) | Validate/save mode-0600 `<data_dir>/ai_config.json`; remote endpoints require explicit `allow_remote` + HTTPS; API key is write-only |
+| GET | `/api/ai/config` | — | AI assistance status/config without API key (`enabled`, `allow_remote`, `sync_enabled`, `allow_relay`, provider options, limits, `has_api_key`, `ready`) |
+| POST | `/api/ai/config` | partial config JSON (`enabled`, `allow_remote`, `sync_enabled`, `allow_relay`, `endpoint`, `model`, `api_key`, `clear_api_key`, provider options, limits) | Validate/save mode-0600 `<data_dir>/ai_config.json`; remote endpoints require explicit `allow_remote` + HTTPS; API key is write-only; relay/sync flags stay local |
 | POST | `/api/ai/chat` | `{"task":"…","post_id":"…","question":"…","messages":[…],"post_id":"…","include_comments":false,"context_text":"…"}` | Streaming SSE (`event: delta/done/error`) OpenAI-compatible AI draft completion over explicit selected post/comment/chat context; supports client-disconnect cancellation, timeout/rate limits and key redaction |
+| POST | `/api/ai/relay` | `{"messages":[{"role":"system\|user\|assistant","content":"…"}],"task":"relay"}` | Opt-in (`allow_relay`) authenticated SSE relay for linked own devices using this node's configured provider/model/options/key; validates explicit messages and never returns the API key |
 | GET | `/api/search` | `?q=<text>&scope=all\|posts\|tags\|comments\|people\|messages\|files&limit=N` | Local FTS5 catalog search (posts, comments, collections, hashtags, contacts, messages) with Unicode hashtag canonicalization and discoverability-aware tag results |
 | GET | `/api/peer-policy` | — | Current message/comment audience policies, `allow_conversation`, `blocked` and `declined_requests` state (persisted mode 0600) |
 | GET | `/api/relations` | — | Current relation model sets: `followers`, `following`, `friends` (follower/followee signed follow records + contacts) with names |
@@ -556,8 +560,13 @@ curl -s -N -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/jso
 ```
 
 The desktop and Android Qt Quick apps use the same shared config/prompt/SSE
-policy locally (device-local mode-0600 `ai_config.json` and AI chat history,
-not synced); see [../AI.md](../AI.md).
+policy locally (device-local mode-0600 `ai_config.json` and AI chat history).
+Optional encrypted own-device sync (`sync_enabled`, off by default) exchanges
+non-secret AI settings and bounded histories without API keys. Linked own
+devices may opt in to **Use linked primary server AI provider** (`use_relay`):
+their prompts stream through `POST /api/ai/relay` using the configured node
+provider and its server-side key, never receiving or sending the provider key.
+See [../AI.md](../AI.md).
 
 ### Live events background seeding, ingest/recording and playback (0.8.0 + follow-up)
 
