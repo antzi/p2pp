@@ -537,10 +537,34 @@ Dialog {
                                 accessibleName: root.post.stats && root.post.stats.myReaction
                                                 ? "Remove reaction" : "React to post"
                                 onClicked: {
-                                    var active = !!(root.post.stats && root.post.stats.myReaction);
+                                    var active = !!(root.post && root.post.stats && root.post.stats.myReaction);
                                     app.reactToPost(root.postId, "", root.authorPk(), "❤️", active);
                                     Qt.callLater(root.reload);
                                 }
+                            }
+                            AppButton {
+                                visible: app.aiReady
+                                text: "Summarize"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Summarize this post with AI assistance"
+                                onClicked: aiDraftDialog.openFor("summarize_post", root.postId, "")
+                            }
+                            AppButton {
+                                visible: app.aiReady
+                                text: "Review"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Review this post with AI assistance"
+                                onClicked: aiDraftDialog.openFor("review_post", root.postId, "")
+                            }
+                            AppButton {
+                                visible: app.aiReady
+                                text: "Ask"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Ask AI about this post"
+                                onClicked: aiDraftDialog.openFor("ask_post", root.postId, "")
                             }
                             Repeater {
                                 model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
@@ -737,6 +761,37 @@ Dialog {
                             wrapMode: Text.Wrap
                         }
 
+                        Flow {
+                            visible: app.aiReady
+                            Layout.fillWidth: true
+                            spacing: 6
+                            AppButton {
+                                visible: !!((root.post && root.post.comments &&
+                                             root.post.comments.length) || 0)
+                                text: "Summarize discussion"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Summarize this comment discussion with AI assistance"
+                                onClicked: aiDraftDialog.openFor("summarize_discussion", root.postId, "")
+                            }
+                            AppButton {
+                                visible: !!((root.post && root.post.comments &&
+                                             root.post.comments.length) || 0)
+                                text: "Review comments"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Review these comments with AI assistance"
+                                onClicked: aiDraftDialog.openFor("review_comments", root.postId, "")
+                            }
+                            AppButton {
+                                text: "Draft reply"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Draft an AI reply for this post"
+                                onClicked: aiDraftDialog.openFor("draft_reply", root.postId, "")
+                            }
+                        }
+
                         Repeater {
                             model: root.post.comments || []
                             delegate: Rectangle {
@@ -867,6 +922,17 @@ Dialog {
 
     PostShareDialog {
         id: postShareDialog
+    }
+
+    AiDraftDialog {
+        id: aiDraftDialog
+        objectName: "postAiDraftDialog"
+        onUseAsCommentDraft: function(text) {
+            root.commentDraft = text;
+            aiDraftDialog.close();
+            app.showToast("AI reply inserted as comment draft — review and press Comment");
+            Qt.callLater(function() { detailCommentField.forceActiveFocus(); });
+        }
     }
 
     MediaGalleryViewer {

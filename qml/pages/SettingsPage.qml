@@ -15,6 +15,14 @@ Item {
     property bool dirty: false
     property string liveStorageDraft: "512"
     property string liveEventsDraft: "16"
+    property bool aiEnabledDraft: false
+    property bool aiAllowRemoteDraft: false
+    property string aiEndpointDraft: ""
+    property string aiModelDraft: ""
+    property string aiTimeoutDraft: "30000"
+    property string aiMaxOutputDraft: "512"
+    property string aiMaxContextDraft: "12000"
+    property string aiRateDraft: "20"
     readonly property var policyNames: ["Anyone", "Nobody", "Followers", "Following", "Followers + Following", "Friends"]
     readonly property var policyValues: ["anyone", "nobody", "followers", "following", "followers+following", "friends"]
     readonly property var channelCacheValues: [50, 100, 200, 500]
@@ -104,6 +112,50 @@ Item {
         dirty = false;
         liveStorageDraft = String(app.liveSeedMaxStorageMb);
         liveEventsDraft = String(app.liveSeedMaxEvents);
+        root.syncAiDraftFromApp();
+    }
+
+    function syncAiDraftFromApp() {
+        if (typeof app === "undefined")
+            return;
+        aiEnabledDraft = app.aiEnabled;
+        aiAllowRemoteDraft = app.aiAllowRemote;
+        aiEndpointDraft = app.aiEndpoint;
+        aiModelDraft = app.aiModel;
+        aiTimeoutDraft = String(app.aiTimeoutMs);
+        aiMaxOutputDraft = String(app.aiMaxOutputTokens);
+        aiMaxContextDraft = String(app.aiMaxContextChars);
+        aiRateDraft = String(app.aiMaxRequestsPerMinute);
+        if (aiApiKeyField)
+            aiApiKeyField.text = "";
+    }
+
+    function intOr(raw, fallback, min, max) {
+        var s = String(raw || "").trim();
+        if (s.length === 0)
+            return fallback;
+        var n = Number(s);
+        if (!isFinite(n))
+            return fallback;
+        return Math.max(min, Math.min(max, Math.round(n)));
+    }
+
+    function saveAiDraft() {
+        var ok = app.saveAiConfig(
+            root.aiEnabledDraft,
+            root.aiAllowRemoteDraft,
+            root.aiEndpointDraft.trim(),
+            root.aiModelDraft.trim(),
+            aiApiKeyField.text.trim(),
+            false,
+            root.intOr(root.aiTimeoutDraft, 30000, 1000, 300000),
+            root.intOr(root.aiMaxOutputDraft, 512, 1, 8192),
+            root.intOr(root.aiMaxContextDraft, 12000, 500, 200000),
+            root.intOr(root.aiRateDraft, 20, 1, 600));
+        if (ok) {
+            aiApiKeyField.text = "";
+            root.syncAiDraftFromApp();
+        }
     }
 
     Component.onCompleted: {
@@ -1232,6 +1284,270 @@ Item {
 
             Rectangle {
                 Layout.fillWidth: true
+                implicitHeight: aiCol.implicitHeight + 44
+                radius: 14
+                color: theme.surface
+                border.width: 1
+                border.color: theme.border
+
+                ColumnLayout {
+                    id: aiCol
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.margins: root.narrow ? 16 : 22
+                    spacing: 10
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 6
+                        Text {
+                            Layout.fillWidth: true
+                            text: "AI assistance"
+                            color: theme.text
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            Accessible.role: Accessible.Heading
+                            Accessible.name: text
+                        }
+                        InfoTip {
+                            text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device in a mode-0600 config and are never returned or synced."
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: "Local-first and off by default. Prefer a local Ollama/llama.cpp OpenAI-compatible endpoint; remote HTTPS providers require explicit consent below. Only the selected post/comment/chat context is sent, output is labeled as an AI-generated draft and nothing is published automatically. API keys stay on this device and are never returned or synced."
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: root.aiEnabledDraft
+                            accessibleName: "Enable AI assistance"
+                            onToggled: function(value) {
+                                root.aiEnabledDraft = value;
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Enable AI assistance"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: root.aiAllowRemoteDraft
+                            accessibleName: "Allow remote HTTPS AI provider"
+                            onToggled: function(value) {
+                                root.aiAllowRemoteDraft = value;
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Allow remote HTTPS provider (consent to send selected context off-device)"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 8
+                        Text {
+                            text: "Provider endpoint"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            placeholderText: "http://127.0.0.1:11434/v1 or https://…"
+                            accessibleName: "AI provider endpoint"
+                            text: root.aiEndpointDraft
+                            onTextChanged: {
+                                if (root.aiEndpointDraft !== text)
+                                    root.aiEndpointDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Model"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            placeholderText: "Model name (e.g. llama3.2)"
+                            accessibleName: "AI model name"
+                            text: root.aiModelDraft
+                            onTextChanged: {
+                                if (root.aiModelDraft !== text)
+                                    root.aiModelDraft = text;
+                            }
+                        }
+                    }
+                    Text {
+                        text: "API key (optional, write-only)"
+                        color: theme.text
+                        font.pixelSize: 12
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppTextField {
+                            id: aiApiKeyField
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            placeholderText: "API key (optional; leave blank to keep)"
+                            echoMode: TextInput.Password
+                            maximumLength: 4096
+                            accessibleName: "AI provider API key"
+                            accessibleDescription: "Write-only device-local API key; never displayed again after saving."
+                        }
+                        AppButton {
+                            text: "Clear key"
+                            variant: "ghost"
+                            small: true
+                            enabled: app.aiHasApiKey
+                            accessibleName: "Clear stored AI provider API key"
+                            onClicked: {
+                                app.clearAiApiKey();
+                                aiApiKeyField.text = "";
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: app.aiHasApiKey
+                              ? "API key configured (write-only)"
+                              : "No API key configured"
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 12
+                        rowSpacing: 8
+                        Text {
+                            text: "Request timeout (ms)"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "30000"
+                            accessibleName: "AI request timeout milliseconds"
+                            text: root.aiTimeoutDraft
+                            onTextChanged: {
+                                if (root.aiTimeoutDraft !== text)
+                                    root.aiTimeoutDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Max output tokens"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "512"
+                            accessibleName: "AI maximum output tokens"
+                            text: root.aiMaxOutputDraft
+                            onTextChanged: {
+                                if (root.aiMaxOutputDraft !== text)
+                                    root.aiMaxOutputDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Max context characters"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "12000"
+                            accessibleName: "AI maximum context characters"
+                            text: root.aiMaxContextDraft
+                            onTextChanged: {
+                                if (root.aiMaxContextDraft !== text)
+                                    root.aiMaxContextDraft = text;
+                            }
+                        }
+                        Text {
+                            text: "Max requests per minute"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        AppTextField {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            Layout.maximumWidth: root.narrow ? 9999 : 220
+                            placeholderText: "20"
+                            accessibleName: "AI maximum requests per minute"
+                            text: root.aiRateDraft
+                            onTextChanged: {
+                                if (root.aiRateDraft !== text)
+                                    root.aiRateDraft = text;
+                            }
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: 8
+                        AppButton {
+                            text: "Save AI settings"
+                            iconName: "settings"
+                            variant: "primary"
+                            small: true
+                            keepText: true
+                            accessibleName: "Save AI assistance settings"
+                            onClicked: root.saveAiDraft()
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: !app.aiEnabled
+                              ? "AI assistance is disabled (off by default)."
+                              : (!app.aiReady
+                                 ? "AI assistance is enabled but needs a valid local endpoint and model (remote endpoints require HTTPS consent)."
+                                 : "AI ready · " + app.aiEndpoint + " · model " +
+                                   app.aiModel +
+                                   (app.aiAllowRemote
+                                    ? " · remote providers allowed"
+                                    : " · local/loopback only"))
+                        color: app.aiReady ? theme.green : theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "AI status: " + text
+                    }
+                }
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
                 implicitHeight: liveSeedCol.implicitHeight + 44
                 radius: 14
                 color: theme.surface
@@ -1816,6 +2132,9 @@ Item {
         function onExpertModeChanged() {
             if (app.expertMode)
                 root.refreshDiagnostics();
+        }
+        function onAiConfigChanged() {
+            root.syncAiDraftFromApp();
         }
         function onRetentionSettingsChanged() {
             if (!retentionPolicyArea.activeFocus)

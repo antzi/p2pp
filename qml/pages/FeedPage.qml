@@ -45,8 +45,10 @@ Item {
     property string peerProfileName: ""
     property bool peerProfileIsContact: false
     property bool peerProfileKnown: false
+    property string aiCommentTargetPostId: ""
     signal navigate(int page)
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
+    signal insertCommentDraft(string postId, string text)
     property var galleryHoverItem: null
     property real galleryHoverX: 0
     property real galleryHoverTop: 0
@@ -267,6 +269,13 @@ Item {
         if (!postId)
             return;
         postDetailDialog.openFor(postId);
+    }
+
+    function openAiDraft(task, postId, question) {
+        if (!postId)
+            return;
+        root.aiCommentTargetPostId = postId;
+        aiDraftDialog.openFor(task, postId, question || "");
     }
 
     function openMediaGallery(items, index, senderPk) {
@@ -1398,6 +1407,16 @@ Item {
                 property string commentDraft: ""
                 property string replyTargetId: ""
                 property string replyTargetName: ""
+                Connections {
+                    target: root
+                    function onInsertCommentDraft(postId, text) {
+                        if (postId !== postCard.postId)
+                            return;
+                        postCard.showComments = true;
+                        postCard.commentDraft = text;
+                        Qt.callLater(function() { commentInput.forceActiveFocus(); });
+                    }
+                }
                 function submitComment() {
                     if (commentDraft.trim().length === 0)
                         return;
@@ -2056,6 +2075,30 @@ Item {
                                             " comments (" + postCard.postComments.length + ")"
                             onClicked: postCard.showComments = !postCard.showComments
                         }
+                        AppButton {
+                            visible: app.aiReady
+                            text: "Summarize"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Summarize this post with AI assistance"
+                            onClicked: root.openAiDraft("summarize_post", postCard.postId, "")
+                        }
+                        AppButton {
+                            visible: app.aiReady
+                            text: "Review"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Review this post with AI assistance"
+                            onClicked: root.openAiDraft("review_post", postCard.postId, "")
+                        }
+                        AppButton {
+                            visible: app.aiReady
+                            text: "Ask"
+                            variant: "ghost"
+                            small: true
+                            accessibleName: "Ask AI about this post"
+                            onClicked: root.openAiDraft("ask_post", postCard.postId, "")
+                        }
                         Repeater {
                             model: [["trust", "Trust", "trust"],
                                     ["doubt", "Doubt", "doubt"],
@@ -2142,6 +2185,35 @@ Item {
                                 text: "No comments yet. Start the discussion."
                                 color: theme.textMuted
                                 font.pixelSize: 11
+                            }
+
+                            Flow {
+                                visible: app.aiReady
+                                Layout.fillWidth: true
+                                spacing: 6
+                                AppButton {
+                                    visible: postCard.postComments.length > 0
+                                    text: "Summarize discussion"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Summarize this comment discussion with AI assistance"
+                                    onClicked: root.openAiDraft("summarize_discussion", postCard.postId, "")
+                                }
+                                AppButton {
+                                    visible: postCard.postComments.length > 0
+                                    text: "Review comments"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Review these comments with AI assistance"
+                                    onClicked: root.openAiDraft("review_comments", postCard.postId, "")
+                                }
+                                AppButton {
+                                    text: "Draft reply"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Draft an AI reply for this post"
+                                    onClicked: root.openAiDraft("draft_reply", postCard.postId, "")
+                                }
                             }
 
                             Repeater {
@@ -2626,6 +2698,16 @@ Item {
 
     PostShareDialog {
         id: postShareDialog
+    }
+
+    AiDraftDialog {
+        id: aiDraftDialog
+        objectName: "feedAiDraftDialog"
+        onUseAsCommentDraft: function(text) {
+            root.insertCommentDraft(root.aiCommentTargetPostId, text);
+            aiDraftDialog.close();
+            app.showToast("AI reply inserted as comment draft — review and press Post");
+        }
     }
 
     /* Delayed tooltip for gallery tiles */

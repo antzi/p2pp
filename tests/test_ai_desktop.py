@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Static wiring checks for desktop/Android QML AI assistance."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def check(condition: bool, message: str) -> None:
+    if not condition:
+        raise SystemExit(f"FAIL: {message}")
+    print(f"  ok: {message}")
+
+
+def read(rel: str) -> str:
+    return (ROOT / rel).read_text(encoding="utf-8")
+
+
+def main() -> int:
+    app_h = read("desktop-qml/src/app_controller.h")
+    app_cpp = read("desktop-qml/src/app_controller.cpp")
+    svc_h = read("desktop-qml/src/ai_service.h")
+    svc_cpp = read("desktop-qml/src/ai_service.cpp")
+    desktop_cmake = read("desktop-qml/CMakeLists.txt")
+    android_cmake = read("android/CMakeLists.txt")
+    settings = read("qml/pages/SettingsPage.qml")
+    feed = read("qml/pages/FeedPage.qml")
+    detail = read("qml/dialogs/PostDetailDialog.qml")
+    messages = read("qml/pages/MessagesPage.qml")
+    draft = read("qml/dialogs/AiDraftDialog.qml")
+
+    check("ai_service.cpp" in desktop_cmake and "ai_service.h" in desktop_cmake and
+          "ai_service.cpp" in android_cmake and "ai_service.h" in android_cmake,
+          "desktop and Android CMake build the shared AiService")
+    check("AiService *m_aiService" in app_h and
+          "new AiService(m_dataDir, this)" in app_cpp and
+          "aiConfigChanged" in app_h and "aiRequestActiveChanged" in app_h and
+          "aiDelta" in app_h and "aiDone" in app_h and
+          "aiError" in app_h and "aiCancelled" in app_h,
+          "AppController owns AiService, exposes config/request properties and streams signals")
+    check("Q_INVOKABLE bool saveAiConfig(" in app_h and
+          "saveAiConfig(" in app_cpp and "clearAiApiKey" in app_cpp and
+          "Q_INVOKABLE QVariantMap aiStartTask(" in app_h and
+          "Q_INVOKABLE QVariantMap aiStartChat(" in app_h and
+          "Q_INVOKABLE bool aiCancel(" in app_h and
+          "Q_INVOKABLE QString aiChatHistoryJson(" in app_h and
+          "saveAiChatHistoryJson(" in app_h,
+          "AppController exposes AI config, task/chat, cancel and local history bridge")
+
+    check("ai::validateAiConfig" in svc_cpp and
+          "ai::aiConfigToStorageJson" in svc_cpp and
+          "ai::aiConfigStatusJson" in svc_cpp and
+          "ai::buildAiChatRequestJson" in svc_cpp and
+          "ai::parseAiCompletionJson" in svc_cpp and
+          "AiStreamParser" in svc_h and
+          "redactAiSecret" in svc_cpp and
+          "QNetworkRequest::ManualRedirectPolicy" in svc_cpp and
+          "writePrivateFile" in svc_cpp and "0600" in svc_cpp,
+          "AiService reuses shared config/prompt/SSE/redaction policy and disables redirects")
+
+    check("ai_config.json" in svc_cpp and
+          "ai_chat_history.json" in svc_cpp and
+          '"api_key"' not in svc_cpp and
+          "hasApiKey" in svc_h and
+          "aiConfigStatusJson(m_config)" in svc_cpp,
+          "device-local AI config and chat history paths are separate and status omits key")
+    own_sync = read("desktop-qml/src/own_device_sync.cpp")
+    check("ai_config" not in own_sync and "ai_chat_history" not in own_sync,
+          "AI config/key and chat history are not added to own-device sync")
+
+    check("loadAiPostContext" in app_cpp and
+          "getEntryById(key.toStdString()" in app_cpp and
+          "listPostActivity(key.toStdString()" in app_cpp and
+          "AI chat accepts only user and assistant messages" in app_cpp and
+          "AI context_text is too long" in app_cpp,
+          "desktop AI context is loaded only from selected local post/comments and explicit chat data")
+    check("aiConversationExcerpt" in app_cpp and
+          "Conversation with " in app_cpp and
+          "aiInsertTargets" in app_cpp and
+          "m_aiService->cancelRequest" in app_cpp,
+          "explicit conversation excerpt attachment and insertion targets are implemented")
+
+    check('text: "AI assistance"' in settings and
+          "Enable AI assistance" in settings and
+          "Allow remote HTTPS provider" in settings and
+          'echoMode: TextInput.Password' in settings and
+          "saveAiConfig(" in settings and
+          "clearAiApiKey()" in settings and
+          "onAiConfigChanged" in settings and
+          "local/loopback only" in settings and
+          "remote providers allowed" in settings,
+          "Settings AI card configures local/consented-remote provider and write-only key")
+
+    check("openAiDraft(\"summarize_post\"" in feed and
+          "openAiDraft(\"review_post\"" in feed and
+          "openAiDraft(\"ask_post\"" in feed and
+          "Summarize discussion" in feed and
+          "Review comments" in feed and
+          "Draft reply" in feed and
+          "onInsertCommentDraft" in feed and
+          "AI reply inserted as comment draft" in feed and
+          "feedAiDraftDialog" in feed,
+          "Feed post/comment AI actions open draft dialog and fill comment draft only")
+    check("aiDraftDialog.openFor(\"summarize_post\"" in detail and
+          "aiDraftDialog.openFor(\"review_post\"" in detail and
+          "aiDraftDialog.openFor(\"ask_post\"" in detail and
+          "aiDraftDialog.openFor(\"summarize_discussion\"" in detail and
+          "aiDraftDialog.openFor(\"review_comments\"" in detail and
+          "aiDraftDialog.openFor(\"draft_reply\"" in detail and
+          "onUseAsCommentDraft" in detail and
+          "AI reply inserted as comment draft" in detail and
+          "postAiDraftDialog" in detail,
+          "Post detail exposes post/comment AI actions and draft-reply insertion")
+
+    check("AI Assistant" in messages and
+          "aiAssistantRow" in messages and
+          "aiChatHistoryJson()" in messages and
+          "saveAiChatHistoryJson(" in messages and
+          "clearAiChatHistory()" in messages and
+          "aiStartChat(" in messages and
+          "aiCancel(" in messages and
+          "attachAiConversation()" in messages and
+          "aiConversationExcerpt(" in messages and
+          "Conversation attached as explicit AI context" in messages and
+          "Attached context: conversation with" in messages,
+          "Messages has pinned AI Assistant chat with local persistence, stop and explicit context attachment")
+    insert_start = messages.index("function insertLastAiReply()")
+    insert_end = messages.index("Component.onCompleted", insert_start)
+    insert_body = messages[insert_start:insert_end]
+    check("selectConversation(target.pk)" in insert_body and
+          "msgInput.text = root.pendingConversationDraft" in insert_body and
+          "review and press Send" in insert_body and
+          "sendMessage" not in insert_body and
+          "sendMessageWithMedia" not in insert_body,
+          "Insert last AI reply fills conversation composer and never sends automatically")
+    check("AI-generated drafts are never sent automatically" in messages and
+          "AI-generated draft" in messages and "Local history" in messages and
+          "enabled: app.aiReady && !root.aiChatBusy" in messages,
+          "AI chat is labeled as draft, device-local and gated by AI readiness")
+
+    check("AI-generated draft" in draft and
+          "Nothing is published automatically; review before using or copying." in draft and
+          "Use as comment draft" in draft and
+          "Regenerate" in draft and "Stop" in draft and
+          "Dismiss" in draft and
+          "app.copyText(root.output)" in draft and
+          "app.aiStartTask(" in draft and "app.aiCancel(" in draft and
+          "app.showToast(" in draft,
+          "AiDraftDialog exposes labeled draft actions copy/regenerate/stop/dismiss/use-as-comment")
+
+    check("test_ai_desktop_service" in read("tests/CMakeLists.txt") and
+          "test_ai_desktop_ui" in read("tests/CMakeLists.txt"),
+          "CTest registers desktop AI service and QML UI tests")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

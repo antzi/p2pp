@@ -7,6 +7,8 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_executable(peeria_desktop
     src/main.cpp
     src/app_controller.cpp
+    src/ai_service.cpp
+    src/ai_service.h
     src/torrent_model.cpp
     src/contact_model.cpp
     src/contact_share_model.cpp

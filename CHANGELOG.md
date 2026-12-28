@@ -33,7 +33,7 @@ recommends upgrading when the latest published version is newer.
     `hideGalleryTooltip` scroll listener that aborted Web UI script startup.
   - `test_live_events_api.py` covers Node ingest/recording/streaming/finalization/
     purge, scheduled start/cancel states, and embedded Web UI live checks.
-- **Local-first AI assistance (first slice: Node/shared core + Web UI):**
+- **Local-first AI assistance (shared core, Peeria Node/Web UI and desktop/Android QML):**
   - Added shared `common/ai_assist.{h,cpp}` provider/config/prompt/SSE layer:
     off by default, loopback-first validation, explicit remote HTTPS consent,
     write-only key handling/redaction, context/history/token/rate limits,
@@ -50,9 +50,25 @@ recommends upgrading when the latest published version is newer.
     browser-local history, explicit post/comments context attachment, stop/clear
     and explicit insert-last-reply-into-conversation step. Nothing is published
     or sent automatically.
-  - Added `test_ai_assist` C++ unit checks and `test_ai_api.py` mock-provider
-    streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests.
-    Desktop/Android QML AI surfaces remain a follow-up.
+  - Desktop and Android Qt Quick apps add device-local `AiService` (shared
+    config/prompt/SSE/redaction policy, redirects disabled, mode-0600
+    `ai_config.json` and `ai_chat_history.json`, timeout/rate limits, cancel)
+    with Settings AI controls, Feed/post-detail post **Summarize**/**Review**/
+    **Ask** and comment-thread **Summarize discussion**/**Review comments**/
+    **Draft reply** actions, a labeled AI-generated draft dialog (copy/
+    regenerate/stop/dismiss/Use as comment draft that only fills the composer),
+    and a pinned Messages **AI Assistant** chat with device-local history,
+    explicit current-conversation context attachment, stop/clear and **Insert
+    last reply into conversation** that fills the conversation composer for
+    user review and Send. Nothing is published/sent automatically, and API
+    keys/chat history are device-local and excluded from own-device sync.
+  - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
+    streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
+    `test_ai_desktop_service` Qt network/config/history checks,
+    `test_ai_desktop_ui` QML AI dialog/chat checks, and `test_ai_desktop.py`
+    static wiring checks. Optional encrypted own-device AI history sync and
+    selected-message/contact context pickers beyond the current-conversation
+    excerpt remain follow-ups.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

@@ -1,5 +1,7 @@
 #include "app_controller.h"
 #include "peeria_util.h"
+#include "ai_assist.h"
+#include "ai_service.h"
 #include "catalog_client.h"
 #include "catalog_protocol.h"
 #include "video_poster.h"
@@ -79,6 +81,7 @@ namespace {
 
 namespace cat = peeria::catalog;
 namespace live = peeria::live;
+namespace ai = peeria::ai;
 
 struct ParsedMessage {
     QString text;
@@ -820,6 +823,18 @@ AppController::AppController(QObject *parent)
     connect(m_posters, &VideoPosterCache::posterReady, this,
             &AppController::videoPosterReady);
     m_linkPreviewService = new LinkPreviewService(this);
+    m_aiService = new AiService(m_dataDir, this);
+    connect(m_aiService, &AiService::configChanged, this,
+            &AppController::aiConfigChanged);
+    connect(m_aiService, &AiService::activeChanged, this,
+            &AppController::aiRequestActiveChanged);
+    connect(m_aiService, &AiService::requestStarted, this,
+            &AppController::aiRequestStarted);
+    connect(m_aiService, &AiService::delta, this, &AppController::aiDelta);
+    connect(m_aiService, &AiService::done, this, &AppController::aiDone);
+    connect(m_aiService, &AiService::error, this, &AppController::aiError);
+    connect(m_aiService, &AiService::cancelled, this,
+            &AppController::aiCancelled);
     m_workerController = new WorkerControllerClient(m_dataDir, this);
     connect(m_workerController, &WorkerControllerClient::connectionChanged,
             this, [this]() {
@@ -11622,4 +11637,383 @@ void AppController::removeLiveReplay(const QString &eventId)
                     refreshFeed();
                 }, Qt::QueuedConnection);
         });
+}
+
+bool AppController::aiEnabled() const
+{
+    return m_aiService && m_aiService->enabled();
+}
+
+bool AppController::aiAllowRemote() const
+{
+    return m_aiService && m_aiService->allowRemote();
+}
+
+QString AppController::aiEndpoint() const
+{
+    return m_aiService ? m_aiService->endpoint() : QString();
+}
+
+QString AppController::aiModel() const
+{
+    return m_aiService ? m_aiService->model() : QString();
+}
+
+bool AppController::aiHasApiKey() const
+{
+    return m_aiService && m_aiService->hasApiKey();
+}
+
+bool AppController::aiReady() const
+{
+    return m_aiService && m_aiService->ready();
+}
+
+int AppController::aiTimeoutMs() const
+{
+    return m_aiService ? m_aiService->timeoutMs() : 30000;
+}
+
+int AppController::aiMaxOutputTokens() const
+{
+    return m_aiService ? m_aiService->maxOutputTokens() : 512;
+}
+
+int AppController::aiMaxContextChars() const
+{
+    return m_aiService ? m_aiService->maxContextChars() : 12000;
+}
+
+int AppController::aiMaxRequestsPerMinute() const
+{
+    return m_aiService ? m_aiService->maxRequestsPerMinute() : 20;
+}
+
+bool AppController::aiRequestActive() const
+{
+    return m_aiService && m_aiService->active();
+}
+
+QVariantMap AppController::aiConfig() const
+{
+    if (!m_aiService)
+        return QVariantMap();
+    return m_aiService->status();
+}
+
+bool AppController::saveAiConfig(bool enabled, bool allowRemote,
+                                 const QString &endpoint, const QString &model,
+                                 const QString &apiKey, bool clearApiKey,
+                                 int timeoutMs, int maxOutputTokens,
+                                 int maxContextChars, int maxRate)
+{
+    if (!m_aiService) {
+        toast(QStringLiteral("AI service unavailable"));
+        return false;
+    }
+    QString error;
+    if (!m_aiService->saveConfig(enabled, allowRemote, endpoint, model,
+                                 apiKey, clearApiKey, timeoutMs,
+                                 maxOutputTokens, maxContextChars, maxRate,
+                                 error)) {
+        toast(error.isEmpty() ? QStringLiteral("AI settings save failed")
+                              : error);
+        return false;
+    }
+    toast(QStringLiteral("AI settings saved"));
+    return true;
+}
+
+bool AppController::clearAiApiKey()
+{
+    if (!m_aiService) {
+        toast(QStringLiteral("AI service unavailable"));
+        return false;
+    }
+    QString error;
+    if (!m_aiService->clearApiKey(error)) {
+        toast(error.isEmpty() ? QStringLiteral("Could not clear AI key")
+                              : error);
+        return false;
+    }
+    toast(QStringLiteral("AI API key cleared"));
+    return true;
+}
+
+bool AppController::loadAiPostContext(const QString &postId,
+                                      QString &postText,
+                                      QStringList &comments,
+                                      QString &error) const
+{
+    postText.clear();
+    comments.clear();
+    error.clear();
+    const QString key = lowerStr(postId.trimmed());
+    if (key.size() != 64 || !cat::isHex(key.toStdString(), 64)) {
+        error = QStringLiteral("post_id must be 64 hexadecimal characters");
+        return false;
+    }
+    if (!m_core || !m_core->isCatalogReady()) {
+        error = QStringLiteral("catalog store unavailable");
+        return false;
+    }
+    bool found = false;
+    const bool ran = m_core->callCatalogSync(
+        [&](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            cat::FeedEntry entry;
+            std::string err;
+            if (!catalog.store().getEntryById(key.toStdString(), entry,
+                                              err)) {
+                error = QString::fromStdString(
+                    err.empty() ? "post not found" : err);
+                return;
+            }
+            if (!(entry.kind == "post" || entry.kind == "repost" ||
+                  entry.kind.empty())) {
+                error = QStringLiteral("post_id is not a post");
+                return;
+            }
+            postText = QString::fromStdString(entry.text);
+            found = true;
+            std::vector<cat::StoredPostActivity> records;
+            std::string lerr;
+            if (!catalog.listPostActivity(key.toStdString(), 500, records,
+                                          lerr))
+                return;
+            for (const cat::StoredPostActivity &rec : records) {
+                if (rec.activity.kind != "comment")
+                    continue;
+                QString text =
+                    QString::fromStdString(rec.activity.text).trimmed();
+                if (text.isEmpty())
+                    continue;
+                if (text.size() > 4000)
+                    text = text.left(4000) + QStringLiteral("…");
+                const QString author = lowerStr(
+                    QString::fromStdString(rec.activity.author));
+                comments.append(author.left(12) + QStringLiteral(": ") + text);
+                if (comments.size() >= 200)
+                    break;
+            }
+        });
+    if (!ran) {
+        error = QStringLiteral("catalog store unavailable");
+        return false;
+    }
+    if (!found) {
+        if (error.isEmpty())
+            error = QStringLiteral("post not found");
+        return false;
+    }
+    return true;
+}
+
+QVariantMap AppController::aiStartTask(const QString &taskArg,
+                                       const QString &postId,
+                                       const QString &question)
+{
+    QVariantMap out;
+    auto fail = [&](const QString &message) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), message);
+        return out;
+    };
+    if (!m_aiService)
+        return fail(QStringLiteral("AI service unavailable"));
+    if (!aiReady())
+        return fail(QStringLiteral(
+            "AI assistance is disabled or not configured. Enable it in Settings first."));
+    ai::AiTask task = ai::AiTask::Chat;
+    if (!ai::parseAiTaskName(taskArg.toStdString(), task) ||
+        task == ai::AiTask::Chat)
+        return fail(QStringLiteral("unknown AI task"));
+    ai::AiPromptInput input;
+    input.task = task;
+    QString postText;
+    QStringList comments;
+    QString contextError;
+    if (!loadAiPostContext(postId, postText, comments, contextError))
+        return fail(contextError);
+    input.post_text = postText.toStdString();
+    for (const QString &comment : comments)
+        input.comments.push_back(comment.toStdString());
+    input.question = question.trimmed().toStdString();
+    ai::AiPrompt prompt;
+    std::string promptError;
+    if (!ai::buildAiPrompt(input, m_aiService->config(), prompt,
+                           promptError))
+        return fail(QString::fromStdString(promptError));
+    int requestId = 0;
+    QString startError;
+    if (!m_aiService->startPrompt(
+            QString::fromStdString(ai::aiTaskName(task)), prompt, requestId,
+            startError))
+        return fail(startError);
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("request_id"), requestId);
+    out.insert(QStringLiteral("task"),
+               QString::fromStdString(ai::aiTaskName(task)));
+    return out;
+}
+
+QVariantMap AppController::aiStartChat(const QString &messagesJson,
+                                       const QString &contextText)
+{
+    QVariantMap out;
+    auto fail = [&](const QString &message) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), message);
+        return out;
+    };
+    if (!m_aiService)
+        return fail(QStringLiteral("AI service unavailable"));
+    if (!aiReady())
+        return fail(QStringLiteral(
+            "AI assistance is disabled or not configured. Enable it in Settings first."));
+    QJsonParseError pe;
+    const QJsonDocument doc =
+        QJsonDocument::fromJson(messagesJson.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isArray())
+        return fail(QStringLiteral("AI chat requires a messages array"));
+    const QJsonArray messages = doc.array();
+    if (messages.size() > 200)
+        return fail(QStringLiteral("AI chat has too many messages"));
+    if (contextText.size() > 32000)
+        return fail(QStringLiteral("AI context_text is too long"));
+    ai::AiPromptInput input;
+    input.task = ai::AiTask::Chat;
+    input.context_text = contextText.toStdString();
+    for (const QJsonValue &value : messages) {
+        if (!value.isObject())
+            return fail(QStringLiteral("AI chat messages must be objects"));
+        const QJsonObject obj = value.toObject();
+        const QString role =
+            obj.value(QStringLiteral("role")).toString().trimmed().toLower();
+        if (role != QStringLiteral("user") &&
+            role != QStringLiteral("assistant"))
+            return fail(QStringLiteral(
+                "AI chat accepts only user and assistant messages"));
+        QString content = obj.value(QStringLiteral("content")).toString();
+        if (content.size() > 32000)
+            content = content.left(32000) + QStringLiteral("…");
+        input.history.push_back(
+            {role.toStdString(), content.toStdString()});
+    }
+    ai::AiPrompt prompt;
+    std::string promptError;
+    if (!ai::buildAiPrompt(input, m_aiService->config(), prompt,
+                           promptError))
+        return fail(QString::fromStdString(promptError));
+    int requestId = 0;
+    QString startError;
+    if (!m_aiService->startPrompt(QStringLiteral("chat"), prompt, requestId,
+                                  startError))
+        return fail(startError);
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("request_id"), requestId);
+    out.insert(QStringLiteral("task"), QStringLiteral("chat"));
+    return out;
+}
+
+bool AppController::aiCancel(int requestId)
+{
+    return m_aiService && m_aiService->cancelRequest(requestId);
+}
+
+QString AppController::aiConversationExcerpt(const QString &pkHex,
+                                             int maxMessages) const
+{
+    const QString key = lowerStr(pkHex.trimmed());
+    if (!checkHexBytes(key, 32, nullptr))
+        return QString();
+    const int limit = qBound(1, maxMessages, 80);
+    QVector<const StoredMessage *> selected;
+    for (int i = m_messages.size() - 1; i >= 0 && selected.size() < limit;
+         --i) {
+        const StoredMessage &sm = m_messages.at(i);
+        if (sm.peerPkHex == key)
+            selected.prepend(&sm);
+    }
+    if (selected.isEmpty())
+        return QString();
+    const QString peer = peerDisplayName(key);
+    QStringList lines;
+    int budget = m_aiService ? m_aiService->maxContextChars() : 12000;
+    if (budget < 500)
+        budget = 500;
+    const QString header = QStringLiteral("Conversation with ") + peer +
+                           QStringLiteral(":\n");
+    int used = header.size();
+    for (int i = selected.size() - 1; i >= 0; --i) {
+        const StoredMessage *sm = selected.at(i);
+        const ParsedMessage parsed = parseMessageRaw(sm->text);
+        QString text = parsed.text.trimmed();
+        if (text.isEmpty() && !parsed.media.isEmpty())
+            text = QStringLiteral("[media]");
+        if (text.isEmpty())
+            continue;
+        if (text.size() > 2000)
+            text = text.left(2000) + QStringLiteral("…");
+        const QString line =
+            (sm->outgoing ? QStringLiteral("You: ")
+                          : peer + QStringLiteral(": ")) + text;
+        if (used + line.size() + 1 > budget)
+            break;
+        lines.prepend(line);
+        used += line.size() + 1;
+    }
+    if (lines.isEmpty())
+        return QString();
+    return header + lines.join(QLatin1Char('\n'));
+}
+
+QVariantList AppController::aiInsertTargets() const
+{
+    QVariantList out;
+    const QString self = lowerStr(m_identityPkHex);
+    QSet<QString> added;
+    auto add = [&](const QString &rawPk) {
+        const QString pk = lowerStr(rawPk);
+        if (pk.isEmpty() || pk == self || added.contains(pk) ||
+            !checkHexBytes(pk, 32, nullptr) || isPeerBlocked(pk))
+            return;
+        added.insert(pk);
+        QVariantMap entry;
+        entry.insert(QStringLiteral("pk"), pk);
+        entry.insert(QStringLiteral("name"), peerDisplayName(pk));
+        out.append(entry);
+    };
+    for (const QString &pk : m_contactOrder)
+        add(pk);
+    for (auto it = m_contactNames.constBegin();
+         it != m_contactNames.constEnd(); ++it)
+        add(it.key());
+    for (int i = m_messages.size() - 1; i >= 0; --i)
+        add(m_messages.at(i).peerPkHex);
+    return out;
+}
+
+QString AppController::aiChatHistoryJson() const
+{
+    return m_aiService ? m_aiService->chatHistoryJson()
+                       : QStringLiteral("[]");
+}
+
+bool AppController::saveAiChatHistoryJson(const QString &jsonText)
+{
+    if (!m_aiService)
+        return false;
+    QString error;
+    if (!m_aiService->saveChatHistoryJson(jsonText, error)) {
+        if (!error.isEmpty())
+            toast(error);
+        return false;
+    }
+    return true;
+}
+
+void AppController::clearAiChatHistory()
+{
+    if (m_aiService)
+        m_aiService->clearChatHistory();
 }

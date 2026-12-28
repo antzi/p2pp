@@ -28,6 +28,7 @@ class LocalMediaStreamServer;
 class WorkerControllerClient;
 class ByoVmClient;
 class LiveEncoder;
+class AiService;
 
 /* Bridges the C core daemon (through CoreThread) to the QML user interface. */
 class AppController : public QObject {
@@ -101,6 +102,17 @@ class AppController : public QObject {
     Q_PROPERTY(bool liveBackgroundSeeding READ liveBackgroundSeeding NOTIFY liveSettingsChanged)
     Q_PROPERTY(int liveSeedMaxStorageMb READ liveSeedMaxStorageMb NOTIFY liveSettingsChanged)
     Q_PROPERTY(int liveSeedMaxEvents READ liveSeedMaxEvents NOTIFY liveSettingsChanged)
+    Q_PROPERTY(bool aiEnabled READ aiEnabled NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiAllowRemote READ aiAllowRemote NOTIFY aiConfigChanged)
+    Q_PROPERTY(QString aiEndpoint READ aiEndpoint NOTIFY aiConfigChanged)
+    Q_PROPERTY(QString aiModel READ aiModel NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiHasApiKey READ aiHasApiKey NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiReady READ aiReady NOTIFY aiConfigChanged)
+    Q_PROPERTY(int aiTimeoutMs READ aiTimeoutMs NOTIFY aiConfigChanged)
+    Q_PROPERTY(int aiMaxOutputTokens READ aiMaxOutputTokens NOTIFY aiConfigChanged)
+    Q_PROPERTY(int aiMaxContextChars READ aiMaxContextChars NOTIFY aiConfigChanged)
+    Q_PROPERTY(int aiMaxRequestsPerMinute READ aiMaxRequestsPerMinute NOTIFY aiConfigChanged)
+    Q_PROPERTY(bool aiRequestActive READ aiRequestActive NOTIFY aiRequestActiveChanged)
 
 public:
     explicit AppController(QObject *parent = nullptr);
@@ -191,6 +203,17 @@ public:
     bool liveBackgroundSeeding() const { return m_liveBackgroundSeeding; }
     int liveSeedMaxStorageMb() const { return m_liveSeedMaxStorageMb; }
     int liveSeedMaxEvents() const { return m_liveSeedMaxEvents; }
+    bool aiEnabled() const;
+    bool aiAllowRemote() const;
+    QString aiEndpoint() const;
+    QString aiModel() const;
+    bool aiHasApiKey() const;
+    bool aiReady() const;
+    int aiTimeoutMs() const;
+    int aiMaxOutputTokens() const;
+    int aiMaxContextChars() const;
+    int aiMaxRequestsPerMinute() const;
+    bool aiRequestActive() const;
 
     Q_INVOKABLE void shareFile(const QString &path, const QString &name);
     Q_INVOKABLE void createPost(const QString &text, const QString &path, const QString &name);
@@ -369,6 +392,25 @@ public:
     Q_INVOKABLE QVariantMap liveEventInfo(const QString &eventId) const;
     Q_INVOKABLE void setLiveBackgroundSeeding(bool enabled, int maxStorageMb,
                                               int maxEvents);
+    Q_INVOKABLE QVariantMap aiConfig() const;
+    Q_INVOKABLE bool saveAiConfig(bool enabled, bool allowRemote,
+                                  const QString &endpoint, const QString &model,
+                                  const QString &apiKey, bool clearApiKey,
+                                  int timeoutMs, int maxOutputTokens,
+                                  int maxContextChars, int maxRate);
+    Q_INVOKABLE bool clearAiApiKey();
+    Q_INVOKABLE QVariantMap aiStartTask(const QString &task,
+                                        const QString &postId,
+                                        const QString &question = QString());
+    Q_INVOKABLE QVariantMap aiStartChat(const QString &messagesJson,
+                                        const QString &contextText = QString());
+    Q_INVOKABLE bool aiCancel(int requestId = 0);
+    Q_INVOKABLE QString aiConversationExcerpt(const QString &pkHex,
+                                              int maxMessages = 40) const;
+    Q_INVOKABLE QVariantList aiInsertTargets() const;
+    Q_INVOKABLE QString aiChatHistoryJson() const;
+    Q_INVOKABLE bool saveAiChatHistoryJson(const QString &jsonText);
+    Q_INVOKABLE void clearAiChatHistory();
     Q_INVOKABLE void scanQrCode(const QString &purpose);
     Q_INVOKABLE void pairFromQrPayload(const QString &payload,
                                        const QString &deviceName);
@@ -445,6 +487,13 @@ signals:
     void retentionSettingsChanged();
     void liveChanged();
     void liveSettingsChanged();
+    void aiConfigChanged();
+    void aiRequestActiveChanged();
+    void aiRequestStarted(int requestId, const QString &task);
+    void aiDelta(int requestId, const QString &text);
+    void aiDone(int requestId, const QString &text, const QString &model);
+    void aiError(int requestId, const QString &message);
+    void aiCancelled(int requestId);
     void videoPlaybackRequested(const QString &url, const QString &streamUrl,
                                 const QString &title, const QString &mediaKind);
     void videoPlaybackFailed(const QString &url, const QString &error,
@@ -588,6 +637,8 @@ private:
     void onLiveEncoderError(const QString &message);
     void loadLiveSeedSettings();
     void saveLiveSeedSettings() const;
+    bool loadAiPostContext(const QString &postId, QString &postText,
+                           QStringList &comments, QString &error) const;
     QVariantMap liveEffectiveMap(const QString &eventId, const QString &media,
                                  const QString &state, qint64 scheduledAt,
                                  qint64 startedAt, qint64 endedAt,
@@ -608,6 +659,7 @@ private:
     LocalMediaStreamServer *m_mediaStreamServer = nullptr;
     WorkerControllerClient *m_workerController = nullptr;
     ByoVmClient *m_byoVm = nullptr;
+    AiService *m_aiService = nullptr;
     bool m_linkPreviewsEnabled = true;
     bool m_expertMode = false;
     bool m_iconOnlyButtons = false;

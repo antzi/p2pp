@@ -1,0 +1,527 @@
+#include "ai_service.h"
+#include "ai_assist.h"
+
+#include <QCoreApplication>
+#include <QElapsedTimer>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QThread>
+#include <QTimer>
+
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <sys/stat.h>
+
+namespace ai = peeria::ai;
+
+static int g_failures = 0;
+
+static void check(bool condition, const char *message)
+{
+    if (!condition) {
+        std::fprintf(stderr, "FAIL: %s\n", message);
+        ++g_failures;
+    } else {
+        std::printf("  ok: %s\n", message);
+    }
+}
+
+static bool waitFor(const std::function<bool()> &predicate, int timeoutMs = 6000)
+{
+    QElapsedTimer timer;
+    timer.start();
+    while (!predicate()) {
+        if (timer.elapsed() > timeoutMs)
+            return false;
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        QThread::msleep(2);
+    }
+    return true;
+}
+
+static int fileMode(const QString &path)
+{
+#ifdef Q_OS_UNIX
+    struct stat sb {};
+    if (::stat(QFile::encodeName(path).constData(), &sb) != 0)
+        return -1;
+    return sb.st_mode & 0777;
+#else
+    Q_UNUSED(path);
+    return 0600;
+#endif
+}
+
+class MockProvider : public QObject {
+public:
+    struct Request {
+        QString path;
+        QString auth;
+        QJsonObject body;
+    };
+
+    explicit MockProvider(QObject *parent = nullptr) : QObject(parent)
+    {
+        server.listen(QHostAddress::LocalHost, 0);
+        connect(&server, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *sock = server.nextPendingConnection())
+                attach(sock);
+        });
+    }
+
+    quint16 port() const { return server.serverPort(); }
+    QList<Request> requests;
+
+private:
+    void attach(QTcpSocket *sock)
+    {
+        auto buffer = std::make_shared<QByteArray>();
+        auto handled = std::make_shared<bool>(false);
+        connect(sock, &QTcpSocket::readyRead, this,
+                [this, sock, buffer, handled]() {
+                    buffer->append(sock->readAll());
+                    if (*handled)
+                        return;
+                    const int headerEnd = buffer->indexOf("\r\n\r\n");
+                    if (headerEnd < 0)
+                        return;
+                    const QByteArray headers = buffer->left(headerEnd);
+                    int contentLength = 0;
+                    QString path;
+                    QString auth;
+                    const QList<QByteArray> lines = headers.split('\n');
+                    if (!lines.isEmpty()) {
+                        const QList<QByteArray> parts = lines.at(0).trimmed().split(' ');
+                        if (parts.size() >= 2)
+                            path = QString::fromLatin1(parts.at(1));
+                    }
+                    for (const QByteArray &rawLine : lines) {
+                        const QByteArray line = rawLine.trimmed();
+                        const int colon = line.indexOf(':');
+                        if (colon <= 0)
+                            continue;
+                        const QByteArray key = line.left(colon).trimmed().toLower();
+                        const QByteArray value = line.mid(colon + 1).trimmed();
+                        if (key == "content-length")
+                            contentLength = value.toInt();
+                        else if (key == "authorization")
+                            auth = QString::fromLatin1(value);
+                    }
+                    if (buffer->size() < headerEnd + 4 + contentLength)
+                        return;
+                    *handled = true;
+                    const QByteArray body =
+                        buffer->mid(headerEnd + 4, contentLength);
+                    const QJsonObject obj =
+                        QJsonDocument::fromJson(body).object();
+                    requests.append({path, auth, obj});
+                    respond(sock, obj);
+                });
+        connect(sock, &QTcpSocket::disconnected, sock, &QObject::deleteLater);
+    }
+
+    static void writeHeaders(QTcpSocket *sock, int status,
+                             const QByteArray &reason,
+                             const QByteArray &contentType)
+    {
+        QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + " " +
+                         reason + "\r\n";
+        out += "Content-Type: " + contentType + "\r\n";
+        out += "Connection: close\r\n\r\n";
+        sock->write(out);
+        sock->flush();
+    }
+
+    static void writeJson(QTcpSocket *sock, int status,
+                          const QByteArray &reason, const QJsonObject &obj)
+    {
+        const QByteArray body = QJsonDocument(obj).toJson(QJsonDocument::Compact);
+        QByteArray out = "HTTP/1.1 " + QByteArray::number(status) + " " +
+                         reason + "\r\n";
+        out += "Content-Type: application/json\r\n";
+        out += "Content-Length: " + QByteArray::number(body.size()) + "\r\n";
+        out += "Connection: close\r\n\r\n";
+        out += body;
+        sock->write(out);
+        sock->flush();
+        sock->disconnectFromHost();
+    }
+
+    void respond(QTcpSocket *sock, const QJsonObject &obj)
+    {
+        QPointer<QTcpSocket> guard(sock);
+        const QString model = obj.value(QStringLiteral("model")).toString();
+        if (model == QStringLiteral("stream-model")) {
+            writeHeaders(sock, 200, "OK", "text/event-stream");
+            QTimer::singleShot(0, sock, [guard]() {
+                if (guard)
+                    guard->write("data: {\"model\":\"mock-stream\","
+                                 "\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n");
+            });
+            QTimer::singleShot(25, sock, [guard]() {
+                if (guard)
+                    guard->write("data: {\"model\":\"mock-stream\","
+                                 "\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\n");
+            });
+            QTimer::singleShot(50, sock, [guard]() {
+                if (!guard)
+                    return;
+                guard->write("data: [DONE]\n\n");
+                guard->flush();
+                guard->disconnectFromHost();
+            });
+        } else if (model == QStringLiteral("json-model")) {
+            QJsonObject msg;
+            msg.insert(QStringLiteral("role"), QStringLiteral("assistant"));
+            msg.insert(QStringLiteral("content"),
+                       QStringLiteral("JSON fallback answer"));
+            QJsonObject choice;
+            choice.insert(QStringLiteral("message"), msg);
+            QJsonArray choices;
+            choices.append(choice);
+            QJsonObject root;
+            root.insert(QStringLiteral("model"), QStringLiteral("mock-json"));
+            root.insert(QStringLiteral("choices"), choices);
+            writeJson(sock, 200, "OK", root);
+        } else if (model == QStringLiteral("error-model")) {
+            QJsonObject err;
+            err.insert(QStringLiteral("message"),
+                       QStringLiteral("provider rejected sk-test-secret-123"));
+            QJsonObject root;
+            root.insert(QStringLiteral("error"), err);
+            writeJson(sock, 429, "Too Many Requests", root);
+        } else if (model == QStringLiteral("empty-model")) {
+            writeHeaders(sock, 200, "OK", "text/event-stream");
+            sock->write("data: [DONE]\n\n");
+            sock->flush();
+            sock->disconnectFromHost();
+        } else if (model == QStringLiteral("slow-model")) {
+            writeHeaders(sock, 200, "OK", "text/event-stream");
+            QTimer::singleShot(0, sock, [guard]() {
+                if (guard) {
+                    guard->write("data: {\"model\":\"mock-slow\","
+                                 "\"choices\":[{\"delta\":{\"content\":\"first\"}}]}\n\n");
+                    guard->flush();
+                }
+            });
+            QTimer::singleShot(600, sock, [guard]() {
+                if (!guard)
+                    return;
+                guard->write("data: {\"choices\":[{\"delta\":{\"content\":\"second\"}}]}\n\n"
+                             "data: [DONE]\n\n");
+                guard->flush();
+                guard->disconnectFromHost();
+            });
+        } else if (model == QStringLiteral("timeout-model")) {
+            writeHeaders(sock, 200, "OK", "text/event-stream");
+            QTimer::singleShot(0, sock, [guard]() {
+                if (guard) {
+                    guard->write("data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n");
+                    guard->flush();
+                }
+            });
+            QTimer::singleShot(1600, sock, [guard]() {
+                if (!guard)
+                    return;
+                guard->write("data: [DONE]\n\n");
+                guard->flush();
+                guard->disconnectFromHost();
+            });
+        } else {
+            QJsonObject msg;
+            msg.insert(QStringLiteral("content"), QStringLiteral("default answer"));
+            QJsonObject choice;
+            choice.insert(QStringLiteral("message"), msg);
+            QJsonArray choices;
+            choices.append(choice);
+            QJsonObject root;
+            root.insert(QStringLiteral("model"), model);
+            root.insert(QStringLiteral("choices"), choices);
+            writeJson(sock, 200, "OK", root);
+        }
+    }
+
+    QTcpServer server;
+};
+
+static ai::AiPrompt simplePrompt()
+{
+    ai::AiPromptInput input;
+    input.task = ai::AiTask::SummarizePost;
+    input.post_text = "UNIQUE_POST_TEXT about local AI";
+    ai::AiConfig config = ai::defaultAiConfig();
+    config.enabled = true;
+    config.endpoint = "http://127.0.0.1/v1";
+    config.model = "stream-model";
+    ai::AiPrompt prompt;
+    std::string err;
+    if (!ai::buildAiPrompt(input, config, prompt, err))
+        return ai::AiPrompt();
+    return prompt;
+}
+
+int main(int argc, char **argv)
+{
+    QCoreApplication app(argc, argv);
+    const QString secret = QStringLiteral("sk-test-secret-123");
+    MockProvider provider;
+    check(provider.port() != 0, "mock provider listens on localhost");
+    const QString endpoint = QStringLiteral("http://127.0.0.1:%1/v1")
+                                 .arg(provider.port());
+
+    QTemporaryDir dir;
+    check(dir.isValid(), "temporary data dir created");
+    AiService svc(dir.path());
+    QString err;
+    check(!svc.enabled() && !svc.ready() && !svc.hasApiKey(),
+          "AI service defaults off without provider key");
+    QVariantMap status = svc.status();
+    check(!status.contains(QStringLiteral("api_key")) &&
+              !status.value(QStringLiteral("has_api_key")).toBool(),
+          "AI status map never contains api_key");
+
+    check(!svc.saveConfig(true, false, QStringLiteral("http://example.com/v1"),
+                          QStringLiteral("m"), QString(), false, 30000, 512,
+                          12000, 20, err),
+          "remote HTTP provider rejected without explicit consent");
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("stream-model"),
+                         secret, false, 30000, 512, 12000, 20, err),
+          "local provider config saved");
+    const QString configPath = dir.path() + QStringLiteral("/ai_config.json");
+    check(fileMode(configPath) == 0600,
+          "ai_config.json stored mode 0600");
+    {
+        QFile f(configPath);
+        check(f.open(QIODevice::ReadOnly) &&
+                  f.readAll().contains("api_key"),
+              "storage config includes device-local API key");
+    }
+    status = svc.status();
+    check(!status.contains(QStringLiteral("api_key")) &&
+              status.value(QStringLiteral("has_api_key")).toBool() &&
+              status.value(QStringLiteral("ready")).toBool(),
+          "safe status reports has_api_key/ready without key");
+    {
+        AiService reloaded(dir.path());
+        check(reloaded.ready() && reloaded.hasApiKey(),
+              "AI config reloads from device-local file");
+    }
+
+    ai::AiPrompt prompt = simplePrompt();
+    check(!prompt.messages.empty(), "shared prompt builder produces messages");
+    int requestId = 0;
+    QStringList deltas;
+    QString doneText;
+    QString doneModel;
+    QString errorText;
+    bool gotDone = false;
+    bool gotError = false;
+    bool gotCancelled = false;
+    QVector<QMetaObject::Connection> connections;
+    auto armSignals = [&](AiService *target) {
+        for (const auto &c : connections)
+            QObject::disconnect(c);
+        connections.clear();
+        deltas.clear();
+        doneText.clear();
+        doneModel.clear();
+        errorText.clear();
+        gotDone = false;
+        gotError = false;
+        gotCancelled = false;
+        connections.append(QObject::connect(
+            target, &AiService::delta, [&](int id, const QString &text) {
+                if (id == requestId)
+                    deltas.append(text);
+            }));
+        connections.append(QObject::connect(
+            target, &AiService::done,
+            [&](int id, const QString &text, const QString &model) {
+                if (id != requestId)
+                    return;
+                gotDone = true;
+                doneText = text;
+                doneModel = model;
+            }));
+        connections.append(QObject::connect(
+            target, &AiService::error, [&](int id, const QString &message) {
+                if (id != requestId)
+                    return;
+                gotError = true;
+                errorText = message;
+            }));
+        connections.append(QObject::connect(
+            target, &AiService::cancelled, [&](int id) {
+                if (id == requestId)
+                    gotCancelled = true;
+            }));
+    };
+
+    armSignals(&svc);
+    const int beforeRequests = provider.requests.size();
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "streaming AI prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }),
+          "streaming AI prompt completes");
+    check(gotDone && !gotError && doneText == QStringLiteral("Hello world") &&
+              doneModel == QStringLiteral("mock-stream") &&
+              deltas.join(QString()) == QStringLiteral("Hello world"),
+          "SSE deltas and done text/model parsed");
+    check(provider.requests.size() == beforeRequests + 1,
+          "mock provider received AI request");
+    if (provider.requests.size() > beforeRequests) {
+        const MockProvider::Request &req =
+            provider.requests.at(provider.requests.size() - 1);
+        check(req.path == QStringLiteral("/v1/chat/completions"),
+              "completion URL appends /chat/completions");
+        check(req.auth == QStringLiteral("Bearer ") + secret,
+              "Authorization header carries device-local API key");
+        check(req.body.value(QStringLiteral("model")).toString() ==
+                  QStringLiteral("stream-model") &&
+                  req.body.value(QStringLiteral("stream")).toBool(),
+              "provider request uses selected model and stream=true");
+        const QString bodyText = QString::fromUtf8(
+            QJsonDocument(req.body).toJson(QJsonDocument::Compact));
+        check(!bodyText.contains(secret),
+              "API key is not present in provider request body");
+    }
+    check(!svc.active(), "active flag cleared after done");
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("json-model"),
+                         QString(), false, 30000, 512, 12000, 20, err),
+          "switching model keeps existing write-only API key");
+    check(svc.hasApiKey(), "existing API key retained when blank key saved");
+    armSignals(&svc);
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "JSON fallback prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }),
+          "JSON fallback prompt completes");
+    check(gotDone && doneText == QStringLiteral("JSON fallback answer") &&
+              doneModel == QStringLiteral("mock-json") &&
+              deltas.join(QString()) == QStringLiteral("JSON fallback answer"),
+          "non-streaming JSON fallback parsed");
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("error-model"),
+                         QString(), false, 30000, 512, 12000, 20, err),
+          "error-model configured");
+    armSignals(&svc);
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "error prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }),
+          "error prompt completes");
+    check(gotError && !gotDone &&
+              errorText.contains(QStringLiteral("[redacted]")) &&
+              !errorText.contains(secret),
+          "HTTP provider error is surfaced with API key redacted");
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("empty-model"),
+                         QString(), false, 30000, 512, 12000, 20, err),
+          "empty-model configured");
+    armSignals(&svc);
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "empty SSE prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }),
+          "empty SSE prompt completes");
+    check(gotError && errorText.contains(QStringLiteral("empty response")),
+          "SSE stream with no content reports empty response");
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("slow-model"),
+                         QString(), false, 30000, 512, 12000, 20, err),
+          "slow-model configured");
+    armSignals(&svc);
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "slow streaming prompt starts");
+    check(waitFor([&]() { return !deltas.isEmpty(); }),
+          "slow prompt emits first delta");
+    check(svc.cancelRequest(requestId), "active AI request cancel accepted");
+    check(gotCancelled && !gotDone && !svc.active(),
+          "cancel emits cancelled and clears active request");
+
+    {
+        QTemporaryDir rateDir;
+        AiService rateSvc(rateDir.path());
+        check(rateSvc.saveConfig(true, false, endpoint,
+                                 QStringLiteral("stream-model"), secret, false,
+                                 30000, 512, 12000, 1, err),
+              "rate-limited service configured");
+        armSignals(&rateSvc);
+        int firstId = 0;
+        check(rateSvc.startPrompt(QStringLiteral("summarize_post"), prompt,
+                                  firstId, err),
+              "first request within rate limit starts");
+        requestId = firstId;
+        check(waitFor([&]() { return gotDone || gotError; }),
+              "first rate-limit test request completes");
+        int secondId = 0;
+        check(!rateSvc.startPrompt(QStringLiteral("summarize_post"), prompt,
+                                   secondId, err) &&
+                  err.contains(QStringLiteral("rate limit")),
+              "second request immediately is rejected by rate limit");
+    }
+
+    check(svc.saveConfig(true, false, endpoint, QStringLiteral("timeout-model"),
+                         QString(), false, 1000, 512, 12000, 20, err),
+          "timeout-model configured with 1000 ms timeout");
+    armSignals(&svc);
+    check(svc.startPrompt(QStringLiteral("summarize_post"), prompt, requestId,
+                          err),
+          "timeout prompt starts");
+    check(waitFor([&]() { return gotDone || gotError; }, 4000),
+          "timeout prompt completes");
+    check(gotError && errorText.contains(QStringLiteral("timed out")) &&
+              !gotDone && !svc.active(),
+          "slow provider times out and clears active request");
+
+    const QString historyPath =
+        dir.path() + QStringLiteral("/ai_chat_history.json");
+    check(!svc.saveChatHistoryJson(QStringLiteral("not-json"), err),
+          "invalid AI chat history JSON rejected");
+    check(svc.saveChatHistoryJson(
+              QStringLiteral(
+                  "[{\"role\":\"system\",\"content\":\"bad\"},"
+                  "{\"role\":\"user\",\"content\":\"hello\"},"
+                  "{\"role\":\"assistant\",\"content\":\"hi\"}]"),
+              err),
+          "valid AI chat history saved");
+    check(fileMode(historyPath) == 0600,
+          "AI chat history stored mode 0600");
+    {
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            svc.chatHistoryJson().toUtf8());
+        const QJsonArray arr = doc.array();
+        check(arr.size() == 2 &&
+                  arr.at(0).toObject().value("role").toString() == "user" &&
+                  arr.at(1).toObject().value("role").toString() == "assistant",
+              "AI chat history filters non-user/assistant roles");
+    }
+    svc.clearChatHistory();
+    check(svc.chatHistoryJson() == QStringLiteral("[]"),
+          "cleared AI chat history returns empty array");
+    check(svc.clearApiKey(err), "API key cleared from device-local config");
+    check(!svc.hasApiKey(), "API key no longer present after clear");
+    check(!QFile::exists(configPath) ||
+              QFile(configPath).open(QIODevice::ReadOnly),
+          "cleared config remains readable");
+
+    for (const auto &c : connections)
+        QObject::disconnect(c);
+    if (g_failures != 0) {
+        std::fprintf(stderr, "%d AI desktop service checks failed\n",
+                     g_failures);
+        return 1;
+    }
+    std::printf("All AI desktop service checks passed\n");
+    return 0;
+}

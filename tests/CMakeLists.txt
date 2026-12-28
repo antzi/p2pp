@@ -48,6 +48,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_ai_disclosure
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_disclosure.py)
     set_tests_properties(test_ai_disclosure PROPERTIES TIMEOUT 60)
+    add_test(NAME test_ai_desktop
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_desktop.py)
+    set_tests_properties(test_ai_desktop PROPERTIES TIMEOUT 30)
 endif()
 
 add_executable(test_link_preview test_link_preview.cpp)
@@ -57,6 +60,40 @@ add_test(NAME test_link_preview COMMAND test_link_preview)
 add_executable(test_ai_assist test_ai_assist.cpp)
 target_link_libraries(test_ai_assist PRIVATE peeria_catalog)
 add_test(NAME test_ai_assist COMMAND test_ai_assist)
+
+find_package(Qt6 QUIET COMPONENTS Core Network Quick QuickControls2 Qml Test)
+if(TARGET Qt6::Core AND TARGET Qt6::Network)
+    add_executable(test_ai_desktop_service
+        test_ai_desktop_service.cpp
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src/ai_service.cpp
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src/ai_service.h)
+    target_include_directories(test_ai_desktop_service PRIVATE
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src)
+    target_link_libraries(test_ai_desktop_service PRIVATE
+        peeria_catalog Qt6::Core Qt6::Network)
+    set_target_properties(test_ai_desktop_service PROPERTIES AUTOMOC ON)
+    add_test(NAME test_ai_desktop_service COMMAND test_ai_desktop_service)
+    set_tests_properties(test_ai_desktop_service PROPERTIES TIMEOUT 60)
+endif()
+if(TARGET Qt6::Core AND TARGET Qt6::Gui AND TARGET Qt6::Qml AND
+   TARGET Qt6::Quick AND TARGET Qt6::QuickControls2 AND TARGET Qt6::Test)
+    add_executable(test_ai_desktop_ui
+        test_ai_desktop_ui.cpp
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src/theme.h
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src/contact_model.cpp
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src/conversation_model.cpp)
+    target_include_directories(test_ai_desktop_ui PRIVATE
+        ${CMAKE_SOURCE_DIR}/desktop-qml/src)
+    target_compile_definitions(test_ai_desktop_ui PRIVATE
+        PEERIA_TEST_HARNESS_QML="${CMAKE_CURRENT_SOURCE_DIR}/ai_desktop_ui_harness.qml")
+    target_link_libraries(test_ai_desktop_ui PRIVATE
+        Qt6::Core Qt6::Gui Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::Test)
+    set_target_properties(test_ai_desktop_ui PROPERTIES AUTOMOC ON)
+    add_test(NAME test_ai_desktop_ui COMMAND test_ai_desktop_ui)
+    set_tests_properties(test_ai_desktop_ui PROPERTIES
+        ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_QUICK_BACKEND=software"
+        TIMEOUT 60)
+endif()
 
 add_executable(test_qr_payload test_qr_payload.cpp)
 target_link_libraries(test_qr_payload PRIVATE peeria_catalog)

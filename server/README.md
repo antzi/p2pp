@@ -554,8 +554,9 @@ curl -s -N -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/jso
   http://127.0.0.1:8787/api/ai/chat
 ```
 
-Desktop/Android QML AI UI surfaces remain a follow-up; see
-[../AI.md](../AI.md).
+The desktop and Android Qt Quick apps use the same shared config/prompt/SSE
+policy locally (device-local mode-0600 `ai_config.json` and AI chat history,
+not synced); see [../AI.md](../AI.md).
 
 ### Live events background seeding, ingest/recording and playback (0.8.0 + follow-up)
 

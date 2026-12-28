@@ -1,9 +1,10 @@
 # AI Assistance
 
-> Status: **first slice implemented on Peeria Node/shared core** (off by
-> default; local-first OpenAI-compatible provider config, streaming post/
-> comment actions and dedicated Web UI AI chat). Desktop/Android QML AI UI
-> surfaces remain a follow-up. No AI provider is called by default.
+> Status: **first slice implemented on the shared core, Peeria Node/Web UI
+> and desktop/Android Qt Quick UI** (off by default; local-first
+> OpenAI-compatible provider config, streaming post/comment actions and
+> dedicated AI chat with explicit context and labeled drafts). No AI provider
+> is called by default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -23,16 +24,17 @@ comment threads, and use a dedicated AI chat in Messages.
   local config and are never logged, returned by APIs or synced through
   own-device state sync.
 
-## Planned surfaces
+## Surfaces
 
 1. **Provider/config layer:** pluggable provider abstraction, streaming,
    cancellation, timeouts, usage limits, offline/error states.
 2. **Feed post actions:** Summarize post, Review post (claims/tone/spam/scam/
-   missing context/suggested improvements), Ask about this post; side panel with
-   copy/regenerate/dismiss/draft comment.
-3. **Post comments + AI in threads:** signed comments are already implemented;
-   next add Summarize discussion, Review comments, Draft reply and optional
-   clearly-marked AI conversation in the thread.
+   missing context/suggested improvements), Ask about this post; dialog with
+   copy/regenerate/stop/dismiss/use as comment draft.
+3. **Post comments + AI in threads:** signed comments are implemented;
+   Summarize discussion, Review comments and Draft reply are implemented
+   (Draft reply fills the comment composer only). An optional clearly-marked
+   ongoing AI conversation in the thread remains a follow-up.
 4. **Dedicated AI chat in Messages:** pinned AI Assistant conversation with
    locally persisted history, explicit context attachments and a final
    "insert into conversation" step before sending.
@@ -64,15 +66,33 @@ comment threads, and use a dedicated AI chat in Messages.
   Assistant** chat in Messages with browser-local history, optional explicit
   post/comments context attachment, stop/clear, and explicit **Insert last reply
   into conversation** before the user reviews and presses Send.
+- **Desktop/Android Qt Quick (`desktop-qml/src/ai_service.{h,cpp}`,
+  `AppController`, QML):** device-local OpenAI-compatible `AiService` using the
+  shared config/prompt/SSE/redaction layer, mode-0600 `ai_config.json` and
+  `ai_chat_history.json`, redirects disabled, timeout/rate limits and
+  cancellation. Settings adds the AI card (local/consented-remote provider,
+  write-only key, limits); feed cards and post detail add post
+  **Summarize**/**Review**/**Ask** and comment-thread **Summarize discussion**/
+  **Review comments**/**Draft reply** actions with a labeled **AI-generated
+  draft** dialog (copy/regenerate/stop/dismiss/Use as comment draft; fills the
+  comment composer only). Messages adds a pinned **AI Assistant** chat with
+  device-local history, explicit current-conversation excerpt attachment,
+  stop/clear, and **Insert last reply into conversation** that fills the
+  composer for user review and Send; nothing is auto-published/sent.
 - **Tests:** `test_ai_assist` (config/URL policy/redaction/prompts/SSE parser/
-  JSON fallback) and `test_ai_api.py` (mock local streaming/JSON/error/slow
+  JSON fallback), `test_ai_api.py` (mock local streaming/JSON/error/slow
   provider, auth header, key storage/redaction, context isolation, dedicated
-  chat, cancellation, rate limit, embedded Web UI checks).
-- **Follow-up:** desktop/Android Qt Quick AI UI wiring (AppController provider
-  client + QML dialogs/chat), optional encrypted own-device AI history sync,
-  selected-message/contact context attachments, and richer provider-specific
-  options. Node/shared layer intentionally does not persist AI chat history
-  server-side; dedicated Web UI history is browser-local only.
+  chat, cancellation, rate limit, embedded Web UI checks),
+  `test_ai_desktop_service` (Qt network SSE/JSON/error/cancel/timeout/rate
+  limit/key/chat-history storage) and `test_ai_desktop_ui` (QML draft dialog and
+  Messages AI chat streaming/context/insert/clear behavior) plus
+  `test_ai_desktop.py` static wiring checks.
+- **Follow-up:** optional encrypted own-device AI history/config sync,
+  arbitrary selected-message/contact context pickers beyond the
+  current-conversation excerpt, and richer provider-specific options. The
+  Node/shared layer intentionally does not persist AI chat history
+  server-side; Web UI history is browser-local and desktop/Android history is
+  device-local mode-0600 only.
 
 ## Testing expectations
 

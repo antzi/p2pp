@@ -17,6 +17,8 @@ qt_add_executable(peeria_android
     ${CMAKE_CURRENT_SOURCE_DIR}/src/main.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/theme.h
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/app_controller.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-qml/src/ai_service.cpp
+    ${CMAKE_SOURCE_DIR}/desktop-qml/src/ai_service.h
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/torrent_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/contact_model.cpp
     ${CMAKE_SOURCE_DIR}/desktop-qml/src/contact_share_model.cpp

@@ -1,0 +1,106 @@
+#ifndef PEERIA_AI_SERVICE_H
+#define PEERIA_AI_SERVICE_H
+
+#include <QObject>
+#include <QString>
+#include <QVariantMap>
+
+#include <deque>
+#include <memory>
+
+#include "ai_assist.h"
+
+class QNetworkAccessManager;
+class QNetworkReply;
+class QTimer;
+
+/* Device-local AI provider client used by the Qt Quick desktop and Android
+   apps. Configuration and the write-only API key are stored in mode-0600
+   <data-dir>/ai_config.json and are never exposed to QML or own-device sync.
+   Requests stream OpenAI-compatible SSE through the shared ai_assist parser. */
+class AiService : public QObject {
+    Q_OBJECT
+public:
+    explicit AiService(const QString &dataDir, QObject *parent = nullptr);
+    ~AiService() override;
+
+    bool enabled() const { return m_config.enabled; }
+    bool allowRemote() const { return m_config.allow_remote; }
+    QString endpoint() const;
+    QString model() const;
+    bool hasApiKey() const { return !m_config.api_key.empty(); }
+    bool ready() const;
+    int timeoutMs() const { return m_config.timeout_ms; }
+    int maxOutputTokens() const { return m_config.max_output_tokens; }
+    int maxContextChars() const { return m_config.max_context_chars; }
+    int maxHistoryMessages() const { return m_config.max_history_messages; }
+    int maxRequestsPerMinute() const { return m_config.max_requests_per_minute; }
+    bool active() const { return m_reply != nullptr; }
+    const peeria::ai::AiConfig &config() const { return m_config; }
+
+    /* Safe status map without the API key (enabled/ready/has_api_key/limits). */
+    QVariantMap status() const;
+
+    bool saveConfig(bool enabled, bool allowRemote, const QString &endpoint,
+                    const QString &model, const QString &apiKey,
+                    bool clearApiKey, int timeoutMs, int maxOutputTokens,
+                    int maxContextChars, int maxRate, QString &error);
+    bool clearApiKey(QString &error);
+
+    /* Start a prompt built with shared buildAiPrompt(). Returns false with an
+       error before any network request when disabled/unconfigured/rate-limited
+       or when another request is still running. */
+    bool startPrompt(const QString &taskName,
+                     const peeria::ai::AiPrompt &prompt,
+                     int &requestId, QString &error);
+    bool cancelRequest(int requestId = 0);
+
+    /* Device-local AI chat history (mode-0600 JSON, never synced). */
+    QString chatHistoryJson() const;
+    bool saveChatHistoryJson(const QString &jsonText, QString &error);
+    void clearChatHistory();
+
+signals:
+    void configChanged();
+    void activeChanged();
+    void requestStarted(int requestId, const QString &task);
+    void delta(int requestId, const QString &text);
+    void done(int requestId, const QString &text, const QString &model);
+    void error(int requestId, const QString &message);
+    void cancelled(int requestId);
+
+private:
+    QString configPath() const;
+    QString chatHistoryPath() const;
+    void loadConfig();
+    bool allowRequestNow();
+    void handleBytes(const QByteArray &bytes);
+    bool processEvents(const std::vector<peeria::ai::AiStreamEvent> &events);
+    void finishReply();
+    void failActive(const QString &message);
+    void cleanupActive();
+
+    QString m_dataDir;
+    peeria::ai::AiConfig m_config;
+    QNetworkAccessManager *m_nam = nullptr;
+    QNetworkReply *m_reply = nullptr;
+    QTimer *m_timeout = nullptr;
+    std::unique_ptr<peeria::ai::AiStreamParser> m_parser;
+    int m_nextId = 0;
+    int m_activeId = 0;
+    QString m_activeTask;
+    QString m_activeOutput;
+    QString m_activeModel;
+    QString m_activeError;
+    QString m_secret;
+    QByteArray m_rawBody;
+    QByteArray m_contentType;
+    bool m_contentIsSse = false;
+    bool m_headersChecked = false;
+    bool m_sawDelta = false;
+    bool m_sawDone = false;
+    bool m_sawError = false;
+    std::deque<qint64> m_requestTimes;
+};
+
+#endif
