@@ -14,7 +14,7 @@ Repo: https://github.com/antzi/p2pp.git
 Builds:
   - versionName: 0.8.1
     versionCode: 8001
-    commit: REPLACE_WITH_V0_8_1_RELEASE_COMMIT
+    commit: 0543b3b29423def87563efbc9551ad13127734dc
     timeout: 14400
     sudo:
       - apt-get update
