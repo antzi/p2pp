@@ -126,11 +126,15 @@ def main() -> int:
           "loadLinkPreviewSettings" in app_controller and
           "linkifyText" in app_controller and "playVideoLink" in app_controller,
           "Desktop settings opt-out and AppController link/video bridge are wired")
+    service_cpp = read("desktop-qml/src/link_preview_service.cpp")
     check("link_preview_service.cpp" in desktop_build and
           "video_link_resolver.cpp" in desktop_build and
           "media_stream_server.cpp" in desktop_build and
-          "Qt6::Network" in desktop_build,
-          "desktop build includes link preview, resolver and loopback streaming server")
+          "Qt6::Network" in desktop_build and
+          "Http2AllowedAttribute, false" in service_cpp and
+          "setPeerVerifyName(cleanHost)" in service_cpp and
+          'state")).toString() ==' in service_cpp,
+          "desktop build includes pinned HTTP/1.1 link-preview fetcher and media streaming server")
     nodes_page = read("qml/pages/NodesPage.qml")
     client = read("desktop-qml/src/worker_controller_client.cpp")
     check("Child nodes" in nodes_page and "workerController.deploy" in nodes_page and

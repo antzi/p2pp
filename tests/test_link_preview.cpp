@@ -26,7 +26,9 @@ int main()
     CHECK(detectVideoPlatform("https://youtube.com/shorts/abcdefghijk?si=x", p) &&
           p.id == "youtube" && p.video_id == "abcdefghijk", "youtube shorts detected");
     CHECK(detectVideoPlatform("https://rumble.com/v1abc23-title.html", p) &&
-          p.id == "rumble" && p.video_id == "v1abc23", "rumble detected");
+          p.id == "rumble" && p.video_id == "v1abc23" &&
+          p.oembed_url.find("rumble.com/api/Media/oembed.json") != std::string::npos,
+          "rumble detected with oembed endpoint");
     CHECK(detectVideoPlatform("https://www.bitchute.com/video/AbCdEf123/", p) &&
           p.id == "bitchute" && p.video_id == "AbCdEf123", "bitchute detected");
     CHECK(detectVideoPlatform("https://vimeo.com/123456789", p) &&
