@@ -269,6 +269,12 @@ Item {
         postDetailDialog.openFor(postId);
     }
 
+    function openCommentThread(postId, commentId) {
+        if (!postId || !commentId)
+            return;
+        commentThreadDialog.openFor(postId, commentId);
+    }
+
     function openMediaGallery(items, index, senderPk) {
         if (!items || items.length === 0)
             return;
@@ -1391,7 +1397,22 @@ Item {
                 readonly property var postStats: model.stats || ({})
                 readonly property var liveInfo: postStats.live || ({})
                 readonly property bool hasLive: !!(liveInfo && liveInfo.eventId)
-                readonly property var postComments: model.comments || []
+                /* Main feed only surfaces comments from endorsed contacts
+                   (plus your own); the full post/comment view shows all. */
+                readonly property var postComments: {
+                    var all = model.comments || [];
+                    var shown = [];
+                    for (var ci = 0; ci < all.length; ci++) {
+                        var c = all[ci] || ({});
+                        if (c.fromEndorsed === true || c.self === true)
+                            shown.push(c);
+                    }
+                    return shown;
+                }
+                readonly property int attachmentCount: postMedia.length + postLinks.length
+                readonly property bool hasMoreAttachments: attachmentCount > 1 ||
+                                                           embeddedPosts.length > 1
+                property bool expanded: false
                 readonly property bool reacted: !!(postStats.myReaction && postStats.myReaction.length > 0)
                 readonly property bool reshared: !!postStats.resharedByMe
                 property bool showComments: false
@@ -1417,6 +1438,23 @@ Item {
                 function assessmentActive(value) {
                     var a = postStats.myAssessments || ({});
                     return !!a[value];
+                }
+                function assessmentValue() {
+                    if (assessmentActive("trust")) return "trust";
+                    if (assessmentActive("doubt")) return "doubt";
+                    if (assessmentActive("spam")) return "spam";
+                    return "neutral";
+                }
+                function setPostQuality(value) {
+                    if (assessmentValue() === value)
+                        return;
+                    var values = ["trust", "doubt", "spam"];
+                    for (var qi = 0; qi < values.length; qi++) {
+                        if (values[qi] !== value && assessmentActive(values[qi]))
+                            app.assessPost(postCard.postId, values[qi], true);
+                    }
+                    if (value !== "neutral")
+                        app.assessPost(postCard.postId, value, false);
                 }
                 readonly property string reactionBreakdown: {
                     var r = postStats.reactions || {};
@@ -1501,80 +1539,86 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
 
-                        RowLayout {
+                        Item {
                             id: authorInfo
                             Layout.fillWidth: true
                             Layout.minimumWidth: 0
-                            spacing: 10
+                            implicitWidth: authorInfoRow.implicitWidth
+                            implicitHeight: authorInfoRow.implicitHeight
                             Accessible.role: Accessible.Button
                             Accessible.name: "View profile of " + model.authorName
                             Accessible.focusable: true
 
-                            Avatar {
-                                name: model.authorName
-                                pk: model.authorPk
-                                size: 38
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 1
-                                RowLayout {
+                            RowLayout {
+                                id: authorInfoRow
+                                anchors.fill: parent
+                                spacing: 10
+                                Avatar {
+                                    name: model.authorName
+                                    pk: model.authorPk
+                                    size: 38
+                                }
+                                ColumnLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    Layout.minimumWidth: 0
+                                    spacing: 1
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 6
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: model.authorName
+                                            color: theme.text
+                                            font.pixelSize: 14
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                            maximumLineCount: 1
+                                        }
+                                        Rectangle {
+                                            visible: model.selfPost
+                                            width: selfTxt.implicitWidth + 14
+                                            height: 18
+                                            radius: 9
+                                            color: theme.accentSoft
+                                            Text {
+                                                id: selfTxt
+                                                anchors.centerIn: parent
+                                                text: "Your post"
+                                                color: theme.accent
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                        Rectangle {
+                                            visible: model.repostOf.length > 0
+                                            width: repostTxt.implicitWidth + 14
+                                            height: 18
+                                            radius: 9
+                                            color: theme.surfaceAlt
+                                            border.width: 1
+                                            border.color: theme.border
+                                            Text {
+                                                id: repostTxt
+                                                anchors.centerIn: parent
+                                                text: "Shared post"
+                                                color: theme.textMuted
+                                                font.pixelSize: 10
+                                                font.weight: Font.DemiBold
+                                            }
+                                        }
+                                    }
                                     Text {
                                         Layout.fillWidth: true
-                                        text: model.authorName
-                                        color: theme.text
-                                        font.pixelSize: 14
-                                        font.weight: Font.DemiBold
+                                        text: root.formatTimestamp(model.timestamp) +
+                                              ((model.title && model.text) ? " · " + model.title : "") +
+                                              (!model.selfPost && !model.authorInContacts
+                                               ? " · not in contacts" : "")
+                                        color: !model.selfPost && !model.authorInContacts
+                                               ? theme.amber : theme.textMuted
+                                        font.pixelSize: 11
                                         elide: Text.ElideRight
                                         maximumLineCount: 1
                                     }
-                                    Rectangle {
-                                        visible: model.selfPost
-                                        width: selfTxt.implicitWidth + 14
-                                        height: 18
-                                        radius: 9
-                                        color: theme.accentSoft
-                                        Text {
-                                            id: selfTxt
-                                            anchors.centerIn: parent
-                                            text: "Your post"
-                                            color: theme.accent
-                                            font.pixelSize: 10
-                                            font.weight: Font.DemiBold
-                                        }
-                                    }
-                                    Rectangle {
-                                        visible: model.repostOf.length > 0
-                                        width: repostTxt.implicitWidth + 14
-                                        height: 18
-                                        radius: 9
-                                        color: theme.surfaceAlt
-                                        border.width: 1
-                                        border.color: theme.border
-                                        Text {
-                                            id: repostTxt
-                                            anchors.centerIn: parent
-                                            text: "Shared post"
-                                            color: theme.textMuted
-                                            font.pixelSize: 10
-                                            font.weight: Font.DemiBold
-                                        }
-                                    }
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: root.formatTimestamp(model.timestamp) +
-                                          ((model.title && model.text) ? " · " + model.title : "") +
-                                          (!model.selfPost && !model.authorInContacts
-                                           ? " · not in contacts" : "")
-                                    color: !model.selfPost && !model.authorInContacts
-                                           ? theme.amber : theme.textMuted
-                                    font.pixelSize: 11
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 1
                                 }
                             }
 
@@ -1607,27 +1651,53 @@ Item {
                         }
                     }
 
-                    LinkifiedText {
-                        id: feedPostText
-                        visible: feedPostText.displayText.length > 0
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        plainText: model.text || ""
-                        hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0
-                        color: theme.text
-                        font.pixelSize: 14
-                        lineHeight: 1.25
-                        maximumLineCount: root.narrow ? 5 : 6
-                        elide: Text.ElideRight
-                    }
+                        spacing: 2
 
-                    AppButton {
-                        visible: feedPostText.visible && feedPostText.truncated
-                        text: "Read more"
-                        iconName: "feed"
-                        variant: "ghost"
-                        small: true
-                        accessibleName: "Read the full post"
-                        onClicked: root.openPost(postCard.postId)
+                        LinkifiedText {
+                            id: feedPostText
+                            visible: feedPostText.displayText.length > 0
+                            Layout.fillWidth: true
+                            plainText: model.text || ""
+                            hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0
+                            clickable: true
+                            activationDescription: "Open full post with comments"
+                            color: theme.text
+                            font.pixelSize: 14
+                            lineHeight: 1.25
+                            maximumLineCount: postCard.expanded ? 0 : (root.narrow ? 5 : 6)
+                            elide: postCard.expanded ? Text.ElideNone : Text.ElideRight
+                            onActivated: root.openPost(postCard.postId)
+                        }
+
+                        Text {
+                            id: feedSeeMore
+                            visible: !postCard.expanded && postCard.hasMoreAttachments
+                            Layout.fillWidth: true
+                            text: "see more..."
+                            color: theme.accent
+                            font.pixelSize: 12
+                            font.weight: Font.DemiBold
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.Button
+                            Accessible.name: "See more of this post"
+                            Accessible.focusable: true
+                            Accessible.focused: activeFocus
+                            Keys.onPressed: function(event) {
+                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
+                                    event.key === Qt.Key_Space) {
+                                    postCard.expanded = true;
+                                    event.accepted = true;
+                                }
+                            }
+                            MouseArea {
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: postCard.expanded = true
+                            }
+                        }
                     }
 
                     Rectangle {
@@ -1768,29 +1838,29 @@ Item {
                         }
                     }
 
-                    /* Feed summary shows at most one preview: attached media
-                       wins; otherwise one compact link card. Full links/media
-                       are available in the detailed post view. */
+                    /* Collapsed feed summary shows attached media first and
+                       one compact link card otherwise. Expanding via
+                       "see more..." reveals every media/link attachment. */
                     LinkPreviewCard {
-                        visible: !postCard.hasMedia && postCard.postLinks.length > 0
+                        visible: !postCard.expanded && !postCard.hasMedia &&
+                                 postCard.postLinks.length > 0
                         Layout.fillWidth: true
                         compact: true
                         link: postCard.firstLink
                     }
 
-                    AppButton {
-                        visible: !postCard.hasMedia && postCard.postLinks.length > 1
-                        text: "View all " + postCard.postLinks.length + " links in post"
-                        iconName: "link"
-                        variant: "ghost"
-                        small: true
-                        accessibleName: "View all links in the full post"
-                        onClicked: root.openPost(postCard.postId)
+                    Repeater {
+                        model: postCard.expanded ? postCard.postLinks : []
+                        delegate: LinkPreviewCard {
+                            Layout.fillWidth: true
+                            compact: true
+                            link: modelData
+                        }
                     }
 
                     Rectangle {
                         id: feedMediaPreview
-                        visible: postCard.hasMedia
+                        visible: postCard.hasMedia && !postCard.expanded
                         Layout.fillWidth: true
                         implicitHeight: 126
                         radius: 11
@@ -1850,24 +1920,31 @@ Item {
                                     elide: Text.ElideRight
                                     maximumLineCount: 2
                                 }
-                                Text {
-                                    visible: postCard.postLinks.length > 0
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: postCard.postLinks.length +
-                                          (postCard.postLinks.length === 1
-                                           ? " link in full post" : " links in full post")
-                                    color: theme.textMuted
-                                    font.pixelSize: 10
-                                    elide: Text.ElideRight
-                                }
                             }
                         }
                     }
 
-                    /* Embedded / attached posts: one compact summary in the feed */
+                    Flow {
+                        visible: postCard.hasMedia && postCard.expanded
+                        Layout.fillWidth: true
+                        spacing: 8
+                        Repeater {
+                            model: postCard.postMedia
+                            delegate: MediaGalleryThumb {
+                                size: root.narrow ? 92 : 106
+                                media: modelData
+                                onActivated: root.openMediaGallery(
+                                                 postCard.postMedia, index,
+                                                 postCard.authorPk)
+                            }
+                        }
+                    }
+
+                    /* Embedded / attached posts: one compact summary when
+                       collapsed; all shared posts when expanded. */
                     Repeater {
-                        model: postCard.feedEmbedded
+                        model: postCard.expanded ? postCard.embeddedPosts
+                                                 : postCard.feedEmbedded
                         delegate: Rectangle {
                             id: embeddedCard
                             readonly property string embAuthorPk: modelData.authorPk || ""
@@ -1934,8 +2011,9 @@ Item {
                                                embeddedCard.embeddedLinks.length > 0
                                     color: theme.text
                                     font.pixelSize: 13
-                                    maximumLineCount: 3
-                                    elide: Text.ElideRight
+                                    maximumLineCount: postCard.expanded ? 0 : 3
+                                    elide: postCard.expanded ? Text.ElideNone
+                                                             : Text.ElideRight
                                 }
                                 LinkPreviewCard {
                                     visible: embeddedCard.embeddedMedia.length === 0 &&
@@ -1990,17 +2068,6 @@ Item {
                         }
                     }
 
-                    AppButton {
-                        visible: postCard.embeddedPosts.length > 1
-                        Layout.fillWidth: true
-                        text: "View all " + postCard.embeddedPosts.length + " shared posts in post"
-                        iconName: "share"
-                        variant: "ghost"
-                        small: true
-                        accessibleName: "View all shared posts in the full post"
-                        onClicked: root.openPost(postCard.postId)
-                    }
-
                     Rectangle {
                         Layout.fillWidth: true
                         height: 1
@@ -2012,14 +2079,6 @@ Item {
                         spacing: 6
 
                         AppButton {
-                            text: "View post"
-                            iconName: "feed"
-                            variant: "ghost"
-                            small: true
-                            accessibleName: "View full post details"
-                            onClicked: root.openPost(postCard.postId)
-                        }
-                        AppButton {
                             text: postCard.reacted ? "Reacted" : "React"
                             iconName: "heart"
                             variant: postCard.reacted ? "primary" : "secondary"
@@ -2029,26 +2088,47 @@ Item {
                             onClicked: app.reactToPost(model.postId, model.infohash,
                                                        model.authorPk, "❤️", postCard.reacted)
                         }
-                        AppButton {
-                            text: "Repost"
-                            iconName: "share"
-                            small: true
-                            accessibleName: "Repost post on Peeria"
-                            onClicked: root.startRepost(model.postId, model.infohash,
-                                                        model.authorPk, model.authorName,
-                                                        model.text, model.title)
-                        }
-                        AppButton {
-                            text: "Share to…"
-                            iconName: "share"
-                            variant: "ghost"
-                            small: true
-                            accessibleName: "Share post to another app"
-                            onClicked: {
-                                if (postCard.postStats.externalShareable !== true) {
-                                    app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
-                                } else {
-                                    postShareDialog.openFor(model.postId);
+                        Item {
+                            id: postShareControl
+                            width: postShareButton.implicitWidth
+                            height: postShareButton.implicitHeight
+                            AppButton {
+                                id: postShareButton
+                                anchors.fill: parent
+                                objectName: "postShareButton"
+                                text: "Share"
+                                iconName: "share"
+                                small: true
+                                accessibleName: "Share post"
+                                accessibleDescription: "Open share options: Repost or Share to another app"
+                                onClicked: postShareMenu.opened ? postShareMenu.close()
+                                                              : postShareMenu.popup()
+                            }
+                            Menu {
+                                id: postShareMenu
+                                objectName: "postShareMenu"
+                                y: postShareButton.height + 2
+                                x: 0
+                                width: 200
+                                MenuItem {
+                                    objectName: "postShareRepostItem"
+                                    text: "Repost"
+                                    Accessible.name: "Repost post on Peeria"
+                                    onTriggered: root.startRepost(model.postId, model.infohash,
+                                                                  model.authorPk, model.authorName,
+                                                                  model.text, model.title)
+                                }
+                                MenuItem {
+                                    objectName: "postShareToItem"
+                                    text: "Share to…"
+                                    Accessible.name: "Share post to another app"
+                                    onTriggered: {
+                                        if (postCard.postStats.externalShareable !== true) {
+                                            app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
+                                        } else {
+                                            postShareDialog.openFor(model.postId);
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2060,32 +2140,80 @@ Item {
                                             " comments (" + postCard.postComments.length + ")"
                             onClicked: postCard.showComments = !postCard.showComments
                         }
-                        Repeater {
-                            model: [["trust", "Trust", "trust"],
-                                    ["doubt", "Doubt", "doubt"],
-                                    ["spam", "Spam", "spam"]]
-                            delegate: AppButton {
-                                readonly property string assessmentValue: modelData[0]
-                                readonly property string assessmentLabel: modelData[1]
-                                readonly property bool active: postCard.assessmentActive(assessmentValue)
-                                readonly property int count: postCard.assessmentCount(assessmentValue)
-                                text: assessmentLabel + (count > 0 ? " " + count : "")
-                                iconName: modelData[2]
-                                variant: active ? "primary" : "ghost"
+                        Item {
+                            id: postQualityControl
+                            width: postQualityButton.implicitWidth
+                            height: postQualityButton.implicitHeight
+                            AppButton {
+                                id: postQualityButton
+                                anchors.fill: parent
+                                objectName: "postQualityButton"
+                                readonly property string activeValue: postCard.assessmentValue()
+                                readonly property string activeLabel: activeValue === "trust" ? "Trust"
+                                        : (activeValue === "doubt" ? "Doubt"
+                                        : (activeValue === "spam" ? "Spam" : "Neutral"))
+                                text: "Post quality: " + activeLabel
+                                variant: activeValue === "neutral" ? "ghost" : "primary"
                                 small: true
-                                accessibleName: (active ? "Remove " : "Add ") + assessmentLabel +
-                                                " post-quality assessment" +
-                                                (count > 0 ? " (" + count + ")" : "")
-                                onClicked: app.assessPost(postCard.postId,
-                                                          assessmentValue,
-                                                          active)
+                                accessibleName: "Post quality: " + activeLabel +
+                                                ". Open assessment options"
+                                onClicked: postQualityMenu.opened ? postQualityMenu.close()
+                                                                 : postQualityMenu.popup()
                             }
-                        }
-                        InfoTip {
-                            text: "Post quality: signed Trust/Doubt/Spam assessments from you and your contacts. " +
-                                  (postCard.peerReviewBreakdown.length > 0
-                                   ? "Weighted peer review: " + postCard.peerReviewBreakdown
-                                   : "No weighted peer review yet.")
+                            Menu {
+                                id: postQualityMenu
+                                objectName: "postQualityMenu"
+                                y: postQualityButton.height + 2
+                                x: 0
+                                width: Math.min(360, root.width - 32)
+                                MenuItem {
+                                    enabled: false
+                                    implicitHeight: qualityExplanation.implicitHeight + 18
+                                    contentItem: Text {
+                                        id: qualityExplanation
+                                        width: postQualityMenu.width - 24
+                                        text: "Post quality: signed Trust/Doubt/Spam assessments from you and your contacts. " +
+                                              (postCard.peerReviewBreakdown.length > 0
+                                               ? "Weighted peer review: " + postCard.peerReviewBreakdown
+                                               : "No weighted peer review yet.")
+                                        color: theme.textMuted
+                                        font.pixelSize: 11
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
+                                MenuSeparator {}
+                                MenuItem {
+                                    objectName: "postQualityNeutral"
+                                    text: "Neutral"
+                                    checkable: true
+                                    checked: postQualityButton.activeValue === "neutral"
+                                    onTriggered: postCard.setPostQuality("neutral")
+                                }
+                                MenuItem {
+                                    objectName: "postQualityTrust"
+                                    text: "Trust" + (postCard.assessmentCount("trust") > 0
+                                                     ? " " + postCard.assessmentCount("trust") : "")
+                                    checkable: true
+                                    checked: postQualityButton.activeValue === "trust"
+                                    onTriggered: postCard.setPostQuality("trust")
+                                }
+                                MenuItem {
+                                    objectName: "postQualityDoubt"
+                                    text: "Doubt" + (postCard.assessmentCount("doubt") > 0
+                                                     ? " " + postCard.assessmentCount("doubt") : "")
+                                    checkable: true
+                                    checked: postQualityButton.activeValue === "doubt"
+                                    onTriggered: postCard.setPostQuality("doubt")
+                                }
+                                MenuItem {
+                                    objectName: "postQualitySpam"
+                                    text: "Spam" + (postCard.assessmentCount("spam") > 0
+                                                    ? " " + postCard.assessmentCount("spam") : "")
+                                    checkable: true
+                                    checked: postQualityButton.activeValue === "spam"
+                                    onTriggered: postCard.setPostQuality("spam")
+                                }
+                            }
                         }
                         AppButton {
                             visible: postCard.retentionSummary.length > 0
@@ -2143,7 +2271,7 @@ Item {
 
                             Text {
                                 visible: postCard.postComments.length === 0
-                                text: "No comments yet. Start the discussion."
+                                text: "No comments from endorsed contacts yet."
                                 color: theme.textMuted
                                 font.pixelSize: 11
                             }
@@ -2159,6 +2287,12 @@ Item {
                                     color: isReply ? theme.surface : "transparent"
                                     border.width: isReply ? 1 : 0
                                     border.color: theme.border
+                                    MouseArea {
+                                        anchors.fill: parent
+                                        cursorShape: Qt.PointingHandCursor
+                                        onClicked: root.openCommentThread(postCard.postId,
+                                                                          modelData.id || "")
+                                    }
 
                                     ColumnLayout {
                                         id: commentRow
@@ -2187,7 +2321,8 @@ Item {
                                                         Layout.fillWidth: true
                                                         Layout.minimumWidth: 0
                                                         text: modelData.authorName || (modelData.authorPk || "").substring(0, 8)
-                                                        color: modelData.fromContact ? theme.accent : theme.text
+                                                        color: (modelData.fromEndorsed || modelData.fromContact)
+                                                               ? theme.accent : theme.text
                                                         font.pixelSize: 11
                                                         font.weight: Font.DemiBold
                                                         elide: Text.ElideRight
@@ -2205,7 +2340,10 @@ Item {
                                                     Layout.fillWidth: true
                                                     Layout.minimumWidth: 0
                                                     text: root.formatTimestamp(modelData.timestamp || 0) +
-                                                          (modelData.fromContact ? " · contact" : "") +
+                                                          (modelData.fromEndorsed
+                                                           ? " · endorsed contact"
+                                                           : (modelData.fromContact ? " · contact" : "")) +
+                                                          (modelData.self ? " · you" : "") +
                                                           (isReply ? " · reply" : "")
                                                     color: theme.textMuted
                                                     font.pixelSize: 10
@@ -2220,6 +2358,10 @@ Item {
                                             plainText: modelData.text || ""
                                             color: theme.text
                                             font.pixelSize: 12
+                                            clickable: true
+                                            activationDescription: "Open comment and its responses"
+                                            onActivated: root.openCommentThread(postCard.postId,
+                                                                                 modelData.id || "")
                                         }
                                     }
                                 }
@@ -2626,6 +2768,15 @@ Item {
     PostDetailDialog {
         id: postDetailDialog
         onNavigateRequested: function(page) { root.navigate(page); }
+        onRepostRequested: function(postId, authorPk, authorName, text, title) {
+            postDetailDialog.close();
+            root.startRepost(postId, "", authorPk, authorName, text, title);
+        }
+    }
+
+    CommentThreadDialog {
+        id: commentThreadDialog
+        objectName: "feedCommentThreadDialog"
     }
 
     PostShareDialog {

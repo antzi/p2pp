@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.4" date="2026-12-29">
+        <description>
+            <p>Feed and post view refinement: combined post-quality buttons into one neutral-default dropdown with inline explanation; added see more inline expansion, clickable post text, comment thread view with responses and Return, endorsed-contact-only comments in the main feed, full-width post-view link preview cards, a Share dropdown with Repost/Share to…, and contact-card author click in post view.</p>
+        </description>
+    </release>
     <release version="0.8.3" date="2026-12-28">
         <description>
             <p>Link preview layout cleanup: previewed URLs are hidden from post/message body text, redundant Play/Open buttons are removed from preview cards (tap opens the link), and a long-press context menu copies the link URL.</p>

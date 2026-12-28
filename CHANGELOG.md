@@ -11,6 +11,25 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.8.4 — 2026-12-29
+
+- **Feed and post view refinement:**
+  - Combined the three post-quality buttons into one **Post quality** dropdown
+    with **Neutral** as the default and an inline explanation shown when the
+    dropdown opens; removed the question-mark hint icon.
+  - Added **see more...** after feed post text when multiple links/media are
+    attached; clicking it expands the full text and all media/link previews
+    inline. Clicking post text opens the extended post view.
+  - Clicking a comment opens a dedicated thread view showing its responses
+    below with a **Return** button (and nested drill-down on response clicks).
+  - Main-feed post comments are limited to endorsed contacts (plus your own);
+    removed the View post and View all links/shared-posts buttons.
+  - Post-view link previews now render as full-width cards with the picture
+    above the headline, replacing the stripped link URL in the post text.
+  - Combined Repost and Share to… into one **Share** dropdown; removed the
+    post-view Message button and made the author row open the same contact
+    card as the feed.
+
 ## 0.8.3 — 2026-12-28
 
 - **Link preview layout cleanup:**

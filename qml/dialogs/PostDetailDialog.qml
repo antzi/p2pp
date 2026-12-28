@@ -10,6 +10,16 @@ Dialog {
     property var post: ({})
     property string commentDraft: ""
     property bool contactAdded: false
+    readonly property string peerReviewBreakdown: {
+        if (!post || !post.stats)
+            return "";
+        var w = post.stats.assessmentWeights || ({});
+        var keys = Object.keys(w);
+        var parts = [];
+        for (var i = 0; i < keys.length; i++)
+            parts.push(keys[i] + " " + w[keys[i]]);
+        return parts.join(" · ");
+    }
     readonly property var mediaItems: (root.post && root.post.media) ? root.post.media : []
     readonly property var liveInfo: (root.post && root.post.stats && root.post.stats.live)
                                     ? root.post.stats.live : ({})
@@ -150,6 +160,47 @@ Dialog {
         return !!mine[name];
     }
 
+    function assessmentValue() {
+        if (assessmentActive("trust")) return "trust";
+        if (assessmentActive("doubt")) return "doubt";
+        if (assessmentActive("spam")) return "spam";
+        return "neutral";
+    }
+
+    function assessmentLabel(value) {
+        if (value === "trust") return "Trust";
+        if (value === "doubt") return "Doubt";
+        if (value === "spam") return "Spam";
+        return "Neutral";
+    }
+
+    function setPostQuality(value) {
+        if (assessmentValue() === value)
+            return;
+        var values = ["trust", "doubt", "spam"];
+        for (var qi = 0; qi < values.length; qi++) {
+            if (values[qi] !== value && assessmentActive(values[qi]))
+                app.assessPost(root.postId, values[qi], true);
+        }
+        if (value !== "neutral")
+            app.assessPost(root.postId, value, false);
+        Qt.callLater(root.reload);
+    }
+
+    function openPeerProfile() {
+        if (!root.post || !root.post.id)
+            return;
+        peerProfileDialog.openFor(root.authorPk(), root.authorName(),
+                                  root.isContact(),
+                                  root.post.authorProfileKnown === true);
+    }
+
+    function openCommentThread(commentId) {
+        if (!root.postId || !commentId)
+            return;
+        commentThreadDialog.openFor(root.postId, commentId);
+    }
+
     contentItem: Item {
         id: page
         ColumnLayout {
@@ -218,33 +269,62 @@ Dialog {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 10
-                            Avatar {
-                                name: root.authorName()
-                                pk: root.authorPk()
-                                size: 42
-                            }
-                            ColumnLayout {
+                            Item {
+                                id: detailAuthorInfo
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
-                                spacing: 2
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: root.authorName().length > 0
-                                          ? root.authorName() : root.authorPk().substring(0, 8)
-                                    color: theme.text
-                                    font.pixelSize: 15
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
+                                implicitWidth: detailAuthorRow.implicitWidth
+                                implicitHeight: detailAuthorRow.implicitHeight
+                                Accessible.role: Accessible.Button
+                                Accessible.name: "View profile of " + root.authorName()
+                                Accessible.focusable: true
+
+                                RowLayout {
+                                    id: detailAuthorRow
+                                    anchors.fill: parent
+                                    spacing: 10
+                                    Avatar {
+                                        name: root.authorName()
+                                        pk: root.authorPk()
+                                        size: 42
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        Layout.minimumWidth: 0
+                                        spacing: 2
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: root.authorName().length > 0
+                                                  ? root.authorName() : root.authorPk().substring(0, 8)
+                                            color: theme.text
+                                            font.pixelSize: 15
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: root.post.selfPost
+                                                  ? "Your post"
+                                                  : (app.policyRevision >= 0
+                                                     ? app.peerRelationLabel(root.authorPk())
+                                                     : (root.isContact() ? "Contact" : "Not in contacts"))
+                                            color: root.isContact() ? theme.textMuted : theme.amber
+                                            font.pixelSize: 11
+                                        }
+                                    }
                                 }
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: root.post.selfPost
-                                          ? "Your post"
-                                          : (app.policyRevision >= 0
-                                             ? app.peerRelationLabel(root.authorPk())
-                                             : (root.isContact() ? "Contact" : "Not in contacts"))
-                                    color: root.isContact() ? theme.textMuted : theme.amber
-                                    font.pixelSize: 11
+                                MouseArea {
+                                    anchors.fill: parent
+                                    hoverEnabled: true
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: {
+                                        if (root.post.selfPost) {
+                                            root.close();
+                                            root.navigateRequested(4);
+                                        } else {
+                                            root.openPeerProfile();
+                                        }
+                                    }
                                 }
                             }
                             AppButton {
@@ -261,18 +341,6 @@ Dialog {
                                                        ? root.authorName() : "",
                                                    false);
                                     root.contactAdded = true;
-                                }
-                            }
-                            AppButton {
-                                visible: !root.post.selfPost && root.isContact()
-                                text: "Message"
-                                iconName: "messages"
-                                small: true
-                                accessibleName: "Message " + root.authorName()
-                                onClicked: {
-                                    app.selectConversation(root.authorPk());
-                                    root.close();
-                                    root.navigateRequested(1);
                                 }
                             }
                         }
@@ -563,17 +631,50 @@ Dialog {
                         Flow {
                             Layout.fillWidth: true
                             spacing: 6
-                            AppButton {
-                                text: "Share to…"
-                                iconName: "share"
-                                variant: "ghost"
-                                small: true
-                                accessibleName: "Share post to another app"
-                                onClicked: {
-                                    if (!root.post || root.post.externalShareable !== true) {
-                                        app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
-                                    } else {
-                                        postShareDialog.openFor(root.postId);
+                            Item {
+                                id: detailShareControl
+                                width: detailShareButton.implicitWidth
+                                height: detailShareButton.implicitHeight
+                                AppButton {
+                                    id: detailShareButton
+                                    anchors.fill: parent
+                                    objectName: "detailShareButton"
+                                    text: "Share"
+                                    iconName: "share"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Share post"
+                                    accessibleDescription: "Open share options: Repost or Share to another app"
+                                    onClicked: detailShareMenu.opened ? detailShareMenu.close()
+                                                                      : detailShareMenu.popup()
+                                }
+                                Menu {
+                                    id: detailShareMenu
+                                    objectName: "detailShareMenu"
+                                    y: detailShareButton.height + 2
+                                    x: 0
+                                    width: 200
+                                    MenuItem {
+                                        objectName: "detailShareRepostItem"
+                                        text: "Repost"
+                                        Accessible.name: "Repost post on Peeria"
+                                        onTriggered: root.repostRequested(
+                                                         root.postId, root.authorPk(),
+                                                         root.authorName(),
+                                                         root.post.text || "",
+                                                         root.post.title || "")
+                                    }
+                                    MenuItem {
+                                        objectName: "detailShareToItem"
+                                        text: "Share to…"
+                                        Accessible.name: "Share post to another app"
+                                        onTriggered: {
+                                            if (!root.post || root.post.externalShareable !== true) {
+                                                app.showToast("Restricted-audience posts cannot be shared outside Peeria.");
+                                            } else {
+                                                postShareDialog.openFor(root.postId);
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -590,20 +691,77 @@ Dialog {
                                     Qt.callLater(root.reload);
                                 }
                             }
-                            Repeater {
-                                model: [["trust", "Trust"], ["doubt", "Doubt"], ["spam", "Spam"]]
-                                delegate: AppButton {
-                                    iconName: modelData[0]
-                                    text: modelData[1] + (root.statCount(modelData[0]) > 0
-                                                          ? " " + root.statCount(modelData[0]) : "")
-                                    variant: root.assessmentActive(modelData[0]) ? "primary" : "ghost"
+                            Item {
+                                id: detailQualityControl
+                                width: detailQualityButton.implicitWidth
+                                height: detailQualityButton.implicitHeight
+                                AppButton {
+                                    id: detailQualityButton
+                                    anchors.fill: parent
+                                    objectName: "detailPostQualityButton"
+                                    readonly property string activeValue: root.assessmentValue()
+                                    text: "Post quality: " + root.assessmentLabel(activeValue)
+                                    variant: activeValue === "neutral" ? "ghost" : "primary"
                                     small: true
-                                    accessibleName: (root.assessmentActive(modelData[0]) ? "Remove " : "Add ") +
-                                                    modelData[1] + " post-quality assessment"
-                                    onClicked: {
-                                        app.assessPost(root.postId, modelData[0],
-                                                       root.assessmentActive(modelData[0]));
-                                        Qt.callLater(root.reload);
+                                    accessibleName: "Post quality: " +
+                                                    root.assessmentLabel(activeValue) +
+                                                    ". Open assessment options"
+                                    onClicked: detailQualityMenu.opened
+                                               ? detailQualityMenu.close()
+                                               : detailQualityMenu.popup()
+                                }
+                                Menu {
+                                    id: detailQualityMenu
+                                    objectName: "detailPostQualityMenu"
+                                    y: detailQualityButton.height + 2
+                                    x: 0
+                                    width: Math.min(360, root.width - 32)
+                                    MenuItem {
+                                        enabled: false
+                                        implicitHeight: detailQualityExplanation.implicitHeight + 18
+                                        contentItem: Text {
+                                            id: detailQualityExplanation
+                                            width: detailQualityMenu.width - 24
+                                            text: "Post quality: signed Trust/Doubt/Spam assessments from you and your contacts. " +
+                                                  (root.peerReviewBreakdown.length > 0
+                                                   ? "Weighted peer review: " + root.peerReviewBreakdown
+                                                   : "No weighted peer review yet.")
+                                            color: theme.textMuted
+                                            font.pixelSize: 11
+                                            wrapMode: Text.Wrap
+                                        }
+                                    }
+                                    MenuSeparator {}
+                                    MenuItem {
+                                        objectName: "detailPostQualityNeutral"
+                                        text: "Neutral"
+                                        checkable: true
+                                        checked: detailQualityButton.activeValue === "neutral"
+                                        onTriggered: root.setPostQuality("neutral")
+                                    }
+                                    MenuItem {
+                                        objectName: "detailPostQualityTrust"
+                                        text: "Trust" + (root.statCount("trust") > 0
+                                                         ? " " + root.statCount("trust") : "")
+                                        checkable: true
+                                        checked: detailQualityButton.activeValue === "trust"
+                                        onTriggered: root.setPostQuality("trust")
+                                    }
+                                    MenuItem {
+                                        objectName: "detailPostQualityDoubt"
+                                        text: "Doubt" + (root.statCount("doubt") > 0
+                                                         ? " " + root.statCount("doubt") : "")
+                                        checkable: true
+                                        checked: detailQualityButton.activeValue === "doubt"
+                                        onTriggered: root.setPostQuality("doubt")
+                                    }
+                                    MenuItem {
+                                        objectName: "detailPostQualitySpam"
+                                        text: "Spam" + (root.statCount("spam") > 0
+                                                        ? " " + root.statCount("spam") : "")
+                                        checkable: true
+                                        checked: detailQualityButton.activeValue === "spam"
+                                        onTriggered: root.setPostQuality("spam")
                                     }
                                 }
                             }
@@ -794,6 +952,11 @@ Dialog {
                                 color: theme.bg
                                 border.width: 1
                                 border.color: theme.border
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.openCommentThread(modelData.id || "")
+                                }
                                 ColumnLayout {
                                     id: commentCol
                                     anchors.left: parent.left
@@ -811,16 +974,21 @@ Dialog {
                                         }
                                         Text {
                                             Layout.fillWidth: true
+                                            Layout.minimumWidth: 0
                                             text: modelData.authorName ||
                                                   (modelData.authorPk || "").substring(0, 8)
-                                            color: theme.text
+                                            color: (modelData.fromEndorsed || modelData.fromContact)
+                                                   ? theme.accent : theme.text
                                             font.pixelSize: 11
                                             font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
                                         }
                                         Text {
                                             visible: !modelData.self
-                                            text: modelData.fromContact ? "Contact" : "Other"
-                                            color: modelData.fromContact ? theme.accent : theme.textMuted
+                                            text: modelData.fromEndorsed
+                                                  ? "Endorsed" : (modelData.fromContact ? "Contact" : "Other")
+                                            color: (modelData.fromEndorsed || modelData.fromContact)
+                                                   ? theme.accent : theme.textMuted
                                             font.pixelSize: 9
                                         }
                                         AppButton {
@@ -853,6 +1021,9 @@ Dialog {
                                         plainText: modelData.text || ""
                                         color: theme.text
                                         font.pixelSize: 12
+                                        clickable: true
+                                        activationDescription: "Open comment and its responses"
+                                        onActivated: root.openCommentThread(modelData.id || "")
                                     }
                                 }
                             }
@@ -911,10 +1082,28 @@ Dialog {
             if (root.opened)
                 root.reload();
         }
+        function onPostStatsChanged(postId) {
+            if (root.opened && postId === root.postId)
+                root.reload();
+        }
     }
 
     PostShareDialog {
         id: postShareDialog
+    }
+
+    PeerProfileDialog {
+        id: peerProfileDialog
+        objectName: "postPeerProfileDialog"
+        onNavigateRequested: function(page) {
+            root.close();
+            root.navigateRequested(page);
+        }
+    }
+
+    CommentThreadDialog {
+        id: commentThreadDialog
+        objectName: "postCommentThreadDialog"
     }
 
     MediaGalleryViewer {
@@ -922,4 +1111,6 @@ Dialog {
     }
 
     signal navigateRequested(int page)
+    signal repostRequested(string postId, string authorPk, string authorName,
+                           string text, string title)
 }
