@@ -169,6 +169,18 @@ int main()
     CHECK(pt.title == "Peer video" && pt.image_url == "https://peer.example/lazy-static/thumb.jpg",
           "peertube fields");
 
+    CHECK(stripLinksForDisplay("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "",
+          "link-only post text is removed for preview cards");
+    CHECK(stripLinksForDisplay("Watch this https://youtu.be/dQw4w9WgXcQ! Nice") ==
+              "Watch this! Nice",
+          "previewed link removed while prose and punctuation are preserved");
+    CHECK(stripLinksForDisplay("First line\nhttps://example.com/a\nSecond line") ==
+              "First line\nSecond line",
+          "previewed link removed from multiline text without empty lines");
+    CHECK(stripLinksForDisplay("Hashtag #tag with no link") ==
+              "Hashtag #tag with no link",
+          "text without previewed links is unchanged");
+
     const std::string html = linkifyHtml("Hi <b>https://example.com/x?a=1&b=2</b>.");
     CHECK(html.find("&lt;b&gt;") != std::string::npos &&
           html.find("href=\"https://example.com/x?a=1&amp;b=2\"") != std::string::npos,

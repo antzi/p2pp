@@ -265,6 +265,7 @@ public:
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
     Q_INVOKABLE QString videoPosterUrl(const QString &source);
     Q_INVOKABLE QString linkifyText(const QString &text) const;
+    Q_INVOKABLE QString stripLinkPreviews(const QString &text) const;
     Q_INVOKABLE void openExternalUrl(const QString &url);
     Q_INVOKABLE void requestLinkPreview(const QString &url);
     Q_INVOKABLE void playVideoLink(const QString &url);

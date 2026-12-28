@@ -1,9 +1,10 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Layouts
 
-/* Rich link preview card for feed posts and message bubbles.  Video-platform
-   and direct media links show a thumbnail + play action; generic pages show
-   OpenGraph metadata with a link to the original page. */
+/* Rich link preview card for feed posts and message bubbles. Video-platform
+   and direct media links show a thumbnail; generic pages show OpenGraph
+   metadata. Tapping opens the original link; long-press copies its URL. */
 Rectangle {
     id: root
     property var link: ({})
@@ -40,23 +41,58 @@ Rectangle {
     Accessible.role: Accessible.Grouping
     Accessible.name: (title.length > 0 ? title : url) +
                      (isVideo || isAudio ? ", media link" : ", link preview")
+    Accessible.description: "Activate to open link; press and hold to copy link URL"
 
     function openPage() {
         if (typeof app !== "undefined" && url.length > 0)
             app.openExternalUrl(url);
     }
 
-    function playMedia() {
-        if (typeof app !== "undefined" && url.length > 0)
-            app.playVideoLink(url);
-    }
-
-    /* Inline clickable card (opens original page) */
+    /* Inline clickable card: tap opens the original page, long-press/right-click
+       opens a context menu to copy the link URL. */
     MouseArea {
+        id: previewMouse
         anchors.fill: parent
         enabled: root.state !== "loading"
+        acceptedButtons: Qt.LeftButton | Qt.RightButton
         cursorShape: Qt.PointingHandCursor
-        onClicked: root.openPage()
+        property bool longPressHandled: false
+        onPressed: function(mouse) {
+            if (mouse.button === Qt.RightButton) {
+                longPressHandled = true;
+                contextMenu.popup();
+            } else {
+                longPressHandled = false;
+            }
+        }
+        onPressAndHold: {
+            if (!longPressHandled) {
+                longPressHandled = true;
+                contextMenu.popup();
+            }
+        }
+        onReleased: function(mouse) {
+            if (mouse.button === Qt.RightButton)
+                return;
+            var wasLongPress = longPressHandled;
+            longPressHandled = false;
+            if (!wasLongPress && enabled)
+                root.openPage();
+        }
+        onCanceled: longPressHandled = false
+    }
+
+    Menu {
+        id: contextMenu
+        objectName: "linkPreviewContextMenu"
+        MenuItem {
+            objectName: "copyLinkUrlMenuItem"
+            text: "Copy link URL"
+            onTriggered: {
+                if (typeof app !== "undefined" && root.url.length > 0)
+                    app.copyText(root.url);
+            }
+        }
     }
 
     ColumnLayout {
@@ -163,23 +199,9 @@ Rectangle {
         Flow {
             Layout.fillWidth: true
             spacing: 8
+            visible: root.state === "disabled" || root.state === "error" ||
+                     root.state === "idle"
             AppButton {
-                visible: root.isVideo || root.isAudio
-                text: root.isVideo ? "Play video" : "Play audio"
-                iconName: "play"
-                small: true
-                variant: "primary"
-                onClicked: root.playMedia()
-            }
-            AppButton {
-                text: "Open"
-                iconName: "link"
-                small: true
-                onClicked: root.openPage()
-            }
-            AppButton {
-                visible: root.state === "disabled" || root.state === "error" ||
-                         root.state === "idle"
                 text: "Load preview"
                 small: true
                 variant: "ghost"
@@ -252,29 +274,13 @@ Rectangle {
         Flow {
             Layout.fillWidth: true
             spacing: 6
-
+            visible: root.state === "disabled" || root.state === "error" ||
+                     root.state === "idle"
             AppButton {
-                visible: root.isVideo || root.isAudio
-                iconName: "play"
-                text: root.isVideo ? "Play" : "Listen"
-                small: true
-                variant: "primary"
-                onClicked: root.playMedia()
-            }
-            AppButton {
-                visible: root.state === "disabled" || root.state === "error" ||
-                         root.state === "idle"
                 text: "Load"
                 small: true
                 variant: "ghost"
                 onClicked: app.requestLinkPreview(root.url)
-            }
-            AppButton {
-                iconName: "link"
-                text: "Open"
-                small: true
-                variant: "ghost"
-                onClicked: root.openPage()
             }
         }
     }

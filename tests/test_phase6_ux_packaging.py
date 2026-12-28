@@ -101,9 +101,20 @@ def main() -> int:
     check("LinkifiedText" in feed and "LinkPreviewCard" in feed and
           "LinkifiedText" in messages and "LinkPreviewCard" in messages,
           "Feed posts, reposts and message threads render linkified text and preview cards")
-    check("Play video" in preview_card and "Play audio" in preview_card and
-          "Load preview" in preview_card and "openExternalUrl" in preview_card,
-          "LinkPreviewCard supports media playback, click-to-load and browser fallback")
+    linkified = read("qml/components/LinkifiedText.qml")
+    check("Play video" not in preview_card and "Play audio" not in preview_card and
+          'text: "Open"' not in preview_card and "Load preview" in preview_card and
+          "openExternalUrl" in preview_card and
+          "Copy link URL" in preview_card and "app.copyText(root.url)" in preview_card and
+          "onPressAndHold" in preview_card and
+          'objectName: "linkPreviewContextMenu"' in preview_card,
+          "LinkPreviewCard opens on tap, keeps click-to-load, and copies URL via long-press menu")
+    check("property bool hideLinks" in linkified and
+          "stripLinkPreviews" in linkified and
+          "hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0" in feed and
+          "hideLinks: !!(root.post && root.post.links" in read("qml/dialogs/PostDetailDialog.qml") and
+          "hideLinks: msgDelegate.msgLinks.length > 0" in messages,
+          "posts/messages hide previewed URLs from body text and keep links on cards")
     check(("onRequestVideoFullscreen" in messages or "MediaGalleryViewer" in messages) and
           "MediaGalleryViewer" in feed and "MediaGalleryThumb" in feed,
           "Feed/post media previews open the full-screen media gallery with switching")
@@ -124,7 +135,8 @@ def main() -> int:
     check("linkPreviewsEnabled" in read("qml/pages/SettingsPage.qml") and
           "setLinkPreviewsEnabled" in read("qml/pages/SettingsPage.qml") and
           "loadLinkPreviewSettings" in app_controller and
-          "linkifyText" in app_controller and "playVideoLink" in app_controller,
+          "linkifyText" in app_controller and "stripLinkPreviews" in app_controller and
+          "playVideoLink" in app_controller,
           "Desktop settings opt-out and AppController link/video bridge are wired")
     service_cpp = read("desktop-qml/src/link_preview_service.cpp")
     check("link_preview_service.cpp" in desktop_build and

@@ -288,9 +288,12 @@ Dialog {
                         }
 
                         LinkifiedText {
-                            visible: (root.post.text || "").length > 0
+                            id: detailPostText
+                            visible: detailPostText.displayText.length > 0
                             Layout.fillWidth: true
                             plainText: root.post.text || ""
+                            hideLinks: !!(root.post && root.post.links &&
+                                          root.post.links.length > 0)
                             color: theme.text
                             font.pixelSize: 14
                             lineHeight: 1.3

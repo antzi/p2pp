@@ -1636,9 +1636,10 @@ Item {
 
                     LinkifiedText {
                         id: feedPostText
-                        visible: (model.text || "").length > 0
+                        visible: feedPostText.displayText.length > 0
                         Layout.fillWidth: true
                         plainText: model.text || ""
+                        hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0
                         color: theme.text
                         font.pixelSize: 14
                         lineHeight: 1.25
@@ -1952,9 +1953,12 @@ Item {
                                     }
                                 }
                                 LinkifiedText {
-                                    visible: (modelData.text || "").length > 0
+                                    id: embeddedPostText
+                                    visible: embeddedPostText.displayText.length > 0
                                     Layout.fillWidth: true
                                     plainText: modelData.text || ""
+                                    hideLinks: embeddedCard.embeddedMedia.length === 0 &&
+                                               embeddedCard.embeddedLinks.length > 0
                                     color: theme.text
                                     font.pixelSize: 13
                                     maximumLineCount: 3
