@@ -31,7 +31,7 @@ Rectangle {
 
     visible: url.length > 0
     Layout.fillWidth: true
-    implicitHeight: compact ? compactCard.implicitHeight + 20 : fullCard.implicitHeight + 24
+    implicitHeight: compact ? compactCard.implicitHeight + 20 : fullCard.implicitHeight
     radius: 11
     color: theme.surfaceAlt
     border.width: 1
@@ -95,18 +95,18 @@ Rectangle {
         }
     }
 
+    /* Post-detail layout: edge-to-edge picture on top, headline below it. */
     ColumnLayout {
         id: fullCard
         visible: !root.compact
         anchors.fill: parent
-        anchors.margins: 12
-        spacing: 8
+        spacing: 0
 
         Rectangle {
             Layout.fillWidth: true
             visible: root.hasImage
-            implicitHeight: Math.min(210, Math.max(140, width * 0.52))
-            radius: 8
+            Layout.preferredHeight: root.hasImage
+                  ? Math.min(320, Math.max(160, Math.round(root.width * 0.5625))) : 0
             color: theme.bg
             clip: true
 
@@ -120,92 +120,99 @@ Rectangle {
             }
         }
 
-        RowLayout {
+        ColumnLayout {
             Layout.fillWidth: true
+            Layout.margins: 12
             spacing: 8
-            Rectangle {
-                visible: root.platformLabel.length > 0 || root.isVideo || root.isAudio
-                implicitWidth: badgeText.implicitWidth + 14
-                implicitHeight: 20
-                radius: 10
-                color: theme.accentSoft
-                Text {
-                    id: badgeText
-                    anchors.centerIn: parent
-                    text: root.platformLabel.length > 0 ? root.platformLabel
-                          : (root.isAudio ? "Audio" : (root.isVideo ? "Video" : ""))
-                    color: theme.accent
-                    font.pixelSize: 10
-                    font.weight: Font.DemiBold
-                }
-            }
+
             Text {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                text: (root.siteName.length > 0 ? root.siteName : root.host) +
-                      (root.authorName.length > 0 && root.authorName !== root.title
-                       ? " · " + root.authorName : "")
+                visible: root.title.length > 0
+                text: root.title
+                color: theme.text
+                font.pixelSize: 15
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Rectangle {
+                    visible: root.platformLabel.length > 0 || root.isVideo || root.isAudio
+                    implicitWidth: badgeText.implicitWidth + 14
+                    implicitHeight: 20
+                    radius: 10
+                    color: theme.accentSoft
+                    Text {
+                        id: badgeText
+                        anchors.centerIn: parent
+                        text: root.platformLabel.length > 0 ? root.platformLabel
+                              : (root.isAudio ? "Audio" : (root.isVideo ? "Video" : ""))
+                        color: theme.accent
+                        font.pixelSize: 10
+                        font.weight: Font.DemiBold
+                    }
+                }
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: (root.siteName.length > 0 ? root.siteName : root.host) +
+                          (root.authorName.length > 0 && root.authorName !== root.title
+                           ? " · " + root.authorName : "")
+                    color: theme.textMuted
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+                Text {
+                    visible: root.state === "loading"
+                    text: "Loading preview…"
+                    color: theme.textMuted
+                    font.pixelSize: 10
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                visible: root.description.length > 0
+                text: root.description
                 color: theme.textMuted
-                font.pixelSize: 11
+                font.pixelSize: 12
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
                 elide: Text.ElideRight
             }
             Text {
-                visible: root.state === "loading"
-                text: "Loading preview…"
+                Layout.fillWidth: true
+                visible: !root.title.length && !root.description.length &&
+                         root.state !== "loading"
+                text: root.url
+                color: theme.textMuted
+                font.pixelSize: 11
+                elide: Text.ElideMiddle
+            }
+            Text {
+                Layout.fillWidth: true
+                visible: root.state === "error" && root.errorText.length > 0
+                text: root.errorText
                 color: theme.textMuted
                 font.pixelSize: 10
+                wrapMode: Text.Wrap
             }
-        }
 
-        Text {
-            Layout.fillWidth: true
-            visible: root.title.length > 0
-            text: root.title
-            color: theme.text
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-            maximumLineCount: 3
-            elide: Text.ElideRight
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: root.description.length > 0
-            text: root.description
-            color: theme.textMuted
-            font.pixelSize: 12
-            wrapMode: Text.Wrap
-            maximumLineCount: 3
-            elide: Text.ElideRight
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: !root.title.length && !root.description.length &&
-                     root.state !== "loading"
-            text: root.url
-            color: theme.textMuted
-            font.pixelSize: 11
-            elide: Text.ElideMiddle
-        }
-        Text {
-            Layout.fillWidth: true
-            visible: root.state === "error" && root.errorText.length > 0
-            text: root.errorText
-            color: theme.textMuted
-            font.pixelSize: 10
-            wrapMode: Text.Wrap
-        }
-
-        Flow {
-            Layout.fillWidth: true
-            spacing: 8
-            visible: root.state === "disabled" || root.state === "error" ||
-                     root.state === "idle"
-            AppButton {
-                text: "Load preview"
-                small: true
-                variant: "ghost"
-                onClicked: app.requestLinkPreview(root.url)
+            Flow {
+                Layout.fillWidth: true
+                spacing: 8
+                visible: root.state === "disabled" || root.state === "error" ||
+                         root.state === "idle"
+                AppButton {
+                    text: "Load preview"
+                    small: true
+                    variant: "ghost"
+                    onClicked: app.requestLinkPreview(root.url)
+                }
             }
         }
     }

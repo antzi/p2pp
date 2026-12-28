@@ -516,6 +516,7 @@ signals:
     void peerPolicyChanged();
     void moderationChanged();
     void postOverlaysChanged();
+    void postStatsChanged(const QString &postId);
     void identityAnchorChanged();
     void anchorMigrationChanged();
     void onboardingChanged();

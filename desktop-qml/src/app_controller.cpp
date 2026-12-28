@@ -3257,6 +3257,8 @@ void AppController::refreshFeed()
                     cm.insert(QStringLiteral("self"), author == selfPk);
                     cm.insert(QStringLiteral("fromContact"),
                               contactNames.contains(author) && author != selfPk);
+                    cm.insert(QStringLiteral("fromEndorsed"),
+                              endorsedContacts.contains(author) && author != selfPk);
                     cm.insert(QStringLiteral("timestamp"),
                               static_cast<qint64>(a.ts));
                     cm.insert(QStringLiteral("text"),
@@ -6499,30 +6501,46 @@ void AppController::assessPost(const QString &postId,
     if (postId.isEmpty() || assessment.isEmpty() || !m_daemonReady ||
         !m_core || !m_core->isCatalogReady())
         return;
+    QVariantMap st;
+    bool foundStats = false;
     if (m_feed) {
-        const QVector<FeedPost> &posts = m_feed->posts();
-        for (const FeedPost &p : posts) {
+        for (const FeedPost &p : m_feed->posts()) {
             if (p.id != postId)
                 continue;
-            QVariantMap st = p.stats;
-            QVariantMap counts = st.value(QStringLiteral("assessments")).toMap();
-            QVariantMap mine = st.value(QStringLiteral("myAssessments")).toMap();
-            const int count = counts.value(assessment, 0).toInt();
-            if (remove) {
-                if (count <= 1)
-                    counts.remove(assessment);
-                else
-                    counts.insert(assessment, count - 1);
-                mine.remove(assessment);
-            } else {
-                counts.insert(assessment, count + 1);
-                mine.insert(assessment, true);
-            }
-            st.insert(QStringLiteral("assessments"), counts);
-            st.insert(QStringLiteral("myAssessments"), mine);
-            m_feed->updatePostStats(postId, st);
+            st = p.stats;
+            foundStats = true;
             break;
         }
+    }
+    if (!foundStats) {
+        auto cit = m_catalogAllPosts.constFind(postId);
+        if (cit != m_catalogAllPosts.constEnd()) {
+            st = cit->stats;
+            foundStats = true;
+        }
+    }
+    if (foundStats) {
+        QVariantMap counts = st.value(QStringLiteral("assessments")).toMap();
+        QVariantMap mine = st.value(QStringLiteral("myAssessments")).toMap();
+        const int count = counts.value(assessment, 0).toInt();
+        if (remove) {
+            if (count <= 1)
+                counts.remove(assessment);
+            else
+                counts.insert(assessment, count - 1);
+            mine.remove(assessment);
+        } else {
+            counts.insert(assessment, count + 1);
+            mine.insert(assessment, true);
+        }
+        st.insert(QStringLiteral("assessments"), counts);
+        st.insert(QStringLiteral("myAssessments"), mine);
+        if (m_feed)
+            m_feed->updatePostStats(postId, st);
+        auto cit = m_catalogAllPosts.find(postId);
+        if (cit != m_catalogAllPosts.end())
+            cit->stats = st;
+        emit postStatsChanged(postId);
     }
     m_core->postCatalogAction(
         [this, postId, assessment, remove](p2pp_daemon_t *,
