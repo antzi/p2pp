@@ -2332,6 +2332,29 @@ void AppController::applyOwnSyncState(const QByteArray &json)
             }
         });
     }
+    if (state.hasRetentionInventory && !state.retentionInventory.isEmpty() &&
+        m_core && m_core->isCatalogReady()) {
+        const std::string raw =
+            QJsonDocument(state.retentionInventory).toJson(QJsonDocument::Compact).toStdString();
+        const std::string from = lowerStr(state.fromDevice).toStdString();
+        m_core->postCatalogAction([this, raw, from](p2pp_daemon_t *,
+                                                    cat::CatalogClient &catalog) {
+            bool changed = false;
+            std::string err;
+            if (catalog.applyRetentionInventorySyncJson(from, raw, changed, err) &&
+                changed) {
+                const std::string invSync = catalog.retentionInventorySyncJson();
+                const std::string invAgg = catalog.retentionInventoryJson();
+                QMetaObject::invokeMethod(this, [this, invSync, invAgg]() {
+                    m_retentionInventorySyncJson =
+                        QString::fromStdString(invSync).trimmed();
+                    m_retentionInventoryJson =
+                        QString::fromStdString(invAgg).trimmed();
+                    emit retentionSettingsChanged();
+                }, Qt::QueuedConnection);
+            }
+        });
+    }
     if (state.hasPeerPolicy)
         applyPeerPolicySync(state.peerPolicy);
     if (state.hasChannels) {
@@ -2506,6 +2529,7 @@ void AppController::sendOwnStateSyncNow()
         return;
 
     OwnDeviceSyncState state;
+    state.fromDevice = lowerStr(m_devicePkHex);
     // The primary/root device owns the profile name; delegated devices only
     // apply it. Build state from the desktop's current local view.
     const QString self = lowerStr(m_identityPkHex);
@@ -2554,6 +2578,15 @@ void AppController::sendOwnStateSyncNow()
             m_retentionSettingsJson.toUtf8(), &rerr);
         if (rerr.error == QJsonParseError::NoError && rdoc.isObject())
             state.retention = rdoc.object();
+    }
+    if (!m_retentionInventorySyncJson.isEmpty()) {
+        QJsonParseError ierr;
+        const QJsonDocument idoc = QJsonDocument::fromJson(
+            m_retentionInventorySyncJson.toUtf8(), &ierr);
+        if (ierr.error == QJsonParseError::NoError && idoc.isObject()) {
+            state.retentionInventory = idoc.object();
+            state.hasRetentionInventory = true;
+        }
     }
     state.peerPolicy = peerPolicyObject();
     state.hasPeerPolicy = true;
@@ -4461,11 +4494,30 @@ void AppController::refreshRetentionSettings()
         return;
     m_core->postCatalogAction([this](p2pp_daemon_t *, cat::CatalogClient &catalog) {
         const std::string json = catalog.retentionSettingsJson();
-        QMetaObject::invokeMethod(this, [this, json]() {
+        const std::string role_json = catalog.retentionNodeSettingsJson();
+        const std::string inv_sync = catalog.retentionInventorySyncJson();
+        const std::string inv_agg = catalog.retentionInventoryJson();
+        QMetaObject::invokeMethod(this, [this, json, role_json, inv_sync, inv_agg]() {
             m_retentionSettingsJson = QString::fromStdString(json).trimmed();
+            QJsonParseError rerr;
+            const QJsonDocument rdoc = QJsonDocument::fromJson(
+                QByteArray::fromStdString(role_json), &rerr);
+            if (rerr.error == QJsonParseError::NoError && rdoc.isObject()) {
+                const QString role = rdoc.object().value(QStringLiteral("role")).toString();
+                if (role == QLatin1String("archive") ||
+                    role == QLatin1String("opportunistic") ||
+                    role == QLatin1String("limited"))
+                    m_retentionRole = role;
+            }
+            m_retentionInventorySyncJson =
+                QString::fromStdString(inv_sync).trimmed();
+            m_retentionInventoryJson =
+                QString::fromStdString(inv_agg).trimmed();
             if (m_retentionStatus.isEmpty())
                 m_retentionStatus = QStringLiteral("Retention defaults and overrides (JSON)");
             emit retentionSettingsChanged();
+            if (m_delegatedDevice)
+                scheduleOwnStateSync();
         }, Qt::QueuedConnection);
     });
 }
@@ -4566,6 +4618,53 @@ void AppController::clearRetentionConflicts()
                 toast(QStringLiteral("Could not dismiss retention conflicts: %1").arg(message));
             }
         }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::setRetentionRole(const QString &roleArg)
+{
+    const QString role = roleArg.trimmed().toLower();
+    if (role != QLatin1String("archive") &&
+        role != QLatin1String("opportunistic") &&
+        role != QLatin1String("limited")) {
+        toast(QStringLiteral("Unknown retention role"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
+        toast(QStringLiteral("The core is still starting up"));
+        return;
+    }
+    QJsonObject body;
+    body.insert(QStringLiteral("role"), role);
+    const std::string raw =
+        QJsonDocument(body).toJson(QJsonDocument::Compact).toStdString();
+    m_core->postCatalogAction([this, raw, role](p2pp_daemon_t *,
+                                                cat::CatalogClient &catalog) {
+        std::string response, err;
+        const bool ok = catalog.applyRetentionNodeRequest(raw, response, err);
+        const std::string inv_sync = catalog.retentionInventorySyncJson();
+        const std::string inv_agg = catalog.retentionInventoryJson();
+        const QString message = ok ? QString() : QString::fromStdString(err);
+        QMetaObject::invokeMethod(
+            this, [this, ok, message, role, inv_sync, inv_agg]() {
+                if (ok) {
+                    m_retentionRole = role;
+                    m_retentionInventorySyncJson =
+                        QString::fromStdString(inv_sync).trimmed();
+                    m_retentionInventoryJson =
+                        QString::fromStdString(inv_agg).trimmed();
+                    m_retentionStatus =
+                        QStringLiteral("Retention node role saved");
+                    emit retentionSettingsChanged();
+                    scheduleOwnStateSync();
+                    toast(QStringLiteral("Retention node role saved"));
+                } else {
+                    m_retentionStatus =
+                        QStringLiteral("Retention node role error: %1").arg(message);
+                    emit retentionSettingsChanged();
+                    toast(QStringLiteral("Retention node role failed: %1").arg(message));
+                }
+            }, Qt::QueuedConnection);
     });
 }
 

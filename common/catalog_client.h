@@ -94,6 +94,19 @@ struct CatalogContentStatus {
     uint64_t retries = 0;
 };
 
+struct RetentionInventory {
+    std::string device_pk;
+    std::string role = "opportunistic";
+    uint64_t used_bytes = 0;
+    uint64_t quota_bytes = 0;
+    uint64_t complete_collections = 0;
+    uint64_t partial_collections = 0;
+    uint64_t protected_collections = 0;
+    uint64_t updated_at = 0;
+    std::vector<std::string> retained_collections;
+    std::vector<std::string> complete_collection_ids;
+};
+
 /* Shared catalog/content client for embedded apps and tests. Owns a
    SQLite CatalogStore, catalog sync session and selective Merkle block
    fetch/serve state. Callers wire the transport callbacks and invoke all
@@ -158,6 +171,17 @@ public:
                                         std::string &error);
     bool retentionShouldAutoFetch(const std::string &post_id,
                                   const std::string &action) const;
+    /* Embedded desktop/Android retention node role and inventory sync. */
+    std::string retentionNodeSettingsJson() const;
+    bool applyRetentionNodeRequest(const std::string &raw,
+                                   std::string &response_json,
+                                   std::string &error);
+    std::string retentionInventorySyncJson() const;
+    std::string retentionInventoryJson() const;
+    bool applyRetentionInventorySyncJson(const std::string &from_device,
+                                         const std::string &raw,
+                                         bool &changed, std::string &error);
+    bool retentionPlacementAllowsFetch(const std::string &collection) const;
 
     bool publishEntry(const std::string &kind, const std::string &text,
                       const std::vector<FeedMediaRef> &media,
@@ -322,6 +346,10 @@ private:
     void broadcastHeadUpdate(const FeedHead &head);
     void loadRetentionSettings();
     void saveRetentionSettingsLocked() const;
+    void saveRetentionNodeSettingsLocked() const;
+    void saveRemoteRetentionInventoriesLocked() const;
+    RetentionInventory localRetentionInventory() const;
+    std::map<std::string, RetentionInventory> remoteRetentionInventories() const;
     bool signAndStorePostActivity(PostActivity &activity, uint64_t now,
                                   std::string &error);
     void broadcastPostActivity(const PostActivity &activity,
@@ -365,6 +393,8 @@ private:
     mutable std::mutex m_retention_mutex;
     RetentionSettings m_retention_settings;
     bool m_retention_dirty = false;
+    std::string m_retention_role = "opportunistic";
+    std::map<std::string, RetentionInventory> m_remote_retention_inventories;
     LiveSeedSettings m_live_seed_settings;
     live::LiveChunkStore m_live_chunks;
     std::set<std::string> m_live_watching;

@@ -66,6 +66,21 @@ Item {
             return [];
         }
     }
+    readonly property var retentionInventory: {
+        try {
+            return JSON.parse(app.retentionInventoryJson || "{}");
+        } catch (e) {
+            return {};
+        }
+    }
+    readonly property var retentionRoleNames: [
+        "Archive (always-on)",
+        "Opportunistic desktop",
+        "Limited storage"
+    ]
+    readonly property var retentionRoleValues: [
+        "archive", "opportunistic", "limited"
+    ]
     property string retScopeDraft: "post"
     property bool retPinDraft: false
     property bool retStopDraft: false
@@ -91,6 +106,25 @@ Item {
 
     function retHas(obj, key) {
         return obj && Object.prototype.hasOwnProperty.call(obj, key);
+    }
+
+    function retentionRoleIndex(role) {
+        var idx = root.retentionRoleValues.indexOf(String(role || ""));
+        return idx < 0 ? 1 : idx;
+    }
+
+    function retentionInventorySummary() {
+        var inv = root.retentionInventory || {};
+        var local = inv.local || {};
+        var agg = inv.aggregate || {};
+        var role = local.role || app.retentionRole || "opportunistic";
+        var quota = Number(agg.quota_bytes || 0);
+        return "Role: " + role + " · " + Number(agg.device_count || 1) +
+                " owned device(s) · used " + root.formatBytes(Number(agg.used_bytes || 0)) +
+                (quota > 0 ? " / " + root.formatBytes(quota) : " / unlimited") +
+                " · " + Number(agg.complete_collections || 0) + " complete, " +
+                Number(agg.partial_collections || 0) + " partial, " +
+                Number(agg.protected_collections || 0) + " protected";
     }
 
     function formatRetentionExpires(sec) {
@@ -2008,6 +2042,46 @@ Item {
                             Accessible.role: Accessible.StaticText
                             Accessible.name: "Retention status: " + text
                         }
+                    }
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.narrow ? 1 : 2
+                        columnSpacing: 10
+                        rowSpacing: 6
+                        Text {
+                            text: "This device's retention role"
+                            color: theme.text
+                            font.pixelSize: 12
+                        }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            ComboBox {
+                                id: retentionRoleCombo
+                                Layout.fillWidth: true
+                                Layout.maximumWidth: root.narrow ? 9999 : 240
+                                model: root.retentionRoleNames
+                                currentIndex: root.retentionRoleIndex(app.retentionRole)
+                                Accessible.role: Accessible.ComboBox
+                                Accessible.name: "Retention node role"
+                                onActivated: function(index) {
+                                    app.setRetentionRole(root.retentionRoleValues[index]);
+                                }
+                            }
+                            InfoTip {
+                                text: "Archive nodes keep protected content and serve as always-on replicas. Opportunistic desktop/Android devices defer duplicate automatic fetches when a synced archive already holds a complete copy. Limited storage skips automatic media fetching."
+                            }
+                        }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        text: root.retentionInventorySummary()
+                        color: theme.textMuted
+                        font.pixelSize: 11
+                        wrapMode: Text.Wrap
+                        Accessible.role: Accessible.StaticText
+                        Accessible.name: "Retention inventory: " + text
                     }
                     Rectangle {
                         visible: root.retentionConflicts.length > 0

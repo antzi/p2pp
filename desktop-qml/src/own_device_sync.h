@@ -46,6 +46,8 @@ struct OwnDeviceSyncState {
     QJsonArray messages;
     QJsonArray endorsements;
     QJsonObject retention;
+    QJsonObject retentionInventory;
+    QString fromDevice;
     QStringList removedContacts;
     QJsonObject peerPolicy;
     QJsonArray channels;
@@ -55,6 +57,7 @@ struct OwnDeviceSyncState {
     bool hasChannels = false;
     bool hasFollowRecords = false;
     bool hasChannelBlocks = false;
+    bool hasRetentionInventory = false;
 };
 
 struct OwnDeviceSyncChunkAssembly {

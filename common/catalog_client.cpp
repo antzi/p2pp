@@ -34,6 +34,79 @@ std::string blockKey(const std::string &collection, uint64_t block)
     return collection + ":" + std::to_string(block);
 }
 
+std::string retentionInventoryToJson(const RetentionInventory &x)
+{
+    std::ostringstream out;
+    out << "{\"device_pk\":" << json::quote(x.device_pk)
+        << ",\"role\":" << json::quote(x.role)
+        << ",\"used_bytes\":" << x.used_bytes
+        << ",\"quota_bytes\":" << x.quota_bytes
+        << ",\"complete_collections\":" << x.complete_collections
+        << ",\"partial_collections\":" << x.partial_collections
+        << ",\"protected_collections\":" << x.protected_collections
+        << ",\"updated_at\":" << x.updated_at
+        << ",\"retained_collections\":[";
+    bool first = true;
+    for (const std::string &cid : x.retained_collections) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(cid);
+    }
+    out << "],\"complete_collection_ids\":[";
+    first = true;
+    for (const std::string &cid : x.complete_collection_ids) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(cid);
+    }
+    out << "]}";
+    return out.str();
+}
+
+bool parseRetentionInventory(const json::Value &o, RetentionInventory &item)
+{
+    if (!o.isObject())
+        return false;
+    item.device_pk = o.getString("device_pk", "");
+    item.role = lower(o.getString("role", "opportunistic"));
+    if (item.role != "archive" && item.role != "opportunistic" &&
+        item.role != "limited")
+        item.role = "opportunistic";
+    item.used_bytes = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("used_bytes", 0)));
+    item.quota_bytes = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("quota_bytes", 0)));
+    item.complete_collections = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("complete_collections", 0)));
+    item.partial_collections = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("partial_collections", 0)));
+    item.protected_collections = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("protected_collections", 0)));
+    item.updated_at = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("updated_at", 0)));
+    item.retained_collections.clear();
+    item.complete_collection_ids.clear();
+    if (const json::Value *arr = o.get("retained_collections")) {
+        if (arr->isArray()) {
+            for (const json::Value &cv : arr->array) {
+                if (cv.isString() && isHex(cv.string, 64) &&
+                    item.retained_collections.size() < 512)
+                    item.retained_collections.push_back(cv.string);
+            }
+        }
+    }
+    if (const json::Value *arr = o.get("complete_collection_ids")) {
+        if (arr->isArray()) {
+            for (const json::Value &cv : arr->array) {
+                if (cv.isString() && isHex(cv.string, 64) &&
+                    item.complete_collection_ids.size() < 512)
+                    item.complete_collection_ids.push_back(cv.string);
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 CatalogClient::CatalogClient(const std::string &data_dir)
@@ -138,8 +211,137 @@ void CatalogClient::loadRetentionSettings()
                 parsed = std::move(loaded);
         }
     }
+    std::string role = "opportunistic";
+    {
+        std::ifstream rf(m_data_dir + "/retention_node.json");
+        if (rf) {
+            std::ostringstream rb;
+            rb << rf.rdbuf();
+            peeria::json::Value rv;
+            if (peeria::json::parse(rb.str(), rv) && rv.isObject()) {
+                const std::string r = lower(rv.getString("role", "opportunistic"));
+                if (r == "archive" || r == "opportunistic" || r == "limited")
+                    role = r;
+            }
+        }
+    }
+    std::map<std::string, RetentionInventory> remote;
+    {
+        std::ifstream inf(m_data_dir + "/retention_inventories.json");
+        if (inf) {
+            std::ostringstream ib;
+            ib << inf.rdbuf();
+            peeria::json::Value iv;
+            if (peeria::json::parse(ib.str(), iv) && iv.isObject()) {
+                for (const auto &kv : iv.object) {
+                    if (!kv.second.isObject())
+                        continue;
+                    if (!isHex(kv.first, 64))
+                        continue;
+                    const auto &o = kv.second;
+                    RetentionInventory item;
+                    item.device_pk = kv.first;
+                    item.role = lower(o.getString("role", "opportunistic"));
+                    if (item.role != "archive" && item.role != "opportunistic" &&
+                        item.role != "limited")
+                        item.role = "opportunistic";
+                    item.used_bytes = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("used_bytes", 0)));
+                    item.quota_bytes = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("quota_bytes", 0)));
+                    item.complete_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("complete_collections", 0)));
+                    item.partial_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("partial_collections", 0)));
+                    item.protected_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("protected_collections", 0)));
+                    item.updated_at = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("updated_at", 0)));
+                    if (const peeria::json::Value *arr =
+                            o.get("retained_collections")) {
+                        if (arr->isArray()) {
+                            for (const peeria::json::Value &cv : arr->array) {
+                                if (cv.isString() && isHex(cv.string, 64) &&
+                                    item.retained_collections.size() < 512)
+                                    item.retained_collections.push_back(cv.string);
+                            }
+                        }
+                    }
+                    if (const peeria::json::Value *arr =
+                            o.get("complete_collection_ids")) {
+                        if (arr->isArray()) {
+                            for (const peeria::json::Value &cv : arr->array) {
+                                if (cv.isString() && isHex(cv.string, 64) &&
+                                    item.complete_collection_ids.size() < 512)
+                                    item.complete_collection_ids.push_back(cv.string);
+                            }
+                        }
+                    }
+                    remote[kv.first] = std::move(item);
+                }
+            }
+        }
+    }
     std::lock_guard<std::mutex> lock(m_retention_mutex);
     m_retention_settings = std::move(parsed);
+    m_retention_role = std::move(role);
+    m_remote_retention_inventories = std::move(remote);
+}
+
+void CatalogClient::saveRetentionNodeSettingsLocked() const
+{
+    if (m_data_dir.empty())
+        return;
+    const std::string path = m_data_dir + "/retention_node.json";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f)
+        return;
+    f << "{\"role\":" << peeria::json::quote(m_retention_role) << "}\n";
+    f.close();
+    ::chmod(path.c_str(), 0600);
+}
+
+void CatalogClient::saveRemoteRetentionInventoriesLocked() const
+{
+    if (m_data_dir.empty())
+        return;
+    const std::string path = m_data_dir + "/retention_inventories.json";
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f)
+        return;
+    f << "{";
+    bool first = true;
+    for (const auto &kv : m_remote_retention_inventories) {
+        if (!first) f << ",";
+        first = false;
+        const RetentionInventory &r = kv.second;
+        f << peeria::json::quote(kv.first) << ":{\"device_pk\":"
+          << peeria::json::quote(r.device_pk) << ",\"role\":"
+          << peeria::json::quote(r.role) << ",\"used_bytes\":" << r.used_bytes
+          << ",\"quota_bytes\":" << r.quota_bytes
+          << ",\"complete_collections\":" << r.complete_collections
+          << ",\"partial_collections\":" << r.partial_collections
+          << ",\"protected_collections\":" << r.protected_collections
+          << ",\"updated_at\":" << r.updated_at
+          << ",\"retained_collections\":[";
+        bool cf = true;
+        for (const std::string &cid : r.retained_collections) {
+            if (!cf) f << ",";
+            cf = false;
+            f << peeria::json::quote(cid);
+        }
+        f << "],\"complete_collection_ids\":[";
+        cf = true;
+        for (const std::string &cid : r.complete_collection_ids) {
+            if (!cf) f << ",";
+            cf = false;
+            f << peeria::json::quote(cid);
+        }
+        f << "]}";
+    }
+    f << "}\n";
+    f.close();
+    ::chmod(path.c_str(), 0600);
 }
 
 void CatalogClient::saveRetentionSettingsLocked() const
@@ -284,6 +486,216 @@ bool CatalogClient::applyRetentionSettingsSyncJson(const std::string &raw,
         m_retention_dirty = false;
     if (changed)
         saveRetentionSettingsLocked();
+    return true;
+}
+
+std::string CatalogClient::retentionNodeSettingsJson() const
+{
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    return "{\"role\":" + json::quote(m_retention_role) + "}\n";
+}
+
+bool CatalogClient::applyRetentionNodeRequest(const std::string &raw,
+                                              std::string &response_json,
+                                              std::string &error)
+{
+    error.clear();
+    json::Value body;
+    if (!json::parse(raw, body, &error) || !body.isObject()) {
+        if (error.empty())
+            error = "retention node request must be a JSON object";
+        return false;
+    }
+    const std::string role = lower(body.getString("role", ""));
+    if (role != "archive" && role != "opportunistic" && role != "limited") {
+        error = "role must be archive, opportunistic or limited";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        m_retention_role = role;
+        saveRetentionNodeSettingsLocked();
+    }
+    response_json = retentionInventoryJson();
+    return true;
+}
+
+RetentionInventory CatalogClient::localRetentionInventory() const
+{
+    RetentionInventory item;
+    std::string role;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+    }
+    item.role = role;
+    item.device_pk = !m_identity.device_pk.empty() ? lower(m_identity.device_pk)
+                                                   : lower(m_identity.identity_pk);
+    item.updated_at = static_cast<uint64_t>(std::time(nullptr));
+    if (!m_store)
+        return item;
+    std::vector<std::string> ids;
+    std::string err;
+    if (!m_store->listCollectionsWithPresentBlocks(512, ids, err))
+        return item;
+    for (const std::string &id : ids) {
+        CollectionManifest manifest;
+        if (!m_store->getCollection(id, manifest, err))
+            continue;
+        const uint64_t block_count =
+            manifest.block_size > 0
+                ? (manifest.total_size + manifest.block_size - 1) /
+                      manifest.block_size
+                : 0;
+        bool blocks_known = false;
+        m_store->hasCollectionBlockHashes(id, blocks_known, err);
+        uint64_t present = 0;
+        m_store->countPresentBlocks(id, present, err);
+        const bool is_complete =
+            blocks_known && block_count > 0 && present >= block_count;
+        if (is_complete) {
+            ++item.complete_collections;
+            if (item.complete_collection_ids.size() < 512)
+                item.complete_collection_ids.push_back(id);
+            item.used_bytes += manifest.total_size;
+        } else {
+            ++item.partial_collections;
+            if (manifest.block_size > 0)
+                item.used_bytes += std::min<uint64_t>(
+                    manifest.total_size, present * manifest.block_size);
+        }
+        bool pinned = false;
+        if (m_store->isCollectionPinned(id, pinned, err) && pinned)
+            ++item.protected_collections;
+        if (item.retained_collections.size() < 512)
+            item.retained_collections.push_back(id);
+    }
+    return item;
+}
+
+std::map<std::string, RetentionInventory>
+CatalogClient::remoteRetentionInventories() const
+{
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    return m_remote_retention_inventories;
+}
+
+std::string CatalogClient::retentionInventorySyncJson() const
+{
+    if (!m_store)
+        return "{}";
+    return retentionInventoryToJson(localRetentionInventory());
+}
+
+std::string CatalogClient::retentionInventoryJson() const
+{
+    const RetentionInventory local = localRetentionInventory();
+    const auto remotes = remoteRetentionInventories();
+    uint64_t total_used = local.used_bytes;
+    uint64_t total_quota = local.quota_bytes;
+    uint64_t total_complete = local.complete_collections;
+    uint64_t total_partial = local.partial_collections;
+    uint64_t total_protected = local.protected_collections;
+    std::set<std::string> unique_retained(local.retained_collections.begin(),
+                                          local.retained_collections.end());
+    std::set<std::string> unique_complete(
+        local.complete_collection_ids.begin(),
+        local.complete_collection_ids.end());
+    for (const auto &kv : remotes) {
+        const RetentionInventory &r = kv.second;
+        total_used += r.used_bytes;
+        total_quota += r.quota_bytes;
+        total_complete += r.complete_collections;
+        total_partial += r.partial_collections;
+        total_protected += r.protected_collections;
+        unique_retained.insert(r.retained_collections.begin(),
+                               r.retained_collections.end());
+        unique_complete.insert(r.complete_collection_ids.begin(),
+                               r.complete_collection_ids.end());
+    }
+    std::ostringstream out;
+    out << "{\"ok\":true,\"local\":" << retentionInventoryToJson(local)
+        << ",\"devices\":[" << retentionInventoryToJson(local);
+    for (const auto &kv : remotes)
+        out << "," << retentionInventoryToJson(kv.second);
+    out << "],\"aggregate\":{\"device_count\":"
+        << (1 + remotes.size()) << ",\"used_bytes\":" << total_used
+        << ",\"quota_bytes\":" << total_quota
+        << ",\"complete_collections\":" << total_complete
+        << ",\"partial_collections\":" << total_partial
+        << ",\"protected_collections\":" << total_protected
+        << ",\"unique_retained_collections\":" << unique_retained.size()
+        << ",\"unique_complete_collections\":" << unique_complete.size()
+        << "}}\n";
+    return out.str();
+}
+
+bool CatalogClient::applyRetentionInventorySyncJson(
+    const std::string &from_device, const std::string &raw, bool &changed,
+    std::string &error)
+{
+    changed = false;
+    error.clear();
+    json::Value root;
+    if (!json::parse(raw, root, &error) || !root.isObject()) {
+        if (error.empty())
+            error = "retention inventory must be a JSON object";
+        return false;
+    }
+    RetentionInventory item;
+    if (!parseRetentionInventory(root, item)) {
+        error = "invalid retention inventory";
+        return false;
+    }
+    std::string device = lower(from_device);
+    if (!isHex(device, 64)) {
+        device = lower(root.getString("device_pk", ""));
+        item.device_pk = device;
+    }
+    if (!isHex(device, 64)) {
+        error = "retention inventory device must be 64 hexadecimal characters";
+        return false;
+    }
+    item.device_pk = device;
+    std::lock_guard<std::mutex> lock(m_retention_mutex);
+    auto existing = m_remote_retention_inventories.find(device);
+    if (existing != m_remote_retention_inventories.end()) {
+        if (item.updated_at < existing->second.updated_at)
+            return true;
+        if (item.updated_at == existing->second.updated_at &&
+            retentionInventoryToJson(item) ==
+                retentionInventoryToJson(existing->second))
+            return true;
+    }
+    m_remote_retention_inventories[device] = std::move(item);
+    saveRemoteRetentionInventoriesLocked();
+    changed = true;
+    return true;
+}
+
+bool CatalogClient::retentionPlacementAllowsFetch(
+    const std::string &collection) const
+{
+    std::string role;
+    std::map<std::string, RetentionInventory> remotes;
+    {
+        std::lock_guard<std::mutex> lock(m_retention_mutex);
+        role = m_retention_role;
+        remotes = m_remote_retention_inventories;
+    }
+    if (role == "limited")
+        return false;
+    if (role == "opportunistic") {
+        for (const auto &kv : remotes) {
+            const RetentionInventory &r = kv.second;
+            if (r.role != "archive")
+                continue;
+            if (std::find(r.complete_collection_ids.begin(),
+                          r.complete_collection_ids.end(),
+                          collection) != r.complete_collection_ids.end())
+                return false;
+        }
+    }
     return true;
 }
 
@@ -1658,6 +2070,8 @@ void CatalogClient::ensurePostMediaRetained(const std::string &post_id,
                       manifest.block_size
                 : 0;
         if (count == 0 || present >= count)
+            continue;
+        if (!retentionPlacementAllowsFetch(ref.collection))
             continue;
         CatalogFetchResult result;
         std::string fetch_error;

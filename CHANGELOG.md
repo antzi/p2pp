@@ -50,6 +50,14 @@ recommends upgrading when the latest published version is newer.
   - Extended `test_retention_policy`, `test_retention_api.py` and
     `test_retention_sync.py` (including two-device conflict propagation and
     dismissal).
+  - Desktop/Android clients now persist a retention node role (embedded default
+    `opportunistic`; archive/opportunistic/limited selectable in Settings),
+    show local/aggregate owned-device inventory, send their inventory and
+    receive primary/remote inventories via encrypted own-device sync, and gate
+    automatic media fetch by role (limited skips; opportunistic defers duplicate
+    fetch when a synced archive holds a complete copy; archive fetches
+    normally). Covered by `test_catalog_client`, `test_own_device_sync`,
+    `test_desktop_sync` and `test_retention_api.py`.
 - **Live events Node ingest/recording & Web UI playback (post-0.8.0 follow-up):**
   - Peeria Node can host a live broadcast from an external encoder without
     server camera/microphone capture: `POST /api/live/events` creates the signed

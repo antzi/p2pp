@@ -151,7 +151,14 @@ Implemented in this slice (`0.3.0`):
   the Node Web UI provides the same structured override editor and saved list.
   `replace: true` on `POST /api/retention/override` replaces the whole
   override with the selected fields (empty replaces clear the entry), while
-  omitted fields keep partial-update behavior.
+  omitted fields keep partial-update behavior. Desktop/Android clients also
+  persist `retention_node.json` with an embedded-device default role of
+  `opportunistic` (selectable archive/opportunistic/limited in Settings),
+  display local/aggregated owned-device inventory, sync their inventory to the
+  primary through encrypted own-device state, store synced primary/remote
+  inventories, and apply role-aware auto-fetch gating (limited skips automatic
+  media fetch; opportunistic defers duplicate automatic fetch when a synced
+  archive holds a complete copy; archive fetches normally).
 - Encrypted own-device policy sync: retention policy and overrides carry a
   monotonic `updated_at` timestamp and sync through the existing encrypted
   own-device state channel between primary Node and delegated devices,
@@ -186,9 +193,12 @@ Implemented in this slice (`0.3.0`):
   and aggregate totals; `POST /api/retention/node` sets local role
   (`archive`/`opportunistic`/`limited`, persisted mode 0600); compact
   inventories sync through encrypted own-device state and are persisted on the
-  primary. Node Web UI Settings exposes role selection, aggregate inventory and
+  primary and on desktop/Android clients (`retention_inventories.json`).
+  Node Web UI Settings exposes role selection, aggregate inventory and
   an explainable retention-plan viewer (per-post/collection reasons, expiry,
-  priority, availability hold and replica counts);
+  priority, availability hold and replica counts); desktop/Android Settings
+  exposes device role selection and local/aggregate owned-device inventory
+  summary;
   limited-role nodes skip automatic media fetching while archive nodes may
   protected-re-fetch. Placement prefers archive nodes for protected copies:
   opportunistic/limited nodes skip duplicate automatic fetches when a synced
