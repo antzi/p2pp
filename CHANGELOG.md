@@ -11,6 +11,21 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.8.2 — 2026-12-28
+
+- **Link/video preview bugfix:**
+  - Fixed link previews for YouTube, Rumble and other HTTPS sites on desktop and
+    Android. DNS-pinned preview requests now force HTTP/1.1 so the preserved
+    `Host` header and TLS peer verification are honored; HTTP/2 previously used
+    the pinned IP as `:authority`, causing 404/403 responses and leaving cards
+    without thumbnails or metadata.
+  - Added Rumble oEmbed metadata support (`rumble.com/api/Media/oembed.json`)
+    for title, author and thumbnail extraction when the Rumble watch page is
+    blocked by Cloudflare.
+  - Preview errors are no longer persisted, and older cached error entries are
+    ignored so links retry automatically instead of staying blank for 24 hours.
+  - Added/updated link-preview unit and static regression checks.
+
 ## 0.8.1 — 2026-12-28
 
 - **Video preview bugfix:**

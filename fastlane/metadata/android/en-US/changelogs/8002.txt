@@ -1,0 +1,1 @@
+Link preview bugfix: YouTube, Rumble and other HTTPS link previews now load correctly on desktop and Android, including thumbnails and titles; Rumble metadata uses oEmbed; failed previews are no longer cached so they retry automatically.
