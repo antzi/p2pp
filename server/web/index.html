@@ -208,6 +208,10 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .ai-output { margin-top: 10px; padding: 12px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface-alt); white-space: pre-wrap; overflow-wrap: anywhere; min-height: 84px; font-size: 13px; line-height: 1.5; }
 .ai-output.ai-error { color: #ffb4ad; border-color: #5b2a2e; }
 .ai-chat-extra { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+.ai-thread-panel { margin-top: 8px; padding: 10px; border-radius: 10px; border: 1px solid #1e5e59; background: var(--bg); }
+.ai-thread-panel .ai-thread-messages { display: flex; flex-direction: column; gap: 6px; max-height: 260px; overflow-y: auto; margin: 8px 0; padding-right: 2px; }
+.ai-thread-panel .msg { max-width: 100%; }
+.ai-thread-msg-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .msg.ai-label .bubble::before { content: "AI-generated draft · "; color: var(--accent); font-weight: 600; }
 .link-preview-card.compact .link-preview-thumb { width: 58px; height: 58px; aspect-ratio: auto; flex: none; }
 .link-preview-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
@@ -1031,6 +1035,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let aiContextSelected = {};
   let aiModalController = null;
   let aiModalState = { task: "", postId: "", question: "", output: "", model: "", commentTarget: "" };
+  const AI_THREAD_STORAGE_KEY = "peeria_ai_thread_histories_v1";
+  const AI_THREAD_MAX_MESSAGES = 40;
+  const AI_THREAD_MAX_POSTS = 20;
+  let aiThreadHistories = {};
+  let aiThreadOpen = {};
+  let aiThreadStreaming = {};
+  let aiThreadControllers = {};
+  let aiThreadErrors = {};
   try {
     const savedAiChat = JSON.parse(localStorage.getItem("peeria_ai_chat_history_v1") || "[]");
     if (Array.isArray(savedAiChat)) {
@@ -1040,6 +1052,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       }).map(function (m) { return { role: m.role, content: m.content }; });
     }
   } catch (e) { aiChatHistory = []; }
+  try {
+    const savedThreads = JSON.parse(localStorage.getItem(AI_THREAD_STORAGE_KEY) || "{}");
+    aiThreadHistories = sanitizeAiThreadHistories(savedThreads);
+  } catch (e) { aiThreadHistories = {}; }
   let selectedPeer = "";
   let activeTab = "overview";
   let refreshing = false;
@@ -1434,6 +1450,236 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     try {
       localStorage.setItem("peeria_ai_chat_history_v1", JSON.stringify(aiChatHistory.slice(-100)));
     } catch (e) {}
+  }
+
+  function sanitizeAiThreadMessages(list) {
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    list.forEach(function (m) {
+      if (!m || (m.role !== "user" && m.role !== "assistant")) return;
+      let content = typeof m.content === "string" ? m.content : "";
+      if (!content.trim()) return;
+      if (content.length > 32000) content = content.slice(0, 32000) + "…";
+      out.push({ role: m.role, content: content });
+    });
+    return out.slice(-AI_THREAD_MAX_MESSAGES);
+  }
+
+  function sanitizeAiThreadHistories(raw) {
+    const out = {};
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach(function (k) {
+      const key = String(k).toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(key)) return;
+      const clean = sanitizeAiThreadMessages(raw[k]);
+      if (!clean.length) return;
+      delete out[key];
+      out[key] = clean;
+    });
+    const keys = Object.keys(out);
+    if (keys.length > AI_THREAD_MAX_POSTS)
+      keys.slice(0, keys.length - AI_THREAD_MAX_POSTS).forEach(function (k) { delete out[k]; });
+    return out;
+  }
+
+  function aiThreadHistory(postId) {
+    return aiThreadHistories[postId] || [];
+  }
+
+  function setAiThreadHistory(postId, messages) {
+    const clean = sanitizeAiThreadMessages(messages);
+    delete aiThreadHistories[postId];
+    if (clean.length) aiThreadHistories[postId] = clean;
+    persistAiThreadHistories();
+  }
+
+  function persistAiThreadHistories() {
+    Object.keys(aiThreadHistories).forEach(function (k) {
+      const clean = sanitizeAiThreadMessages(aiThreadHistories[k]);
+      if (clean.length) aiThreadHistories[k] = clean;
+      else delete aiThreadHistories[k];
+    });
+    let keys = Object.keys(aiThreadHistories);
+    if (keys.length > AI_THREAD_MAX_POSTS)
+      keys.slice(0, keys.length - AI_THREAD_MAX_POSTS).forEach(function (k) {
+        delete aiThreadHistories[k];
+      });
+    let raw = JSON.stringify(aiThreadHistories);
+    const maxChars = 500000;
+    while (raw.length > maxChars && Object.keys(aiThreadHistories).length > 0) {
+      const all = Object.keys(aiThreadHistories);
+      if (all.length > 1) {
+        delete aiThreadHistories[all[0]];
+      } else {
+        const only = all[0];
+        const list = aiThreadHistories[only];
+        if (list.length <= 1) delete aiThreadHistories[only];
+        else aiThreadHistories[only] = list.slice(Math.ceil(list.length / 2));
+      }
+      raw = JSON.stringify(aiThreadHistories);
+    }
+    try { localStorage.setItem(AI_THREAD_STORAGE_KEY, raw); } catch (e) {}
+  }
+
+  function renderAiThreadPanelContent(postId) {
+    const history = aiThreadHistory(postId);
+    const streaming = aiThreadStreaming[postId] || "";
+    const busy = !!aiThreadControllers[postId];
+    const error = aiThreadErrors[postId] || "";
+    const rows = history.map(function (m, i) {
+      if (m.role === "user") {
+        return '<div class="msg outgoing"><div class="bubble">' +
+          linkifyText(m.content) + '</div></div>';
+      }
+      return '<div class="msg incoming ai-label"><div class="bubble">' +
+        linkifyText(m.content) + '</div>' +
+        '<div class="ai-thread-msg-actions"><button class="btn small ghost" data-action="ai-thread-use-draft"' +
+        ' data-post-id="' + esc(postId) + '" data-index="' + i + '"' +
+        (busy ? ' disabled' : '') +
+        '>Use as comment draft</button></div></div>';
+    });
+    if (streaming) {
+      rows.push('<div class="msg incoming ai-label"><div class="bubble">' +
+        linkifyText(streaming) + '</div></div>');
+    }
+    const messagesHtml = rows.length ? rows.join("") :
+      '<div class="empty">Ask a question about this post and its local comments. Nothing is posted automatically.</div>';
+    return '<div class="ai-thread-panel" id="ai-thread-panel-' + esc(postId) + '">' +
+      '<div class="row-between"><b>AI conversation about this thread</b>' +
+      '<span class="pill accent">AI-generated drafts · local history</span></div>' +
+      '<div class="hint" style="margin:4px 0">Not comments. Only this post and its local comments are sent to the AI provider; the conversation stays in this browser for this post. Insert a draft into the comment box, review it and click Comment to publish.</div>' +
+      '<div class="ai-thread-messages" id="ai-thread-messages-' + esc(postId) + '">' +
+      messagesHtml + '</div>' +
+      (error ? '<div class="hint" style="margin:0 0 6px;color:#ffb4ad">Error: ' + esc(error) + '</div>' : '') +
+      '<div class="form-row">' +
+      '<input id="ai-thread-input-' + esc(postId) + '" data-post-id="' + esc(postId) + '" maxlength="4000" placeholder="Ask AI about this thread…" aria-label="AI conversation message for this post"' +
+      (busy ? ' disabled' : '') + '>' +
+      '<button class="btn small primary" data-action="ai-thread-send" data-post-id="' + esc(postId) + '"' +
+      (busy ? ' disabled' : '') + '>Ask AI</button>' +
+      '<button class="btn small' + (busy ? '' : ' hidden') + '" data-action="ai-thread-stop" data-post-id="' +
+      esc(postId) + '">Stop</button>' +
+      '<button class="btn small ghost" data-action="ai-thread-clear" data-post-id="' + esc(postId) + '"' +
+      ((history.length || streaming || busy) ? '' : ' disabled') + '>Clear history</button>' +
+      '<button class="btn small ghost" data-action="ai-thread-close" data-post-id="' + esc(postId) + '">Close</button>' +
+      '</div></div>';
+  }
+
+  function refreshAiThreadPanel(postId) {
+    if (!/^[0-9a-f]{64}$/.test(postId)) return;
+    const slot = $("ai-thread-slot-" + postId);
+    if (slot)
+      slot.innerHTML = aiThreadOpen[postId] ? renderAiThreadPanelContent(postId) : "";
+    if (aiThreadOpen[postId]) {
+      const box = $("ai-thread-messages-" + postId);
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+    document.querySelectorAll('[data-action="ai-thread-toggle"][data-post-id="' + postId + '"]')
+      .forEach(function (btn) {
+        btn.textContent = aiThreadOpen[postId] ? "Hide AI conversation" : "AI thread conversation";
+        btn.classList.toggle("primary", !!aiThreadOpen[postId]);
+        btn.setAttribute("aria-expanded", aiThreadOpen[postId] ? "true" : "false");
+      });
+  }
+
+  function aiThreadCancel(postIdRaw) {
+    const postId = String(postIdRaw || "").toLowerCase();
+    const controller = aiThreadControllers[postId];
+    if (!controller) return;
+    try { controller.abort(); } catch (e) {}
+  }
+
+  function aiThreadSend(postIdRaw) {
+    const postId = String(postIdRaw || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(postId)) return;
+    if (!aiReady()) { showToast("Enable AI assistance in Settings first", true); return; }
+    if (aiThreadControllers[postId]) return;
+    const input = $("ai-thread-input-" + postId);
+    const text = input ? input.value.trim() : "";
+    if (!text) { showToast("Type a question or request first", true); return; }
+    const nextHistory = aiThreadHistory(postId).slice();
+    nextHistory.push({ role: "user", content: text });
+    const controller = new AbortController();
+    aiThreadControllers[postId] = controller;
+    aiThreadStreaming[postId] = "";
+    delete aiThreadErrors[postId];
+    setAiThreadHistory(postId, nextHistory);
+    if (input) input.value = "";
+    refreshAiThreadPanel(postId);
+    const payload = {
+      task: "comment_chat",
+      post_id: postId,
+      messages: aiThreadHistory(postId).map(function (m) {
+        return { role: m.role, content: m.content };
+      })
+    };
+    streamAiRequest(payload, controller, {
+      onDelta: function (chunk) {
+        if (aiThreadControllers[postId] !== controller) return;
+        aiThreadStreaming[postId] = (aiThreadStreaming[postId] || "") + chunk;
+        refreshAiThreadPanel(postId);
+      },
+      onDone: function () {
+        if (aiThreadControllers[postId] !== controller) return;
+        delete aiThreadControllers[postId];
+        const finalText = aiThreadStreaming[postId] || "";
+        delete aiThreadStreaming[postId];
+        delete aiThreadErrors[postId];
+        if (finalText.trim()) {
+          setAiThreadHistory(postId,
+            aiThreadHistory(postId).concat([{ role: "assistant", content: finalText }]));
+        }
+        refreshAiThreadPanel(postId);
+      },
+      onAbort: function () {
+        if (aiThreadControllers[postId] !== controller) return;
+        delete aiThreadControllers[postId];
+        const partial = aiThreadStreaming[postId] || "";
+        delete aiThreadStreaming[postId];
+        if (partial.trim()) {
+          setAiThreadHistory(postId,
+            aiThreadHistory(postId).concat([{ role: "assistant", content: partial + "\n\n[stopped]" }]));
+        }
+        refreshAiThreadPanel(postId);
+        showToast("AI response stopped");
+      }
+    }).catch(function (err) {
+      if (aiThreadControllers[postId] !== controller) return;
+      delete aiThreadControllers[postId];
+      delete aiThreadStreaming[postId];
+      const message = String((err && err.message) || err || "AI request failed");
+      aiThreadErrors[postId] = message;
+      refreshAiThreadPanel(postId);
+      showToast(message, true);
+    });
+  }
+
+  function aiThreadClear(postIdRaw) {
+    const postId = String(postIdRaw || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(postId)) return;
+    aiThreadCancel(postId);
+    delete aiThreadControllers[postId];
+    delete aiThreadStreaming[postId];
+    delete aiThreadErrors[postId];
+    delete aiThreadHistories[postId];
+    persistAiThreadHistories();
+    refreshAiThreadPanel(postId);
+    showToast("AI thread history cleared");
+  }
+
+  function aiThreadUseDraft(postIdRaw, index) {
+    const postId = String(postIdRaw || "").toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(postId)) return;
+    const item = aiThreadHistory(postId)[index];
+    if (!item || item.role !== "assistant" || !String(item.content || "").trim()) {
+      showToast("No AI draft to insert yet", true);
+      return;
+    }
+    const input = $("comment-input-" + postId);
+    if (!input) { showToast("Comment box is not available on this view", true); return; }
+    input.value = item.content;
+    input.focus();
+    if (input.scrollIntoView) input.scrollIntoView({ block: "nearest" });
+    showToast("Inserted as comment draft — review and click Comment to publish");
   }
 
   function syncAiConfigUi() {
@@ -2796,6 +3042,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           esc(prParts.join(" · ")) + '</span>'
         : "";
       const postId = esc(e.id || "");
+      const postIdKey = String(e.id || "").toLowerCase();
       const records = catalogActivityData[e.id] || [];
       const comments = records.filter(function (a) { return a.kind === "comment"; });
       const aiPostActions = aiReady()
@@ -2808,7 +3055,11 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         ? '<div class="form-row" style="margin-top:6px">' +
           '<button class="btn small" data-action="ai-run" data-task="summarize_discussion" data-post-id="' + postId + '">Summarize discussion</button>' +
           '<button class="btn small" data-action="ai-run" data-task="review_comments" data-post-id="' + postId + '">Review comments</button>' +
-          '<button class="btn small" data-action="ai-run" data-task="draft_reply" data-post-id="' + postId + '">Draft reply</button></div>'
+          '<button class="btn small" data-action="ai-run" data-task="draft_reply" data-post-id="' + postId + '">Draft reply</button>' +
+          '<button class="btn small' + (aiThreadOpen[postIdKey] ? ' primary' : '') +
+          '" data-action="ai-thread-toggle" data-post-id="' + postId +
+          '" aria-expanded="' + (aiThreadOpen[postIdKey] ? "true" : "false") + '">' +
+          (aiThreadOpen[postIdKey] ? 'Hide AI conversation' : 'AI thread conversation') + '</button></div>'
         : '';
       const commentHtml = comments.length ? comments.map(function (c) {
         const isReply = !!(c.parent_id && c.parent_id.length);
@@ -2837,6 +3088,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '<div class="comment-section" data-post-id="' + postId + '">' +
         '<div class="comments-list" id="comments-' + postId + '">' + commentHtml + '</div>' +
         aiCommentActions +
+        '<div id="ai-thread-slot-' + esc(postIdKey) + '">' +
+        (aiReady() && aiThreadOpen[postIdKey] ? renderAiThreadPanelContent(postIdKey) : '') + '</div>' +
         '<div class="form-row" style="margin-top:8px">' +
         '<input id="comment-input-' + postId + '" maxlength="4000" placeholder="Write a comment…">' +
         '<button class="btn small primary" data-action="catalog-comment" data-post-id="' + postId + '">Comment</button>' +
@@ -4929,6 +5182,38 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       copyText(aiModalState.output);
     } else if (action === "ai-use-comment") {
       aiUseCommentDraft();
+    } else if (action === "ai-thread-toggle") {
+      const postId = (el.getAttribute("data-post-id") || "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(postId)) return;
+      if (!aiReady()) { showToast("Enable AI assistance in Settings first", true); return; }
+      if (aiThreadOpen[postId]) {
+        aiThreadOpen[postId] = false;
+        aiThreadCancel(postId);
+      } else {
+        aiThreadOpen[postId] = true;
+      }
+      refreshAiThreadPanel(postId);
+      if (aiThreadOpen[postId]) {
+        setTimeout(function () {
+          const input = $("ai-thread-input-" + postId);
+          if (input) input.focus();
+        }, 30);
+      }
+    } else if (action === "ai-thread-close") {
+      const postId = (el.getAttribute("data-post-id") || "").toLowerCase();
+      if (!/^[0-9a-f]{64}$/.test(postId)) return;
+      aiThreadOpen[postId] = false;
+      aiThreadCancel(postId);
+      refreshAiThreadPanel(postId);
+    } else if (action === "ai-thread-send") {
+      aiThreadSend(el.getAttribute("data-post-id") || "");
+    } else if (action === "ai-thread-stop") {
+      aiThreadCancel(el.getAttribute("data-post-id") || "");
+    } else if (action === "ai-thread-clear") {
+      aiThreadClear(el.getAttribute("data-post-id") || "");
+    } else if (action === "ai-thread-use-draft") {
+      aiThreadUseDraft(el.getAttribute("data-post-id") || "",
+                       Number(el.getAttribute("data-index")));
     } else if (action === "ai-clear-chat") {
       if (aiChatController) {
         const controller = aiChatController;
@@ -5483,6 +5768,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       updateAiContextSelection();
   });
   document.addEventListener("keydown", function (ev) {
+    if (ev.key === "Enter" && ev.target && typeof ev.target.id === "string" &&
+        ev.target.id.indexOf("ai-thread-input-") === 0) {
+      ev.preventDefault();
+      aiThreadSend(ev.target.getAttribute("data-post-id") || "");
+      return;
+    }
     if (ev.key === "Escape" && !$("ai-context-modal").classList.contains("hidden")) {
       $("ai-context-modal").classList.add("hidden");
       return;

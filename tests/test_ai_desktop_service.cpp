@@ -509,6 +509,53 @@ int main(int argc, char **argv)
     svc.clearChatHistory();
     check(svc.chatHistoryJson() == QStringLiteral("[]"),
           "cleared AI chat history returns empty array");
+
+    const QString threadPath =
+        dir.path() + QStringLiteral("/ai_thread_history.json");
+    const QString postA = QString(64, QLatin1Char('a'));
+    const QString postB = QString(64, QLatin1Char('b'));
+    check(!svc.saveThreadHistoryJson(QStringLiteral("not-a-post"),
+                                     QStringLiteral("[]"), err),
+          "AI thread history rejects invalid post ID");
+    check(!svc.saveThreadHistoryJson(postA, QStringLiteral("not-json"), err),
+          "invalid AI thread history JSON rejected");
+    check(svc.saveThreadHistoryJson(
+              postA,
+              QStringLiteral(
+                  "[{\"role\":\"system\",\"content\":\"bad\"},"
+                  "{\"role\":\"user\",\"content\":\"thread hello\"},"
+                  "{\"role\":\"assistant\",\"content\":\"thread answer\"}]"),
+              err),
+          "valid per-post AI thread history saved");
+    check(fileMode(threadPath) == 0600,
+          "AI thread history stored mode 0600");
+    {
+        const QJsonDocument doc = QJsonDocument::fromJson(
+            svc.threadHistoryJson(postA).toUtf8());
+        const QJsonArray arr = doc.array();
+        check(arr.size() == 2 &&
+                  arr.at(0).toObject().value("role").toString() == "user" &&
+                  arr.at(1).toObject().value("content").toString() ==
+                      "thread answer",
+              "AI thread history filters non-user/assistant roles");
+    }
+    check(svc.threadHistoryJson(postB) == QStringLiteral("[]"),
+          "AI thread history is isolated per post");
+    check(svc.saveThreadHistoryJson(
+              postB,
+              QStringLiteral(
+                  "[{\"role\":\"user\",\"content\":\"other post question\"}]"),
+              err),
+          "second post AI thread history saved");
+    svc.clearThreadHistory(postA);
+    check(svc.threadHistoryJson(postA) == QStringLiteral("[]") &&
+              svc.threadHistoryJson(postB).contains(
+                  QStringLiteral("other post question")),
+          "clearing one post AI thread history keeps other posts");
+    svc.clearThreadHistory(postB);
+    check(!QFile::exists(threadPath),
+          "cleared last AI thread history removes device-local file");
+
     check(svc.clearApiKey(err), "API key cleared from device-local config");
     check(!svc.hasApiKey(), "API key no longer present after clear");
     check(!QFile::exists(configPath) ||

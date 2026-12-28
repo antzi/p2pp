@@ -301,6 +301,11 @@ bool parseAiTaskName(const std::string &name, AiTask &out)
         out = AiTask::DraftReply;
         return true;
     }
+    if (n == "comment_chat" || n == "thread_chat" ||
+        n == "comment_thread_chat") {
+        out = AiTask::CommentChat;
+        return true;
+    }
     if (n == "chat" || n == "assistant_chat") {
         out = AiTask::Chat;
         return true;
@@ -317,6 +322,7 @@ const char *aiTaskName(AiTask task)
     case AiTask::SummarizeDiscussion: return "summarize_discussion";
     case AiTask::ReviewComments: return "review_comments";
     case AiTask::DraftReply: return "draft_reply";
+    case AiTask::CommentChat: return "comment_chat";
     case AiTask::Chat: return "chat";
     }
     return "chat";
@@ -331,6 +337,7 @@ const char *aiTaskLabel(AiTask task)
     case AiTask::SummarizeDiscussion: return "Summarize discussion";
     case AiTask::ReviewComments: return "Review comments";
     case AiTask::DraftReply: return "Draft reply";
+    case AiTask::CommentChat: return "Comment thread AI";
     case AiTask::Chat: return "AI Assistant";
     }
     return "AI Assistant";
@@ -378,12 +385,35 @@ bool buildAiPrompt(const AiPromptInput &input, const AiConfig &config,
         addContext("Explicitly attached context:\n" + input.context_text);
     context = truncateUtf8(context, static_cast<size_t>(config.max_context_chars));
 
-    if (input.task == AiTask::Chat) {
+    if (input.task == AiTask::CommentChat) {
+        bool has_comment = false;
+        for (const std::string &c : input.comments)
+            if (!trim(c).empty())
+                has_comment = true;
+        if (trim(input.post_text).empty() && !has_comment) {
+            error = "Comment thread has no text context for AI analysis";
+            return false;
+        }
+    }
+    if (input.task == AiTask::Chat || input.task == AiTask::CommentChat) {
         if (context.empty() && input.history.empty()) {
             error = "AI chat requires a user message";
             return false;
         }
-        out.system = base_system + " Respond in concise plain text.";
+        if (input.task == AiTask::CommentChat) {
+            out.system =
+                base_system +
+                " You are helping the user in an optional AI-assisted "
+                "conversation about the supplied post and its local comment "
+                "thread. Use only the supplied post and comments. Replies are "
+                "AI-generated drafts for the user to review; they are never "
+                "posted comments. If asked to draft a comment or reply, keep "
+                "it concise and clearly present it as a draft. Never pretend "
+                "to be a commenter or publish anything. Respond in concise "
+                "plain text.";
+        } else {
+            out.system = base_system + " Respond in concise plain text.";
+        }
         if (!context.empty()) {
             out.system += "\n\nExplicitly attached context (user-selected; use "
                           "only this):\n";
@@ -527,6 +557,7 @@ bool buildAiPrompt(const AiPromptInput &input, const AiConfig &config,
             "and any supplied comments. Clearly mark it as a draft for the "
             "user to review before posting.";
         break;
+    case AiTask::CommentChat:
     case AiTask::Chat:
         break;
     }

@@ -98,6 +98,45 @@ struct ParsedMessage {
     QVariantList media;
 };
 
+bool parseAiChatMessagesJson(const QString &messagesJson,
+                             std::vector<ai::AiMessage> &out, QString &error)
+{
+    error.clear();
+    out.clear();
+    QJsonParseError pe;
+    const QJsonDocument doc =
+        QJsonDocument::fromJson(messagesJson.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isArray()) {
+        error = QStringLiteral("AI chat requires a messages array");
+        return false;
+    }
+    const QJsonArray messages = doc.array();
+    if (messages.size() > 200) {
+        error = QStringLiteral("AI chat has too many messages");
+        return false;
+    }
+    for (const QJsonValue &value : messages) {
+        if (!value.isObject()) {
+            error = QStringLiteral("AI chat messages must be objects");
+            return false;
+        }
+        const QJsonObject obj = value.toObject();
+        const QString role =
+            obj.value(QStringLiteral("role")).toString().trimmed().toLower();
+        if (role != QStringLiteral("user") &&
+            role != QStringLiteral("assistant")) {
+            error = QStringLiteral(
+                "AI chat accepts only user and assistant messages");
+            return false;
+        }
+        QString content = obj.value(QStringLiteral("content")).toString();
+        if (content.size() > 32000)
+            content = content.left(32000) + QStringLiteral("…");
+        out.push_back({role.toStdString(), content.toStdString()});
+    }
+    return true;
+}
+
 QString lowerStr(const QString &s)
 {
     return s.toLower();
@@ -12040,35 +12079,14 @@ QVariantMap AppController::aiStartChat(const QString &messagesJson,
     if (!aiReady())
         return fail(QStringLiteral(
             "AI assistance is disabled or not configured. Enable it in Settings first."));
-    QJsonParseError pe;
-    const QJsonDocument doc =
-        QJsonDocument::fromJson(messagesJson.toUtf8(), &pe);
-    if (pe.error != QJsonParseError::NoError || !doc.isArray())
-        return fail(QStringLiteral("AI chat requires a messages array"));
-    const QJsonArray messages = doc.array();
-    if (messages.size() > 200)
-        return fail(QStringLiteral("AI chat has too many messages"));
     if (contextText.size() > 32000)
         return fail(QStringLiteral("AI context_text is too long"));
     ai::AiPromptInput input;
     input.task = ai::AiTask::Chat;
     input.context_text = contextText.toStdString();
-    for (const QJsonValue &value : messages) {
-        if (!value.isObject())
-            return fail(QStringLiteral("AI chat messages must be objects"));
-        const QJsonObject obj = value.toObject();
-        const QString role =
-            obj.value(QStringLiteral("role")).toString().trimmed().toLower();
-        if (role != QStringLiteral("user") &&
-            role != QStringLiteral("assistant"))
-            return fail(QStringLiteral(
-                "AI chat accepts only user and assistant messages"));
-        QString content = obj.value(QStringLiteral("content")).toString();
-        if (content.size() > 32000)
-            content = content.left(32000) + QStringLiteral("…");
-        input.history.push_back(
-            {role.toStdString(), content.toStdString()});
-    }
+    QString messageError;
+    if (!parseAiChatMessagesJson(messagesJson, input.history, messageError))
+        return fail(messageError);
     ai::AiPrompt prompt;
     std::string promptError;
     if (!ai::buildAiPrompt(input, m_aiService->config(), prompt,
@@ -12082,6 +12100,49 @@ QVariantMap AppController::aiStartChat(const QString &messagesJson,
     out.insert(QStringLiteral("ok"), true);
     out.insert(QStringLiteral("request_id"), requestId);
     out.insert(QStringLiteral("task"), QStringLiteral("chat"));
+    return out;
+}
+
+QVariantMap AppController::aiStartCommentChat(const QString &postId,
+                                              const QString &messagesJson)
+{
+    QVariantMap out;
+    auto fail = [&](const QString &message) {
+        out.insert(QStringLiteral("ok"), false);
+        out.insert(QStringLiteral("error"), message);
+        return out;
+    };
+    if (!m_aiService)
+        return fail(QStringLiteral("AI service unavailable"));
+    if (!aiReady())
+        return fail(QStringLiteral(
+            "AI assistance is disabled or not configured. Enable it in Settings first."));
+    ai::AiPromptInput input;
+    input.task = ai::AiTask::CommentChat;
+    QString postText;
+    QStringList comments;
+    QString contextError;
+    if (!loadAiPostContext(postId, postText, comments, contextError))
+        return fail(contextError);
+    input.post_text = postText.toStdString();
+    for (const QString &comment : comments)
+        input.comments.push_back(comment.toStdString());
+    QString messageError;
+    if (!parseAiChatMessagesJson(messagesJson, input.history, messageError))
+        return fail(messageError);
+    ai::AiPrompt prompt;
+    std::string promptError;
+    if (!ai::buildAiPrompt(input, m_aiService->config(), prompt, promptError))
+        return fail(QString::fromStdString(promptError));
+    int requestId = 0;
+    QString startError;
+    const QString taskName =
+        QString::fromStdString(ai::aiTaskName(input.task));
+    if (!m_aiService->startPrompt(taskName, prompt, requestId, startError))
+        return fail(startError);
+    out.insert(QStringLiteral("ok"), true);
+    out.insert(QStringLiteral("request_id"), requestId);
+    out.insert(QStringLiteral("task"), taskName);
     return out;
 }
 
@@ -12299,4 +12360,30 @@ void AppController::clearAiChatHistory()
 {
     if (m_aiService)
         m_aiService->clearChatHistory();
+}
+
+QString AppController::aiThreadHistoryJson(const QString &postId) const
+{
+    return m_aiService ? m_aiService->threadHistoryJson(postId)
+                       : QStringLiteral("[]");
+}
+
+bool AppController::saveAiThreadHistoryJson(const QString &postId,
+                                            const QString &jsonText)
+{
+    if (!m_aiService)
+        return false;
+    QString error;
+    if (!m_aiService->saveThreadHistoryJson(postId, jsonText, error)) {
+        if (!error.isEmpty())
+            toast(error);
+        return false;
+    }
+    return true;
+}
+
+void AppController::clearAiThreadHistory(const QString &postId)
+{
+    if (m_aiService)
+        m_aiService->clearThreadHistory(postId);
 }

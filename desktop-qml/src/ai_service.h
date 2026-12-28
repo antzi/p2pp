@@ -60,6 +60,13 @@ public:
     bool saveChatHistoryJson(const QString &jsonText, QString &error);
     void clearChatHistory();
 
+    /* Device-local per-post AI thread conversation history (mode-0600 JSON,
+       bounded and never synced). */
+    QString threadHistoryJson(const QString &postId) const;
+    bool saveThreadHistoryJson(const QString &postId, const QString &jsonText,
+                               QString &error);
+    void clearThreadHistory(const QString &postId);
+
 signals:
     void configChanged();
     void activeChanged();
@@ -72,6 +79,7 @@ signals:
 private:
     QString configPath() const;
     QString chatHistoryPath() const;
+    QString threadHistoryPath() const;
     void loadConfig();
     bool allowRequestNow();
     void handleBytes(const QByteArray &bytes);

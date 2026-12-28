@@ -410,6 +410,8 @@ public:
                                         const QString &question = QString());
     Q_INVOKABLE QVariantMap aiStartChat(const QString &messagesJson,
                                         const QString &contextText = QString());
+    Q_INVOKABLE QVariantMap aiStartCommentChat(const QString &postId,
+                                               const QString &messagesJson);
     Q_INVOKABLE bool aiCancel(int requestId = 0);
     Q_INVOKABLE QString aiConversationExcerpt(const QString &pkHex,
                                               int maxMessages = 40) const;
@@ -422,6 +424,10 @@ public:
     Q_INVOKABLE QString aiChatHistoryJson() const;
     Q_INVOKABLE bool saveAiChatHistoryJson(const QString &jsonText);
     Q_INVOKABLE void clearAiChatHistory();
+    Q_INVOKABLE QString aiThreadHistoryJson(const QString &postId) const;
+    Q_INVOKABLE bool saveAiThreadHistoryJson(const QString &postId,
+                                             const QString &jsonText);
+    Q_INVOKABLE void clearAiThreadHistory(const QString &postId);
     Q_INVOKABLE void scanQrCode(const QString &purpose);
     Q_INVOKABLE void pairFromQrPayload(const QString &payload,
                                        const QString &deviceName);

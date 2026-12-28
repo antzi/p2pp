@@ -835,6 +835,13 @@ Dialog {
                                 accessibleName: "Draft an AI reply for this post"
                                 onClicked: aiDraftDialog.openFor("draft_reply", root.postId, "")
                             }
+                            AppButton {
+                                text: "AI conversation"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Open ongoing AI conversation about this comment thread"
+                                onClicked: aiThreadDialog.openFor(root.postId)
+                            }
                         }
 
                         Repeater {
@@ -975,6 +982,17 @@ Dialog {
         onUseAsCommentDraft: function(text) {
             root.commentDraft = text;
             aiDraftDialog.close();
+            app.showToast("AI reply inserted as comment draft — review and press Comment");
+            Qt.callLater(function() { detailCommentField.forceActiveFocus(); });
+        }
+    }
+
+    AiThreadDialog {
+        id: aiThreadDialog
+        objectName: "postAiThreadDialog"
+        onUseAsCommentDraft: function(text) {
+            root.commentDraft = text;
+            aiThreadDialog.close();
             app.showToast("AI reply inserted as comment draft — review and press Comment");
             Qt.callLater(function() { detailCommentField.forceActiveFocus(); });
         }

@@ -112,13 +112,21 @@ recommends upgrading when the latest published version is newer.
     Web UI) and contact-details attachment (display name/public key, plus
     relation on desktop/Android). Attached context is shown explicitly and sent
     only as `context_text`; nothing else from local history is included.
+  - Optional clearly labeled ongoing AI conversation is now available inside
+    comment threads on the Node Web UI (bounded browser-local per-post history
+    `peeria_ai_thread_histories_v1`) and desktop/Android Qt Quick
+    (`AiThreadDialog` + device-local mode-0600 `ai_thread_history.json`, max 20
+    posts/40 messages). The shared `comment_chat` task sends only the selected
+    post and its local comments plus explicit conversation history, streams
+    with stop/clear, and labels replies as AI-generated drafts that are never
+    posted automatically; **Use as comment draft** only fills the comment
+    composer for review. Both histories are excluded from own-device sync.
   - Added `test_ai_assist` C++ unit checks, `test_ai_api.py` Node mock-provider
     streaming/JSON/error/slow-cancel/redaction/context-scope/rate-limit/UI tests,
     `test_ai_desktop_service` Qt network/config/history checks,
-    `test_ai_desktop_ui` QML AI dialog/chat/context-picker checks, and
-    `test_ai_desktop.py` static wiring checks. Optional encrypted own-device AI
-    history sync and ongoing AI conversation in comment threads remain
-    follow-ups.
+    `test_ai_desktop_ui` QML AI dialog/chat/context-picker/thread-chat checks,
+    and `test_ai_desktop.py` static wiring checks. Optional encrypted
+    own-device AI history sync remains a follow-up.
 - **Web UI click-to-load provider embeds (link-preview Phase 2):**
   - X/Twitter, Instagram and Facebook platform detection now derives safe
     deterministic official embed URLs alongside existing Twitter/TikTok/video

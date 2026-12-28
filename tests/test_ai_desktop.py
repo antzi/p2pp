@@ -67,8 +67,9 @@ def main() -> int:
           "aiConfigStatusJson(m_config)" in svc_cpp,
           "device-local AI config and chat history paths are separate and status omits key")
     own_sync = read("desktop-qml/src/own_device_sync.cpp")
-    check("ai_config" not in own_sync and "ai_chat_history" not in own_sync,
-          "AI config/key and chat history are not added to own-device sync")
+    check("ai_config" not in own_sync and "ai_chat_history" not in own_sync and
+          "ai_thread_history" not in own_sync,
+          "AI config/key, chat history and per-post thread history are not added to own-device sync")
 
     check("loadAiPostContext" in app_cpp and
           "getEntryById(key.toStdString()" in app_cpp and
@@ -76,6 +77,18 @@ def main() -> int:
           "AI chat accepts only user and assistant messages" in app_cpp and
           "AI context_text is too long" in app_cpp,
           "desktop AI context is loaded only from selected local post/comments and explicit chat data")
+    check("aiStartCommentChat" in app_h and "aiStartCommentChat" in app_cpp and
+          "ai::AiTask::CommentChat" in app_cpp and
+          "aiThreadHistoryJson" in app_h and "aiThreadHistoryJson" in app_cpp and
+          "saveAiThreadHistoryJson" in app_h and "saveAiThreadHistoryJson" in app_cpp and
+          "clearAiThreadHistory" in app_h and "clearAiThreadHistory" in app_cpp and
+          "ai_thread_history.json" in svc_cpp and
+          "threadHistoryJson" in svc_h and
+          "saveThreadHistoryJson" in svc_h and
+          "clearThreadHistory" in svc_h and
+          "kMaxThreadHistoryMessages" in svc_cpp and
+          "kMaxThreadHistoryPosts" in svc_cpp,
+          "desktop/Android AI thread conversation loads only selected post context and keeps bounded device-local per-post history")
     check("aiConversationExcerpt" in app_cpp and
           "Conversation with " in app_cpp and
           "aiConversationMessages" in app_h and
@@ -105,20 +118,49 @@ def main() -> int:
           "Summarize discussion" in feed and
           "Review comments" in feed and
           "Draft reply" in feed and
+          "AI conversation" in feed and
+          "openAiThread" in feed and
+          "feedAiThreadDialog" in feed and
           "onInsertCommentDraft" in feed and
           "AI reply inserted as comment draft" in feed and
           "feedAiDraftDialog" in feed,
-          "Feed post/comment AI actions open draft dialog and fill comment draft only")
+          "Feed post/comment AI actions open draft/thread dialogs and fill comment draft only")
     check("aiDraftDialog.openFor(\"summarize_post\"" in detail and
           "aiDraftDialog.openFor(\"review_post\"" in detail and
           "aiDraftDialog.openFor(\"ask_post\"" in detail and
           "aiDraftDialog.openFor(\"summarize_discussion\"" in detail and
           "aiDraftDialog.openFor(\"review_comments\"" in detail and
           "aiDraftDialog.openFor(\"draft_reply\"" in detail and
+          "AI conversation" in detail and
+          "aiThreadDialog.openFor(root.postId)" in detail and
           "onUseAsCommentDraft" in detail and
           "AI reply inserted as comment draft" in detail and
-          "postAiDraftDialog" in detail,
-          "Post detail exposes post/comment AI actions and draft-reply insertion")
+          "postAiDraftDialog" in detail and
+          "postAiThreadDialog" in detail,
+          "Post detail exposes post/comment AI actions and draft-reply/thread insertion")
+    thread_dialog = read("qml/dialogs/AiThreadDialog.qml")
+    feed_thread_start = feed.index("AiThreadDialog {")
+    feed_thread_end = feed.index("\n    }", feed_thread_start) + 6
+    feed_thread_body = feed[feed_thread_start:feed_thread_end]
+    detail_thread_start = detail.index("AiThreadDialog {")
+    detail_thread_end = detail.index("\n    }", detail_thread_start) + 6
+    detail_thread_body = detail[detail_thread_start:detail_thread_end]
+    check("AI conversation · comments" in thread_dialog and
+          "AI-generated drafts, not comments" in thread_dialog and
+          "conversation stays on this device for this post" in thread_dialog and
+          "app.aiStartCommentChat(" in thread_dialog and
+          "app.aiThreadHistoryJson(" in thread_dialog and
+          "app.saveAiThreadHistoryJson(" in thread_dialog and
+          "app.clearAiThreadHistory(" in thread_dialog and
+          "app.aiCancel(" in thread_dialog and
+          "Use as comment draft" in thread_dialog and
+          "review it and press Comment/Post yourself" in thread_dialog and
+          "createComment" not in thread_dialog and
+          "createComment" not in feed_thread_body and
+          "createComment" not in detail_thread_body and
+          "commentDraft = text" in detail_thread_body and
+          "insertCommentDraft" in feed_thread_body,
+          "AiThreadDialog provides a labeled optional per-post AI conversation whose drafts only fill the comment composer")
 
     check("AI Assistant" in messages and
           "aiAssistantRow" in messages and

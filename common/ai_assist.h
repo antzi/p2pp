@@ -48,6 +48,7 @@ enum class AiTask {
     SummarizeDiscussion,
     ReviewComments,
     DraftReply,
+    CommentChat,
     Chat,
 };
 

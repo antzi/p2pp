@@ -20,4 +20,9 @@ ApplicationWindow {
         id: harnessDraftDialog
         objectName: "testAiDraftDialog"
     }
+
+    AiThreadDialog {
+        id: harnessThreadDialog
+        objectName: "testAiThreadDialog"
+    }
 }

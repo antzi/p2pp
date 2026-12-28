@@ -1,10 +1,12 @@
 # AI Assistance
 
-> Status: **first slice implemented on the shared core, Peeria Node/Web UI
-> and desktop/Android Qt Quick UI** (off by default; local-first
-> OpenAI-compatible provider config, streaming post/comment actions and
-> dedicated AI chat with explicit post/comment/selected-message/contact
-> context and labeled drafts). No AI provider is called by default.
+> Status: **implemented on the shared core, Peeria Node/Web UI and
+> desktop/Android Qt Quick UI** (off by default; local-first
+> OpenAI-compatible provider config, streaming post/comment actions, optional
+> clearly labeled ongoing AI conversations in comment threads with local
+> per-post history, and dedicated AI chat with explicit
+> post/comment/selected-message/contact context and labeled drafts). No AI
+> provider is called by default.
 
 The user can ask AI for a post summary/review, interact with AI in post
 comment threads, and use a dedicated AI chat in Messages.
@@ -34,7 +36,11 @@ comment threads, and use a dedicated AI chat in Messages.
 3. **Post comments + AI in threads:** signed comments are implemented;
    Summarize discussion, Review comments and Draft reply are implemented
    (Draft reply fills the comment composer only). An optional clearly-marked
-   ongoing AI conversation in the thread remains a follow-up.
+   ongoing AI conversation is available in each post's comment thread with
+   local per-post history (explicit post + local comments context only),
+   streaming/stop/clear, and per-reply **Use as comment draft** that only fills
+   the comment composer for user review; AI replies are never posted
+   automatically and are visually separated from real comments.
 4. **Dedicated AI chat in Messages:** pinned AI Assistant conversation with
    locally persisted history, explicit context attachments and a final
    "insert into conversation" step before sending.
@@ -49,7 +55,8 @@ comment threads, and use a dedicated AI chat in Messages.
   HTTPS public providers, request timeout, context/history/output-token/rate
   limits, storage JSON vs write-only status JSON, API-key redaction, task
   prompt builders for post summarize/review/ask, comment/discussion
-  summarize/review/draft-reply and AI chat, streaming SSE parser with provider
+  summarize/review/draft-reply, per-post comment-thread AI conversation
+  (`comment_chat`) and AI chat, streaming SSE parser with provider
   error/`[DONE]`/finish-reason handling, and non-streaming JSON fallback.
 - **Peeria Node (`server/src/ai.cpp`, `/api/ai/*`):** `GET/POST /api/ai/config`
   (key stored in mode-0600 `<data>/ai_config.json`, never returned/synced;
@@ -57,17 +64,24 @@ comment threads, and use a dedicated AI chat in Messages.
   credentialed remote endpoints), `POST /api/ai/chat` streaming SSE responses
   with cancellation on client disconnect, timeout/rate limits, explicit
   post/comment context loaded only from the selected local catalog entry, chat
-  history only from the request, and provider-error redaction.
+  history only from the request, and provider-error redaction. The
+  `comment_chat` task always loads only the selected post and its local
+  comments, accepts explicit user/assistant history, and rejects extra
+  `context_text` or unknown post IDs.
 - **Node Web UI:** Settings AI card (endpoint/model/key write-only/allow remote/
   limits), Feed post **Summarize**, **Review**, **Ask** actions, comment-thread
   **Summarize discussion**, **Review comments**, **Draft reply** (fills the
   comment box; user must still press Comment), clearly labeled **AI-generated
-  draft** output modal with copy/regenerate/stop/dismiss, and pinned **AI
-  Assistant** chat in Messages with browser-local history, optional explicit
-  post/comments context attachment, explicit contact-details attachment, a
-  checkbox modal to attach only selected local messages, stop/clear, and
-  explicit **Insert last reply into conversation** before the user reviews and
-  presses Send.
+  draft** output modal with copy/regenerate/stop/dismiss, optional per-post
+  **AI thread conversation** inside comment threads with bounded
+  browser-local `peeria_ai_thread_histories_v1` per-post history,
+  streaming/stop/clear, a clearly separated **AI-generated drafts · local
+  history** panel, and per-reply **Use as comment draft** that fills only the
+  comment box for user review, and pinned **AI Assistant** chat in Messages
+  with browser-local history, optional explicit post/comments context
+  attachment, explicit contact-details attachment, a checkbox modal to attach
+  only selected local messages, stop/clear, and explicit **Insert last reply
+  into conversation** before the user reviews and presses Send.
 - **Desktop/Android Qt Quick (`desktop-qml/src/ai_service.{h,cpp}`,
   `AppController`, QML):** device-local OpenAI-compatible `AiService` using the
   shared config/prompt/SSE/redaction layer, mode-0600 `ai_config.json` and
@@ -77,7 +91,12 @@ comment threads, and use a dedicated AI chat in Messages.
   **Summarize**/**Review**/**Ask** and comment-thread **Summarize discussion**/
   **Review comments**/**Draft reply** actions with a labeled **AI-generated
   draft** dialog (copy/regenerate/stop/dismiss/Use as comment draft; fills the
-  comment composer only). Messages adds a pinned **AI Assistant** chat with
+  comment composer only), plus an optional **AI conversation** dialog in
+  comment threads with device-local mode-0600 bounded per-post history
+  (`ai_thread_history.json`, max 20 posts/40 messages), streaming/stop/clear,
+  explicit post + local comments context only, and per-reply **Use as comment
+  draft** that only fills the comment composer. Messages adds a pinned **AI
+  Assistant** chat with
   device-local history, explicit current-conversation excerpt attachment, a
   checkbox picker for attaching only selected local messages, contact-details
   attachment (name/public key/relation), stop/clear, and **Insert last reply
@@ -89,14 +108,18 @@ comment threads, and use a dedicated AI chat in Messages.
   provider, auth header, key storage/redaction, context isolation, dedicated
   chat, cancellation, rate limit, embedded Web UI checks),
   `test_ai_desktop_service` (Qt network SSE/JSON/error/cancel/timeout/rate
-  limit/key/chat-history storage) and `test_ai_desktop_ui` (QML draft dialog and
+  limit/key/chat-history and per-post thread-history storage) and
+  `test_ai_desktop_ui` (QML draft dialog, per-post AI thread conversation and
   Messages AI chat streaming/context/insert/clear behavior) plus
-  `test_ai_desktop.py` static wiring checks.
-- **Follow-up:** optional encrypted own-device AI history/config sync,
-  ongoing AI conversation inside comment threads, and richer provider-specific
-  options. The Node/shared layer intentionally does not persist AI chat history
-  server-side; Web UI history is browser-local and desktop/Android history is
-  device-local mode-0600 only.
+  `test_ai_desktop.py` static wiring checks. Comment-thread AI
+  conversation/prompt/context/history tests cover `comment_chat`, per-post
+  storage isolation/bounds and draft-only insertion.
+- **Follow-up:** optional encrypted own-device AI history/config sync and
+  richer provider-specific options. The Node/shared layer intentionally does
+  not persist AI chat or per-post thread history server-side; Web UI history
+  is browser-local and desktop/Android history is device-local mode-0600 only
+  (neither `ai_chat_history.json` nor `ai_thread_history.json` is added to
+  own-device sync).
 
 ## Testing expectations
 

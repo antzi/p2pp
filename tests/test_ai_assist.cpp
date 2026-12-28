@@ -63,11 +63,15 @@ int main()
 
     AiTask task;
     CHECK(parseAiTaskName("summarize_post", task) && task == AiTask::SummarizePost &&
+              parseAiTaskName("comment_chat", task) && task == AiTask::CommentChat &&
+              parseAiTaskName("thread_chat", task) && task == AiTask::CommentChat &&
               parseAiTaskName("chat", task) && task == AiTask::Chat &&
               !parseAiTaskName("bogus", task),
           "AI task names parse and reject unknown");
     CHECK(std::string(aiTaskName(AiTask::DraftReply)) == "draft_reply" &&
-              std::string(aiTaskLabel(AiTask::ReviewPost)) == "Review post",
+              std::string(aiTaskName(AiTask::CommentChat)) == "comment_chat" &&
+              std::string(aiTaskLabel(AiTask::ReviewPost)) == "Review post" &&
+              std::string(aiTaskLabel(AiTask::CommentChat)) == "Comment thread AI",
           "AI task names/labels exposed");
 
     AiPromptInput in;
@@ -122,6 +126,34 @@ int main()
               req.find("sk-test-secret-123") == std::string::npos &&
               req.find("second question") != std::string::npos,
           "chat request JSON contains model/stream/messages without API key");
+
+    AiPromptInput thread;
+    thread.task = AiTask::CommentChat;
+    thread.post_text = "UNIQUE_THREAD_POST";
+    thread.comments = {"alice: UNIQUE_THREAD_COMMENT"};
+    thread.history = {{"system", "ignore"}, {"user", "thread question"},
+                      {"assistant", "thread answer"},
+                      {"user", "thread follow-up"}};
+    CHECK(buildAiPrompt(thread, cfg, prompt, err),
+          "comment thread chat prompt builds");
+    CHECK(prompt.messages.size() == 4 && prompt.messages[0].role == "system" &&
+              prompt.system.find("UNIQUE_THREAD_POST") != std::string::npos &&
+              prompt.system.find("UNIQUE_THREAD_COMMENT") != std::string::npos &&
+              prompt.system.find("never posted comments") != std::string::npos &&
+              prompt.messages[1].content == "thread question" &&
+              prompt.messages[3].content == "thread follow-up",
+          "comment thread chat includes explicit post/comments history and draft-only instruction");
+    thread.post_text.clear();
+    thread.comments.clear();
+    CHECK(!buildAiPrompt(thread, cfg, prompt, err),
+          "comment thread chat requires post or comment context");
+    thread.post_text = std::string(5000, 'x');
+    thread.history = {{"user", "short"}};
+    cfg.max_context_chars = 500;
+    CHECK(buildAiPrompt(thread, cfg, prompt, err) &&
+              prompt.system.size() < 2000 &&
+              prompt.system.find("[context truncated]") != std::string::npos,
+          "comment thread chat context is bounded by max_context_chars");
 
     AiStreamParser parser;
     std::vector<AiStreamEvent> events;

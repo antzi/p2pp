@@ -341,6 +341,44 @@ def main() -> int:
         check(any(e == "error" for e, _ in events),
               "client-supplied system role is rejected in AI chat")
 
+        ProviderHandler.requests = []
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "comment_chat",
+            "post_id": post_one,
+            "messages": [
+                {"role": "user", "content": "Thread question one"},
+                {"role": "assistant", "content": "Thread answer one"},
+                {"role": "user", "content": "Thread follow-up two"},
+            ],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        check(any(e == "done" and d.get("task") == "comment_chat" for e, d in events),
+              "comment thread AI chat completes with comment_chat task")
+        sent = json.dumps(ProviderHandler.requests[-1]["body"])
+        check("Thread question one" in sent and "Thread answer one" in sent and
+              "Thread follow-up two" in sent and
+              "UNIQUE_POST_TEXT_ONE" in sent and
+              "UNIQUE_COMMENT_TEXT" in sent and
+              "OTHER_POST_TEXT_TWO" not in sent,
+              "comment thread AI chat uses only selected post/comments and explicit history")
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "comment_chat",
+            "post_id": post_one,
+            "messages": [{"role": "user", "content": "Thread question"}],
+            "context_text": "SHOULD_NOT_BE_ACCEPTED",
+        })
+        raw_text = raw.decode() if isinstance(raw, bytes) else str(raw)
+        check(any(e == "error" for e, _ in parse_sse(raw_text)),
+              "comment thread AI chat rejects extra context_text")
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "comment_chat",
+            "post_id": "f" * 64,
+            "messages": [{"role": "user", "content": "Thread question"}],
+        })
+        raw_text = raw.decode() if isinstance(raw, bytes) else str(raw)
+        check(any(e == "error" for e, _ in parse_sse(raw_text)),
+              "comment thread AI chat rejects unknown post")
+
         # Cancellation: read the first SSE event from a slow provider, close
         # the client connection, and verify the node remains healthy.
         status, res = node.api("POST", "/api/ai/config", {"model": "slow-model"})
@@ -387,6 +425,16 @@ def main() -> int:
               "AI-generated draft" in html and
               "Array.isArray(raw.requests)" in html,
               "Web UI exposes AI settings, post/comment actions, selected-message/contact context and dedicated chat")
+        check("ai-thread-toggle" in html and "ai-thread-send" in html and
+              "ai-thread-use-draft" in html and
+              "AI conversation about this thread" in html and
+              "peeria_ai_thread_histories_v1" in html and
+              "comment_chat" in html and
+              "aiThreadHistories" in html and
+              "persistAiThreadHistories" in html and
+              "aiThreadUseDraft" in html and
+              "local history" in html,
+              "Web UI exposes optional per-post comment-thread AI conversation with bounded local history and draft-only insertion")
         status, headers, root_html = node.raw_get("/")
         check(status == 200 and b"AI assistance" in root_html and
               b'data-action="ai-run"' in root_html,

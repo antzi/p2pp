@@ -6,6 +6,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMap>
 #include <QMetaObject>
 #include <QObject>
 #include <QQmlApplicationEngine>
@@ -171,6 +172,18 @@ public:
                            {QStringLiteral("task"), QStringLiteral("chat")}};
     }
 
+    Q_INVOKABLE QVariantMap aiStartCommentChat(const QString &postId,
+                                               const QString &messagesJson)
+    {
+        lastThreadPostId = postId;
+        lastThreadMessagesJson = messagesJson;
+        const int id = ++requestCounter;
+        lastThreadRequestId = id;
+        return QVariantMap{{QStringLiteral("ok"), true},
+                           {QStringLiteral("request_id"), id},
+                           {QStringLiteral("task"), QStringLiteral("comment_chat")}};
+    }
+
     Q_INVOKABLE bool aiCancel(int requestId)
     {
         cancelCalls.append(requestId);
@@ -193,6 +206,24 @@ public:
     {
         chatHistoryJson_ = QStringLiteral("[]");
         ++clearHistoryCalls;
+    }
+    Q_INVOKABLE QString aiThreadHistoryJson(const QString &postId) const
+    {
+        threadHistoryCalls.append(postId);
+        return threadHistories.value(postId, QStringLiteral("[]"));
+    }
+    Q_INVOKABLE bool saveAiThreadHistoryJson(const QString &postId,
+                                             const QString &jsonText)
+    {
+        threadHistories.insert(postId, jsonText);
+        savedThreadHistoryJsons.append(postId + QLatin1Char('|') + jsonText);
+        ++saveThreadHistoryCalls;
+        return true;
+    }
+    Q_INVOKABLE void clearAiThreadHistory(const QString &postId)
+    {
+        threadHistories.remove(postId);
+        clearedThreadHistoryPosts.append(postId);
     }
     Q_INVOKABLE QString aiConversationExcerpt(const QString &pk,
                                               int maxMessages)
@@ -279,11 +310,19 @@ public:
     QString lastQuestion;
     QString lastChatMessagesJson;
     QString lastChatContext;
+    QString lastThreadPostId;
+    QString lastThreadMessagesJson;
+    QMap<QString, QString> threadHistories;
+    mutable QStringList threadHistoryCalls;
+    QStringList savedThreadHistoryJsons;
+    QStringList clearedThreadHistoryPosts;
     int lastTaskRequestId = 0;
     int lastChatRequestId = 0;
+    int lastThreadRequestId = 0;
     int requestCounter = 0;
     int saveHistoryCalls = 0;
     int clearHistoryCalls = 0;
+    int saveThreadHistoryCalls = 0;
     QStringList toastMessages;
     QStringList toasts;
     QStringList copied;
@@ -342,9 +381,12 @@ int main(int argc, char **argv)
     QObject *page = root->findChild<QObject *>(QStringLiteral("testMessagesPage"));
     QObject *dialog =
         root->findChild<QObject *>(QStringLiteral("testAiDraftDialog"));
+    QObject *threadDialog =
+        root->findChild<QObject *>(QStringLiteral("testAiThreadDialog"));
     check(page != nullptr, "MessagesPage instantiated");
     check(dialog != nullptr, "AiDraftDialog instantiated");
-    if (!page || !dialog)
+    check(threadDialog != nullptr, "AiThreadDialog instantiated");
+    if (!page || !dialog || !threadDialog)
         return 1;
 
     // --- AiDraftDialog streaming / error / stop / ask / draft reply ---
@@ -422,6 +464,102 @@ int main(int argc, char **argv)
                   QStringLiteral("backend down")) &&
               !dialog->property("busy").toBool(),
           "AiDraftDialog displays provider error");
+
+    // --- AiThreadDialog: per-post local conversation + draft-only insertion ---
+    mock.threadHistories.insert(
+        QStringLiteral("post-1"),
+        QStringLiteral(
+            "[{\"role\":\"user\",\"content\":\"saved thread question\"},"
+            "{\"role\":\"assistant\",\"content\":\"saved thread answer\"}]"));
+    evalQml(threadDialog, QStringLiteral("openFor('post-1')"));
+    check(threadDialog->property("postId").toString() ==
+              QStringLiteral("post-1") &&
+              threadDialog->property("history").toList().size() == 2 &&
+              threadDialog->property("rows").toList().size() == 2 &&
+              !mock.threadHistoryCalls.isEmpty() &&
+              mock.threadHistoryCalls.last() == QStringLiteral("post-1"),
+          "AiThreadDialog loads local per-post history on open");
+    QObject *threadInput =
+        threadDialog->findChild<QObject *>(QStringLiteral("aiThreadInput"));
+    check(threadInput != nullptr && threadInput->property("enabled").toBool(),
+          "AI thread input enabled when AI is ready");
+    if (threadInput)
+        threadInput->setProperty("text", QStringLiteral("Follow-up question"));
+    evalQml(threadDialog, QStringLiteral("sendMessage()"));
+    check(threadDialog->property("busy").toBool() &&
+              mock.lastThreadPostId == QStringLiteral("post-1") &&
+              threadDialog->property("requestId").toInt() ==
+                  mock.lastThreadRequestId,
+          "AI thread send starts per-post request");
+    {
+        const QJsonArray arr = QJsonDocument::fromJson(
+            mock.lastThreadMessagesJson.toUtf8()).array();
+        check(arr.size() == 3 &&
+                  arr.at(0).toObject().value("content").toString() ==
+                      "saved thread question" &&
+                  arr.at(arr.size() - 1).toObject().value("role").toString() ==
+                      "user" &&
+                  arr.at(arr.size() - 1).toObject().value("content").toString() ==
+                      "Follow-up question",
+              "AI thread send includes local per-post history and new message");
+    }
+    check(threadInput && threadInput->property("text").toString().isEmpty(),
+          "AI thread input clears after request starts");
+    const int threadId = threadDialog->property("requestId").toInt();
+    mock.emitAiDelta(threadId, QStringLiteral("Thread "));
+    mock.emitAiDelta(threadId, QStringLiteral("reply"));
+    check(threadDialog->property("streamingText").toString() ==
+              QStringLiteral("Thread reply") &&
+              threadDialog->property("rows").toList().size() == 4,
+          "AI thread streams labeled draft response");
+    mock.emitAiDone(threadId, QStringLiteral("Thread reply"),
+                    QStringLiteral("mock-stream"));
+    check(!threadDialog->property("busy").toBool() &&
+              threadDialog->property("history").toList().size() == 4 &&
+              threadDialog->property("history").toList().last().toMap()
+                      .value("content").toString() ==
+                  QStringLiteral("Thread reply") &&
+              mock.saveThreadHistoryCalls >= 2 &&
+              mock.savedThreadHistoryJsons.last().contains(
+                  QStringLiteral("Thread reply")),
+          "AI thread stores completed assistant reply device-locally per post");
+    QSignalSpy threadDraftSpy(threadDialog,
+                              SIGNAL(useAsCommentDraft(QString)));
+    evalQml(threadDialog, QStringLiteral("useAsDraft(3)"));
+    check(threadDraftSpy.count() == 1 &&
+              threadDraftSpy.at(0).at(0).toString() ==
+                  QStringLiteral("Thread reply"),
+          "AI thread Use as comment draft emits reviewed text only");
+    if (threadInput)
+        threadInput->setProperty("text", QStringLiteral("Cancel question"));
+    evalQml(threadDialog, QStringLiteral("sendMessage()"));
+    const int cancelThreadId = threadDialog->property("requestId").toInt();
+    mock.emitAiDelta(cancelThreadId, QStringLiteral("partial"));
+    evalQml(threadDialog, QStringLiteral("cancelRequest()"));
+    check(!threadDialog->property("busy").toBool() &&
+              mock.cancelCalls.contains(cancelThreadId) &&
+              threadDialog->property("history").toList().last().toMap()
+                      .value("content").toString().contains(
+                          QStringLiteral("[stopped]")),
+          "AI thread stop cancels and keeps stopped partial draft");
+    if (threadInput)
+        threadInput->setProperty("text", QStringLiteral("Fail question"));
+    evalQml(threadDialog, QStringLiteral("sendMessage()"));
+    const int errorThreadId = threadDialog->property("requestId").toInt();
+    mock.emitAiError(errorThreadId, QStringLiteral("thread provider offline"));
+    check(!threadDialog->property("busy").toBool() &&
+              threadDialog->property("failed").toBool() &&
+              threadDialog->property("errorText").toString().contains(
+                  QStringLiteral("thread provider offline")),
+          "AI thread displays provider error without posting anything");
+    const int clearsThreadBefore = mock.clearedThreadHistoryPosts.size();
+    evalQml(threadDialog, QStringLiteral("clearHistory()"));
+    check(mock.clearedThreadHistoryPosts.size() == clearsThreadBefore + 1 &&
+              mock.clearedThreadHistoryPosts.last() ==
+                  QStringLiteral("post-1") &&
+              threadDialog->property("history").toList().isEmpty(),
+          "AI thread clear removes only that post's local history");
+    evalQml(threadDialog, QStringLiteral("close()"));
 
     // --- MessagesPage historical load + AI chat streaming / persist ---
     QObject *activePage = page;
@@ -613,8 +751,9 @@ int main(int argc, char **argv)
           "Clear AI chat removes local history");
 
     mock.setAiReady(false);
-    check(!aiChatInput->property("enabled").toBool(),
-          "AI chat input disables when AI assistance is not ready");
+    check(!aiChatInput->property("enabled").toBool() &&
+              threadInput && !threadInput->property("enabled").toBool(),
+          "AI chat and thread inputs disable when AI assistance is not ready");
 
     if (g_failures != 0) {
         std::fprintf(stderr, "%d desktop AI UI checks failed\n", g_failures);

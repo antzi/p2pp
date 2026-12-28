@@ -46,6 +46,7 @@ Item {
     property bool peerProfileIsContact: false
     property bool peerProfileKnown: false
     property string aiCommentTargetPostId: ""
+    property string aiThreadTargetPostId: ""
     signal navigate(int page)
     signal openMediaTheater(string url, string name, string kind, string posterUrl)
     signal insertCommentDraft(string postId, string text)
@@ -276,6 +277,13 @@ Item {
             return;
         root.aiCommentTargetPostId = postId;
         aiDraftDialog.openFor(task, postId, question || "");
+    }
+
+    function openAiThread(postId) {
+        if (!postId)
+            return;
+        root.aiThreadTargetPostId = postId;
+        aiThreadDialog.openFor(postId);
     }
 
     function openMediaGallery(items, index, senderPk) {
@@ -2214,6 +2222,13 @@ Item {
                                     accessibleName: "Draft an AI reply for this post"
                                     onClicked: root.openAiDraft("draft_reply", postCard.postId, "")
                                 }
+                                AppButton {
+                                    text: "AI conversation"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Open ongoing AI conversation about this comment thread"
+                                    onClicked: root.openAiThread(postCard.postId)
+                                }
                             }
 
                             Repeater {
@@ -2706,6 +2721,16 @@ Item {
         onUseAsCommentDraft: function(text) {
             root.insertCommentDraft(root.aiCommentTargetPostId, text);
             aiDraftDialog.close();
+            app.showToast("AI reply inserted as comment draft — review and press Post");
+        }
+    }
+
+    AiThreadDialog {
+        id: aiThreadDialog
+        objectName: "feedAiThreadDialog"
+        onUseAsCommentDraft: function(text) {
+            root.insertCommentDraft(root.aiThreadTargetPostId, text);
+            aiThreadDialog.close();
             app.showToast("AI reply inserted as comment draft — review and press Post");
         }
     }

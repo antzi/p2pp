@@ -360,7 +360,52 @@ void Node::handleAiChatStream(
 
     ai::AiPromptInput input;
     input.task = task;
-    if (task != ai::AiTask::Chat) {
+    auto parseMessages = [&]() -> bool {
+        const peeria::json::Value *messages = root.get("messages");
+        if (!messages || !messages->isArray()) {
+            sendError("AI chat requires a messages array");
+            return false;
+        }
+        if (messages->array.size() > 200) {
+            sendError("AI chat has too many messages");
+            return false;
+        }
+        for (const peeria::json::Value &mv : messages->array) {
+            if (!mv.isObject()) {
+                sendError("AI chat messages must be objects");
+                return false;
+            }
+            const std::string role = lower(mv.getString("role", ""));
+            if (role != "user" && role != "assistant") {
+                sendError(
+                    "AI chat accepts only user and assistant messages");
+                return false;
+            }
+            std::string content = mv.getString("content", "");
+            if (content.size() > 32000)
+                content = content.substr(0, 32000) + "…";
+            input.history.push_back({role, content});
+        }
+        return true;
+    };
+    if (task == ai::AiTask::CommentChat) {
+        const std::string post_id = lower(root.getString("post_id", ""));
+        peeria::catalog::FeedEntry entry;
+        std::string perr;
+        if (!loadPost(post_id, entry, perr)) {
+            sendError(perr);
+            return;
+        }
+        if (!trimCopy(root.getString("context_text", "")).empty()) {
+            sendError(
+                "comment_chat uses only the selected post and local comments");
+            return;
+        }
+        input.post_text = entry.text;
+        loadComments(post_id, input.comments);
+        if (!parseMessages())
+            return;
+    } else if (task != ai::AiTask::Chat) {
         const std::string post_id = lower(root.getString("post_id", ""));
         peeria::catalog::FeedEntry entry;
         std::string perr;
@@ -376,30 +421,8 @@ void Node::handleAiChatStream(
         }
         input.question = root.getString("question", "");
     } else {
-        const peeria::json::Value *messages = root.get("messages");
-        if (!messages || !messages->isArray()) {
-            sendError("AI chat requires a messages array");
+        if (!parseMessages())
             return;
-        }
-        if (messages->array.size() > 200) {
-            sendError("AI chat has too many messages");
-            return;
-        }
-        for (const peeria::json::Value &mv : messages->array) {
-            if (!mv.isObject()) {
-                sendError("AI chat messages must be objects");
-                return;
-            }
-            const std::string role = lower(mv.getString("role", ""));
-            if (role != "user" && role != "assistant") {
-                sendError("AI chat accepts only user and assistant messages");
-                return;
-            }
-            std::string content = mv.getString("content", "");
-            if (content.size() > 32000)
-                content = content.substr(0, 32000) + "…";
-            input.history.push_back({role, content});
-        }
         const std::string context_post_id = lower(root.getString("post_id", ""));
         if (!context_post_id.empty()) {
             peeria::catalog::FeedEntry entry;

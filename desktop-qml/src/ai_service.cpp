@@ -12,6 +12,7 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSaveFile>
+#include <QStringList>
 #include <QTimer>
 #include <QUrl>
 
@@ -37,6 +38,77 @@ bool writePrivateFile(const QString &path, const QByteArray &bytes)
     ::chmod(QFile::encodeName(path).constData(), 0600);
 #endif
     return true;
+}
+
+constexpr int kMaxThreadHistoryMessages = 40;
+constexpr int kMaxThreadHistoryPosts = 20;
+
+QString normalizePostIdHex(const QString &postId)
+{
+    const QString clean = postId.trimmed().toLower();
+    if (clean.size() != 64)
+        return QString();
+    for (int i = 0; i < clean.size(); ++i) {
+        const ushort u = clean.at(i).unicode();
+        const bool hex = (u >= '0' && u <= '9') || (u >= 'a' && u <= 'f');
+        if (!hex)
+            return QString();
+    }
+    return clean;
+}
+
+QJsonArray sanitizeHistoryMessages(const QJsonArray &arr, int maxMessages)
+{
+    const int start = qMax(0, arr.size() - maxMessages);
+    QJsonArray clean;
+    for (int i = start; i < arr.size(); ++i) {
+        if (!arr.at(i).isObject())
+            continue;
+        const QJsonObject o = arr.at(i).toObject();
+        const QString role = o.value(QStringLiteral("role")).toString();
+        if (role != QStringLiteral("user") &&
+            role != QStringLiteral("assistant"))
+            continue;
+        QString content = o.value(QStringLiteral("content")).toString();
+        if (content.trimmed().isEmpty())
+            continue;
+        if (content.size() > 32000)
+            content = content.left(32000) + QStringLiteral("…");
+        QJsonObject item;
+        item.insert(QStringLiteral("role"), role);
+        item.insert(QStringLiteral("content"), content);
+        clean.append(item);
+    }
+    return clean;
+}
+
+QJsonObject readThreadHistoryPosts(const QString &path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly))
+        return QJsonObject();
+    const QByteArray raw = f.readAll();
+    if (raw.size() > 2 * 1024 * 1024)
+        return QJsonObject();
+    QJsonParseError pe;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isObject())
+        return QJsonObject();
+    const QJsonValue posts = doc.object().value(QStringLiteral("posts"));
+    return posts.isObject() ? posts.toObject() : QJsonObject();
+}
+
+bool writeThreadHistoryPosts(const QString &path, const QJsonObject &posts)
+{
+    if (posts.isEmpty()) {
+        QFile::remove(path);
+        return true;
+    }
+    QJsonObject root;
+    root.insert(QStringLiteral("v"), 1);
+    root.insert(QStringLiteral("posts"), posts);
+    return writePrivateFile(path,
+                            QJsonDocument(root).toJson(QJsonDocument::Compact));
 }
 
 QString providerErrorFromBody(const QByteArray &raw)
@@ -87,6 +159,11 @@ QString AiService::configPath() const
 QString AiService::chatHistoryPath() const
 {
     return m_dataDir + QStringLiteral("/ai_chat_history.json");
+}
+
+QString AiService::threadHistoryPath() const
+{
+    return m_dataDir + QStringLiteral("/ai_thread_history.json");
 }
 
 void AiService::loadConfig()
@@ -564,4 +641,100 @@ bool AiService::saveChatHistoryJson(const QString &jsonText, QString &error)
 void AiService::clearChatHistory()
 {
     QFile::remove(chatHistoryPath());
+}
+
+QString AiService::threadHistoryJson(const QString &postId) const
+{
+    const QString key = normalizePostIdHex(postId);
+    if (key.isEmpty())
+        return QStringLiteral("[]");
+    const QJsonObject posts = readThreadHistoryPosts(threadHistoryPath());
+    const QJsonValue entry = posts.value(key);
+    if (!entry.isObject())
+        return QStringLiteral("[]");
+    const QJsonArray clean = sanitizeHistoryMessages(
+        entry.toObject().value(QStringLiteral("messages")).toArray(),
+        kMaxThreadHistoryMessages);
+    return QString::fromUtf8(
+        QJsonDocument(clean).toJson(QJsonDocument::Compact));
+}
+
+bool AiService::saveThreadHistoryJson(const QString &postId,
+                                      const QString &jsonText, QString &error)
+{
+    error.clear();
+    const QString key = normalizePostIdHex(postId);
+    if (key.isEmpty()) {
+        error = QStringLiteral("AI thread history requires a valid post ID");
+        return false;
+    }
+    QJsonParseError pe;
+    const QJsonDocument doc =
+        QJsonDocument::fromJson(jsonText.toUtf8(), &pe);
+    if (pe.error != QJsonParseError::NoError || !doc.isArray()) {
+        error = QStringLiteral("AI thread history must be a JSON array");
+        return false;
+    }
+    const QJsonArray clean =
+        sanitizeHistoryMessages(doc.array(), kMaxThreadHistoryMessages);
+    QJsonObject kept;
+    const QJsonObject existing = readThreadHistoryPosts(threadHistoryPath());
+    const QStringList existingKeys = existing.keys();
+    for (const QString &rawKey : existingKeys) {
+        const QString existingKey = normalizePostIdHex(rawKey);
+        if (existingKey.isEmpty() || existingKey == key)
+            continue;
+        const QJsonValue v = existing.value(rawKey);
+        if (!v.isObject())
+            continue;
+        const QJsonArray messages = sanitizeHistoryMessages(
+            v.toObject().value(QStringLiteral("messages")).toArray(),
+            kMaxThreadHistoryMessages);
+        if (messages.isEmpty())
+            continue;
+        QJsonObject entry;
+        entry.insert(QStringLiteral("updated_at"),
+                     v.toObject().value(QStringLiteral("updated_at")).toDouble(0));
+        entry.insert(QStringLiteral("messages"), messages);
+        kept.insert(existingKey, entry);
+    }
+    if (!clean.isEmpty()) {
+        QJsonObject entry;
+        entry.insert(QStringLiteral("updated_at"),
+                     static_cast<double>(QDateTime::currentSecsSinceEpoch()));
+        entry.insert(QStringLiteral("messages"), clean);
+        kept.insert(key, entry);
+    }
+    while (kept.size() > kMaxThreadHistoryPosts) {
+        QString oldestKey;
+        double oldestTs = 0;
+        for (auto it = kept.begin(); it != kept.end(); ++it) {
+            const double ts =
+                it.value().toObject().value(QStringLiteral("updated_at")).toDouble(0);
+            if (oldestKey.isEmpty() || ts < oldestTs) {
+                oldestKey = it.key();
+                oldestTs = ts;
+            }
+        }
+        if (oldestKey.isEmpty())
+            break;
+        kept.remove(oldestKey);
+    }
+    if (!writeThreadHistoryPosts(threadHistoryPath(), kept)) {
+        error = QStringLiteral("cannot write AI thread history");
+        return false;
+    }
+    return true;
+}
+
+void AiService::clearThreadHistory(const QString &postId)
+{
+    const QString key = normalizePostIdHex(postId);
+    if (key.isEmpty())
+        return;
+    QJsonObject posts = readThreadHistoryPosts(threadHistoryPath());
+    if (!posts.contains(key))
+        return;
+    posts.remove(key);
+    (void)writeThreadHistoryPosts(threadHistoryPath(), posts);
 }
