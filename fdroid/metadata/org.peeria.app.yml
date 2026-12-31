@@ -14,7 +14,7 @@ Repo: https://github.com/antzi/p2pp.git
 Builds:
   - versionName: 0.9.1
     versionCode: 9001
-    commit: REPLACE_WITH_V0_9_1_RELEASE_COMMIT
+    commit: 346d73cc31554f4ce1edd6028d1b8602dcc9d3ec
     timeout: 14400
     sudo:
       - apt-get update
