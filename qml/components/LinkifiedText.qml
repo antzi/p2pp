@@ -11,20 +11,40 @@ Text {
        hashtag clicks still open their target. */
     property bool clickable: false
     property string activationDescription: ""
+    /* Appends an inline link right after the post text (same paragraph/line
+       flow) instead of a separate line below the text. */
+    property bool showSeeMore: false
+    property string seeMoreLabel: "see more..."
     readonly property string displayText: {
         if (!hideLinks)
             return plainText;
         return (typeof app !== "undefined") ? app.stripLinkPreviews(plainText) : plainText;
     }
+    readonly property string htmlText: {
+        var base = (typeof app !== "undefined") ? app.linkifyText(displayText)
+                                                : displayText;
+        if (!showSeeMore || seeMoreLabel.length === 0)
+            return base;
+        var accent = (typeof theme !== "undefined" && theme && theme.accent)
+                     ? String(theme.accent) : "#2DD4BF";
+        return base + " <a href=\"peeria-see-more\" style=\"color:" + accent +
+               "; text-decoration:none; font-weight:600;\">" +
+               seeMoreLabel + "</a>";
+    }
     signal activated()
+    signal seeMoreActivated()
     textFormat: Text.RichText
-    text: (typeof app !== "undefined") ? app.linkifyText(displayText) : displayText
+    text: htmlText
     wrapMode: Text.Wrap
     Accessible.role: clickable ? Accessible.Button : Accessible.StaticText
-    Accessible.name: displayText
+    Accessible.name: displayText + (showSeeMore ? " " + seeMoreLabel : "")
     Accessible.description: activationDescription
 
     function handleLink(link) {
+        if (link === "peeria-see-more") {
+            root.seeMoreActivated();
+            return;
+        }
         if (typeof app !== "undefined")
             app.openExternalUrl(link);
     }

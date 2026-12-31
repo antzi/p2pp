@@ -53,6 +53,7 @@
 #include <QNetworkReply>
 #include <QPointer>
 #include <QNetworkRequest>
+#include <QMimeData>
 #include <QRandomGenerator>
 #include <QStorageInfo>
 #include <QStandardPaths>
@@ -261,6 +262,14 @@ QString sanitizeMediaName(const QString &name)
     if (out.size() > 200)
         out = out.left(200);
     return out;
+}
+
+QString mediaLocalPath(const QString &path)
+{
+    QString clean = path.trimmed();
+    if (clean.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        clean = QUrl(clean).toLocalFile();
+    return clean;
 }
 
 bool publishLocalMediaFiles(cat::CatalogClient &catalog,
@@ -11214,6 +11223,140 @@ void AppController::copyText(const QString &text)
         cb->setText(text);
         toast(QStringLiteral("Copied to clipboard"));
     }
+}
+
+void AppController::copyMediaImage(const QString &path, const QString &name)
+{
+    const QString clean = mediaLocalPath(path);
+    const QFileInfo fi(clean);
+    if (clean.isEmpty() || !fi.isFile()) {
+        toast(QStringLiteral("Image is not available locally yet"));
+        return;
+    }
+    const QString title = name.trimmed().isEmpty() ? fi.fileName() : name.trimmed();
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Copying requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject pathStr = QJniObject::fromString(clean);
+    QJniObject titleStr = QJniObject::fromString(title);
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity", "copyImageToClipboard",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;)V",
+        context, pathStr.object<jstring>(), titleStr.object<jstring>());
+#else
+    const QImage image(clean);
+    if (image.isNull()) {
+        toast(QStringLiteral("Could not read image"));
+        return;
+    }
+    QClipboard *cb = QGuiApplication::clipboard();
+    if (!cb) {
+        toast(QStringLiteral("Clipboard unavailable"));
+        return;
+    }
+    QMimeData *mime = new QMimeData();
+    mime->setImageData(image);
+    mime->setUrls(QList<QUrl>() << QUrl::fromLocalFile(clean));
+    cb->setMimeData(mime);
+    toast(QStringLiteral("Image copied to clipboard"));
+#endif
+}
+
+void AppController::shareMediaFile(const QString &path, const QString &name)
+{
+    const QString clean = mediaLocalPath(path);
+    const QFileInfo fi(clean);
+    if (clean.isEmpty() || !fi.isFile()) {
+        toast(QStringLiteral("Image is not available locally yet"));
+        return;
+    }
+    QString display = name.trimmed();
+    if (display.isEmpty())
+        display = fi.fileName();
+    else if (peeriaExtension(display).isEmpty() &&
+             !peeriaExtension(fi.fileName()).isEmpty())
+        display += QStringLiteral(".") + peeriaExtension(fi.fileName());
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Sharing requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject pathStr = QJniObject::fromString(clean);
+    QJniObject mimeStr = QJniObject::fromString(mimeForName(display));
+    QJniObject titleStr = QJniObject::fromString(display);
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity", "shareMediaFile",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        context, pathStr.object<jstring>(), mimeStr.object<jstring>(),
+        titleStr.object<jstring>());
+#else
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(clean)))
+        toast(QStringLiteral("Could not open image in another app"));
+    else
+        toast(QStringLiteral("Opened image in default app"));
+#endif
+}
+
+void AppController::saveMediaFile(const QString &path, const QString &name)
+{
+    const QString clean = mediaLocalPath(path);
+    const QFileInfo fi(clean);
+    if (clean.isEmpty() || !fi.isFile()) {
+        toast(QStringLiteral("Image is not available locally yet"));
+        return;
+    }
+    QString display = name.trimmed();
+    if (display.isEmpty())
+        display = fi.fileName();
+    else if (peeriaExtension(display).isEmpty() &&
+             !peeriaExtension(fi.fileName()).isEmpty())
+        display += QStringLiteral(".") + peeriaExtension(fi.fileName());
+    display = sanitizeMediaName(display);
+#ifdef Q_OS_ANDROID
+    if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
+        toast(QStringLiteral("Saving requires the Android activity"));
+        return;
+    }
+    auto context = QNativeInterface::QAndroidApplication::context();
+    QJniObject pathStr = QJniObject::fromString(clean);
+    QJniObject nameStr = QJniObject::fromString(display);
+    QJniObject mimeStr = QJniObject::fromString(mimeForName(display));
+    QJniObject::callStaticMethod<void>(
+        "org/peeria/app/PeeriaActivity", "saveImageToDevice",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        context, pathStr.object<jstring>(), nameStr.object<jstring>(),
+        mimeStr.object<jstring>());
+#else
+    QString pictures = QStandardPaths::writableLocation(
+        QStandardPaths::PicturesLocation);
+    if (pictures.isEmpty())
+        pictures = QDir::homePath();
+    const QString suggested = QDir(pictures).filePath(display);
+    QString target = QFileDialog::getSaveFileName(
+        nullptr, QStringLiteral("Save image"), suggested,
+        QStringLiteral("Images (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.avif);;All files (*)"));
+    if (target.isEmpty())
+        return;
+    if (QFileInfo(target).suffix().isEmpty() && !fi.suffix().isEmpty())
+        target += QStringLiteral(".") + fi.suffix();
+    if (QFileInfo(target).absoluteFilePath() == fi.absoluteFilePath()) {
+        toast(QStringLiteral("Image already saved"));
+        return;
+    }
+    if (QFileInfo::exists(target) && !QFile::remove(target)) {
+        toast(QStringLiteral("Could not overwrite image"));
+        return;
+    }
+    if (!QFile::copy(clean, target)) {
+        toast(QStringLiteral("Could not save image"));
+        return;
+    }
+    toast(QStringLiteral("Image saved to %1").arg(target));
+#endif
 }
 
 void AppController::loadLiveSeedSettings()

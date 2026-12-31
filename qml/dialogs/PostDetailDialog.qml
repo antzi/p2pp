@@ -201,6 +201,22 @@ Dialog {
         commentThreadDialog.openFor(root.postId, commentId);
     }
 
+    function formatTimestamp(ts) {
+        if (!ts)
+            return "Just now";
+        return Qt.formatDateTime(new Date(Number(ts) * 1000), "MMM d, hh:mm");
+    }
+
+    function relationStatus() {
+        if (!root.post)
+            return "";
+        if (root.post.selfPost)
+            return "Your post";
+        if (app.policyRevision >= 0)
+            return app.peerRelationLabel(root.authorPk());
+        return root.isContact() ? "Contact" : "Not in contacts";
+    }
+
     contentItem: Item {
         id: page
         ColumnLayout {
@@ -292,23 +308,47 @@ Dialog {
                                         Layout.fillWidth: true
                                         Layout.minimumWidth: 0
                                         spacing: 2
-                                        Text {
+                                        RowLayout {
                                             Layout.fillWidth: true
-                                            text: root.authorName().length > 0
-                                                  ? root.authorName() : root.authorPk().substring(0, 8)
-                                            color: theme.text
-                                            font.pixelSize: 15
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
+                                            spacing: 6
+                                            Text {
+                                                Layout.fillWidth: true
+                                                Layout.minimumWidth: 0
+                                                text: root.authorName().length > 0
+                                                      ? root.authorName() : root.authorPk().substring(0, 8)
+                                                color: theme.text
+                                                font.pixelSize: 15
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                                maximumLineCount: 1
+                                            }
+                                            Rectangle {
+                                                visible: root.relationStatus().length > 0
+                                                implicitWidth: relationTxt.implicitWidth + 14
+                                                implicitHeight: 18
+                                                radius: 9
+                                                color: (root.post && root.post.selfPost)
+                                                       ? theme.accentSoft : theme.surfaceAlt
+                                                border.width: (!root.post.selfPost &&
+                                                              !root.isContact()) ? 1 : 0
+                                                border.color: theme.amber
+                                                Text {
+                                                    id: relationTxt
+                                                    anchors.centerIn: parent
+                                                    text: root.relationStatus()
+                                                    color: (root.post && root.post.selfPost)
+                                                           ? theme.accent
+                                                           : (root.isContact() ? theme.textMuted
+                                                                              : theme.amber)
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                }
+                                            }
                                         }
                                         Text {
                                             Layout.fillWidth: true
-                                            text: root.post.selfPost
-                                                  ? "Your post"
-                                                  : (app.policyRevision >= 0
-                                                     ? app.peerRelationLabel(root.authorPk())
-                                                     : (root.isContact() ? "Contact" : "Not in contacts"))
-                                            color: root.isContact() ? theme.textMuted : theme.amber
+                                            text: root.formatTimestamp(root.post.timestamp)
+                                            color: theme.textMuted
                                             font.pixelSize: 11
                                         }
                                     }
@@ -343,16 +383,6 @@ Dialog {
                                     root.contactAdded = true;
                                 }
                             }
-                        }
-
-                        Text {
-                            Layout.fillWidth: true
-                            text: root.post.timestamp
-                                  ? Qt.formatDateTime(new Date(Number(root.post.timestamp) * 1000),
-                                                      "yyyy-MM-dd HH:mm")
-                                  : ""
-                            color: theme.textMuted
-                            font.pixelSize: 11
                         }
 
                         LinkifiedText {
@@ -515,15 +545,6 @@ Dialog {
                             }
                         }
 
-                        Text {
-                            visible: root.mediaItems.length > 1
-                            Layout.fillWidth: true
-                            text: root.mediaItems.length + " media items · click a thumbnail to view full screen"
-                            color: theme.textMuted
-                            font.pixelSize: 11
-                            wrapMode: Text.Wrap
-                        }
-
                         Flow {
                             id: mediaGallery
                             visible: root.mediaItems.length > 0
@@ -576,46 +597,17 @@ Dialog {
                                         color: theme.text
                                         font.pixelSize: 13
                                     }
-                                    RowLayout {
+                                    MediaFilmStrip {
                                         visible: embeddedDetailCard.embeddedMedia.length > 0
                                         Layout.fillWidth: true
-                                        spacing: 8
-                                        MediaGalleryThumb {
-                                            Layout.preferredWidth: 84
-                                            Layout.preferredHeight: 84
-                                            size: 84
-                                            media: embeddedDetailCard.embeddedMedia.length > 0
-                                                   ? embeddedDetailCard.embeddedMedia[0] : ({})
-                                            onActivated: mediaGalleryViewer.openGallery(
-                                                             embeddedDetailCard.embeddedMedia, 0,
-                                                             embeddedDetailCard.embAuthorPk)
-                                        }
-                                        ColumnLayout {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            spacing: 2
-                                            Text {
-                                                Layout.fillWidth: true
-                                                text: mediaGalleryViewer.kindLabelFor(
-                                                          (embeddedDetailCard.embeddedMedia.length > 0
-                                                           ? embeddedDetailCard.embeddedMedia[0].kind
-                                                           : "file") || "file") +
-                                                      " · " + embeddedDetailCard.embeddedMedia.length +
-                                                      (embeddedDetailCard.embeddedMedia.length === 1
-                                                       ? " item" : " items")
-                                                color: theme.accent
-                                                font.pixelSize: 10
-                                                font.weight: Font.DemiBold
-                                                elide: Text.ElideRight
-                                            }
-                                            Text {
-                                                Layout.fillWidth: true
-                                                Layout.minimumWidth: 0
-                                                text: "Tap thumbnail for full-screen gallery"
-                                                color: theme.textMuted
-                                                font.pixelSize: 10
-                                                wrapMode: Text.Wrap
-                                            }
+                                        items: embeddedDetailCard.embeddedMedia
+                                        senderPk: embeddedDetailCard.embAuthorPk
+                                        thumbSize: 84
+                                        onItemActivated: function(index) {
+                                            mediaGalleryViewer.openGallery(
+                                                embeddedDetailCard.embeddedMedia,
+                                                index,
+                                                embeddedDetailCard.embAuthorPk);
                                         }
                                     }
                                 }

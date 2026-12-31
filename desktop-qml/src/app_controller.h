@@ -387,6 +387,9 @@ public:
     Q_INVOKABLE void regenerateIdentity();
     Q_INVOKABLE void setAutoShare(bool enabled, const QString &folder, bool recursive);
     Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void copyMediaImage(const QString &path, const QString &name = QString());
+    Q_INVOKABLE void shareMediaFile(const QString &path, const QString &name = QString());
+    Q_INVOKABLE void saveMediaFile(const QString &path, const QString &name = QString());
     Q_INVOKABLE void showToast(const QString &message) { toast(message); }
     Q_INVOKABLE QString qrDataUrl(const QString &text, int size = 512) const;
     Q_INVOKABLE QString createContactCard();

@@ -4,22 +4,28 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import android.view.View;
 import android.view.Window;
@@ -31,9 +37,11 @@ import androidx.core.content.FileProvider;
 import org.qtproject.qt.android.bindings.QtActivity;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -669,6 +677,167 @@ public class PeeriaActivity extends QtActivity {
                         Toast.LENGTH_SHORT).show();
             }
         });
+    }
+
+    private static String mimeFromName(String name) {
+        String clean = name == null ? "" : name;
+        int dot = clean.lastIndexOf('.');
+        if (dot >= 0 && dot + 1 < clean.length()) {
+            String ext = clean.substring(dot + 1).toLowerCase();
+            String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
+            if (mime != null && !mime.isEmpty())
+                return mime;
+        }
+        return "application/octet-stream";
+    }
+
+    private static String safeImageMime(String path, String mime) {
+        if (mime != null && !mime.trim().isEmpty() &&
+                !mime.startsWith("application/octet-stream"))
+            return mime.trim();
+        String guessed = mimeFromName(path);
+        return guessed.startsWith("image/") ? guessed : "image/jpeg";
+    }
+
+    /** Called from C++ to copy an image file to the Android clipboard. */
+    public static void copyImageToClipboard(Activity activity, String path,
+                                            String title) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                File file = new File(path == null ? "" : path);
+                if (!file.exists() || file.length() == 0)
+                    throw new IOException("Image file not found");
+                Uri uri = FileProvider.getUriForFile(activity,
+                        activity.getPackageName() + ".qtprovider", file);
+                ClipboardManager clipboard = (ClipboardManager) activity
+                        .getSystemService(Context.CLIPBOARD_SERVICE);
+                if (clipboard == null)
+                    throw new IOException("Clipboard unavailable");
+                String label = title == null || title.trim().isEmpty()
+                        ? file.getName() : title.trim();
+                ClipData clip = ClipData.newUri(activity.getContentResolver(),
+                        label, uri);
+                clipboard.setPrimaryClip(clip);
+                Toast.makeText(activity, "Image copied to clipboard",
+                        Toast.LENGTH_SHORT).show();
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not copy image", exc);
+                Toast.makeText(activity, "Could not copy image",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    /** Called from C++ to share any media file as a file stream with another app. */
+    public static void shareMediaFile(Activity activity, String path,
+                                      String mime, String title) {
+        if (activity == null)
+            return;
+        activity.runOnUiThread(() -> {
+            try {
+                File file = new File(path == null ? "" : path);
+                if (!file.exists() || file.length() == 0)
+                    throw new IOException("File not found");
+                Uri uri = FileProvider.getUriForFile(activity,
+                        activity.getPackageName() + ".qtprovider", file);
+                String cleanTitle = title == null || title.trim().isEmpty()
+                        ? file.getName() : title.trim();
+                String type = mime == null || mime.trim().isEmpty()
+                        ? mimeFromName(file.getName()) : mime.trim();
+                Intent send = new Intent(Intent.ACTION_SEND);
+                send.setType(type);
+                send.putExtra(Intent.EXTRA_STREAM, uri);
+                send.putExtra(Intent.EXTRA_TITLE, cleanTitle);
+                send.putExtra(Intent.EXTRA_SUBJECT, cleanTitle);
+                send.setClipData(ClipData.newRawUri(cleanTitle, uri));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                Intent chooser = Intent.createChooser(send, cleanTitle);
+                chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                activity.startActivity(chooser);
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not share media file", exc);
+                Toast.makeText(activity, "Could not share file",
+                        Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    /** Called from C++ to save an image into the device Pictures/Peeria album. */
+    public static void saveImageToDevice(Activity activity, String path,
+                                         String name, String mime) {
+        if (activity == null)
+            return;
+        final File source = new File(path == null ? "" : path);
+        if (!source.exists() || source.length() == 0) {
+            Toast.makeText(activity, "Image file not found",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final String displayName = sanitizeFileName(
+                name == null || name.trim().isEmpty() ? source.getName() : name.trim());
+        final String mimeType = safeImageMime(source.getName(), mime);
+        new Thread(() -> {
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    ContentValues values = new ContentValues();
+                    values.put(MediaStore.Images.Media.DISPLAY_NAME, displayName);
+                    values.put(MediaStore.Images.Media.MIME_TYPE, mimeType);
+                    values.put(MediaStore.Images.Media.RELATIVE_PATH,
+                            Environment.DIRECTORY_PICTURES + File.separator + "Peeria");
+                    values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                    ContentResolver resolver = activity.getContentResolver();
+                    Uri uri = resolver.insert(
+                            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                    if (uri == null)
+                        throw new IOException("Could not create media entry");
+                    try (InputStream in = new FileInputStream(source);
+                         OutputStream out = resolver.openOutputStream(uri)) {
+                        if (out == null)
+                            throw new IOException("Could not open output stream");
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = in.read(buffer)) > 0)
+                            out.write(buffer, 0, read);
+                    } catch (Exception exc) {
+                        resolver.delete(uri, null, null);
+                        throw exc;
+                    }
+                    ContentValues done = new ContentValues();
+                    done.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    resolver.update(uri, done, null, null);
+                    activity.runOnUiThread(() -> Toast.makeText(activity,
+                            "Image saved to Pictures/Peeria",
+                            Toast.LENGTH_SHORT).show());
+                } else {
+                    File pictures = activity.getExternalFilesDir(
+                            Environment.DIRECTORY_PICTURES);
+                    File dir = new File(pictures, "Peeria");
+                    if (!dir.exists() && !dir.mkdirs())
+                        throw new IOException("Could not create Pictures folder");
+                    File target = uniqueChild(dir, displayName, false);
+                    try (InputStream in = new FileInputStream(source);
+                         OutputStream out = new FileOutputStream(target)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = in.read(buffer)) > 0)
+                            out.write(buffer, 0, read);
+                    }
+                    MediaScannerConnection.scanFile(activity,
+                            new String[]{target.getAbsolutePath()},
+                            new String[]{mimeType}, null);
+                    final String savedPath = target.getAbsolutePath();
+                    activity.runOnUiThread(() -> Toast.makeText(activity,
+                            "Image saved to " + savedPath,
+                            Toast.LENGTH_SHORT).show());
+                }
+            } catch (Exception exc) {
+                Log.w("PeeriaActivity", "Could not save image", exc);
+                activity.runOnUiThread(() -> Toast.makeText(activity,
+                        "Could not save image", Toast.LENGTH_SHORT).show());
+            }
+        }).start();
     }
 
     /** Called from C++ once the Qt/QML shell is loaded and can accept events. */

@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 /* Full-window media gallery: images, videos, audio, text previews and file
    placeholders with previous/next arrows. Opened from post-detail thumbnails
@@ -47,6 +48,22 @@ Dialog {
     readonly property bool showText: currentKind === "text" && currentAvailable
     readonly property bool showUnavailable: !showImage && !showVideo &&
                                              !showAudio && !showText
+    readonly property string currentLocalPath: currentFilePath.length > 0
+                                               ? currentFilePath : currentFileUrl
+    readonly property bool canUseImageActions: showImage && currentAvailable &&
+                                               currentLocalPath.length > 0
+    readonly property real pixelRatio: (typeof Screen !== "undefined" &&
+                                        Screen.devicePixelRatio > 0)
+                                       ? Screen.devicePixelRatio : 1.0
+    readonly property real naturalWidth: viewerImage.sourceSize.width
+    readonly property real naturalHeight: viewerImage.sourceSize.height
+    readonly property real fitScale: (naturalWidth > 0 && naturalHeight > 0 &&
+                                      imageFlick.width > 0 && imageFlick.height > 0)
+                                     ? Math.min(imageFlick.width / naturalWidth,
+                                                imageFlick.height / naturalHeight)
+                                     : 1.0
+    readonly property real actualScale: fitScale * root.zoom * root.pixelRatio
+    readonly property string zoomRatioText: Math.round(root.actualScale * 100) + "%"
 
     width: Overlay.overlay ? Overlay.overlay.width : 1024
     height: Overlay.overlay ? Overlay.overlay.height : 720
@@ -79,15 +96,28 @@ Dialog {
     }
 
     function previous() {
-        if (root.count < 2)
-            return;
-        root.currentIndex = (root.currentIndex - 1 + root.count) % root.count;
+        if (root.currentIndex > 0)
+            root.currentIndex = root.currentIndex - 1;
     }
 
     function next() {
-        if (root.count < 2)
-            return;
-        root.currentIndex = (root.currentIndex + 1) % root.count;
+        if (root.currentIndex < root.count - 1)
+            root.currentIndex = root.currentIndex + 1;
+    }
+
+    function copyImage() {
+        if (root.canUseImageActions)
+            app.copyMediaImage(root.currentLocalPath, root.currentName);
+    }
+
+    function shareImage() {
+        if (root.canUseImageActions)
+            app.shareMediaFile(root.currentLocalPath, root.currentName);
+    }
+
+    function saveImage() {
+        if (root.canUseImageActions)
+            app.saveMediaFile(root.currentLocalPath, root.currentName);
     }
 
     function kindLabelFor(kind) {
@@ -126,12 +156,13 @@ Dialog {
 
     Shortcut {
         sequence: "Left"
-        enabled: root.visible && root.count > 1 && root.currentKind !== "video"
+        enabled: root.visible && root.currentIndex > 0 && root.currentKind !== "video"
         onActivated: root.previous()
     }
     Shortcut {
         sequence: "Right"
-        enabled: root.visible && root.count > 1 && root.currentKind !== "video"
+        enabled: root.visible && root.currentIndex < root.count - 1 &&
+                 root.currentKind !== "video"
         onActivated: root.next()
     }
 
@@ -179,9 +210,10 @@ Dialog {
                 }
                 AppButton {
                     visible: root.showImage
-                    text: Math.round(root.zoom * 100) + "%"
+                    text: root.zoomRatioText
                     small: true
-                    accessibleName: "Reset zoom to 100 percent"
+                    accessibleName: "Fit image to screen"
+                    accessibleDescription: "Actual image scale " + root.zoomRatioText
                     onClicked: root.zoom = 1.0
                 }
                 AppButton {
@@ -198,6 +230,45 @@ Dialog {
                     small: true
                     accessibleName: "Close media viewer"
                     onClicked: root.close()
+                }
+            }
+
+            Flow {
+                visible: root.showImage
+                Layout.fillWidth: true
+                Layout.leftMargin: 12
+                Layout.rightMargin: 12
+                Layout.bottomMargin: 10
+                spacing: 8
+                AppButton {
+                    objectName: "mediaCopyButton"
+                    text: "Copy"
+                    iconName: "copy"
+                    small: true
+                    keepText: true
+                    enabled: root.canUseImageActions
+                    accessibleName: "Copy image"
+                    onClicked: root.copyImage()
+                }
+                AppButton {
+                    objectName: "mediaShareButton"
+                    text: "Share"
+                    iconName: "share"
+                    small: true
+                    keepText: true
+                    enabled: root.canUseImageActions
+                    accessibleName: "Share image as file to another app"
+                    onClicked: root.shareImage()
+                }
+                AppButton {
+                    objectName: "mediaSaveButton"
+                    text: "Save"
+                    iconName: "download"
+                    small: true
+                    keepText: true
+                    enabled: root.canUseImageActions
+                    accessibleName: "Save image to local device"
+                    onClicked: root.saveImage()
                 }
             }
 
@@ -224,6 +295,7 @@ Dialog {
                     clip: true
 
                     Image {
+                        id: viewerImage
                         width: imageFlick.width * root.zoom
                         height: imageFlick.height * root.zoom
                         x: (imageFlick.contentWidth - width) / 2
@@ -393,7 +465,7 @@ Dialog {
                 }
 
                 AppButton {
-                    visible: root.count > 1
+                    visible: root.count > 1 && root.currentIndex > 0
                     anchors.left: parent.left
                     anchors.leftMargin: 10
                     anchors.verticalCenter: parent.verticalCenter
@@ -406,7 +478,7 @@ Dialog {
                     onClicked: root.previous()
                 }
                 AppButton {
-                    visible: root.count > 1
+                    visible: root.count > 1 && root.currentIndex < root.count - 1
                     anchors.right: parent.right
                     anchors.rightMargin: 10
                     anchors.verticalCenter: parent.verticalCenter

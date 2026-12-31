@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Dialog {
     id: root
@@ -14,7 +15,35 @@ Dialog {
     property string imageSource: ""
     property string imageName: ""
     property real zoom: 1.0
+    readonly property bool canUseImageActions: imageSource.length > 0
+    readonly property real pixelRatio: (typeof Screen !== "undefined" &&
+                                        Screen.devicePixelRatio > 0)
+                                       ? Screen.devicePixelRatio : 1.0
+    readonly property real naturalWidth: img.sourceSize.width
+    readonly property real naturalHeight: img.sourceSize.height
+    readonly property real fitScale: (naturalWidth > 0 && naturalHeight > 0 &&
+                                      imageFlick.width > 0 && imageFlick.height > 0)
+                                     ? Math.min(imageFlick.width / naturalWidth,
+                                                imageFlick.height / naturalHeight)
+                                     : 1.0
+    readonly property real actualScale: fitScale * root.zoom * root.pixelRatio
+    readonly property string zoomRatioText: Math.round(root.actualScale * 100) + "%"
     title: "Image viewer"
+
+    function copyImage() {
+        if (root.canUseImageActions)
+            app.copyMediaImage(root.imageSource, root.imageName);
+    }
+
+    function shareImage() {
+        if (root.canUseImageActions)
+            app.shareMediaFile(root.imageSource, root.imageName);
+    }
+
+    function saveImage() {
+        if (root.canUseImageActions)
+            app.saveMediaFile(root.imageSource, root.imageName);
+    }
 
     Shortcut {
         sequence: "+"
@@ -74,8 +103,9 @@ Dialog {
                 onClicked: root.zoom = Math.max(0.25, root.zoom / 1.25)
             }
             AppButton {
-                text: Math.round(root.zoom * 100) + "%"
-                accessibleName: "Reset zoom to 100 percent"
+                text: root.zoomRatioText
+                accessibleName: "Fit image to screen"
+                accessibleDescription: "Actual image scale " + root.zoomRatioText
                 small: true
                 onClicked: root.zoom = 1.0
             }
@@ -94,6 +124,42 @@ Dialog {
             }
         }
 
+        Flow {
+            visible: root.canUseImageActions
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.bottomMargin: 10
+            spacing: 8
+            AppButton {
+                objectName: "imageViewerCopyButton"
+                text: "Copy"
+                iconName: "copy"
+                small: true
+                keepText: true
+                accessibleName: "Copy image"
+                onClicked: root.copyImage()
+            }
+            AppButton {
+                objectName: "imageViewerShareButton"
+                text: "Share"
+                iconName: "share"
+                small: true
+                keepText: true
+                accessibleName: "Share image as file to another app"
+                onClicked: root.shareImage()
+            }
+            AppButton {
+                objectName: "imageViewerSaveButton"
+                text: "Save"
+                iconName: "download"
+                small: true
+                keepText: true
+                accessibleName: "Save image to local device"
+                onClicked: root.saveImage()
+            }
+        }
+
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
@@ -101,7 +167,7 @@ Dialog {
             clip: true
 
             Flickable {
-                id: flick
+                id: imageFlick
                 anchors.fill: parent
                 contentWidth: Math.max(width, width * root.zoom)
                 contentHeight: Math.max(height, height * root.zoom)
@@ -110,10 +176,10 @@ Dialog {
 
                 Image {
                     id: img
-                    width: flick.width * root.zoom
-                    height: flick.height * root.zoom
-                    x: (flick.contentWidth - width) / 2
-                    y: (flick.contentHeight - height) / 2
+                    width: imageFlick.width * root.zoom
+                    height: imageFlick.height * root.zoom
+                    x: (imageFlick.contentWidth - width) / 2
+                    y: (imageFlick.contentHeight - height) / 2
                     source: root.imageSource
                     fillMode: Image.PreserveAspectFit
                     asynchronous: true

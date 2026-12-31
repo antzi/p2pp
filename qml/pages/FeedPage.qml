@@ -1385,7 +1385,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.leftMargin: root.narrow ? 14 : 28
         anchors.rightMargin: root.narrow ? 14 : 28
-        anchors.bottomMargin: root.narrow ? 78 : 24
+        anchors.bottomMargin: root.narrow ? 0 : 24
         clip: true
 
         ListView {
@@ -1397,6 +1397,10 @@ Item {
             model: feed
             Accessible.role: Accessible.List
             Accessible.name: "Feed posts"
+            footer: Item {
+                width: 1
+                height: root.narrow ? 78 : 56
+            }
 
             delegate: Rectangle {
                 id: postCard
@@ -1678,53 +1682,24 @@ Item {
                         }
                     }
 
-                    ColumnLayout {
+                    LinkifiedText {
+                        id: feedPostText
+                        visible: feedPostText.displayText.length > 0 ||
+                                 feedPostText.showSeeMore
                         Layout.fillWidth: true
-                        spacing: 2
-
-                        LinkifiedText {
-                            id: feedPostText
-                            visible: feedPostText.displayText.length > 0
-                            Layout.fillWidth: true
-                            plainText: model.text || ""
-                            hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0
-                            clickable: true
-                            activationDescription: "Open full post with comments"
-                            color: theme.text
-                            font.pixelSize: 14
-                            lineHeight: 1.25
-                            maximumLineCount: postCard.expanded ? 0 : (root.narrow ? 5 : 6)
-                            elide: postCard.expanded ? Text.ElideNone : Text.ElideRight
-                            onActivated: root.openPost(postCard.postId)
-                        }
-
-                        Text {
-                            id: feedSeeMore
-                            visible: !postCard.expanded && postCard.hasMoreAttachments
-                            Layout.fillWidth: true
-                            text: "see more..."
-                            color: theme.accent
-                            font.pixelSize: 12
-                            font.weight: Font.DemiBold
-                            activeFocusOnTab: true
-                            Accessible.role: Accessible.Button
-                            Accessible.name: "See more of this post"
-                            Accessible.focusable: true
-                            Accessible.focused: activeFocus
-                            Keys.onPressed: function(event) {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter ||
-                                    event.key === Qt.Key_Space) {
-                                    postCard.expanded = true;
-                                    event.accepted = true;
-                                }
-                            }
-                            MouseArea {
-                                anchors.fill: parent
-                                hoverEnabled: true
-                                cursorShape: Qt.PointingHandCursor
-                                onClicked: postCard.expanded = true
-                            }
-                        }
+                        plainText: model.text || ""
+                        hideLinks: !postCard.hasMedia && postCard.postLinks.length > 0
+                        clickable: true
+                        activationDescription: "Open full post with comments"
+                        showSeeMore: !postCard.expanded && postCard.hasMoreAttachments
+                        seeMoreLabel: "see more..."
+                        color: theme.text
+                        font.pixelSize: 14
+                        lineHeight: 1.25
+                        maximumLineCount: postCard.expanded ? 0 : (root.narrow ? 5 : 6)
+                        elide: postCard.expanded ? Text.ElideNone : Text.ElideRight
+                        onActivated: root.openPost(postCard.postId)
+                        onSeeMoreActivated: postCard.expanded = true
                     }
 
                     Rectangle {
@@ -1885,69 +1860,16 @@ Item {
                         }
                     }
 
-                    Rectangle {
+                    MediaFilmStrip {
                         id: feedMediaPreview
                         visible: postCard.hasMedia && !postCard.expanded
                         Layout.fillWidth: true
-                        implicitHeight: 126
-                        radius: 11
-                        color: theme.surfaceAlt
-                        border.width: 1
-                        border.color: theme.border
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: 10
-                            spacing: 10
-
-                            MediaGalleryThumb {
-                                Layout.preferredWidth: 106
-                                Layout.preferredHeight: 106
-                                size: 106
-                                media: postCard.firstMedia
-                                onActivated: root.openMediaGallery(
-                                                 postCard.postMedia, 0,
-                                                 postCard.authorPk)
-                            }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                Layout.minimumWidth: 0
-                                spacing: 3
-                                Text {
-                                    Layout.fillWidth: true
-                                    text: root.kindLabel(postCard.firstMedia.kind || "file") +
-                                          (postCard.postMedia.length > 1
-                                           ? " · " + postCard.postMedia.length + " media items"
-                                           : "")
-                                    color: theme.accent
-                                    font.pixelSize: 10
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideRight
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: postCard.firstMedia.name || "media"
-                                    color: theme.text
-                                    font.pixelSize: 12
-                                    font.weight: Font.DemiBold
-                                    elide: Text.ElideMiddle
-                                    maximumLineCount: 2
-                                    wrapMode: Text.Wrap
-                                }
-                                Text {
-                                    Layout.fillWidth: true
-                                    Layout.minimumWidth: 0
-                                    text: postCard.postMedia.length > 1
-                                          ? "Tap the thumbnail to open the full-screen gallery"
-                                          : "Tap the thumbnail to view full screen"
-                                    color: theme.textMuted
-                                    font.pixelSize: 10
-                                    wrapMode: Text.Wrap
-                                    elide: Text.ElideRight
-                                    maximumLineCount: 2
-                                }
-                            }
+                        items: postCard.postMedia
+                        senderPk: postCard.authorPk
+                        thumbSize: root.narrow ? 104 : 118
+                        onItemActivated: function(index) {
+                            root.openMediaGallery(postCard.postMedia, index,
+                                                  postCard.authorPk);
                         }
                     }
 
@@ -2050,45 +1972,16 @@ Item {
                                     link: embeddedCard.embeddedLinks.length > 0
                                           ? embeddedCard.embeddedLinks[0] : ({})
                                 }
-                                RowLayout {
+                                MediaFilmStrip {
                                     visible: embeddedCard.embeddedMedia.length > 0
                                     Layout.fillWidth: true
-                                    spacing: 10
-                                    MediaGalleryThumb {
-                                        Layout.preferredWidth: 84
-                                        Layout.preferredHeight: 84
-                                        size: 84
-                                        media: embeddedCard.embeddedMedia.length > 0
-                                               ? embeddedCard.embeddedMedia[0] : ({})
-                                        onActivated: root.openMediaGallery(
-                                                         embeddedCard.embeddedMedia, 0,
-                                                         embeddedCard.embAuthorPk)
-                                    }
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        Layout.minimumWidth: 0
-                                        spacing: 2
-                                        Text {
-                                            Layout.fillWidth: true
-                                            text: root.kindLabel(
-                                                      (embeddedCard.embeddedMedia.length > 0
-                                                       ? embeddedCard.embeddedMedia[0].kind : "file") || "file") +
-                                                  " · " + embeddedCard.embeddedMedia.length +
-                                                  (embeddedCard.embeddedMedia.length === 1
-                                                   ? " item" : " items")
-                                            color: theme.accent
-                                            font.pixelSize: 10
-                                            font.weight: Font.DemiBold
-                                            elide: Text.ElideRight
-                                        }
-                                        Text {
-                                            Layout.fillWidth: true
-                                            Layout.minimumWidth: 0
-                                            text: "Tap thumbnail for full-screen gallery"
-                                            color: theme.textMuted
-                                            font.pixelSize: 10
-                                            wrapMode: Text.Wrap
-                                        }
+                                    items: embeddedCard.embeddedMedia
+                                    senderPk: embeddedCard.embAuthorPk
+                                    thumbSize: 84
+                                    onItemActivated: function(index) {
+                                        root.openMediaGallery(
+                                            embeddedCard.embeddedMedia, index,
+                                            embeddedCard.embAuthorPk);
                                     }
                                 }
                             }

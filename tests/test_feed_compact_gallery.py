@@ -30,13 +30,24 @@ def main() -> int:
     thread = read("qml/dialogs/CommentThreadDialog.qml")
     peer_card = read("qml/dialogs/PeerProfileDialog.qml")
     app_cpp = read("desktop-qml/src/app_controller.cpp")
+    app_h = read("desktop-qml/src/app_controller.h")
+    film = read("qml/components/MediaFilmStrip.qml")
+    image_viewer = read("qml/components/ImageViewer.qml")
+    android_activity = read("android/package/src/org/peeria/app/PeeriaActivity.java")
 
     check("id: feedPostText" in feed and
           "clickable: true" in feed and
           "onActivated: root.openPost(postCard.postId)" in feed and
           "function handleLink(link)" in linkified and
           "signal activated()" in linkified and
-          'text: "see more..."' in feed and
+          "property bool showSeeMore" in linkified and
+          "property string seeMoreLabel" in linkified and
+          "peeria-see-more" in linkified and
+          "root.seeMoreActivated()" in linkified and
+          "showSeeMore: !postCard.expanded && postCard.hasMoreAttachments" in feed and
+          'seeMoreLabel: "see more..."' in feed and
+          "onSeeMoreActivated: postCard.expanded = true" in feed and
+          "id: feedSeeMore" not in feed and
           "postCard.hasMoreAttachments" in feed and
           "attachmentCount: postMedia.length + postLinks.length" in feed and
           "attachmentCount > 1" in feed and
@@ -46,8 +57,8 @@ def main() -> int:
           'text: "View post"' not in feed and
           'text: "View all " + postCard.postLinks.length + " links in post"' not in feed and
           'text: "View all " + postCard.embeddedPosts.length + " shared posts in post"' not in feed,
-          "feed text opens the post view, see more expands multiple attachments inline "
-          "and legacy View post/link buttons are removed")
+          "feed text opens the post view, see more is inline in the post text and "
+          "legacy View post/link buttons are removed")
 
     check("visible: !postCard.expanded && !postCard.hasMedia" in feed and
           "firstLink: (!hasMedia && postLinks.length > 0)" in feed and
@@ -58,13 +69,33 @@ def main() -> int:
           "model: postCard.postMedia" in feed and
           "MediaGalleryThumb" in feed and
           "feedMediaViewer.openGallery" in feed and
-          "MediaGalleryViewer {" in feed,
-          "feed shows a compact preview when collapsed and every media/link preview when expanded")
+          "MediaGalleryViewer {" in feed and
+          "MediaFilmStrip {" in feed and
+          "items: postCard.postMedia" in feed and
+          "onItemActivated: function(index)" in feed and
+          "Tap the thumbnail to open the full-screen gallery" not in feed and
+          "Tap the thumbnail to view full screen" not in feed and
+          'text: root.kindLabel(postCard.firstMedia.kind || "file")' not in feed,
+          "feed uses a horizontal media film roll and hides right-side media info")
 
     check("model: postCard.expanded ? postCard.embeddedPosts" in feed and
           "feedEmbedded: embeddedPosts.length > 0" in feed and
-          "embeddedCard.embeddedMedia" in feed,
+          "embeddedCard.embeddedMedia" in feed and
+          "items: embeddedCard.embeddedMedia" in feed,
           "feed shows one compact shared-post summary collapsed and all shared posts expanded")
+
+    check("itemCount" in film and
+          "ListView.Horizontal" in film and
+          "orientation: ListView.Horizontal" in film and
+          "ScrollBar.horizontal" in film and
+          "onActivated: root.itemActivated(index)" in film,
+          "MediaFilmStrip scrolls media left/right at one fixed height")
+
+    check("anchors.bottomMargin: root.narrow ? 0 : 24" in feed and
+          "footer: Item {" in feed and
+          "height: root.narrow ? 78 : 56" in feed and
+          "id: composeFab" in feed,
+          "Android feed list extends behind the floating compose button instead of clipping above it")
 
     check("fromEndorsed" in app_cpp and
           "c.fromEndorsed === true || c.self === true" in feed and
@@ -80,8 +111,20 @@ def main() -> int:
           "MediaGalleryThumb {" in detail and
           "mediaGalleryViewer.openGallery(" in detail and
           "MediaGalleryViewer {" in detail and
-          "model: root.mediaItems" in detail,
-          "detailed post dialog shows full text/links and media gallery thumbnails")
+          "model: root.mediaItems" in detail and
+          "MediaFilmStrip {" in detail and
+          "items: embeddedDetailCard.embeddedMedia" in detail and
+          "media items · click a thumbnail to view full screen" not in detail,
+          "detailed post dialog shows full text/links and clean media gallery thumbnails")
+
+    check("function formatTimestamp(" in detail and
+          'Qt.formatDateTime(new Date(Number(ts) * 1000), "MMM d, hh:mm")' in detail and
+          "text: root.formatTimestamp(root.post.timestamp)" in detail and
+          "function relationStatus()" in detail and
+          "id: relationTxt" in detail and
+          "Layout.fillWidth: true\n                                                Layout.minimumWidth: 0\n                                                text: root.authorName()" in detail and
+          "root.post.timestamp" in detail,
+          "post detail shows date under author name and lifts relation status beside the name")
 
     check("spacing: 0" in preview and
           "Layout.preferredHeight: root.hasImage" in preview and
@@ -161,8 +204,52 @@ def main() -> int:
           "Keys.onPressed" in thumb and
           "MediaThumb {" in thumb and
           "signal activated()" in thumb and
-          "kindLabel()" in thumb,
-          "gallery thumbnail is accessible/keyboard-clickable and reuses MediaThumb")
+          "kindLabel()" in thumb and
+          "visible: root.kind === \"video\"" in thumb and
+          "height: 26" not in thumb and
+          "text: root.mediaName" not in thumb,
+          "gallery thumbnail is accessible, overlays only videos and hides image names")
+
+    check("if (root.currentIndex > 0)" in viewer and
+          "if (root.currentIndex < root.count - 1)" in viewer and
+          "% root.count" not in viewer and
+          "visible: root.count > 1 && root.currentIndex > 0" in viewer and
+          "visible: root.count > 1 && root.currentIndex < root.count - 1" in viewer and
+          "Screen.devicePixelRatio" in viewer and
+          "viewerImage.sourceSize.width" in viewer and
+          "actualScale: fitScale * root.zoom * root.pixelRatio" in viewer and
+          "Math.round(root.actualScale * 100) + \"%\"" in viewer and
+          "app.copyMediaImage(root.currentLocalPath" in viewer and
+          "app.shareMediaFile(root.currentLocalPath" in viewer and
+          "app.saveMediaFile(root.currentLocalPath" in viewer and
+          'accessibleName: "Copy image"' in viewer and
+          'accessibleName: "Share image as file to another app"' in viewer and
+          'accessibleName: "Save image to local device"' in viewer,
+          "image gallery clamps prev/next at ends, shows real pixel ratio and offers copy/share/save")
+
+    check("Screen.devicePixelRatio" in image_viewer and
+          "img.sourceSize.width" in image_viewer and
+          "actualScale: fitScale * root.zoom * root.pixelRatio" in image_viewer and
+          "zoomRatioText" in image_viewer and
+          "app.copyMediaImage(root.imageSource" in image_viewer and
+          "app.shareMediaFile(root.imageSource" in image_viewer and
+          "app.saveMediaFile(root.imageSource" in image_viewer,
+          "single-image viewer uses real pixel zoom and offers copy/share/save")
+
+    check("copyMediaImage" in app_h and "shareMediaFile" in app_h and
+          "saveMediaFile" in app_h and
+          "void AppController::copyMediaImage(" in app_cpp and
+          "void AppController::shareMediaFile(" in app_cpp and
+          "void AppController::saveMediaFile(" in app_cpp and
+          "mime->setImageData(image)" in app_cpp and
+          "QFileDialog::getSaveFileName(" in app_cpp and
+          "copyImageToClipboard" in android_activity and
+          "shareMediaFile" in android_activity and
+          "saveImageToDevice" in android_activity and
+          "ClipboardManager" in android_activity and
+          "MediaStore.Images.Media" in android_activity and
+          "Environment.DIRECTORY_PICTURES" in android_activity,
+          "copy/share/save picture actions are wired on desktop and Android")
 
     media_view = read("qml/components/MediaView.qml")
     media_thumb = read("qml/components/MediaThumb.qml")

@@ -1,7 +1,8 @@
 import QtQuick
 
-/* Square media thumbnail used in the detailed post gallery and compact feed
-   previews. Clicking/activating opens the full-screen MediaGalleryViewer. */
+/* Clean media thumbnail used in film strips and the detailed post gallery.
+   Only video tiles carry an overlay badge/play hint; filenames and image type
+   labels stay out of the thumbnail and appear in the full-screen viewer. */
 Rectangle {
     id: root
     property var media: ({})
@@ -69,7 +70,9 @@ Rectangle {
         z: 10
     }
 
+    /* Overlay labels are only used on videos; images stay clean. */
     Rectangle {
+        visible: root.kind === "video"
         anchors.left: parent.left
         anchors.top: parent.top
         anchors.margins: 6
@@ -85,26 +88,6 @@ Rectangle {
             color: "#FFFFFF"
             font.pixelSize: 8
             font.weight: Font.DemiBold
-        }
-    }
-
-    Rectangle {
-        visible: root.mediaName.length > 0
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        height: 26
-        color: "#B0000000"
-        z: 5
-        Text {
-            anchors.fill: parent
-            anchors.leftMargin: 7
-            anchors.rightMargin: 7
-            text: root.mediaName
-            color: "#FFFFFF"
-            font.pixelSize: 10
-            elide: Text.ElideMiddle
-            verticalAlignment: Text.AlignVCenter
         }
     }
 
