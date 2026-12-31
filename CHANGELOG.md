@@ -11,7 +11,7 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
-## Unreleased
+## 0.10.0 — 2026-12-31
 
 - **Comment attachments (commenter-owned, bounded, explicit-load):**
   - Comment activities can now carry bounded attachment references (max 4

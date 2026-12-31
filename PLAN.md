@@ -724,6 +724,18 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   explicitly), active content stays download-only, hidden/blocked comments
   suppress attachments, and attachment bytes are never sent to AI automatically.
 
+### Release 0.10.0 (2026-12-31)
+
+- Comment attachments Phases 0–2 implemented (Option A): commenter-owned
+  collections store attachment bytes, bounded signed comment index replicated
+  on post swarm (max 4 refs, 16 KiB text, 25 MiB file/total), explicit-load
+  rendering on desktop/Android and Node Web UI, local/shared-media comment
+  composers, active-content download-only handling and privacy warnings.
+- Version markers bumped to 0.10.0 / Android versionCode 10000; CHANGELOG,
+  Flatpak/Fastlane/F-Droid metadata, README/scripts and EN/BG website news
+  updated. Phase 3 comment retraction/tombstone and metadata-strip/alt-text
+  polish remain follow-ups.
+
 ## Known Remaining Work
 
 High priority (programme):

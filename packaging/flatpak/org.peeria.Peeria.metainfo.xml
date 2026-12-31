@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.0" date="2026-12-31">
+        <description>
+            <p>Comment attachments release: comments can carry bounded attachments (max 4 files, 16 KiB text, 25 MiB file/total) stored in commenter-owned signed catalog collections while post authors and holders keep only the bounded signed comment index. Attachments are never auto-fetched on the post author; readers load them explicitly from the commenter or post swarm, active content stays download-only, and desktop/Android plus Node Web UI comment composers support local/shared media with privacy warnings. Includes the 0.9.1 feed and media preview polish.</p>
+        </description>
+    </release>
     <release version="0.9.1" date="2026-12-31">
         <description>
             <p>Feed and media preview polish: Android compose button floats over a full-height feed list; media previews use clean horizontal film-roll strips without image labels or filenames; see more is inline in post text; post detail shows the date under the author and relation status beside the name; the image viewer clamps previous/next at the ends, reports real pixel zoom and adds Copy, Share as file and Save actions.</p>
