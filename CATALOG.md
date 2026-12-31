@@ -377,7 +377,13 @@ never returns activity. `GET /api/catalog/activity?post_id=…` returns raw sign
 records; `GET /api/catalog/comments?post_id=…` returns comment records; `POST
 /api/catalog/comments` and `POST /api/catalog/reactions` publish activity for a
 locally-held post. Desktop Feed and the Node Web UI render threads/reactivity
-with contacts highlighted.
+with contacts highlighted. Comment attachments (optional `media` refs on comment
+activities) follow the accepted commenter-owned model in
+[COMMENT_ATTACHMENTS.md](COMMENT_ATTACHMENTS.md): attachment bytes live in
+collections authored/seeded by the commenter, the signed comment carries only a
+bounded reference index (max 4 refs, 16 KiB text, 25 MiB file/total), and peers
+display/fetch them only on explicit user action rather than auto-fetching or
+mirroring them on the post author.
 
 ## Shares referencing original posts
 

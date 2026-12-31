@@ -42,6 +42,10 @@ and shares are distributed, and how long their content is seeded/retained.
 - Comments/reactions are excluded from `/api/catalog/feed`. The APIs are
   `GET/POST /api/catalog/comments`, `GET /api/catalog/activity?post_id=…` and
   `POST /api/catalog/reactions` (with optional `scope:"content"|"post"`).
+- Comment attachments follow [COMMENT_ATTACHMENTS.md](COMMENT_ATTACHMENTS.md):
+  attachment blocks are commenter-owned collections, not auto-fetched or
+  auto-pinned by post authors/readers; explicit loads follow normal content
+  quota/retention rules, and hidden/blocked comments suppress attachments.
 - Activity follows the post metadata retention lifetime. A user's own activity
   is retained locally so it can be re-announced when the post is available.
 
