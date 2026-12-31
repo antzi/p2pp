@@ -117,7 +117,7 @@ prefix maps, Gradle metadata) after the first successful F-Droid build.
    and `android/version.properties`; wait for GitHub Release assets.
 2. In a fork of `https://gitlab.com/fdroid/fdroiddata`:
    - copy `fdroid/metadata/org.peeria.app.yml` → `metadata/org.peeria.app.yml`;
-     it is pinned to the `v0.10.0` commit `REPLACE_WITH_V0_10_0_RELEASE_COMMIT` (for future releases add a
+     it is pinned to the `v0.10.0` commit `7d3b7150377f84dc75f7b9ded223d2044edba7fb` (for future releases add a
      new `Builds:` entry using `git rev-list -n1 vX.Y.Z`);
    - add `fdroid/srclibs/Qt6.yml` → `srclibs/Qt6.yml` (OpenSSL already exists
      as `srclibs/OpenSSL.yml`).
