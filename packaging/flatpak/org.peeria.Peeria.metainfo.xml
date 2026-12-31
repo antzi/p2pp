@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.9.1" date="2026-12-31">
+        <description>
+            <p>Feed and media preview polish: Android compose button floats over a full-height feed list; media previews use clean horizontal film-roll strips without image labels or filenames; see more is inline in post text; post detail shows the date under the author and relation status beside the name; the image viewer clamps previous/next at the ends, reports real pixel zoom and adds Copy, Share as file and Save actions.</p>
+        </description>
+    </release>
     <release version="0.9.0" date="2026-12-29">
         <description>
             <p>Local-first AI assistance release: off-by-default OpenAI-compatible local or explicitly-consented remote providers on Peeria Node/Web UI and desktop/Android, post/comment summaries, reviews and draft replies, labeled AI thread conversations and dedicated AI chat with explicit selected context, configurable provider options, opt-in encrypted own-device AI sync and opt-in server-hosted provider relay. Also adds structured retention override/default-policy editors, retention roles and own-device inventory sync, Node live ingest/recording and Web UI playback, click-to-load provider embeds, availability/anti-spam hardening, and the 0.8.1-0.8.4 preview fixes plus feed and post view refinements.</p>

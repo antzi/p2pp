@@ -1,0 +1,1 @@
+Feed/media polish: compose button floats over full-height feed; media previews are clean horizontal film rolls without image labels or filenames; see more joins post text inline; post detail date under author and relation beside name; image viewer clamps prev/next, shows real pixel zoom and adds Copy/Share/Save.

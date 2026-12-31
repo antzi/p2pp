@@ -11,6 +11,27 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.9.1 — 2026-12-31
+
+- **Feed and media preview polish:**
+  - Android feed no longer clips the post list above the compose button: the
+    list fills the page behind the floating + button (with scroll footer
+    clearance) and media previews become a horizontal film-roll strip of all
+    attachments instead of a single thumbnail with right-side metadata.
+  - Media thumbnails hide image type labels and filenames; only videos carry
+    an overlay badge/play hint, and filenames remain visible in full-screen
+    view. Removed media count/label text from expanded feed, embedded media
+    cards and post detail.
+  - Feed **see more...** is now an inline link concatenated to the post text
+    rather than a separate line below it.
+  - Post detail puts the date under the author name and lifts the relation
+    status badge beside the author name.
+  - Full-screen image viewer clamps previous/next at the first and last
+    items, shows zoom as the real image-pixel ratio against the displayed
+    screen size (including device pixel ratio), and adds **Copy**, **Share**
+    (as file to another app) and **Save to device** actions with desktop and
+    Android clipboard/share/MediaStore wiring.
+
 ## 0.9.0 — 2026-12-29
 
 - **Includes all fixes and refinements released in 0.8.1–0.8.4:**
