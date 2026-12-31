@@ -1,10 +1,9 @@
 # Comment Attachments
 
-> Status: **accepted architecture and phased implementation** (Option A:
-> commenter-owned attachments with a bounded signed comment index on the post
-> swarm). Phase 0 hardening, Phase 1 read/display + explicit load and Phase 2
-> composer support are being implemented; Phase 3 permanence/privacy polish is
-> tracked below.
+> Status: **Option A implemented (Phases 0–2)** — commenter-owned attachments
+> with a bounded signed comment index on the post swarm, explicit-load display
+> on desktop/Android and Node Web UI, and bounded composer support across all
+> surfaces. Phase 3 permanence/privacy polish remains a tracked follow-up.
 
 Comment attachments reuse Peeria's signed catalog collections and Merkle block
 transfer. The comment record stays a small signed `peeria-post-activity-v1`
@@ -72,39 +71,39 @@ peer that explicitly fetches/pins them), not automatically by the post author.
 
 ## Phases
 
-### Phase 0 — Hardening (in progress)
+### Phase 0 — Hardening (implemented)
 
-- [ ] Comment-specific limits in shared activity validation
+- [x] Comment-specific limits in shared activity validation
       (`kMaxCommentMediaRefs`, text/size caps, valid MIME/kind fields).
-- [ ] Manifest-reference validation when known/publishing and safe rejection of
+- [x] Manifest-reference validation when known/publishing and safe rejection of
       mismatched or oversized references.
-- [ ] Desktop comment media resolution no longer auto-fetches or adds media to
+- [x] Desktop comment media resolution no longer auto-fetches or adds media to
       the shared-media list.
-- [ ] Node comment publishing validates local collection references and limits.
-- [ ] Regression tests for caps, invalid refs, and no-auto-fetch behavior.
+- [x] Node comment publishing validates local collection references and limits.
+- [x] Regression tests for caps, invalid refs, and no-auto-fetch behavior.
 
-### Phase 1 — Display and explicit load (in progress)
+### Phase 1 — Display and explicit load (implemented)
 
-- [ ] Reusable comment attachment strip/grid using existing QML media
+- [x] Reusable comment attachment strip/grid using existing QML media
       components (lazy thumbnails, no autoplay, full-screen gallery).
-- [ ] Render comment attachments in `FeedPage.qml`, `PostDetailDialog.qml` and
+- [x] Render comment attachments in `FeedPage.qml`, `PostDetailDialog.qml` and
       `CommentThreadDialog.qml`, with load/fetching/unavailable states.
-- [ ] Explicit fetch action requests missing manifest metadata from the
+- [x] Explicit fetch action requests missing manifest metadata from the
       commenter/post swarm before fetching blocks; respects quota.
-- [ ] Node Web UI renders comment attachments with manual `Load attachment`
+- [x] Node Web UI renders comment attachments with manual `Load attachment`
       actions and safe file/download handling.
-- [ ] Hidden/blocked comments suppress attachments.
+- [x] Hidden/blocked comments suppress attachments.
 
-### Phase 2 — Composer attachments (in progress)
+### Phase 2 — Composer attachments (implemented)
 
-- [ ] Desktop/Android comment composers (feed, post detail, thread view) add
+- [x] Desktop/Android comment composers (feed, post detail, thread view) add
       attach/remove chips, enforce count/size limits, reuse local file/shared
       media publication, and support media-only comments.
-- [ ] Android SAF picker purpose for comment attachments.
-- [ ] Node API accepts bounded `media_paths` (and existing `media` refs) by
+- [x] Android SAF picker purpose for comment attachments.
+- [x] Node API accepts bounded `media_paths` (and existing `media` refs) by
       publishing commenter-owned collections; Node Web UI comment composer
       accepts shared-file paths with the same limits.
-- [ ] Attachment-privacy warning in the composer.
+- [x] Attachment-privacy warning in the composer.
 
 ### Phase 3 — Permanence and polish (planned)
 
@@ -117,14 +116,32 @@ peer that explicitly fetches/pins them), not automatically by the post author.
       cross-device availability; optional explicit AI attachment context as a
       later opt-in feature.
 
+## Implementation notes
+
+- Shared bounds live in `common/post_activity.h` (`kMaxCommentMediaRefs = 4`,
+  `kMaxCommentTextBytes = 16 KiB`, `kMaxCommentMediaFileBytes`/
+  `kMaxCommentMediaTotalBytes = 25 MiB`). `CatalogStore` validates known/local
+  manifests and path/size matches.
+- Desktop/Android `AppController::createCommentWithMedia` publishes local
+  attachments as commenter-owned collections and accepts existing shared-media
+  refs; comment media is resolved without auto-fetch/shared-media pollution and
+  loaded only through `fetchCommentAttachment`.
+- Node `POST /api/catalog/comments` accepts `media` refs and bounded
+  `media_paths`; `POST /api/catalog/comments/attachment/fetch` performs
+  commenter metadata discovery plus explicit block fetch; comments/activity
+  responses include `media_info` for manual Web UI rendering.
+- Hidden/blocked comments are filtered by the existing listing/moderation path
+  before attachment refs or media info are exposed.
+
 ## Testing expectations
 
-- Unit tests for `preparePostActivity`/`parsePostActivityJson`/`verifyPostActivity`
-  bounds, manifest validation and media-only comments.
-- `test_comments_workflow` / `test_post_activity_swarm` coverage for comment
-  attachment propagation, manifest discovery, explicit fetch, hidden-comment
-  suppression and delegated-device sync.
-- Desktop service/QML UI checks for comment media display, explicit load,
-  composer limits/chips and no auto-fetch/shared-media pollution.
-- Node API/Web UI tests for `media_paths`, limits, manual load rendering and
-  active-content handling.
+- `test_comment_attachments` C++ unit checks cover activity caps, media-only
+  comments, unsupported kinds/MIME and roundtrip verification.
+- `test_comments_workflow` covers media refs, media-only comments, Node
+  `media_paths`, local manifest validation, explicit fetch, limits and delegated
+  device sync; `test_post_activity_swarm` verifies the post author does not
+  auto-fetch a commenter's collection and explicitly discovers/fetches it from
+  the commenter.
+- `test_feed_compact_gallery` static checks cover comment media rendering,
+  explicit load wiring, composer chips/shared picker and Web UI manual load
+  controls.

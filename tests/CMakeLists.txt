@@ -176,6 +176,10 @@ add_executable(test_post_overlay test_post_overlay.cpp)
 target_link_libraries(test_post_overlay PRIVATE peeria_catalog sodium)
 add_test(NAME test_post_overlay COMMAND test_post_overlay)
 
+add_executable(test_comment_attachments test_comment_attachments.cpp)
+target_link_libraries(test_comment_attachments PRIVATE peeria_catalog sodium)
+add_test(NAME test_comment_attachments COMMAND test_comment_attachments)
+
 add_executable(test_channel_manifest test_channel_manifest.cpp)
 target_link_libraries(test_channel_manifest PRIVATE peeria_catalog sodium)
 add_test(NAME test_channel_manifest COMMAND test_channel_manifest)

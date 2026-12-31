@@ -189,6 +189,12 @@ public:
     bool listPostActivityPeers(const std::string &post_id,
                                std::vector<std::string> &peers,
                                std::string &error) const;
+    /* Validate comment attachment references: count/size bounds and, when the
+       collection manifest is locally known (or require_known is true), that
+       every path exists with matching size and stays within comment limits. */
+    bool validateCommentMediaReferences(
+        const std::vector<FeedMediaRef> &media, bool require_known,
+        std::string &error) const;
 
     /* Raw single-entry fetch by id (without fetching the author's feed). */
     bool getEntryRawById(const std::string &id, std::string &raw,

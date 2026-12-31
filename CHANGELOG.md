@@ -11,6 +11,36 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## Unreleased
+
+- **Comment attachments (commenter-owned, bounded, explicit-load):**
+  - Comment activities can now carry bounded attachment references (max 4
+    refs/comment, 16 KiB comment text, 25 MiB file/total) while attachment
+    bytes remain in signed catalog collections authored, stored and seeded by
+    the commenter; local publishing validates manifest paths/sizes and known
+    incoming refs are rejected on mismatch/oversize. The post author and other
+    post holders store only the bounded signed comment index and never
+    auto-fetch, auto-pin or auto-seed comment attachments.
+  - Desktop/Android render comment attachments in Feed, post detail and
+    comment thread views via a reusable lazy grid with explicit Load actions,
+    full-screen gallery viewing, active-content download-only handling and
+    commenter metadata discovery on tap. Comment composers accept local files
+    and existing shared media with removable chips, enforce limits, support
+    media-only comments and show the unencrypted-shared-media warning.
+  - Node adds bounded `media_paths` (commenter collection publishing) and the
+    explicit `POST /api/catalog/comments/attachment/fetch` endpoint, exposes
+    per-attachment `media_info` for comments/activity, and the Node Web UI
+    renders comment attachments manually with Load actions and a shared-file
+    comment composer. Hidden/blocked comments suppress attachment UI/refs.
+  - Added `test_comment_attachments` C++ unit checks and expanded
+    `test_comments_workflow`, `test_post_activity_swarm` and
+    `test_feed_compact_gallery` coverage (including cross-peer commenter-owned
+    storage, explicit manifest discovery/fetch, limits and media-only comments).
+  - Design, threat model and follow-ups are documented in
+    [COMMENT_ATTACHMENTS.md](COMMENT_ATTACHMENTS.md); author-side comment
+    retraction/tombstone and metadata-stripping/alt-text polish remain Phase 3
+    follow-ups.
+
 ## 0.9.1 — 2026-12-31
 
 - **Feed and media preview polish:**

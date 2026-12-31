@@ -109,6 +109,17 @@ public:
     Q_INVOKABLE void openExternalUrl(const QString &) {}
     Q_INVOKABLE QString videoPosterUrl(const QString &) const { return QString(); }
     Q_INVOKABLE void fetchCatalogMedia(const QString &, const QString &) {}
+    Q_INVOKABLE void fetchCommentAttachment(const QString &, const QString &,
+                                            const QString &, const QString &) {}
+    Q_INVOKABLE void createCommentWithMedia(const QString &, const QString &,
+                                            const QString &, const QStringList &,
+                                            const QStringList &, const QStringList &) {}
+    Q_INVOKABLE QVariantMap localMediaPreview(const QString &path,
+                                              const QString &name) const
+    {
+        return QVariantMap{{QStringLiteral("name"), name.isEmpty() ? path : name},
+                           {QStringLiteral("kind"), QStringLiteral("file")}};
+    }
     Q_INVOKABLE void openLocalPath(const QString &) {}
     Q_INVOKABLE void showToast(const QString &message) { toasts.append(message); }
     Q_INVOKABLE void copyText(const QString &text) { copied.append(text); }

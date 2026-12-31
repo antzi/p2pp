@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
 
@@ -9,7 +10,11 @@ Dialog {
     property string postId: ""
     property var post: ({})
     property string commentDraft: ""
+    property var commentAttachments: []
+    property bool commentPickerActive: false
     property bool contactAdded: false
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
     readonly property string peerReviewBreakdown: {
         if (!post || !post.stats)
             return "";
@@ -57,9 +62,102 @@ Dialog {
     function openFor(id) {
         postId = id;
         commentDraft = "";
+        commentAttachments = [];
+        commentPickerActive = false;
         contactAdded = false;
         reload();
         open();
+    }
+
+    function addCommentAttachment(path, name) {
+        if (!path || path.length === 0)
+            return;
+        if (commentAttachments.length >= 4) {
+            app.showToast("Comments can include up to 4 attachments");
+            return;
+        }
+        var list = commentAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].path === path)
+                return;
+        }
+        var slash = path.replace(/\\/g, "/").lastIndexOf("/");
+        list.push({
+            path: path,
+            name: (name && name.length > 0) ? name
+                  : (slash >= 0 ? path.substring(slash + 1) : path)
+        });
+        commentAttachments = list;
+    }
+
+    function removeCommentAttachment(index) {
+        var list = commentAttachments.slice();
+        list.splice(index, 1);
+        commentAttachments = list;
+    }
+
+    function addSharedCommentMedia(media) {
+        if (!media)
+            return;
+        if (commentAttachments.length >= 4) {
+            app.showToast("Comments can include up to 4 attachments");
+            return;
+        }
+        var key = media.infohash ||
+                  ((media.collection || "") + ":" + (media.path || ""));
+        if (!key)
+            return;
+        var list = commentAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].infohash === key)
+                return;
+        }
+        list.push({
+            infohash: key,
+            name: media.name || "attachment",
+            preview: media
+        });
+        commentAttachments = list;
+    }
+
+    function startCommentAttachment() {
+        commentPickerActive = true;
+        if (mobilePlatform)
+            commentMediaAttachDialog.open();
+        else
+            commentAttachDialog.open();
+    }
+
+    function startCommentSharedAttachment() {
+        commentSharedMediaDialog.open();
+    }
+
+    function submitComment() {
+        var hasText = commentDraft.trim().length > 0;
+        if (!hasText && commentAttachments.length === 0)
+            return;
+        var paths = [];
+        var names = [];
+        var mediaIhs = [];
+        for (var i = 0; i < commentAttachments.length; i++) {
+            var item = commentAttachments[i];
+            if (item.infohash)
+                mediaIhs.push(item.infohash);
+            else {
+                paths.push(item.path);
+                names.push(item.name);
+            }
+        }
+        if (paths.length > 0 || mediaIhs.length > 0) {
+            app.createCommentWithMedia(root.postId, "", root.commentDraft,
+                                       paths, names, mediaIhs);
+        } else {
+            app.createComment(root.postId, "", root.commentDraft);
+        }
+        root.commentDraft = "";
+        root.commentAttachments = [];
+        detailCommentField.text = "";
+        Qt.callLater(root.reload);
     }
 
     function authorPk() {
@@ -1079,13 +1177,52 @@ Dialog {
                                         activationDescription: "Open comment and its responses"
                                         onActivated: root.openCommentThread(modelData.id || "")
                                     }
+                                    CommentMediaGrid {
+                                        visible: (modelData.media || []).length > 0
+                                        Layout.fillWidth: true
+                                        postId: root.postId
+                                        commentId: modelData.id || ""
+                                        commentAuthorPk: modelData.authorPk || ""
+                                        items: modelData.media || []
+                                    }
                                 }
                             }
                         }
 
+                        CommentAttachmentChips {
+                            visible: root.commentAttachments.length > 0
+                            Layout.fillWidth: true
+                            attachments: root.commentAttachments
+                            onRemoveRequested: function(index) {
+                                root.removeCommentAttachment(index);
+                            }
+                        }
+                        Text {
+                            visible: root.commentAttachments.length > 0
+                            Layout.fillWidth: true
+                            text: "Attachments stay on your devices and are shared as commenter-owned Peeria media (not encrypted)."
+                            color: theme.textMuted
+                            font.pixelSize: 9
+                            wrapMode: Text.Wrap
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 8
+                            AppButton {
+                                iconName: "plus"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Attach media to comment"
+                                onClicked: root.startCommentAttachment()
+                            }
+                            AppButton {
+                                text: "Shared"
+                                variant: "ghost"
+                                small: true
+                                keepText: true
+                                accessibleName: "Attach existing shared media to comment"
+                                onClicked: root.startCommentSharedAttachment()
+                            }
                             AppTextField {
                                 id: detailCommentField
                                 Layout.fillWidth: true
@@ -1096,28 +1233,17 @@ Dialog {
                                     if (root.commentDraft !== text)
                                         root.commentDraft = text;
                                 }
-                                onAccepted: {
-                                    if (root.commentDraft.trim().length > 0) {
-                                        app.createComment(root.postId, "", root.commentDraft);
-                                        root.commentDraft = "";
-                                        detailCommentField.text = "";
-                                        Qt.callLater(root.reload);
-                                    }
-                                }
+                                onAccepted: root.submitComment()
                             }
                             AppButton {
                                 iconName: "send"
                                 text: "Comment"
                                 variant: "primary"
                                 small: true
-                                enabled: root.commentDraft.trim().length > 0
+                                enabled: root.commentDraft.trim().length > 0 ||
+                                         root.commentAttachments.length > 0
                                 accessibleName: "Post comment"
-                                onClicked: {
-                                    app.createComment(root.postId, "", root.commentDraft);
-                                    root.commentDraft = "";
-                                    detailCommentField.text = "";
-                                    Qt.callLater(root.reload);
-                                }
+                                onClicked: root.submitComment()
                             }
                         }
                     }
@@ -1139,6 +1265,48 @@ Dialog {
         function onPostStatsChanged(postId) {
             if (root.opened && postId === root.postId)
                 root.reload();
+        }
+        function onMediaFilePicked(purpose, path, name) {
+            if (purpose === "comment" && root.opened && root.commentPickerActive) {
+                root.addCommentAttachment(path, name);
+                root.commentPickerActive = false;
+            }
+        }
+        function onMediaPickFailed(purpose, error) {
+            if (purpose === "comment" && root.opened && root.commentPickerActive) {
+                app.showToast(error);
+                root.commentPickerActive = false;
+            }
+        }
+    }
+
+    MediaAttachDialog {
+        id: commentMediaAttachDialog
+        objectName: "postCommentMediaAttachDialog"
+        onChooseFile: app.pickMediaFile("comment")
+        onTakePhoto: app.captureMediaPhoto("comment")
+    }
+
+    FileDialog {
+        id: commentAttachDialog
+        objectName: "postCommentAttachDialog"
+        title: "Attach media to comment"
+        onAccepted: {
+            var raw = selectedFile.toString();
+            var path = raw.indexOf("file://") === 0
+                       ? decodeURIComponent(raw.substring(7)) : raw;
+            root.addCommentAttachment(path, "");
+            root.commentPickerActive = false;
+        }
+        onRejected: root.commentPickerActive = false
+    }
+
+    CommentSharedMediaDialog {
+        id: commentSharedMediaDialog
+        objectName: "postCommentSharedMediaDialog"
+        items: app.sharedMedia
+        onMediaPicked: function(media) {
+            root.addSharedCommentMedia(media);
         }
     }
 

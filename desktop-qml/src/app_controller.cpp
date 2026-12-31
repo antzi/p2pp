@@ -2996,15 +2996,18 @@ void AppController::refreshFeed()
         QHash<QString, QVariantMap> mediaCache;
         QVariantList sharedMedia;
         QSet<QString> galleryKeys;
+        QSet<QString> autoFetchAttempted;
 
         auto resolveMedia = [&](const QString &collection, const QString &path,
                                 const QString &name, uint64_t size,
                                 const QString &mime, const QString &kind,
-                                bool addRef, bool addGallery) -> QVariantMap {
+                                bool addRef, bool addGallery,
+                                bool allowAutoFetch) -> QVariantMap {
             const QString key = collection + QStringLiteral(":") + path;
             QVariantMap out;
             auto cached = mediaCache.constFind(key);
-            if (cached != mediaCache.constEnd()) {
+            const bool needResolve = cached == mediaCache.constEnd();
+            if (!needResolve) {
                 out = cached.value();
             } else {
                 out.insert(QStringLiteral("infohash"), key);
@@ -3025,6 +3028,12 @@ void AppController::refreshFeed()
                     m_mediaStreamServer && cat::isHex(collection.toStdString(), 64))
                     out.insert(QStringLiteral("streamUrl"),
                                m_mediaStreamServer->urlFor(collection, path));
+            }
+            const bool shouldFetch = allowAutoFetch &&
+                                     !autoFetchAttempted.contains(key);
+            if (needResolve || shouldFetch) {
+                if (shouldFetch)
+                    autoFetchAttempted.insert(key);
                 uint64_t file_size = size;
                 std::string mime_out;
                 std::string local_path;
@@ -3035,7 +3044,8 @@ void AppController::refreshFeed()
                         ? double(st.blocks_present) / double(st.block_count)
                         : 0.0;
                     out.insert(QStringLiteral("progress"), progress);
-                    if (st.blocks_known && st.blocks_present < st.block_count) {
+                    if (shouldFetch && st.blocks_known &&
+                        st.blocks_present < st.block_count) {
                         cat::CatalogFetchResult fetch;
                         std::string fetch_err;
                         catalog.fetchCollection(collection.toStdString(),
@@ -3106,7 +3116,7 @@ void AppController::refreshFeed()
                 collection, path, m.value(QStringLiteral("name")).toString(),
                 m.value(QStringLiteral("size")).toULongLong(),
                 m.value(QStringLiteral("mime")).toString(),
-                m.value(QStringLiteral("kind")).toString(), false, false);
+                m.value(QStringLiteral("kind")).toString(), false, false, true);
             chatMediaInfo.insert(collection + QStringLiteral(":") + path, info);
         }
 
@@ -3274,12 +3284,22 @@ void AppController::refreshFeed()
                               QString::fromStdString(a.text));
                     QVariantList cmedia;
                     for (const cat::FeedMediaRef &m : a.media) {
-                        cmedia.append(resolveMedia(
+                        /* Comment attachments are commenter-owned collections:
+                           never auto-fetch them on feed refresh and do not add
+                           them to the post composer's shared-media picker. */
+                        QVariantMap info = resolveMedia(
                             QString::fromStdString(m.collection),
                             QString::fromStdString(m.path),
                             QString::fromStdString(m.name), m.size,
                             QString::fromStdString(m.mime),
-                            QString::fromStdString(m.kind), true, true));
+                            QString::fromStdString(m.kind), false, false, false);
+                        info.insert(QStringLiteral("commentPostId"), postKey);
+                        info.insert(QStringLiteral("commentId"),
+                                    QString::fromStdString(a.id));
+                        info.insert(QStringLiteral("commentAuthorPk"), author);
+                        info.insert(QStringLiteral("requiresLoad"),
+                                    !info.value(QStringLiteral("available")).toBool());
+                        cmedia.append(info);
                     }
                     cm.insert(QStringLiteral("media"), cmedia);
                     commentsByPost[postKey].append(cm);
@@ -3593,7 +3613,7 @@ void AppController::refreshFeed()
                     QString::fromStdString(m.path),
                     QString::fromStdString(m.name), m.size,
                     QString::fromStdString(m.mime),
-                    QString::fromStdString(m.kind), true, true));
+                    QString::fromStdString(m.kind), true, true, true));
             }
             QVariantMap liveMap;
             {
@@ -3638,7 +3658,7 @@ void AppController::refreshFeed()
                                     leff.replay.size,
                                     QString::fromStdString(leff.replay.mime),
                                     QString::fromStdString(leff.replay.kind),
-                                    true, true));
+                                    true, true, true));
                             }
                             replayMap.insert(QStringLiteral("collection"),
                                              QString::fromStdString(
@@ -6106,7 +6126,8 @@ void AppController::pickMediaFile(const QString &purpose)
         return;
     }
     const int code = purpose == QLatin1String("message") ? 2 :
-                     (purpose == QLatin1String("share") ? 3 : 1);
+                     (purpose == QLatin1String("share") ? 3 :
+                      (purpose == QLatin1String("comment") ? 4 : 1));
     auto context = QNativeInterface::QAndroidApplication::context();
     QJniObject::callStaticMethod<void>(
         "org/peeria/app/PeeriaActivity",
@@ -6127,7 +6148,8 @@ void AppController::captureMediaPhoto(const QString &purpose)
         return;
     }
     const int code = purpose == QLatin1String("message") ? 2 :
-                     (purpose == QLatin1String("share") ? 3 : 1);
+                     (purpose == QLatin1String("share") ? 3 :
+                      (purpose == QLatin1String("comment") ? 4 : 1));
     auto context = QNativeInterface::QAndroidApplication::context();
     QJniObject::callStaticMethod<void>(
         "org/peeria/app/PeeriaActivity",
@@ -6201,7 +6223,8 @@ void AppController::onAndroidFilePicked(int purpose, bool ok,
 {
     const QString kind = purpose == 2 ? QStringLiteral("message") :
                          (purpose == 3 ? QStringLiteral("share") :
-                                         QStringLiteral("post"));
+                          (purpose == 4 ? QStringLiteral("comment") :
+                                          QStringLiteral("post")));
     if (ok && !path.isEmpty()) {
         emit mediaFilePicked(kind, path,
                              name.isEmpty() ? QFileInfo(path).fileName() : name);
@@ -6402,6 +6425,17 @@ void AppController::createComment(const QString &postId,
                                    const QString &parentId,
                                    const QString &text)
 {
+    createCommentWithMedia(postId, parentId, text, QStringList(),
+                           QStringList(), QStringList());
+}
+
+void AppController::createCommentWithMedia(const QString &postId,
+                                           const QString &parentId,
+                                           const QString &text,
+                                           const QStringList &paths,
+                                           const QStringList &names,
+                                           const QStringList &attachMediaInfohashes)
+{
     const QString body = text.trimmed();
     const QString pid = lowerStr(postId.trimmed());
     const QString parent = lowerStr(parentId.trimmed());
@@ -6413,8 +6447,55 @@ void AppController::createComment(const QString &postId,
         toast(QStringLiteral("Invalid reply reference"));
         return;
     }
-    if (body.isEmpty()) {
-        toast(QStringLiteral("Write a comment first"));
+    if (body.toUtf8().size() > static_cast<int>(cat::kMaxCommentTextBytes)) {
+        toast(QStringLiteral("Comment is too long"));
+        return;
+    }
+    QVector<QVariantMap> attached;
+    for (const QString &key : attachMediaInfohashes) {
+        auto it = m_catalogMediaRefs.constFind(key);
+        if (it != m_catalogMediaRefs.constEnd())
+            attached.append(it.value());
+    }
+    const int attachmentCount = paths.size() + attached.size();
+    if (attachmentCount > static_cast<int>(cat::kMaxCommentMediaRefs)) {
+        toast(QStringLiteral("Comments can include up to %1 attachments")
+                  .arg(cat::kMaxCommentMediaRefs));
+        return;
+    }
+    uint64_t totalSize = 0;
+    for (const QString &rawPath : paths) {
+        QString clean = rawPath.trimmed();
+        if (clean.isEmpty())
+            continue;
+        if (clean.startsWith(QStringLiteral("file://")))
+            clean = QUrl(clean).toLocalFile();
+        const QFileInfo fi(clean);
+        if (!fi.isFile()) {
+            toast(QStringLiteral("The selected attachment does not exist"));
+            return;
+        }
+        const uint64_t size = static_cast<uint64_t>(fi.size());
+        if (size > cat::kMaxCommentMediaFileBytes ||
+            size > cat::kMaxCommentMediaTotalBytes - totalSize) {
+            toast(QStringLiteral("Comment attachments are too large (max %1 MiB total)")
+                      .arg(cat::kMaxCommentMediaTotalBytes / (1024 * 1024)));
+            return;
+        }
+        totalSize += size;
+    }
+    for (const QVariantMap &m : attached) {
+        const uint64_t size = m.value(QStringLiteral("size")).toULongLong();
+        if (size > cat::kMaxCommentMediaFileBytes ||
+            size > cat::kMaxCommentMediaTotalBytes - totalSize) {
+            toast(QStringLiteral("Comment attachments are too large (max %1 MiB total)")
+                      .arg(cat::kMaxCommentMediaTotalBytes / (1024 * 1024)));
+            return;
+        }
+        totalSize += size;
+    }
+    if (body.isEmpty() && paths.isEmpty() && attached.isEmpty()) {
+        toast(QStringLiteral("Write a comment or attach media first"));
         return;
     }
     if (!m_daemonReady || !m_core || !m_core->isCatalogReady()) {
@@ -6423,8 +6504,8 @@ void AppController::createComment(const QString &postId,
     }
     const QString selfPk = lowerStr(m_identityPkHex);
     m_core->postCatalogAction(
-        [this, pid, parent, body, selfPk](p2pp_daemon_t *,
-                                          cat::CatalogClient &catalog) {
+        [this, pid, parent, body, paths, names, attached, selfPk](
+            p2pp_daemon_t *, cat::CatalogClient &catalog) {
             cat::PostActivity activity;
             std::string err;
             std::vector<std::string> proofs;
@@ -6485,9 +6566,43 @@ void AppController::createComment(const QString &postId,
                 err = err.empty() ? "comment not allowed by post audience policy"
                                   : err;
             } else {
-                ok = catalog.publishComment(
-                    pid.toStdString(), parent.toStdString(), body.toStdString(),
-                    {}, activity, err, 0, proofs);
+                const uint64_t now =
+                    static_cast<uint64_t>(std::time(nullptr));
+                std::vector<cat::FeedMediaRef> refs;
+                QString localError;
+                if (!publishLocalMediaFiles(catalog, paths, names, now, refs,
+                                            localError)) {
+                    const QString message = localError;
+                    QMetaObject::invokeMethod(this, [this, message]() {
+                        toast(QStringLiteral("Failed to share attachment: %1")
+                                  .arg(message));
+                    }, Qt::QueuedConnection);
+                    return;
+                }
+                for (const QVariantMap &m : attached) {
+                    cat::FeedMediaRef ref;
+                    ref.collection = m.value(QStringLiteral("collection")).toString().toStdString();
+                    ref.path = m.value(QStringLiteral("path")).toString().toStdString();
+                    ref.name = m.value(QStringLiteral("name")).toString().toStdString();
+                    ref.size = m.value(QStringLiteral("size")).toULongLong();
+                    ref.mime = m.value(QStringLiteral("mime")).toString().toStdString();
+                    ref.kind = m.value(QStringLiteral("kind")).toString().toStdString();
+                    if (!cat::isHex(ref.collection, 64) || ref.path.empty())
+                        continue;
+                    const bool dup = std::any_of(
+                        refs.begin(), refs.end(), [&](const cat::FeedMediaRef &r) {
+                            return r.collection == ref.collection && r.path == ref.path;
+                        });
+                    if (!dup)
+                        refs.push_back(std::move(ref));
+                }
+                if (refs.size() > cat::kMaxCommentMediaRefs) {
+                    err = "comment has too many media attachments";
+                } else {
+                    ok = catalog.publishComment(
+                        pid.toStdString(), parent.toStdString(),
+                        body.toStdString(), refs, activity, err, 0, proofs);
+                }
             }
             const QString message = ok ? QString() : QString::fromStdString(err);
             const bool isReply = !parent.isEmpty();
@@ -6604,6 +6719,110 @@ void AppController::fetchCatalogMedia(const QString &collection, const QString &
         }
         QMetaObject::invokeMethod(this, [this, ok, message]() {
             toast(ok ? message : QStringLiteral("Fetch failed: %1").arg(message));
+            refreshFeed();
+        }, Qt::QueuedConnection);
+    });
+}
+
+void AppController::fetchCommentAttachment(const QString &postId,
+                                           const QString &commentId,
+                                           const QString &collection,
+                                           const QString &path)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString cid = lowerStr(commentId.trimmed());
+    const QString coll = lowerStr(collection.trimmed());
+    if (!cat::isHex(pid.toStdString(), 64) ||
+        !cat::isHex(cid.toStdString(), 64) ||
+        !cat::isHex(coll.toStdString(), 64) || path.isEmpty()) {
+        toast(QStringLiteral("Invalid comment attachment reference"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    m_core->postCatalogAction([this, pid, cid, coll, path](
+                                  p2pp_daemon_t *, cat::CatalogClient &catalog) {
+        const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+        std::string err;
+        std::string raw;
+        cat::PostActivity activity;
+        if (!catalog.store().getPostActivityRaw(cid.toStdString(), raw, err) ||
+            !cat::parsePostActivityJson(raw, activity, err) ||
+            activity.kind != "comment" ||
+            activity.post_id != pid.toStdString()) {
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Comment attachment is no longer available"));
+            }, Qt::QueuedConnection);
+            return;
+        }
+        const cat::FeedMediaRef *ref = nullptr;
+        for (const cat::FeedMediaRef &m : activity.media) {
+            if (m.collection == coll.toStdString() &&
+                m.path == path.toStdString()) {
+                ref = &m;
+                break;
+            }
+        }
+        if (!ref) {
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Comment attachment reference not found"));
+            }, Qt::QueuedConnection);
+            return;
+        }
+        if (!catalog.store().validateCommentMediaReferences({*ref}, false, err)) {
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(this, [this, message]() {
+                toast(QStringLiteral("Attachment rejected: %1").arg(message));
+            }, Qt::QueuedConnection);
+            return;
+        }
+        cat::CollectionManifest manifest;
+        if (!catalog.store().getCollection(coll.toStdString(), manifest, err)) {
+            /* Explicit load: ask the commenter (and post author) for the
+               commenter-owned collection manifest; do not fetch implicitly. */
+            if (cat::isHex(activity.author, 64))
+                catalog.requestCollection(activity.author, coll.toStdString());
+            cat::FeedEntry post;
+            std::string perr;
+            if (catalog.store().getEntryById(pid.toStdString(), post, perr) &&
+                cat::isHex(post.author, 64) &&
+                lowerStr(QString::fromStdString(post.author)) !=
+                    lowerStr(QString::fromStdString(activity.author))) {
+                catalog.requestCollection(post.author, coll.toStdString());
+            }
+            QMetaObject::invokeMethod(this, [this]() {
+                toast(QStringLiteral("Requested attachment metadata from its author; tap Load again shortly"));
+                QTimer::singleShot(1500, this, [this]() { refreshFeed(); });
+            }, Qt::QueuedConnection);
+            return;
+        }
+        if (!catalog.store().validateCommentMediaReferences({*ref}, true, err)) {
+            const QString message = QString::fromStdString(err);
+            QMetaObject::invokeMethod(this, [this, message]() {
+                toast(QStringLiteral("Attachment rejected: %1").arg(message));
+            }, Qt::QueuedConnection);
+            return;
+        }
+        cat::CatalogFetchResult result;
+        const bool ok = catalog.fetchCollection(coll.toStdString(),
+                                                {path.toStdString()}, now,
+                                                result, err);
+        QString message;
+        if (ok) {
+            if (result.blocks_present >= result.block_count &&
+                result.requested_blocks == 0)
+                message = QStringLiteral("Attachment already available");
+            else
+                message = QStringLiteral("Fetching attachment (%1 block%2)")
+                              .arg(result.requested_blocks)
+                              .arg(result.requested_blocks == 1 ? QString()
+                                                                : QStringLiteral("s"));
+        } else {
+            message = QString::fromStdString(err);
+        }
+        QMetaObject::invokeMethod(this, [this, ok, message]() {
+            toast(ok ? message
+                     : QStringLiteral("Attachment fetch failed: %1").arg(message));
             refreshFeed();
         }, Qt::QueuedConnection);
     });

@@ -58,6 +58,46 @@ bool validateMedia(const std::vector<FeedMediaRef> &media, std::string &error)
             error = "invalid activity media reference metadata";
             return false;
         }
+        if (!isValidMimeString(m.mime)) {
+            error = "activity media reference has invalid MIME metadata";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validateCommentLimits(const std::string &text,
+                           const std::vector<FeedMediaRef> &media,
+                           std::string &error)
+{
+    if (text.size() > kMaxCommentTextBytes) {
+        error = "comment text is too large";
+        return false;
+    }
+    if (media.size() > kMaxCommentMediaRefs) {
+        error = "comment has too many media attachments";
+        return false;
+    }
+    uint64_t total = 0;
+    for (const FeedMediaRef &m : media) {
+        if (m.kind != "image" && m.kind != "video" && m.kind != "audio" &&
+            m.kind != "text" && m.kind != "file") {
+            error = "comment attachment has unsupported kind metadata";
+            return false;
+        }
+        if (m.mime.empty() || !isValidMimeString(m.mime)) {
+            error = "comment attachment has invalid MIME metadata";
+            return false;
+        }
+        if (m.size > kMaxCommentMediaFileBytes) {
+            error = "comment attachment is too large";
+            return false;
+        }
+        if (m.size > kMaxCommentMediaTotalBytes - total) {
+            error = "comment attachments exceed total size limit";
+            return false;
+        }
+        total += m.size;
     }
     return true;
 }
@@ -141,6 +181,8 @@ bool preparePostActivity(PostActivity &a, std::string &signing_bytes,
             error = "comment requires text or media";
             return false;
         }
+        if (!validateCommentLimits(a.text, a.media, error))
+            return false;
         if (!peer::validateCommentProofsExtra(a.extra, error))
             return false;
     } else {
@@ -282,6 +324,8 @@ bool parsePostActivityJson(const std::string &raw, PostActivity &out,
     }
     if (!validateMedia(a.media, error))
         return false;
+    if (a.kind == "comment" && !validateCommentLimits(a.text, a.media, error))
+        return false;
     if (a.id != computePostActivityId(a)) {
         error = "post activity id does not match canonical payload";
         return false;
@@ -316,6 +360,8 @@ bool verifyPostActivity(const PostActivity &a, uint64_t now,
             error = "comment requires text or media";
             return false;
         }
+        if (!validateCommentLimits(a.text, a.media, error))
+            return false;
     } else {
         if (!validateReactionExtra(a.extra, a.kind, error))
             return false;

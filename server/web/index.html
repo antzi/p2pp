@@ -288,6 +288,10 @@ input:disabled, textarea:disabled { opacity: 0.5; }
 .comment-item.reply { margin-left: 18px; border-left: 2px solid var(--accent); }
 .comment-item.from-contact { border-left: 2px solid var(--accent); }
 .comment-item .comment-text { margin-top: 2px; font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-item .comment-media { margin-top: 6px; display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px; }
+.comment-item .comment-media .media-tile img { max-height: 220px; }
+.comment-item .comment-media .media-tile video { max-height: 260px; width: 100%; }
+.comment-item .comment-media .media-tile audio { width: 100%; }
 .repost-banner .meta { flex: 1; min-width: 0; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .media-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 8px; margin-top: 10px; }
 .media-grid.single { grid-template-columns: 1fr; }
@@ -1040,6 +1044,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let state = null;
   let catalogFeedData = null;
   let catalogActivityData = {};
+  let catalogActivityMediaData = {};
   let catalogPeerReviewData = {};
   let retentionSettingsData = null;
   let retentionOverrideItems = [];
@@ -2804,13 +2809,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         const peer = apiFetch("/api/catalog/peer-review?post_id=" + encodeURIComponent(id))
           .catch(function () { return { ok: false, counts: {} }; });
         const values = await Promise.all([activity, peer]);
-        return [id, values[0].records || [], values[1]];
+        return [id, values[0].records || [], values[1], values[0].media_info || {}];
       }));
       catalogActivityData = {};
+      catalogActivityMediaData = {};
       catalogPeerReviewData = {};
       activityPairs.forEach(function (pair) {
         catalogActivityData[pair[0]] = pair[1];
         catalogPeerReviewData[pair[0]] = pair[2];
+        catalogActivityMediaData[String(pair[0]).toLowerCase()] = pair[3] || {};
       });
       catalogCollectionsData = await apiFetch("/api/catalog/collections?limit=200");
       renderCatalog();
@@ -3102,7 +3109,9 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           (fromContact ? ' from-contact' : '') + '">' +
           '<div class="meta">' + esc(cname) + (fromContact ? ' · contact' : '') +
           (isReply ? ' · reply' : '') + (when ? ' · ' + esc(when) : '') + '</div>' +
-          '<div class="comment-text">' + linkifyText(c.text || "") + '</div></div>';
+          '<div class="comment-text">' + linkifyText(c.text || "") + '</div>' +
+          renderCommentMedia(c, catalogActivityMediaData[postIdKey] || {}) +
+          '</div>';
       }).join("") : '<div class="hint" style="margin-top:6px">No comments yet.</div>';
       return '<div class="card"><div class="meta"><span title="' + esc(e.author || "") + '">' +
         esc(author) + '</span>' + addAuthorButton + ' · ' + esc(ts) +
@@ -3123,7 +3132,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '<div class="form-row" style="margin-top:8px">' +
         '<input id="comment-input-' + postId + '" maxlength="4000" placeholder="Write a comment…">' +
         '<button class="btn small primary" data-action="catalog-comment" data-post-id="' + postId + '">Comment</button>' +
-        '</div></div></div>';
+        '</div>' +
+        '<div class="form-row" style="margin-top:4px">' +
+        '<input id="comment-media-input-' + postId + '" class="mono" list="shared-files" placeholder="Attach shared files (optional): /shared/photo.jpg, …">' +
+        '</div>' +
+        '<div class="hint" style="margin-top:4px">Attachments are shared from this node as commenter-owned collections (max 4 files / 25 MiB total; not encrypted).</div>' +
+        '</div></div>';
     }).join("");
     hydrateLinkPreviews(el);
   }
@@ -3134,6 +3148,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const data = await apiFetch("/api/catalog/comments?post_id=" + encodeURIComponent(postId));
       const target = $("comments-" + postId);
       if (!target) return;
+      const mediaInfo = data.media_info || {};
       const comments = data.comments || [];
       if (!comments.length) {
         target.innerHTML = '<div class="hint" style="margin-top:6px">No comments yet.</div>';
@@ -3148,7 +3163,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         return '<div class="comment-item' + (isReply ? ' reply' : '') + '">' +
           '<div class="meta">' + esc(author) + (isReply ? ' · reply' : '') +
           (when ? ' · ' + esc(when) : '') + '</div>' +
-          '<div class="comment-text">' + linkifyText(c.text || "") + '</div></div>';
+          '<div class="comment-text">' + linkifyText(c.text || "") + '</div>' +
+          renderCommentMedia(c, mediaInfo) + '</div>';
       }).join("");
     } catch (e) { /* ignore */ }
   }
@@ -3426,6 +3442,94 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!media || !media.length) return "";
     return '<div class="media-grid' + (media.length === 1 ? " single" : "") + '">' +
       media.map(function (m) { return renderMediaItem(m, senderPk); }).join("") + '</div>';
+  }
+
+  function commentMimeIsActive(mime) {
+    const m = String(mime || "").toLowerCase().split(";")[0].trim();
+    return m === "image/svg+xml" || m === "application/pdf" ||
+      m.indexOf("html") >= 0 || m.indexOf("javascript") >= 0 ||
+      m === "text/xml" || m === "application/xml";
+  }
+
+  function commentMediaItems(c, mediaInfo) {
+    const list = (c && c.media) || [];
+    return list.map(function (m) {
+      const key = String(m.collection || "") + ":" + String(m.path || "");
+      const info = (mediaInfo && mediaInfo[key]) || {};
+      const out = {};
+      Object.keys(m || {}).forEach(function (k) { out[k] = m[k]; });
+      if (Number(info.size) > 0) out.size = Number(info.size);
+      if (info.mime) out.mime = info.mime;
+      if (info.kind) out.kind = info.kind;
+      out.available = !!info.available;
+      out.progress = Number(info.progress || 0);
+      return out;
+    });
+  }
+
+  function renderCommentMedia(c, mediaInfo) {
+    const list = commentMediaItems(c, mediaInfo);
+    if (!list.length) return "";
+    const cards = list.map(function (m) {
+      const name = m.name || m.path || "attachment";
+      const active = commentMimeIsActive(m.mime);
+      const kind = active ? "file" : (m.kind || "file");
+      const url = mediaUrlFor(m);
+      if (m.available) {
+        if (kind === "image") {
+          return '<div class="media-tile"><img src="' + esc(url) + '" alt="' +
+            esc(name) + '" loading="lazy" data-action="zoom-image" data-src="' +
+            esc(url) + '" data-name="' + esc(name) + '"></div>';
+        }
+        if (kind === "video") {
+          return '<div class="media-tile"><video class="post-video" controls preload="metadata" src="' +
+            esc(url) + '"></video></div>';
+        }
+        if (kind === "audio") {
+          return '<div class="media-tile"><div style="padding:8px"><div class="item-sub">' +
+            esc(name) + '</div><audio controls preload="metadata" src="' + esc(url) +
+            '"></audio></div></div>';
+        }
+        return '<div class="media-tile media-file"><div><div class="item-title">' +
+          esc(name) + '</div><div class="item-sub">' + esc(fmtSize(m.size)) +
+          '</div></div><a class="btn small" href="' + esc(url) +
+          '" download="' + esc(name) + '">Download</a></div>';
+      }
+      const pct = Math.max(0, Math.min(100, Math.round((Number(m.progress) || 0) * 100)));
+      const button = (m.collection && m.path)
+        ? '<button class="btn small primary" data-action="catalog-comment-fetch" data-post-id="' +
+          esc(c.post_id || "") + '" data-activity-id="' + esc(c.id || "") +
+          '" data-collection="' + esc(m.collection) + '" data-path="' +
+          esc(m.path) + '">Load attachment</button>'
+        : '';
+      return '<div class="media-tile media-file"><div><div class="item-title">' +
+        esc(name) + '</div><div class="item-sub">' + esc(fmtSize(m.size)) +
+        (pct > 0 ? ' · ' + pct + '%' : '') +
+        '</div></div>' + button + '</div>';
+    }).join("");
+    return '<div class="comment-media">' + cards + '</div>';
+  }
+
+  async function loadCommentAttachment(postId, activityId, collection, filePath, allowRetry) {
+    try {
+      const res = await postJson("/api/catalog/comments/attachment/fetch", {
+        post_id: postId, activity_id: activityId,
+        collection: collection, path: filePath
+      });
+      if (res.metadata_requested) {
+        if (!allowRetry) {
+          showToast("Attachment metadata is not available yet; tap Load attachment again", true);
+          return;
+        }
+        showToast("Requested attachment metadata from its author…");
+        setTimeout(function () {
+          loadCommentAttachment(postId, activityId, collection, filePath, false);
+        }, 1500);
+        return;
+      }
+      showToast("Requested " + (res.requested_blocks || 0) + " block(s)");
+      await refreshCatalog();
+    } catch (e) { showToast(e.message || "Attachment fetch failed", true); }
   }
 
   function conversationPeers() {
@@ -4839,10 +4943,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     }
     const author = peerLabel(entry.author);
     let comments = [];
+    let commentMediaInfo = {};
     try {
       const cdata = await apiFetch("/api/catalog/comments?post_id=" + encodeURIComponent(postId));
       comments = cdata.comments || [];
-    } catch (e) { comments = []; }
+      commentMediaInfo = cdata.media_info || {};
+    } catch (e) { comments = []; commentMediaInfo = {}; }
     let overlay = null;
     try {
       overlay = await apiFetch("/api/catalog/posts/overlay?post_id=" +
@@ -4872,7 +4978,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       }
       return '<div class="comment-item"><div class="meta">' +
         esc(peerLabel(c.author)) + '</div><div class="comment-text">' +
-        linkifyText(c.text || "") + '</div>' + moderation + '</div>';
+        linkifyText(c.text || "") + '</div>' +
+        renderCommentMedia(c, commentMediaInfo) + moderation + '</div>';
     }).join("") : '<div class="hint">No comments yet.</div>';
     detail.classList.remove("hidden");
     if (results) results.classList.add("hidden");
@@ -5546,14 +5653,36 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "catalog-comment") {
       const postId = el.getAttribute("data-post-id") || "";
       const input = $("comment-input-" + postId);
+      const mediaInput = $("comment-media-input-" + postId);
       const text = input ? input.value.trim() : "";
-      if (!postId || !text) { showToast("Write a comment first", true); return; }
+      const mediaPaths = mediaInput
+        ? mediaInput.value.split(/[,\n]/).map(function (s) { return s.trim(); })
+            .filter(function (s) { return s.length > 0; })
+        : [];
+      if (!postId || (!text && mediaPaths.length === 0)) {
+        showToast("Write a comment or attach a file first", true);
+        return;
+      }
+      if (mediaPaths.length > 4) {
+        showToast("Comments can include up to 4 attachments", true);
+        return;
+      }
       try {
-        await postJson("/api/catalog/comments", { post_id: postId, text: text });
+        await postJson("/api/catalog/comments", {
+          post_id: postId, text: text,
+          media_paths: mediaPaths.map(function (p) { return { path: p }; })
+        });
         if (input) input.value = "";
+        if (mediaInput) mediaInput.value = "";
         showToast("Comment published");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Comment failed", true); }
+    } else if (action === "catalog-comment-fetch") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const activityId = el.getAttribute("data-activity-id") || "";
+      const collection = el.getAttribute("data-collection") || "";
+      const filePath = el.getAttribute("data-path") || "";
+      await loadCommentAttachment(postId, activityId, collection, filePath, true);
     } else if (action === "catalog-react") {
       const postId = el.getAttribute("data-post-id") || "";
       const reaction = el.getAttribute("data-reaction") || "❤️";

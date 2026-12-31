@@ -14,6 +14,14 @@ namespace catalog {
 /* Signed post-swarm activity records (comments, content reactions and
    post-quality assessments). They live outside author feed segments so they
    are only exchanged between peers that already hold the referenced post. */
+/* Bounds for the commenter-owned attachment model: comment activities are
+   replicated on the post swarm/author, so the signed index is kept small while
+   attachment bytes stay in commenter-owned catalog collections. */
+constexpr size_t kMaxCommentMediaRefs = 4;
+constexpr size_t kMaxCommentTextBytes = 16 * 1024;
+constexpr uint64_t kMaxCommentMediaFileBytes = 25ULL * 1024 * 1024;
+constexpr uint64_t kMaxCommentMediaTotalBytes = 25ULL * 1024 * 1024;
+
 struct PostActivity {
     int version = 1;
     std::string kind;      /* comment | reaction | assessment */

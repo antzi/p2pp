@@ -701,15 +701,23 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   the commenter and any reader that explicitly fetches them), while the post
   swarm/author stores only a tightly bounded signed comment index (max 4 refs,
   16 KiB text, 25 MiB file/total, validated against local manifests).
-- Phase 0 hardening: shared activity caps/reference validation, Node/desktop
-  publish validation, and removal of desktop comment-media auto-fetch/shared
-  media pollution; explicit fetch only.
-- Phase 1: comment attachment rendering with load/unavailable states in desktop
-  Feed/post detail/thread dialogs and Node Web UI; manifest discovery from the
-  commenter/post swarm on explicit load.
-- Phase 2: desktop/Android and Node Web UI comment composer attachment picking,
-  limits, media-only comments and privacy copy.
-- Phase 3 follow-up: author-side comment retraction/tombstone, metadata
+- ✅ Phase 0 (implemented): shared activity caps/reference validation
+  (`kMaxCommentMediaRefs=4`, 16 KiB text, 25 MiB file/total, safe kind/MIME),
+  local manifest path/size validation in `CatalogStore`, Node/desktop publish
+  validation, and removal of desktop comment-media auto-fetch/shared-media
+  pollution; explicit fetch only.
+- ✅ Phase 1 (implemented): `CommentMediaGrid` rendering with manual load and
+  active-content download-only handling in desktop Feed/post detail/thread
+  dialogs; Node Web UI manual comment media rendering; explicit
+  `fetchCommentAttachment` / `/api/catalog/comments/attachment/fetch` with
+  commenter/post-swarm manifest discovery and quota-aware block fetch;
+  hidden/blocked comments suppress attachments.
+- ✅ Phase 2 (implemented): desktop/Android comment composers (inline, post
+  detail, thread) with local file + existing shared-media pickers, removable
+  chips, count/size limits, media-only comments, Android picker purpose
+  `comment`; Node Web UI `media_paths` shared-file composer attachments and
+  privacy copy.
+- 🟨 Phase 3 follow-up: author-side comment retraction/tombstone, metadata
   stripping/alt text, comment-only collection retention tuning and optional
   explicit AI attachment context.
 - Threat controls: comment policies do not encrypt/ACL collections (warn

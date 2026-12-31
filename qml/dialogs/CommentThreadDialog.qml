@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 import "../components"
 
@@ -13,6 +14,10 @@ Dialog {
     property var stack: []
     property var post: ({})
     property string replyDraft: ""
+    property var replyAttachments: []
+    property bool commentPickerActive: false
+    readonly property bool mobilePlatform: Qt.platform.os === "android" ||
+                                           Qt.platform.os === "ios"
 
     readonly property var allComments: (post && post.comments) ? post.comments : []
     readonly property string currentCommentId: (stack && stack.length > 0)
@@ -44,6 +49,8 @@ Dialog {
         postId = pId || "";
         stack = commentId ? [String(commentId)] : [];
         replyDraft = "";
+        replyAttachments = [];
+        commentPickerActive = false;
         reload();
         open();
     }
@@ -88,22 +95,108 @@ Dialog {
         next.push(String(commentId));
         root.stack = next;
         root.replyDraft = "";
+        root.replyAttachments = [];
     }
 
     function goBack() {
         if ((root.stack || []).length > 1) {
             root.stack = root.stack.slice(0, root.stack.length - 1);
             root.replyDraft = "";
+            root.replyAttachments = [];
         } else {
             root.close();
         }
     }
 
-    function submitReply() {
-        if (root.replyDraft.trim().length === 0 || root.currentCommentId.length === 0)
+    function addReplyAttachment(path, name) {
+        if (!path || path.length === 0)
             return;
-        app.createComment(root.postId, root.currentCommentId, root.replyDraft);
+        if (root.replyAttachments.length >= 4) {
+            app.showToast("Comments can include up to 4 attachments");
+            return;
+        }
+        var list = root.replyAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].path === path)
+                return;
+        }
+        var slash = path.replace(/\\/g, "/").lastIndexOf("/");
+        list.push({
+            path: path,
+            name: (name && name.length > 0) ? name
+                  : (slash >= 0 ? path.substring(slash + 1) : path)
+        });
+        root.replyAttachments = list;
+    }
+
+    function removeReplyAttachment(index) {
+        var list = root.replyAttachments.slice();
+        list.splice(index, 1);
+        root.replyAttachments = list;
+    }
+
+    function addSharedReplyMedia(media) {
+        if (!media)
+            return;
+        if (root.replyAttachments.length >= 4) {
+            app.showToast("Comments can include up to 4 attachments");
+            return;
+        }
+        var key = media.infohash ||
+                  ((media.collection || "") + ":" + (media.path || ""));
+        if (!key)
+            return;
+        var list = root.replyAttachments.slice();
+        for (var i = 0; i < list.length; i++) {
+            if (list[i].infohash === key)
+                return;
+        }
+        list.push({
+            infohash: key,
+            name: media.name || "attachment",
+            preview: media
+        });
+        root.replyAttachments = list;
+    }
+
+    function startReplyAttachment() {
+        root.commentPickerActive = true;
+        if (root.mobilePlatform)
+            commentMediaAttachDialog.open();
+        else
+            commentAttachDialog.open();
+    }
+
+    function startReplySharedAttachment() {
+        commentSharedMediaDialog.open();
+    }
+
+    function submitReply() {
+        if (root.currentCommentId.length === 0)
+            return;
+        var hasText = root.replyDraft.trim().length > 0;
+        if (!hasText && root.replyAttachments.length === 0)
+            return;
+        var paths = [];
+        var names = [];
+        var mediaIhs = [];
+        for (var i = 0; i < root.replyAttachments.length; i++) {
+            var item = root.replyAttachments[i];
+            if (item.infohash)
+                mediaIhs.push(item.infohash);
+            else {
+                paths.push(item.path);
+                names.push(item.name);
+            }
+        }
+        if (paths.length > 0 || mediaIhs.length > 0) {
+            app.createCommentWithMedia(root.postId, root.currentCommentId,
+                                       root.replyDraft, paths, names, mediaIhs);
+        } else {
+            app.createComment(root.postId, root.currentCommentId, root.replyDraft);
+        }
         root.replyDraft = "";
+        root.replyAttachments = [];
         Qt.callLater(root.reload);
     }
 
@@ -222,6 +315,14 @@ Dialog {
                             font.pixelSize: 14
                             lineHeight: 1.3
                         }
+                        CommentMediaGrid {
+                            visible: (root.currentComment.media || []).length > 0
+                            Layout.fillWidth: true
+                            postId: root.postId
+                            commentId: root.currentComment.id || ""
+                            commentAuthorPk: root.currentComment.authorPk || ""
+                            items: root.currentComment.media || []
+                        }
                     }
 
                     Text {
@@ -320,14 +421,53 @@ Dialog {
                                         activationDescription: "Open this comment and its responses"
                                         onActivated: root.openResponse(responseCard.comment.id || "")
                                     }
+                                    CommentMediaGrid {
+                                        visible: (responseCard.comment.media || []).length > 0
+                                        Layout.fillWidth: true
+                                        postId: root.postId
+                                        commentId: responseCard.comment.id || ""
+                                        commentAuthorPk: responseCard.comment.authorPk || ""
+                                        items: responseCard.comment.media || []
+                                    }
                                 }
                             }
                         }
 
+                        CommentAttachmentChips {
+                            visible: root.replyAttachments.length > 0
+                            Layout.fillWidth: true
+                            attachments: root.replyAttachments
+                            onRemoveRequested: function(index) {
+                                root.removeReplyAttachment(index);
+                            }
+                        }
+                        Text {
+                            visible: root.replyAttachments.length > 0
+                            Layout.fillWidth: true
+                            text: "Attachments stay on your devices and are shared as commenter-owned Peeria media (not encrypted)."
+                            color: theme.textMuted
+                            font.pixelSize: 9
+                            wrapMode: Text.Wrap
+                        }
                         RowLayout {
                             Layout.fillWidth: true
                             Layout.topMargin: 4
                             spacing: 8
+                            AppButton {
+                                iconName: "plus"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Attach media to reply"
+                                onClicked: root.startReplyAttachment()
+                            }
+                            AppButton {
+                                text: "Shared"
+                                variant: "ghost"
+                                small: true
+                                keepText: true
+                                accessibleName: "Attach existing shared media to reply"
+                                onClicked: root.startReplySharedAttachment()
+                            }
                             AppTextField {
                                 id: replyField
                                 Layout.fillWidth: true
@@ -346,7 +486,8 @@ Dialog {
                                 text: "Reply"
                                 variant: "primary"
                                 small: true
-                                enabled: root.replyDraft.trim().length > 0
+                                enabled: root.replyDraft.trim().length > 0 ||
+                                         root.replyAttachments.length > 0
                                 accessibleName: "Post reply"
                                 onClicked: root.submitReply()
                             }
@@ -354,6 +495,36 @@ Dialog {
                     }
                 }
             }
+        }
+    }
+
+    MediaAttachDialog {
+        id: commentMediaAttachDialog
+        objectName: "threadCommentMediaAttachDialog"
+        onChooseFile: app.pickMediaFile("comment")
+        onTakePhoto: app.captureMediaPhoto("comment")
+    }
+
+    FileDialog {
+        id: commentAttachDialog
+        objectName: "threadCommentAttachDialog"
+        title: "Attach media to reply"
+        onAccepted: {
+            var raw = selectedFile.toString();
+            var path = raw.indexOf("file://") === 0
+                       ? decodeURIComponent(raw.substring(7)) : raw;
+            root.addReplyAttachment(path, "");
+            root.commentPickerActive = false;
+        }
+        onRejected: root.commentPickerActive = false
+    }
+
+    CommentSharedMediaDialog {
+        id: commentSharedMediaDialog
+        objectName: "threadCommentSharedMediaDialog"
+        items: app.sharedMedia
+        onMediaPicked: function(media) {
+            root.addSharedReplyMedia(media);
         }
     }
 
@@ -366,6 +537,18 @@ Dialog {
         function onPostOverlaysChanged() {
             if (root.opened)
                 root.reload();
+        }
+        function onMediaFilePicked(purpose, path, name) {
+            if (purpose === "comment" && root.opened && root.commentPickerActive) {
+                root.addReplyAttachment(path, name);
+                root.commentPickerActive = false;
+            }
+        }
+        function onMediaPickFailed(purpose, error) {
+            if (purpose === "comment" && root.opened && root.commentPickerActive) {
+                app.showToast(error);
+                root.commentPickerActive = false;
+            }
         }
     }
 }

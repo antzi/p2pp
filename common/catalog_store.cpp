@@ -1381,6 +1381,82 @@ bool CatalogStore::latestEntryOfKind(const std::string &author,
     return false;
 }
 
+bool CatalogStore::validateCommentMediaReferences(
+    const std::vector<FeedMediaRef> &media, bool require_known,
+    std::string &error) const
+{
+    error.clear();
+    if (media.size() > kMaxCommentMediaRefs) {
+        error = "comment has too many media attachments";
+        return false;
+    }
+    uint64_t claimed_total = 0;
+    for (const FeedMediaRef &m : media) {
+        if (!isHex(m.collection, 64) || !isSafeCollectionPath(m.path) ||
+            m.name.empty() || m.name.size() > 512 || m.kind.size() > 32 ||
+            m.mime.empty() || !isValidMimeString(m.mime)) {
+            error = "invalid comment attachment reference";
+            return false;
+        }
+        if (m.kind != "image" && m.kind != "video" && m.kind != "audio" &&
+            m.kind != "text" && m.kind != "file") {
+            error = "comment attachment has unsupported kind metadata";
+            return false;
+        }
+        if (m.size > kMaxCommentMediaFileBytes) {
+            error = "comment attachment is too large";
+            return false;
+        }
+        if (m.size > kMaxCommentMediaTotalBytes - claimed_total) {
+            error = "comment attachments exceed total size limit";
+            return false;
+        }
+        claimed_total += m.size;
+    }
+    uint64_t actual_total = 0;
+    for (const FeedMediaRef &m : media) {
+        bool exists = false;
+        std::string lerr;
+        if (!hasCollection(m.collection, exists, lerr))
+            return false;
+        if (!exists) {
+            if (require_known) {
+                error = "comment attachment collection not found locally";
+                return false;
+            }
+            continue;
+        }
+        CollectionManifest manifest;
+        if (!getCollection(m.collection, manifest, lerr))
+            return false;
+        const CollectionFile *file = nullptr;
+        for (const CollectionFile &f : manifest.files) {
+            if (f.path == m.path) {
+                file = &f;
+                break;
+            }
+        }
+        if (!file) {
+            error = "comment attachment path not found in collection";
+            return false;
+        }
+        if (file->size > kMaxCommentMediaFileBytes) {
+            error = "comment attachment is too large";
+            return false;
+        }
+        if (m.size != 0 && m.size != file->size) {
+            error = "comment attachment size does not match collection";
+            return false;
+        }
+        if (file->size > kMaxCommentMediaTotalBytes - actual_total) {
+            error = "comment attachments exceed total size limit";
+            return false;
+        }
+        actual_total += file->size;
+    }
+    return true;
+}
+
 bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
                                    PostActivity *parsed, bool &inserted,
                                    std::string &error)
@@ -1395,6 +1471,9 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
     if (!parsePostActivityJson(raw, activity, error))
         return false;
     if (!verifyPostActivity(activity, now, 300, error))
+        return false;
+    if (activity.kind == "comment" &&
+        !validateCommentMediaReferences(activity.media, false, error))
         return false;
     std::lock_guard<std::mutex> lock(m_mutex);
     if (activity.kind == "comment" &&

@@ -21,7 +21,8 @@ comment threads, and use a dedicated AI chat in Messages.
   explicit consent before any content leaves the device.
 - **Explicit context only.** Users attach a post, comment thread, selected
   messages or a contact. No implicit global access, and never include root keys,
-  recovery material or unrelated contacts/messages.
+  recovery material or unrelated contacts/messages. Comment attachment bytes
+  are never sent to a provider automatically.
 - **No silent publishing.** AI output is clearly labeled and requires user
   review/confirmation before becoming a comment, message or post. Network output
   is marked AI-assisted.

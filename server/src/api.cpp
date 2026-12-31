@@ -3217,6 +3217,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         const std::string post_id = cbody.getString("post_id", "");
         const std::string parent_id = cbody.getString("parent_id", "");
         const std::string text = cbody.getString("text", "");
+        if (text.size() > peeria::catalog::kMaxCommentTextBytes)
+            return jsonError(400, "comment text is too long");
         std::vector<peeria::catalog::FeedMediaRef> media;
         if (const Value *mv = cbody.get("media")) {
             if (!mv->isArray())
@@ -3228,7 +3230,8 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 ref.collection = lower(item.getString("collection", ""));
                 ref.path = item.getString("path", "");
                 ref.name = item.getString("name", "");
-                ref.size = static_cast<uint64_t>(item.getInt("size", 0));
+                ref.size = static_cast<uint64_t>(std::max<long long>(
+                    0, item.getInt("size", 0)));
                 ref.mime = item.getString("mime", "application/octet-stream");
                 ref.kind = item.getString("kind", "file");
                 if (!peeria::catalog::isHex(ref.collection, 64) ||
@@ -3237,11 +3240,114 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 media.push_back(std::move(ref));
             }
         }
+        if (const Value *pv = cbody.get("media_paths")) {
+            if (!pv->isArray())
+                return jsonError(400, "media_paths must be an array");
+            struct PendingPath {
+                std::string path;
+                std::string name;
+                std::string mime;
+                std::string kind;
+                uint64_t size = 0;
+            };
+            std::vector<PendingPath> inputs;
+            uint64_t total = 0;
+            for (const Value &item : pv->array) {
+                std::string path, name;
+                if (item.isString()) {
+                    path = item.string;
+                } else if (item.isObject()) {
+                    path = item.getString("path", "");
+                    name = item.getString("name", "");
+                } else {
+                    return jsonError(400, "media_paths entries must be file paths or {path,name} objects");
+                }
+                if (path.empty())
+                    return jsonError(400, "media path must not be empty");
+                if (name.empty()) {
+                    const size_t slash = path.find_last_of('/');
+                    name = slash == std::string::npos ? path : path.substr(slash + 1);
+                }
+                name = sanitizeName(name);
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec))
+                    return jsonError(400, "media file not found on server: " + path);
+                const uint64_t size =
+                    static_cast<uint64_t>(std::filesystem::file_size(path, ec));
+                if (ec)
+                    return jsonError(400, "cannot read media file: " + path);
+                if (size > peeria::catalog::kMaxCommentMediaFileBytes ||
+                    size > peeria::catalog::kMaxCommentMediaTotalBytes - total)
+                    return jsonError(400, "comment attachments are too large");
+                total += size;
+                inputs.push_back({path, name, mediaMime(name), mediaKind(name), size});
+            }
+            if (media.size() + inputs.size() >
+                peeria::catalog::kMaxCommentMediaRefs)
+                return jsonError(400, "too many comment attachments (max 4)");
+            if (!inputs.empty()) {
+                std::vector<peeria::catalog::ContentFileSource> sources;
+                std::set<std::string> usedPaths;
+                for (const PendingPath &in : inputs) {
+                    const std::string safe = sanitizeName(in.name);
+                    std::string colPath = "media/" + safe;
+                    int suffix = 2;
+                    while (!usedPaths.insert(colPath).second)
+                        colPath = "media/" + std::to_string(suffix++) + "-" + safe;
+                    peeria::catalog::ContentFileSource src;
+                    src.path = colPath;
+                    src.source_path = in.path;
+                    src.mime = in.mime;
+                    src.kind = in.kind;
+                    sources.push_back(std::move(src));
+                }
+                std::string collection_response, collection_error;
+                if (!node.publishCatalogCollectionLocal(
+                        sources.size() == 1 ? inputs[0].name
+                                            : std::string("Comment attachments"),
+                        sources, collection_response, collection_error))
+                    return jsonError(400, collection_error);
+                Value parsed;
+                if (!peeria::json::parse(collection_response, parsed) ||
+                    !parsed.isObject())
+                    return jsonError(500, "invalid catalog collection response");
+                const std::string collection_id = parsed.getString("id", "");
+                if (!peeria::catalog::isHex(collection_id, 64))
+                    return jsonError(500, "invalid catalog collection id");
+                for (size_t i = 0; i < inputs.size() && i < sources.size(); ++i) {
+                    peeria::catalog::FeedMediaRef ref;
+                    ref.collection = collection_id;
+                    ref.path = sources[i].path;
+                    ref.name = inputs[i].name;
+                    ref.size = inputs[i].size;
+                    ref.mime = inputs[i].mime;
+                    ref.kind = inputs[i].kind;
+                    media.push_back(std::move(ref));
+                }
+            }
+        }
+        if (media.size() > peeria::catalog::kMaxCommentMediaRefs)
+            return jsonError(400, "too many comment attachments (max 4)");
         if (text.empty() && media.empty())
             return jsonError(400, "comment text or media is required");
         std::string response, err;
         if (!node.publishCatalogComment(post_id, parent_id, text, media,
                                         response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+    if (path == "/api/catalog/comments/attachment/fetch" && method == "POST") {
+        Value abody;
+        std::string aparse_error;
+        if (!parseJsonBody(req, abody, aparse_error))
+            return jsonError(400, aparse_error);
+        const std::string post_id = abody.getString("post_id", "");
+        const std::string activity_id = abody.getString("activity_id", "");
+        const std::string collection = abody.getString("collection", "");
+        const std::string path = abody.getString("path", "");
+        std::string response, err;
+        if (!node.fetchCommentAttachment(post_id, activity_id, collection, path,
+                                         response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

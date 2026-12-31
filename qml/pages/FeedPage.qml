@@ -19,6 +19,7 @@ Item {
     property bool attachPanelOpen: false
     property bool onboardingDismissed: false
     property bool composerOpen: false
+    property var commentAttachTarget: null
     property bool liveMode: false
     property string liveMediaKind: "video"
     property string liveAudience: "anyone"
@@ -1440,6 +1441,7 @@ Item {
                 property string commentDraft: ""
                 property string replyTargetId: ""
                 property string replyTargetName: ""
+                property var commentAttachments: []
                 Connections {
                     target: root
                     function onInsertCommentDraft(postId, text) {
@@ -1450,11 +1452,88 @@ Item {
                         Qt.callLater(function() { commentInput.forceActiveFocus(); });
                     }
                 }
-                function submitComment() {
-                    if (commentDraft.trim().length === 0)
+                function addCommentAttachment(path, name) {
+                    if (!path || path.length === 0)
                         return;
-                    app.createComment(model.postId, replyTargetId, commentDraft);
+                    if (postCard.commentAttachments.length >= 4) {
+                        app.showToast("Comments can include up to 4 attachments");
+                        return;
+                    }
+                    var list = postCard.commentAttachments.slice();
+                    for (var i = 0; i < list.length; i++) {
+                        if (list[i].path === path)
+                            return;
+                    }
+                    list.push({
+                        path: path,
+                        name: (name && name.length > 0) ? name : root.fileNameFromPath(path)
+                    });
+                    postCard.commentAttachments = list;
+                }
+                function removeCommentAttachment(index) {
+                    var list = postCard.commentAttachments.slice();
+                    list.splice(index, 1);
+                    postCard.commentAttachments = list;
+                }
+                function addSharedCommentMedia(media) {
+                    if (!media)
+                        return;
+                    if (postCard.commentAttachments.length >= 4) {
+                        app.showToast("Comments can include up to 4 attachments");
+                        return;
+                    }
+                    var key = media.infohash ||
+                              ((media.collection || "") + ":" + (media.path || ""));
+                    if (!key)
+                        return;
+                    var list = postCard.commentAttachments.slice();
+                    for (var i = 0; i < list.length; i++) {
+                        if (list[i].infohash === key)
+                            return;
+                    }
+                    list.push({
+                        infohash: key,
+                        name: media.name || "attachment",
+                        preview: media
+                    });
+                    postCard.commentAttachments = list;
+                }
+                function startCommentAttachment() {
+                    root.commentAttachTarget = postCard;
+                    if (root.mobilePlatform)
+                        root.commentMediaAttachDialog.open();
+                    else
+                        root.commentAttachDialog.open();
+                }
+                function startCommentSharedAttachment() {
+                    root.commentAttachTarget = postCard;
+                    root.commentSharedMediaDialog.open();
+                }
+                function submitComment() {
+                    var hasText = commentDraft.trim().length > 0;
+                    if (!hasText && postCard.commentAttachments.length === 0)
+                        return;
+                    var paths = [];
+                    var names = [];
+                    var mediaIhs = [];
+                    for (var i = 0; i < postCard.commentAttachments.length; i++) {
+                        var item = postCard.commentAttachments[i];
+                        if (item.infohash)
+                            mediaIhs.push(item.infohash);
+                        else {
+                            paths.push(item.path);
+                            names.push(item.name);
+                        }
+                    }
+                    if (paths.length > 0 || mediaIhs.length > 0) {
+                        app.createCommentWithMedia(model.postId, replyTargetId,
+                                                   commentDraft, paths, names,
+                                                   mediaIhs);
+                    } else {
+                        app.createComment(model.postId, replyTargetId, commentDraft);
+                    }
                     commentDraft = "";
+                    postCard.commentAttachments = [];
                     replyTargetId = "";
                     replyTargetName = "";
                 }
@@ -2343,6 +2422,14 @@ Item {
                                             onActivated: root.openCommentThread(postCard.postId,
                                                                                  modelData.id || "")
                                         }
+                                        CommentMediaGrid {
+                                            visible: (modelData.media || []).length > 0
+                                            Layout.fillWidth: true
+                                            postId: postCard.postId
+                                            commentId: modelData.id || ""
+                                            commentAuthorPk: modelData.authorPk || ""
+                                            items: modelData.media || []
+                                        }
                                     }
                                 }
                             }
@@ -2354,9 +2441,40 @@ Item {
                                 color: theme.accent
                                 font.pixelSize: 10
                             }
+                            CommentAttachmentChips {
+                                visible: postCard.commentAttachments.length > 0
+                                Layout.fillWidth: true
+                                attachments: postCard.commentAttachments
+                                onRemoveRequested: function(index) {
+                                    postCard.removeCommentAttachment(index);
+                                }
+                            }
+                            Text {
+                                visible: postCard.commentAttachments.length > 0
+                                Layout.fillWidth: true
+                                text: "Attachments stay on your devices and are shared as commenter-owned Peeria media (not encrypted)."
+                                color: theme.textMuted
+                                font.pixelSize: 9
+                                wrapMode: Text.Wrap
+                            }
                             RowLayout {
                                 Layout.fillWidth: true
                                 spacing: 8
+                                AppButton {
+                                    iconName: "plus"
+                                    variant: "ghost"
+                                    small: true
+                                    accessibleName: "Attach media to comment"
+                                    onClicked: postCard.startCommentAttachment()
+                                }
+                                AppButton {
+                                    text: "Shared"
+                                    variant: "ghost"
+                                    small: true
+                                    keepText: true
+                                    accessibleName: "Attach existing shared media to comment"
+                                    onClicked: postCard.startCommentSharedAttachment()
+                                }
                                 AppTextField {
                                     id: commentInput
                                     Layout.fillWidth: true
@@ -2375,7 +2493,8 @@ Item {
                                     text: "Post"
                                     variant: "primary"
                                     small: true
-                                    enabled: postCard.commentDraft.trim().length > 0
+                                    enabled: postCard.commentDraft.trim().length > 0 ||
+                                             postCard.commentAttachments.length > 0
                                     accessibleName: "Post comment"
                                     onClicked: postCard.submitComment()
                                 }
@@ -2555,6 +2674,42 @@ Item {
         onAccepted: {
             var path = root.urlToPath(selectedFile);
             root.addLocalAttachment(path, root.fileNameFromPath(path));
+        }
+    }
+
+    MediaAttachDialog {
+        id: commentMediaAttachDialog
+        objectName: "commentMediaAttachDialog"
+        onChooseFile: app.pickMediaFile("comment")
+        onTakePhoto: app.captureMediaPhoto("comment")
+    }
+
+    FileDialog {
+        id: commentAttachDialog
+        objectName: "commentAttachDialog"
+        title: "Attach media to comment"
+        onAccepted: {
+            var path = root.urlToPath(selectedFile);
+            if (root.commentAttachTarget)
+                root.commentAttachTarget.addCommentAttachment(
+                    path, root.fileNameFromPath(path));
+            root.commentAttachTarget = null;
+        }
+        onRejected: root.commentAttachTarget = null
+    }
+
+    CommentSharedMediaDialog {
+        id: commentSharedMediaDialog
+        objectName: "feedCommentSharedMediaDialog"
+        items: app.sharedMedia
+        onMediaPicked: function(media) {
+            if (root.commentAttachTarget)
+                root.commentAttachTarget.addSharedCommentMedia(media);
+            root.commentAttachTarget = null;
+        }
+        onClosed: {
+            if (!visible)
+                root.commentAttachTarget = null;
         }
     }
 
@@ -2867,12 +3022,22 @@ Item {
             root.composerOpen = false;
         }
         function onMediaFilePicked(purpose, path, name) {
-            if (purpose === "post")
+            if (purpose === "post") {
                 root.addLocalAttachment(path, name);
+            } else if (purpose === "comment" && root.commentAttachTarget &&
+                       !postDetailDialog.opened && !commentThreadDialog.opened) {
+                root.commentAttachTarget.addCommentAttachment(path, name);
+                root.commentAttachTarget = null;
+            }
         }
         function onMediaPickFailed(purpose, error) {
             if (purpose === "post")
                 app.showToast(error);
+            else if (purpose === "comment" &&
+                     !postDetailDialog.opened && !commentThreadDialog.opened) {
+                app.showToast(error);
+                root.commentAttachTarget = null;
+            }
         }
     }
 }

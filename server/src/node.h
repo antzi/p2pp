@@ -11,6 +11,7 @@
 #include <utility>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -278,8 +279,17 @@ public:
         std::string &response_json, std::string &error);
     bool catalogCommentsJson(const std::string &post_id, size_t limit,
                              std::string &response_json, std::string &error);
+    bool fetchCommentAttachment(const std::string &post_id,
+                                const std::string &activity_id,
+                                const std::string &collection,
+                                const std::string &path,
+                                std::string &response_json,
+                                std::string &error);
     bool catalogPostActivityJson(const std::string &post_id, size_t limit,
                                  std::string &response_json, std::string &error);
+    void appendCommentMediaInfoJson(
+        std::ostringstream &out,
+        const std::vector<const peeria::catalog::StoredPostActivity *> &comments);
     std::string catalogPostPeerReviewJson(const std::string &post_id);
     bool catalogPostOverlayJson(const std::string &post_id,
                                 std::string &response_json, std::string &error);

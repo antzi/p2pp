@@ -262,9 +262,19 @@ public:
     Q_INVOKABLE void createComment(const QString &postId,
                                    const QString &parentId,
                                    const QString &text);
+    Q_INVOKABLE void createCommentWithMedia(const QString &postId,
+                                            const QString &parentId,
+                                            const QString &text,
+                                            const QStringList &paths,
+                                            const QStringList &names,
+                                            const QStringList &attachMediaInfohashes);
     Q_INVOKABLE void assessPost(const QString &postId,
                                 const QString &assessment, bool remove);
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);
+    Q_INVOKABLE void fetchCommentAttachment(const QString &postId,
+                                            const QString &commentId,
+                                            const QString &collection,
+                                            const QString &path);
     Q_INVOKABLE void openLocalPath(const QString &path);
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path, const QString &name) const;
     Q_INVOKABLE QString videoPosterUrl(const QString &source);

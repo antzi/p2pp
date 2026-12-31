@@ -119,6 +119,87 @@ def main() -> int:
         reply_id = reply.get("id", "")
         check(status == 200 and len(reply_id) == 64,
               "Bob publishes a threaded reply")
+        # Commenter-owned attachment: Bob publishes the collection on his own
+        # node and references it in a signed comment. Alice (post author) must
+        # not auto-fetch the bytes; she fetches them only on explicit request.
+        comment_asset = root / "bob-comment-attachment.png"
+        comment_asset.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 300)
+        status, made_comment_media = bob.post("/api/catalog/collections/local", {
+            "title": "Bob comment attachment",
+            "files": [{
+                "path": str(comment_asset),
+                "collection_path": "media/bob-comment-attachment.png",
+                "mime": "image/png",
+                "kind": "image",
+            }],
+        })
+        comment_collection_id = made_comment_media.get("id", "")
+        check(status == 200 and len(comment_collection_id) == 64,
+              "commenter Bob publishes his own attachment collection")
+        comment_media_ref = {
+            "collection": comment_collection_id,
+            "path": "media/bob-comment-attachment.png",
+            "name": "bob-comment-attachment.png",
+            "size": comment_asset.stat().st_size,
+            "mime": "image/png",
+            "kind": "image",
+        }
+        status, media_comment = bob.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "Bob's attachment comment",
+            "media": [comment_media_ref],
+        })
+        media_comment_id = media_comment.get("id", "")
+        check(status == 200 and len(media_comment_id) == 64,
+              "Bob publishes a signed comment with an attachment ref")
+
+        def alice_has_media_comment():
+            data = alice.get("/api/catalog/comments?post_id=" + post_id)[1]
+            return next((c for c in data.get("comments", [])
+                         if c.get("id") == media_comment_id and
+                         c.get("media")), None)
+
+        wait_until(alice_has_media_comment, timeout=25,
+                   description="author receives comment attachment ref")
+        check(True, "post author receives the bounded comment attachment reference")
+
+        status, pre_info = alice.get(
+            "/api/catalog/collections/" + comment_collection_id)
+        pre_complete = bool(status == 200 and
+                            pre_info.get("blocks_known") and
+                            pre_info.get("blocks_present", 0) >=
+                            pre_info.get("block_count", 1))
+        check(status in (200, 400, 404) and not pre_complete,
+              "post author does not auto-fetch commenter-owned attachment blocks")
+
+        fetched = None
+        for _ in range(30):
+            status, attempt = alice.post(
+                "/api/catalog/comments/attachment/fetch", {
+                    "post_id": post_id,
+                    "activity_id": media_comment_id,
+                    "collection": comment_collection_id,
+                    "path": "media/bob-comment-attachment.png",
+                })
+            if status == 200 and attempt.get("ok") and not attempt.get("metadata_requested"):
+                fetched = attempt
+                break
+            time.sleep(0.4)
+        check(fetched is not None,
+              "explicit attachment request discovers the commenter collection manifest")
+
+        def alice_has_comment_attachment():
+            info = alice.get("/api/catalog/collections/" + comment_collection_id)[1]
+            return info if (info.get("blocks_known") and
+                            info.get("blocks_present", 0) >=
+                            info.get("block_count", 1)) else None
+
+        wait_until(alice_has_comment_attachment, timeout=30,
+                   description="explicit fetch retrieves comment attachment blocks from Bob")
+        media_data = alice.get("/api/catalog/comments?post_id=" + post_id)[1]
+        media_info = (media_data.get("media_info") or {}).get(
+            comment_collection_id + ":media/bob-comment-attachment.png", {})
+        check(media_info.get("available") is True,
+              "explicitly loaded comment attachment is available on the post author")
         status, reaction = bob.post("/api/catalog/reactions", {
             "post_id": post_id, "reaction": "👍"})
         check(status == 200 and reaction.get("kind") == "reaction",

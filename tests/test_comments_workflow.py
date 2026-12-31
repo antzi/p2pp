@@ -122,6 +122,108 @@ def main() -> int:
         status, _ = primary.post("/api/catalog/comments", {
             "post_id": post_id, "parent_id": "bad-parent", "text": "bad"})
         check(status == 400, "comment rejects invalid parent_id")
+        status, _ = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "x" * 17000})
+        check(status == 400, "comment rejects text above the 16 KiB limit")
+
+        # Commenter-owned attachment collections, bounded signed comment refs,
+        # media-only comments and explicit attachment fetch API.
+        asset = root / "comment-photo.png"
+        asset.write_bytes(b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 256)
+        status, made = primary.post("/api/catalog/collections/local", {
+            "title": "Comment photo",
+            "files": [{
+                "path": str(asset),
+                "collection_path": "media/comment-photo.png",
+                "mime": "image/png",
+                "kind": "image",
+            }],
+        })
+        collection_id = made.get("id", "")
+        check(status == 200 and len(collection_id) == 64,
+              "commenter publishes an attachment collection locally")
+        media_ref = {
+            "collection": collection_id,
+            "path": "media/comment-photo.png",
+            "name": "comment-photo.png",
+            "size": asset.stat().st_size,
+            "mime": "image/png",
+            "kind": "image",
+        }
+        status, media_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "", "media": [media_ref],
+        })
+        media_comment_id = media_comment.get("id", "")
+        check(status == 200 and len(media_comment_id) == 64,
+              "comment accepts a media-only comment with a known collection ref")
+        status, media_data = primary.get(
+            "/api/catalog/comments?post_id=" + post_id)
+        media_row = next((c for c in media_data.get("comments", [])
+                          if c.get("id") == media_comment_id), {})
+        media_key = collection_id + ":media/comment-photo.png"
+        media_info = (media_data.get("media_info") or {}).get(media_key, {})
+        check(media_row.get("media") and
+              len(media_row["media"]) == 1 and
+              media_row["media"][0].get("collection") == collection_id and
+              media_info.get("available") is True and
+              media_info.get("kind") == "image",
+              "comment media refs survive signing and expose attachment status")
+        status, fetched = primary.post(
+            "/api/catalog/comments/attachment/fetch", {
+                "post_id": post_id,
+                "activity_id": media_comment_id,
+                "collection": collection_id,
+                "path": "media/comment-photo.png",
+            })
+        check(status == 200 and fetched.get("ok") is True,
+              "explicit comment attachment fetch endpoint serves the commenter collection")
+
+        status, bad = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "too many",
+            "media": [media_ref] * 5,
+        })
+        check(status == 400 and "too many" in bad.get("error", "").lower(),
+              "comment rejects more than 4 attachment references")
+        status, bad = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "unknown collection",
+            "media": [dict(media_ref, collection="a" * 64)],
+        })
+        check(status == 400 and "collection" in bad.get("error", "").lower(),
+              "comment rejects an attachment collection not held locally")
+        status, bad = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "mismatched size",
+            "media": [dict(media_ref, size=1)],
+        })
+        check(status == 400 and "size" in bad.get("error", "").lower(),
+              "comment rejects attachment metadata that does not match the collection")
+
+        path_asset = root / "comment-path.jpg"
+        path_asset.write_bytes(bytes(range(256)) * 64)
+        status, path_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "shared file attachment",
+            "media_paths": [str(path_asset)],
+        })
+        path_activity = path_comment.get("activity") or {}
+        check(status == 200 and len(path_activity.get("media") or []) == 1 and
+              path_activity["media"][0].get("kind") == "image",
+              "comment media_paths publishes a commenter-owned collection and ref")
+        status, path_collection = primary.get(
+            "/api/catalog/collections/" +
+            (path_activity.get("media") or [{}])[0].get("collection", ""))
+        check(status == 200 and
+              (path_collection.get("collection") or {}).get("author") ==
+              primary.state()["identity_pk"],
+              "comment attachment collection is authored by the commenter")
+
+        too_big = root / "comment-too-big.bin"
+        with open(too_big, "wb") as fh:
+            fh.truncate(26 * 1024 * 1024)
+        status, bad = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "too big",
+            "media_paths": [str(too_big)],
+        })
+        check(status == 400 and "large" in bad.get("error", "").lower(),
+              "comment rejects attachments above the 25 MiB limit")
 
         # Pair a delegated device and verify comments sync over catalog sync.
         env = os.environ.copy()
@@ -148,6 +250,16 @@ def main() -> int:
         wait_until(device_has_comments, timeout=35,
                    description="delegated device syncs comments via catalog protocol")
         check(True, "delegated device receives synced comments and reply threading")
+
+        def device_has_media_comment():
+            status, d = device.get("/api/catalog/comments?post_id=" + post_id)
+            row = next((c for c in d.get("comments", [])
+                        if c.get("id") == media_comment_id), {})
+            return row if row.get("media") else None
+
+        wait_until(device_has_media_comment, timeout=35,
+                   description="delegated device syncs comment attachment refs")
+        check(True, "delegated device receives comment attachment references")
 
         status, delegated_comment = device.post("/api/catalog/comments", {
             "post_id": post_id, "parent_id": reply_id,

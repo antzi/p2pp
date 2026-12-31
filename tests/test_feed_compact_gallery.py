@@ -273,6 +273,58 @@ def main() -> int:
           "posters->posterPathForFile(path)" in controller_cpp and
           "buildPostShareCardImage(info, post, m_posters)" in controller_cpp,
           "shared post card reuses cached video posters as preview images")
+
+    comment_grid = read("qml/components/CommentMediaGrid.qml")
+    comment_chips = read("qml/components/CommentAttachmentChips.qml")
+    web_ui = read("server/web/index.html")
+    check("objectName: \"commentMediaGrid\"" in comment_grid and
+          "app.fetchCommentAttachment(" in comment_grid and
+          "MediaGalleryViewer" in comment_grid and
+          "isActiveMime" in comment_grid and
+          "Load attachment" in comment_grid and
+          "CommentMediaGrid {" in feed and
+          "CommentMediaGrid {" in detail and
+          "CommentMediaGrid {" in thread,
+          "comment attachments render in feed/post detail/thread views with explicit load and safe active-content handling")
+    check("CommentAttachmentChips {" in feed and
+          "CommentAttachmentChips {" in detail and
+          "CommentAttachmentChips {" in thread and
+          "createCommentWithMedia" in app_h and
+          "void AppController::createCommentWithMedia(" in app_cpp and
+          "publishLocalMediaFiles(catalog, paths, names" in app_cpp and
+          "fetchCommentAttachment" in app_h and
+          "void AppController::fetchCommentAttachment(" in app_cpp and
+          "validateCommentMediaReferences" in app_cpp and
+          "purpose == QLatin1String(\"comment\") ? 4" in controller_cpp and
+          "commentMediaAttachDialog" in feed and
+          "commentAttachDialog" in feed and
+          "commentMediaAttachDialog" in detail and
+          "commentAttachDialog" in detail and
+          "commentMediaAttachDialog" in thread and
+          "commentAttachDialog" in thread and
+          "Attachments stay on your devices" in feed and
+          "not encrypted" in feed and
+          "not encrypted" in detail and
+          "not encrypted" in thread and
+          "Remove comment attachment" in comment_chips and
+          "CommentSharedMediaDialog {" in feed and
+          "CommentSharedMediaDialog {" in detail and
+          "CommentSharedMediaDialog {" in thread and
+          "addSharedCommentMedia" in feed and
+          "attachMediaInfohashes" in app_h,
+          "comment composer media chips, local/shared picker and media publication are wired on desktop and Android")
+    check("resolveMedia(\n                            QString::fromStdString(m.collection),\n                            QString::fromStdString(m.path),\n                            QString::fromStdString(m.name), m.size,\n                            QString::fromStdString(m.mime),\n                            QString::fromStdString(m.kind), false, false, false)" in controller_cpp and
+          "comment attachments are never auto-fetched on feed refresh" not in controller_cpp,
+          "desktop feed refresh resolves comment attachments without auto-fetch or shared-media pollution")
+    check("catalogActivityMediaData" in web_ui and
+          "renderCommentMedia(c," in web_ui and
+          "catalog-comment-fetch" in web_ui and
+          "media_paths" in web_ui and
+          "comment-media-input-" in web_ui and
+          "/api/catalog/comments/attachment/fetch" in web_ui and
+          "commentMimeIsActive" in web_ui and
+          "Load attachment" in web_ui,
+          "Node Web UI renders comment attachments manually and posts bounded media_paths")
     print("test_feed_compact_gallery: all checks passed")
     return 0
 

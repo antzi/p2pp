@@ -1887,6 +1887,12 @@ bool CatalogClient::publishComment(const std::string &post_id,
         error = "comment text or media is required";
         return false;
     }
+    if (media.size() > kMaxCommentMediaRefs) {
+        error = "comment has too many media attachments";
+        return false;
+    }
+    if (!m_store->validateCommentMediaReferences(media, true, error))
+        return false;
     FeedEntry target;
     if (!m_store->getEntryById(pid, target, error)) {
         error = "post not found locally; sync the post before commenting";

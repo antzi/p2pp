@@ -726,6 +726,12 @@ bool Node::publishCatalogComment(
         error = "catalog store unavailable";
         return false;
     }
+    if (media.size() > cat::kMaxCommentMediaRefs) {
+        error = "comment has too many media attachments";
+        return false;
+    }
+    if (!m_catalog->validateCommentMediaReferences(media, true, error))
+        return false;
     cat::FeedEntry target;
     if (!m_catalog->getEntryById(pid, target, error)) {
         error = "post not found locally; sync the post before commenting";
@@ -1544,6 +1550,149 @@ bool Node::catalogFeedJson(size_t limit, uint64_t before_ts,
     return true;
 }
 
+void Node::appendCommentMediaInfoJson(
+    std::ostringstream &out,
+    const std::vector<const cat::StoredPostActivity *> &comments)
+{
+    out << "{";
+    bool first = true;
+    std::set<std::string> seen;
+    for (const cat::StoredPostActivity *record : comments) {
+        if (!record)
+            continue;
+        for (const cat::FeedMediaRef &m : record->activity.media) {
+            const std::string key = m.collection + ":" + m.path;
+            if (!seen.insert(key).second)
+                continue;
+            if (!first)
+                out << ",";
+            first = false;
+            bool available = false;
+            uint64_t size = m.size;
+            std::string mime = m.mime;
+            std::string local_path;
+            std::string cerr;
+            bool known = false;
+            uint64_t blocks_present = 0;
+            uint64_t block_count = 0;
+            cat::CollectionManifest manifest;
+            if (m_catalog && m_catalog->getCollection(m.collection, manifest, cerr)) {
+                known = true;
+                bool hashes = false;
+                if (m_catalog->hasCollectionBlockHashes(m.collection, hashes, cerr) &&
+                    hashes) {
+                    block_count = manifest.block_size > 0
+                        ? (manifest.total_size + manifest.block_size - 1) /
+                              manifest.block_size
+                        : 0;
+                    m_catalog->countPresentBlocks(m.collection, blocks_present, cerr);
+                }
+                for (const cat::CollectionFile &f : manifest.files) {
+                    if (f.path == m.path) {
+                        if (f.size > 0)
+                            size = f.size;
+                        if (!f.mime.empty())
+                            mime = f.mime;
+                        break;
+                    }
+                }
+                if (catalogCollectionFileInfo(m.collection, m.path, local_path,
+                                              mime, size, cerr))
+                    available = true;
+            }
+            double progress = available
+                ? 1.0
+                : (block_count > 0
+                       ? static_cast<double>(blocks_present) /
+                             static_cast<double>(block_count)
+                       : 0.0);
+            out << quote(key) << ":{\"collection\":" << quote(m.collection)
+                << ",\"path\":" << quote(m.path)
+                << ",\"kind\":" << quote(m.kind)
+                << ",\"mime\":" << quote(mime)
+                << ",\"size\":" << size
+                << ",\"known\":" << (known ? "true" : "false")
+                << ",\"available\":" << (available ? "true" : "false")
+                << ",\"progress\":" << progress << "}";
+        }
+    }
+    out << "}";
+}
+
+bool Node::fetchCommentAttachment(const std::string &post_id,
+                                  const std::string &activity_id,
+                                  const std::string &collection,
+                                  const std::string &path,
+                                  std::string &response_json,
+                                  std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    const std::string cid = lower(activity_id);
+    const std::string coll = lower(collection);
+    if (!cat::isHex(pid, 64) || !cat::isHex(cid, 64) ||
+        !cat::isHex(coll, 64) || path.empty()) {
+        error = "invalid comment attachment reference";
+        return false;
+    }
+    std::vector<cat::StoredPostActivity> records;
+    if (!m_catalog->listPostActivity(pid, 2048, records, error))
+        return false;
+    const cat::StoredPostActivity *found = nullptr;
+    for (const cat::StoredPostActivity &record : records) {
+        if (record.activity.kind == "comment" && record.activity.id == cid) {
+            found = &record;
+            break;
+        }
+    }
+    if (!found) {
+        error = "comment is not available";
+        return false;
+    }
+    const cat::PostActivity &activity = found->activity;
+    const cat::FeedMediaRef *ref = nullptr;
+    for (const cat::FeedMediaRef &m : activity.media) {
+        if (m.collection == coll && m.path == path) {
+            ref = &m;
+            break;
+        }
+    }
+    if (!ref) {
+        error = "comment attachment reference not found";
+        return false;
+    }
+    if (!m_catalog->validateCommentMediaReferences({*ref}, false, error))
+        return false;
+    cat::CollectionManifest manifest;
+    std::string lerr;
+    if (!m_catalog->getCollection(coll, manifest, lerr)) {
+        bool requested = false;
+        if (cat::isHex(activity.author, 64))
+            requested = requestCatalogCollectionMessage(activity.author, coll,
+                                                        false) || requested;
+        cat::FeedEntry post;
+        std::string perr;
+        if (m_catalog->getEntryById(pid, post, perr) &&
+            cat::isHex(post.author, 64) && post.author != activity.author)
+            requested = requestCatalogCollectionMessage(post.author, coll,
+                                                        false) || requested;
+        if (!requested) {
+            error = "comment attachment author is not reachable for metadata";
+            return false;
+        }
+        response_json = "{\"ok\":true,\"metadata_requested\":true,\"collection\":" +
+                        quote(coll) + ",\"activity_id\":" + quote(cid) + "}\n";
+        return true;
+    }
+    if (!m_catalog->validateCommentMediaReferences({*ref}, true, error))
+        return false;
+    return fetchCatalogCollectionContent(coll, {path}, response_json, error);
+}
+
 bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
                                    std::string &response_json,
                                    std::string &error)
@@ -1565,6 +1714,7 @@ bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
     std::vector<cat::StoredPostActivity> records;
     if (!m_catalog->listPostActivity(pid, limit, records, error))
         return false;
+    std::vector<const cat::StoredPostActivity *> comments;
     std::ostringstream out;
     out << "{\"ok\":true,\"post_id\":" << quote(pid)
         << ",\"records\":[";
@@ -1573,11 +1723,15 @@ bool Node::catalogPostActivityJson(const std::string &post_id, size_t limit,
         if (record.activity.kind == "comment" &&
             peerIsBlocked(record.activity.author))
             continue;
+        if (record.activity.kind == "comment")
+            comments.push_back(&record);
         if (!first) out << ",";
         first = false;
         out << trimTrailingNewline(record.raw);
     }
-    out << "]}\n";
+    out << "],\"media_info\":";
+    appendCommentMediaInfoJson(out, comments);
+    out << "}\n";
     response_json = out.str();
     return true;
 }
@@ -1621,7 +1775,9 @@ bool Node::catalogCommentsJson(const std::string &post_id, size_t limit,
         first = false;
         out << trimTrailingNewline(record->raw);
     }
-    out << "]}\n";
+    out << "],\"media_info\":";
+    appendCommentMediaInfoJson(out, comments);
+    out << "}\n";
     response_json = out.str();
     return true;
 }
