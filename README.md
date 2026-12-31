@@ -61,6 +61,7 @@ server/        Peeria Node headless server (p2ppd): config/CLI, JSON HTTP API, e
 IDENTITY.md    planned multi-device identity: device certs, root/device key rotation, witnesses, endorsements
 CONTACT_SHARING.md  contact/profile sharing and re-sharing design, API/UI plan and milestones
 AI.md          local-first AI assistance design and status (summaries/reviews/comments/chat)
+COMMENT_ATTACHMENTS.md  comment attachment ownership model, limits, threats and phased plan
 AI_DISCLOSURE.md  disclosure that Peeria is developed using AI tools
 ENDORSEMENTS.md   projects used in development, software-freedom links and posters
 RETENTION.md   post distribution, post-swarm activity and retention policy design

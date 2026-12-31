@@ -694,6 +694,28 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   Android/Docker assets, F-Droid recipe pinned to the tag commit, VPS Node
   upgraded and website news announced.
 
+### Comment attachments (Option A accepted, 2026-12-31)
+
+- Accepted design and phased plan in [COMMENT_ATTACHMENTS.md](COMMENT_ATTACHMENTS.md):
+  commenter-owned catalog collections store attachment bytes (and are seeded by
+  the commenter and any reader that explicitly fetches them), while the post
+  swarm/author stores only a tightly bounded signed comment index (max 4 refs,
+  16 KiB text, 25 MiB file/total, validated against local manifests).
+- Phase 0 hardening: shared activity caps/reference validation, Node/desktop
+  publish validation, and removal of desktop comment-media auto-fetch/shared
+  media pollution; explicit fetch only.
+- Phase 1: comment attachment rendering with load/unavailable states in desktop
+  Feed/post detail/thread dialogs and Node Web UI; manifest discovery from the
+  commenter/post swarm on explicit load.
+- Phase 2: desktop/Android and Node Web UI comment composer attachment picking,
+  limits, media-only comments and privacy copy.
+- Phase 3 follow-up: author-side comment retraction/tombstone, metadata
+  stripping/alt text, comment-only collection retention tuning and optional
+  explicit AI attachment context.
+- Threat controls: comment policies do not encrypt/ACL collections (warn
+  explicitly), active content stays download-only, hidden/blocked comments
+  suppress attachments, and attachment bytes are never sent to AI automatically.
+
 ## Known Remaining Work
 
 High priority (programme):
