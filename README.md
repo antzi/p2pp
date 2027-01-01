@@ -29,7 +29,7 @@ Prebuilt application and server builds are published on
 - **Linux desktop:** `.deb` built on Debian 12 (compatible with Debian 12/13 and Ubuntu 24.04/26.04), portable `.AppImage`, Flatpak `.flatpak` bundle and `.tar.gz`.
 - **Peeria Node server:** `.deb` built on Debian 12 (compatible with Debian 12/13 and Ubuntu 24.04/26.04), `.tar.gz` and Docker image `antzi/peeria-node`.
 - **Android:** signed arm64 `.apk` for sideloading and `.aab` for Play Store upload. F-Droid main-repository release preparation (fastlane metadata, F-Droid build variant, fdroiddata recipe and Qt/OpenSSL source-build investigation) is in [`fdroid/README.md`](fdroid/README.md).
-- Every release also includes `SHA256SUMS`; release workflows attach checksums and build artifacts automatically.
+- Every release also includes `SHA256SUMS` and standard BitTorrent `.torrent`/magnet + WebSeed metadata so legacy seeders can mirror public release artifacts; release workflows attach checksums and build artifacts automatically. Explicit public collection torrent export and WebSeed serving are available on Peeria Node (`LEGACY_BITTORRENT.md`); legacy BitTorrent is never used for private/social Peeria protocol data.
 
 Android builds require Android 9.0+ (arm64; Qt 6.10 support baseline, Android 15/16/17 supported), target SDK 36 and 16 KB page-size-compatible native libraries for Google Play. Enable “install unknown apps” for the browser/file manager you download the APK with. The release keystore is kept outside the repository and supplied to GitHub Actions through repository secrets.
 
@@ -63,6 +63,7 @@ IDENTITY.md    planned multi-device identity: device certs, root/device key rota
 CONTACT_SHARING.md  contact/profile sharing and re-sharing design, API/UI plan and milestones
 AI.md          local-first AI assistance design and status (summaries/reviews/comments/chat)
 COMMENT_ATTACHMENTS.md  comment attachment ownership model, limits, threats and phased plan
+LEGACY_BITTORRENT.md  accepted legacy BitTorrent public-content interoperability (release mirrors + public collection export) plan
 AI_DISCLOSURE.md  disclosure that Peeria is developed using AI tools
 ENDORSEMENTS.md   projects used in development, software-freedom links and posters
 RETENTION.md   post distribution, post-swarm activity and retention policy design
