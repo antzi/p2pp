@@ -3,9 +3,8 @@
 
 extern "C" {
 #include "p2pp/merkle.h"
+#include "p2pp/sha1.h"
 }
-
-#include <openssl/evp.h>
 
 #include <algorithm>
 #include <cctype>
@@ -17,19 +16,9 @@ namespace catalog {
 
 namespace {
 
-bool sha1Bytes(const void *data, size_t len, uint8_t out[20])
+void sha1Bytes(const void *data, size_t len, uint8_t out[20])
 {
-    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
-    if (!ctx)
-        return false;
-    unsigned int out_len = 0;
-    const bool ok =
-        EVP_DigestInit_ex(ctx, EVP_sha1(), nullptr) == 1 &&
-        EVP_DigestUpdate(ctx, data ? data : "", len) == 1 &&
-        EVP_DigestFinal_ex(ctx, out, &out_len) == 1 &&
-        out_len == 20;
-    EVP_MD_CTX_free(ctx);
-    return ok;
+    p2pp_sha1(static_cast<const unsigned char *>(data ? data : ""), len, out);
 }
 
 void appendInt(std::string &out, uint64_t value)
@@ -184,11 +173,7 @@ bool buildPublicCollectionTorrent(
             return false;
         }
         uint8_t sha1[20];
-        if (!sha1Bytes(data.data(), data.size(), sha1)) {
-            error = "failed to compute SHA-1 for collection piece " +
-                    std::to_string(block);
-            return false;
-        }
+        sha1Bytes(data.data(), data.size(), sha1);
         pieces.append(reinterpret_cast<const char *>(sha1), 20);
     }
 
@@ -233,10 +218,7 @@ bool buildPublicCollectionTorrent(
     info += 'e';
 
     uint8_t info_hash[20];
-    if (!sha1Bytes(info.data(), info.size(), info_hash)) {
-        error = "failed to compute torrent infohash";
-        return false;
-    }
+    sha1Bytes(info.data(), info.size(), info_hash);
     out.infohash = toHex(info_hash, 20);
 
     const std::string comment =
