@@ -33,23 +33,39 @@ static void add_default_hardcoded(p2pp_bootstrap_config_t *cfg)
 {
     cfg->num_hardcoded = 0;
     for (int i = 0; default_hardcoded_hosts[i] && i < 4; i++) {
-        struct hostent *he = gethostbyname(default_hardcoded_hosts[i]);
-        if (!he || !he->h_addr_list[0]) continue;
-
-        struct in_addr addr;
-        memcpy(&addr, he->h_addr_list[0], sizeof(addr));
-
-        uint8_t ip[4];
-        memcpy(ip, &addr.s_addr, 4);
-
-        memcpy(cfg->hardcoded[cfg->num_hardcoded].ip, ip, 4);
-        cfg->hardcoded[cfg->num_hardcoded].port = default_ports[i];
-        cfg->hardcoded[cfg->num_hardcoded].is_ipv6 = 0;
-        cfg->num_hardcoded++;
-
-        P2PP_DEBUG("bootstrap: resolved %s -> %s:%d",
-                   default_hardcoded_hosts[i],
-                   inet_ntoa(addr), default_ports[i]);
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = NULL;
+        if (getaddrinfo(default_hardcoded_hosts[i], NULL, &hints, &res) != 0 ||
+            !res)
+            continue;
+        int added = 0;
+        for (struct addrinfo *ai = res; ai && added < 2; ai = ai->ai_next) {
+            if (cfg->num_hardcoded >= P2PP_BOOTSTRAP_MAX_NODES)
+                break;
+            p2pp_bootstrap_node_t *slot = &cfg->hardcoded[cfg->num_hardcoded];
+            memset(slot, 0, sizeof(*slot));
+            if (ai->ai_family == AF_INET) {
+                const struct sockaddr_in *sa =
+                    (const struct sockaddr_in *)ai->ai_addr;
+                memcpy(slot->ip, &sa->sin_addr, 4);
+                slot->port = default_ports[i];
+                slot->is_ipv6 = 0;
+            } else if (ai->ai_family == AF_INET6) {
+                const struct sockaddr_in6 *sa6 =
+                    (const struct sockaddr_in6 *)ai->ai_addr;
+                memcpy(slot->ip, &sa6->sin6_addr, 16);
+                slot->port = default_ports[i];
+                slot->is_ipv6 = 1;
+            } else {
+                continue;
+            }
+            cfg->num_hardcoded++;
+            added++;
+        }
+        freeaddrinfo(res);
     }
 }
 
@@ -76,23 +92,40 @@ void p2pp_bootstrap_destroy(p2pp_bootstrap_ctx_t *ctx)
     free(ctx);
 }
 
-static int try_connect(const uint8_t ip[4], uint16_t port, int timeout_ms)
+static int try_connect(const p2pp_bootstrap_node_t *node, int timeout_ms)
 {
-    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    int family = node->is_ipv6 ? AF_INET6 : AF_INET;
+    int fd = socket(family, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
 
     /* Set non-blocking */
     int flags = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    memcpy(&addr.sin_addr.s_addr, ip, 4);
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    memset(&addr, 0, sizeof(addr));
+    if (node->is_ipv6) {
+        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&addr;
+        sa6->sin6_family = AF_INET6;
+        sa6->sin6_port = htons(node->port);
+        memcpy(&sa6->sin6_addr, node->ip, 16);
+        addrlen = sizeof(*sa6);
+    } else {
+        struct sockaddr_in *sa = (struct sockaddr_in *)&addr;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons(node->port);
+        memcpy(&sa->sin_addr, node->ip, 4);
+        addrlen = sizeof(*sa);
+    }
 
     /* Send a DHT ping packet */
     uint8_t ping[] = "d1:t2:aa1:y1:q1:q4:ping1:ad2:id20:00000000000000000000eeeeeeeeeeeeeeeee";
-    sendto(fd, ping, sizeof(ping) - 1, 0, (struct sockaddr *)&addr, sizeof(addr));
+    if (sendto(fd, ping, sizeof(ping) - 1, 0,
+               (struct sockaddr *)&addr, addrlen) < 0) {
+        close(fd);
+        return -1;
+    }
 
     /* Wait for response */
     fd_set rfds;
@@ -111,7 +144,7 @@ static int try_direct(p2pp_bootstrap_node_t *nodes, int count, int timeout_ms)
 {
     int found = 0;
     for (int i = 0; i < count; i++) {
-        if (try_connect(nodes[i].ip, nodes[i].port, timeout_ms) == 0) {
+        if (try_connect(&nodes[i], timeout_ms) == 0) {
             P2PP_DEBUG("bootstrap: node %02x%02x:%d reachable",
                        nodes[i].ip[0], nodes[i].ip[1], nodes[i].port);
             found++;

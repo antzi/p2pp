@@ -1,6 +1,7 @@
 #include "worker_controller.h"
 
 #include "node.h"
+#include "p2pp/net_addr.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -750,9 +751,11 @@ std::string WorkerController::primaryConnectHost() const
         const size_t comma = m_cfg.advertise_addrs.find(',');
         std::string first = comma == std::string::npos
             ? m_cfg.advertise_addrs : m_cfg.advertise_addrs.substr(0, comma);
-        const size_t colon = first.rfind(':');
-        if (colon != std::string::npos && colon > 0)
-            return first.substr(0, colon);
+        char host[128];
+        uint16_t port = 0;
+        if (p2pp_parse_host_port(first.c_str(), host, sizeof(host),
+                                 &port) == 0)
+            return std::string(host);
         if (!first.empty())
             return first;
     }
@@ -765,12 +768,11 @@ int WorkerController::primaryConnectPort() const
         const size_t comma = m_cfg.advertise_addrs.find(',');
         std::string first = comma == std::string::npos
             ? m_cfg.advertise_addrs : m_cfg.advertise_addrs.substr(0, comma);
-        const size_t colon = first.rfind(':');
-        if (colon != std::string::npos && colon + 1 < first.size()) {
-            const int port = std::atoi(first.substr(colon + 1).c_str());
-            if (port > 0 && port <= 65535)
-                return port;
-        }
+        char host[128];
+        uint16_t port = 0;
+        if (p2pp_parse_host_port(first.c_str(), host, sizeof(host),
+                                 &port) == 0)
+            return static_cast<int>(port);
     }
     return m_cfg.listen_port;
 }

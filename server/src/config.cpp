@@ -1,4 +1,5 @@
 #include "config.h"
+#include "p2pp/net_addr.h"
 
 #include <algorithm>
 #include <arpa/inet.h>
@@ -784,6 +785,25 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.dht_port < 1 || cfg.dht_port > 65535) { error = "DHT port out of range"; return false; }
     if (cfg.http_port < 1 || cfg.http_port > 65535) { error = "HTTP port out of range"; return false; }
     if (cfg.advertise_addrs.size() >= 512) { error = "advertise_addrs is too long"; return false; }
+    if (!cfg.advertise_addrs.empty()) {
+        size_t pos = 0;
+        while (pos <= cfg.advertise_addrs.size()) {
+            const size_t comma = cfg.advertise_addrs.find(',', pos);
+            const std::string item = trim(cfg.advertise_addrs.substr(
+                pos, comma == std::string::npos ? std::string::npos : comma - pos));
+            if (!item.empty()) {
+                char host[128];
+                uint16_t port = 0;
+                if (p2pp_parse_host_port(item.c_str(), host, sizeof(host),
+                                         &port) != 0) {
+                    error = "advertise_addrs must be a comma-separated HOST:PORT list (bracket IPv6 literals)";
+                    return false;
+                }
+            }
+            if (comma == std::string::npos) break;
+            pos = comma + 1;
+        }
+    }
     if (cfg.ssh_port < 1 || cfg.ssh_port > 65535) { error = "SSH port out of range"; return false; }
     if (cfg.tunnel_port < 1 || cfg.tunnel_port > 65535) { error = "tunnel port out of range"; return false; }
     if (cfg.ssh_bind.empty()) { error = "ssh bind address must not be empty"; return false; }
@@ -793,12 +813,10 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     if (cfg.socks_proxy.size() >= 256) { error = "socks_proxy is too long"; return false; }
     if (cfg.parent_tunnel.size() >= 256) { error = "parent_tunnel is too long"; return false; }
     if (!cfg.parent_tunnel.empty()) {
-        const size_t colon = cfg.parent_tunnel.rfind(':');
-        int port = 0;
-        if (colon == std::string::npos || colon == 0 ||
-            colon + 1 >= cfg.parent_tunnel.size() ||
-            !parseInt(cfg.parent_tunnel.substr(colon + 1), port) ||
-            port < 1 || port > 65535) {
+        char host[128];
+        uint16_t port = 0;
+        if (p2pp_parse_host_port(cfg.parent_tunnel.c_str(), host,
+                                 sizeof(host), &port) != 0) {
             error = "parent_tunnel must be HOST:PORT";
             return false;
         }

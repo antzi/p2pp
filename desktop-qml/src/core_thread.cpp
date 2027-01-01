@@ -1,3 +1,4 @@
+#include "p2pp/net_addr.h"
 #include "core_thread.h"
 #include "catalog_client.h"
 #include "catalog_protocol.h"
@@ -320,7 +321,11 @@ bool CoreThread::initCatalog(p2pp_daemon_t *d)
         if (p2pp_daemon_get_peer_endpoint(d, pk, host, sizeof(host), &port) != 0 ||
             port == 0)
             return std::string();
-        return std::string(host) + ":" + std::to_string(port);
+        char formatted[160];
+        if (p2pp_format_host_port(host, port, formatted,
+                                  sizeof(formatted)) != 0)
+            return std::string();
+        return std::string(formatted);
     };
     cb.connect_contact = [d](const std::string &pk_hex, const std::string &host,
                              uint16_t port) {

@@ -5,6 +5,7 @@
 #include "moderation.h"
 #include "channel_manifest.h"
 #include "json.h"
+#include "p2pp/net_addr.h"
 
 #include <algorithm>
 #include <array>
@@ -2797,18 +2798,12 @@ bool CatalogClient::requestBlocks(const std::string &id,
                 if (hit == hints.end() || hit->second.endpoint.empty() ||
                     !m_cb.connect_contact)
                     continue;
-                const std::string &ep = hit->second.endpoint;
-                const size_t colon = ep.rfind(':');
-                if (colon == std::string::npos || colon == 0 ||
-                    colon + 1 >= ep.size())
+                char host[128];
+                uint16_t port = 0;
+                if (p2pp_parse_host_port(hit->second.endpoint.c_str(),
+                                         host, sizeof(host), &port) != 0)
                     continue;
-                const std::string host = ep.substr(0, colon);
-                const unsigned long port = std::strtoul(
-                    ep.substr(colon + 1).c_str(), nullptr, 10);
-                if (port == 0 || port > 65535)
-                    continue;
-                if (m_cb.connect_contact(provider_hex, host,
-                                         static_cast<uint16_t>(port))) {
+                if (m_cb.connect_contact(provider_hex, host, port)) {
                     queued = true;
                     used_providers.insert(provider_hex);
                     break;

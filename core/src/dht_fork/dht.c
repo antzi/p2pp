@@ -1451,7 +1451,7 @@ search_step(struct search *sr, dht_callback_t *callback, void *closure)
                     debugf("Sending announce_peer.\n");
                     make_tid(tid, "ap", sr->tid);
                     send_announce_peer((struct sockaddr*)&n->ss,
-                                       sizeof(struct sockaddr_storage),
+                                       n->sslen,
                                        tid, 4, sr->id, sr->port,
                                        n->token, n->token_len,
                                        n->reply_time >= now.tv_sec - 15);
@@ -1660,44 +1660,37 @@ dht_search(const unsigned char *id, int port, int af,
     }
 }
 
-int
-dht_get_mutable(const unsigned char *target,
-                const unsigned char *salt, int salt_len,
-                dht_callback_t *callback, void *closure)
+static int
+start_get_mutable_af(const unsigned char *target,
+                     const unsigned char *salt, int salt_len,
+                     int af, dht_callback_t *callback, void *closure)
 {
     struct search *sr;
-    struct bucket *b = find_bucket(target, AF_INET);
+    struct bucket *b;
+    struct bucket *self_bucket;
     int i;
 
+    if(af == AF_INET) {
+        if(buckets == NULL) {
+            errno = EAFNOSUPPORT;
+            return -1;
+        }
+    } else {
+        if(buckets6 == NULL) {
+            errno = EAFNOSUPPORT;
+            return -1;
+        }
+    }
+
+    b = find_bucket(target, af);
     if(b == NULL) {
         errno = EAFNOSUPPORT;
         return -1;
     }
 
-    /* Answer locally if we hold the item (e.g. our own published data). */
-    {
-        struct mutable_item *mi = find_mutable(target, salt, salt_len);
-        if(mi && mi->expires >= now.tv_sec) {
-            dht_mutable_t mv;
-            memset(&mv, 0, sizeof(mv));
-            memcpy(mv.target, target, 20);
-            mv.salt = salt;
-            mv.salt_len = salt_len;
-            mv.value = mi->value;
-            mv.value_len = mi->value_len;
-            memcpy(mv.k, mi->k, 32);
-            memcpy(mv.sig, mi->sig, 64);
-            mv.seq = mi->seq;
-            if(callback)
-                (*callback)(closure, DHT_EVENT_MUTABLE_VALUE, target,
-                            &mv, sizeof(mv));
-            return 0;
-        }
-    }
-
     sr = searches;
     while(sr) {
-        if(sr->af == AF_INET && sr->type == SEARCH_GET_MUTABLE &&
+        if(sr->af == af && sr->type == SEARCH_GET_MUTABLE &&
            id_cmp(sr->id, target) == 0)
             break;
         sr = sr->next;
@@ -1705,19 +1698,25 @@ dht_get_mutable(const unsigned char *target,
 
     if(sr) {
         sr->done = 0;
+        sr->step_time = 0;
         for(i = 0; i < sr->numnodes; i++) {
             sr->nodes[i].pinged = 0;
             sr->nodes[i].replied = 0;
             sr->nodes[i].token_len = 0;
             sr->nodes[i].acked = 0;
+            sr->nodes[i].request_time = 0;
         }
+        /* Retain any previously observed sequence/value from this search
+           only if the query is a retry; a fresh lookup starts at -1. */
+        sr->best_seq = -1;
+        sr->found = 0;
     } else {
         sr = new_search();
         if(sr == NULL) {
             errno = ENOSPC;
             return -1;
         }
-        sr->af = AF_INET;
+        sr->af = af;
         sr->tid = search_id++;
         sr->step_time = 0;
         memcpy(sr->id, target, 20);
@@ -1742,13 +1741,58 @@ dht_get_mutable(const unsigned char *target,
         if(p)
             insert_search_bucket(p, sr);
     }
-    if(sr->numnodes < SEARCH_NODES)
-        insert_search_bucket(find_bucket(myid, AF_INET), sr);
+    self_bucket = find_bucket(myid, af);
+    if(sr->numnodes < SEARCH_NODES && self_bucket)
+        insert_search_bucket(self_bucket, sr);
 
     search_step(sr, callback, closure);
-    search_time = now.tv_sec;
-    P2PP_DEBUG("bep44: mutable lookup for %02x%02x%02x%02x started (%d nodes)",
+    P2PP_DEBUG("bep44: %s mutable lookup for %02x%02x%02x%02x started (%d nodes)",
+               af == AF_INET6 ? "IPv6" : "IPv4",
                target[0], target[1], target[2], target[3], sr->numnodes);
+    return 0;
+}
+
+int
+dht_get_mutable(const unsigned char *target,
+                const unsigned char *salt, int salt_len,
+                dht_callback_t *callback, void *closure)
+{
+    int started = 0;
+
+    /* Answer locally if we hold the item (e.g. our own published data). */
+    {
+        struct mutable_item *mi = find_mutable(target, salt, salt_len);
+        if(mi && mi->expires >= now.tv_sec) {
+            dht_mutable_t mv;
+            memset(&mv, 0, sizeof(mv));
+            memcpy(mv.target, target, 20);
+            mv.salt = salt;
+            mv.salt_len = salt_len;
+            mv.value = mi->value;
+            mv.value_len = mi->value_len;
+            memcpy(mv.k, mi->k, 32);
+            memcpy(mv.sig, mi->sig, 64);
+            mv.seq = mi->seq;
+            if(callback)
+                (*callback)(closure, DHT_EVENT_MUTABLE_VALUE, target,
+                            &mv, sizeof(mv));
+            return 0;
+        }
+    }
+
+    if(start_get_mutable_af(target, salt, salt_len, AF_INET,
+                            callback, closure) == 0)
+        started = 1;
+    if(dht_socket6 >= 0 &&
+       start_get_mutable_af(target, salt, salt_len, AF_INET6,
+                            callback, closure) == 0)
+        started = 1;
+
+    if(!started) {
+        errno = EAFNOSUPPORT;
+        return -1;
+    }
+    search_time = now.tv_sec;
     return 0;
 }
 
@@ -1838,32 +1882,45 @@ dht_announce_mutable(const unsigned char *target,
                      const unsigned char *salt, int salt_len)
 {
     struct mutable_item *mi = find_mutable(target, salt, salt_len);
-    struct bucket *bs[3];
-    int nb = 0, sent = 0, bi;
-    struct bucket *b, *p;
+    static const int families[2] = { AF_INET, AF_INET6 };
+    int fi;
 
     if(!mi)
         return -1;
 
-    b = find_bucket(target, AF_INET);
-    if(b) {
-        bs[nb++] = b;
-        if(b->next)
-            bs[nb++] = b->next;
-        p = previous_bucket(b);
-        if(p)
-            bs[nb++] = p;
-    }
+    for(fi = 0; fi < 2; fi++) {
+        int af = families[fi];
+        struct bucket *bs[3];
+        int nb = 0, sent = 0, bi;
+        struct bucket *b, *p;
 
-    for(bi = 0; bi < nb && sent < 8; bi++) {
-        struct node *n = bs[bi]->nodes;
-        while(n && sent < 8) {
-            if(node_good(n)) {
-                queue_mutable_put(mi, salt, salt_len,
-                                  (struct sockaddr*)&n->ss, n->sslen);
-                sent++;
+        if(af == AF_INET) {
+            if(buckets == NULL)
+                continue;
+        } else {
+            if(buckets6 == NULL)
+                continue;
+        }
+        b = find_bucket(target, af);
+        if(b) {
+            bs[nb++] = b;
+            if(b->next)
+                bs[nb++] = b->next;
+            p = previous_bucket(b);
+            if(p)
+                bs[nb++] = p;
+        }
+
+        for(bi = 0; bi < nb && sent < 8; bi++) {
+            struct node *n = bs[bi]->nodes;
+            while(n && sent < 8) {
+                if(node_good(n)) {
+                    queue_mutable_put(mi, salt, salt_len,
+                                      (struct sockaddr*)&n->ss, n->sslen);
+                    sent++;
+                }
+                n = n->next;
             }
-            n = n->next;
         }
     }
     return 0;

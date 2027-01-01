@@ -1,3 +1,4 @@
+#include "p2pp/net_addr.h"
 #include "api.h"
 
 #include <algorithm>
@@ -2700,13 +2701,12 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, "pk must be 64 hexadecimal characters");
         std::vector<std::pair<std::string, int>> endpoints;
         auto addEndpoint = [&](const std::string &raw) -> bool {
-            size_t slash = raw.rfind(':');
-            if (slash == std::string::npos || slash == 0 ||
-                slash + 1 >= raw.size())
+            char host[128];
+            uint16_t port = 0;
+            if (p2pp_parse_host_port(raw.c_str(), host, sizeof(host),
+                                     &port) != 0)
                 return false;
-            int p = std::atoi(raw.substr(slash + 1).c_str());
-            if (p < 1 || p > 65535) return false;
-            endpoints.emplace_back(raw.substr(0, slash), p);
+            endpoints.emplace_back(host, static_cast<int>(port));
             return true;
         };
         for (const char *field : {"endpoints", "addrs"}) {

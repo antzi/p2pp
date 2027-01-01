@@ -1,6 +1,7 @@
 set(P2PP_CORE_SOURCES
     src/daemon.c
     src/log.c
+    src/net_addr.c
     src/event_loop.c
     src/bencode.c
     src/merkle.c

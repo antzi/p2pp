@@ -10,7 +10,9 @@ NAS, Raspberry Pi or a Docker container.
 ## What it does
 
 - Participates in the BitTorrent DHT and LAN discovery with a persistent
-  Ed25519 identity in `~/.peeria` (or `/data` in Docker).
+  Ed25519 identity in `~/.peeria` (or `/data` in Docker), using dual-stack
+  IPv4+IPv6 DHT and peer sockets when IPv6 is available and falling back to
+  IPv4-only when it is not.
 - Runs as a **personal backup / seed node**: auto-shares files from a folder as
   signed catalog collections and batched feed entries, keeps pinned/cached
   collections verifiable with Merkle block roots, and persists state across
@@ -1324,4 +1326,8 @@ rejection, session termination on revoke and unpair cleanup
 
 Make sure peer TCP/DHT UDP ports (`6881` by default) are reachable from the
 desktop — on the same LAN discovery works via multicast; across the internet
-forward the ports on the VM/router or use a VPN.
+forward the ports on the VM/router or use a VPN. On IPv6-capable hosts the same
+TCP/UDP ports listen on IPv6 too and peers can connect to `[ipv6]:port`
+endpoints directly; configure additional public IPv4/IPv6 or tunnel endpoints
+with `--advertise-addrs` so they are included in the signed BEP-46 identity
+record.

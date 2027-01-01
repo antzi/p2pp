@@ -15,6 +15,7 @@
 #include "p2pp/bencode.h"
 #include "p2pp/upnp.h"
 #include "p2pp/store.h"
+#include "p2pp/net_addr.h"
 
 #include <stdlib.h>
 #include <limits.h>
@@ -27,6 +28,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <ifaddrs.h>
+#include <net/if.h>
 #include <dirent.h>
 #include <sodium.h>
 #include "sha1_compat.h"
@@ -138,6 +140,8 @@ struct p2pp_daemon {
 
     int udp_fd;
     int tcp_fd;
+    int udp6_fd;
+    int tcp6_fd;
 
     uint8_t node_id[20];
     uint8_t identity_pk[32];   /* stable person identity_id (genesis root pk) */
@@ -231,11 +235,13 @@ struct p2pp_daemon {
     } outbox_seen[MAX_OUTBOX_SEEN];
     int outbox_seen_count;
 
-    /* Known reachable endpoints per remote device key (from peer handshakes). */
+    /* Known reachable endpoints per remote device key (from peer handshakes).
+       Keeps IPv4 and IPv6 entries for the same device separately. */
     struct {
         uint8_t identity_pk[32];
         uint8_t device_pk[32];
-        uint8_t ip[4];
+        uint8_t ip[16];
+        uint8_t ip_len;
         uint16_t port;
         time_t seen;
         int valid;
@@ -244,6 +250,9 @@ struct p2pp_daemon {
 
 /* Global pointer for dht_sendto callback */
 static p2pp_daemon_t *g_daemon = NULL;
+
+static int daemon_connect_host(p2pp_daemon_t *d, const char *host,
+                               uint16_t port, const uint8_t infohash[20]);
 
 static void emit_event(p2pp_daemon_t *d, const p2pp_event_t *ev)
 {
@@ -369,49 +378,66 @@ int dht_random_bytes(void *buf, size_t size)
     return 0;
 }
 
+static void dht_handle_values(p2pp_daemon_t *d,
+                              const unsigned char *info_hash,
+                              const void *data, size_t data_len,
+                              int is_ipv6)
+{
+    const unsigned char *peers = data;
+    size_t entry_len = is_ipv6 ? 18 : 6;
+    int num_peers = peers ? (int)(data_len / entry_len) : 0;
+    if (num_peers <= 0)
+        return;
+
+    int dl = find_download(d, info_hash);
+    if (dl < 0)
+        return;
+
+    /* We connect both when downloading and when seeding: a seed
+       behind a strict NAT cannot be reached by leechers, so it has
+       to connect out to them and serve over that connection. */
+    int is_seed = d->downloads[dl].is_seed;
+
+    P2PP_INFO("DHT: found %d IPv%d peers for %s %02x%02x...",
+              num_peers, is_ipv6 ? 6 : 4, is_seed ? "seed" : "download",
+              info_hash[0], info_hash[1]);
+
+    for (int p = 0; p < num_peers; p++) {
+        const unsigned char *entry = peers + (size_t)p * entry_len;
+        char ipstr[INET6_ADDRSTRLEN];
+        uint16_t port = 0;
+        if (is_ipv6) {
+            inet_ntop(AF_INET6, entry, ipstr, sizeof(ipstr));
+            memcpy(&port, entry + 16, 2);
+        } else {
+            inet_ntop(AF_INET, entry, ipstr, sizeof(ipstr));
+            memcpy(&port, entry + 4, 2);
+        }
+        port = ntohs(port);
+        if (port == 0)
+            continue;
+        P2PP_DEBUG("DHT peer: %s:%u", ipstr, (unsigned)port);
+
+        if (d->peer_count >= MAX_PEERS) break;
+        if (is_seed && d->downloads[dl].connected_peers >= 8) break;
+        p2pp_connect_peer(d, ipstr, port, info_hash);
+    }
+}
+
 /* DHT callback: called when DHT finds peers or values */
 static void dht_event_callback(void *closure, int event,
                                 const unsigned char *info_hash,
                                 const void *data, size_t data_len)
 {
     p2pp_daemon_t *d = closure;
-    (void)data; (void)data_len;
 
     switch (event) {
-    case DHT_EVENT_VALUES: {
-        const unsigned char *peers = data;
-        int num_peers = (int)(data_len / 6);
-
-        int dl = find_download(d, info_hash);
-        if (dl < 0) break;
-
-        /* We connect both when downloading and when seeding: a seed
-           behind a strict NAT cannot be reached by leechers, so it has
-           to connect out to them and serve over that connection. */
-        int is_seed = d->downloads[dl].is_seed;
-
-        P2PP_INFO("DHT: found %zu peers for %s %02x%02x...",
-                  num_peers, is_seed ? "seed" : "download",
-                  info_hash[0], info_hash[1]);
-
-        for (int p = 0; p < num_peers; p++) {
-            uint32_t ip;
-            uint16_t port;
-            memcpy(&ip, peers + p * 6, 4);
-            memcpy(&port, peers + p * 6 + 4, 2);
-            port = ntohs(port);
-
-            char ipstr[INET_ADDRSTRLEN];
-            struct in_addr ia = { ip };
-            inet_ntop(AF_INET, &ia, ipstr, sizeof(ipstr));
-            P2PP_DEBUG("DHT peer: %s:%d", ipstr, port);
-
-            if (d->peer_count >= MAX_PEERS) break;
-            if (is_seed && d->downloads[dl].connected_peers >= 8) break;
-            p2pp_connect_peer(d, ipstr, port, info_hash);
-        }
+    case DHT_EVENT_VALUES:
+        dht_handle_values(d, info_hash, data, data_len, 0);
         break;
-    }
+    case DHT_EVENT_VALUES6:
+        dht_handle_values(d, info_hash, data, data_len, 1);
+        break;
     case DHT_EVENT_SEARCH_DONE:
         P2PP_INFO("DHT search done for %02x%02x", info_hash[0], info_hash[1]);
         break;
@@ -433,10 +459,30 @@ static void identity_hash(const uint8_t pk[32], uint8_t out[20])
     p2pp_sha1(pk, 32, out);
 }
 
+static int addrs_contains(const char *list, const char *addr)
+{
+    if (!list || !addr || !addr[0])
+        return 0;
+    size_t want = strlen(addr);
+    const char *p = list;
+    while (*p) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len == want && memcmp(p, addr, len) == 0)
+            return 1;
+        if (!comma)
+            break;
+        p = comma + 1;
+    }
+    return 0;
+}
+
 static void addrs_append(char *out, size_t out_len, size_t *alen,
                           const char *addr)
 {
     if (!addr || !addr[0] || !alen || *alen >= out_len)
+        return;
+    if (addrs_contains(out, addr))
         return;
     int n = snprintf(out + *alen, out_len - *alen, "%s%s",
                      *alen ? "," : "", addr);
@@ -450,9 +496,49 @@ static void addrs_append(char *out, size_t out_len, size_t *alen,
     *alen += (size_t)n;
 }
 
+static int is_public_ipv6(const struct in6_addr *a)
+{
+    if (IN6_IS_ADDR_UNSPECIFIED(a) || IN6_IS_ADDR_LOOPBACK(a) ||
+        IN6_IS_ADDR_LINKLOCAL(a) || IN6_IS_ADDR_SITELOCAL(a) ||
+        IN6_IS_ADDR_MULTICAST(a))
+        return 0;
+    /* Unique local addresses (fc00::/7) are not globally reachable. */
+    if ((a->s6_addr[0] & 0xfe) == 0xfc)
+        return 0;
+    /* Avoid Teredo tunnels when native IPv6 is present. */
+    if (a->s6_addr[0] == 0x20 && a->s6_addr[1] == 0x01 &&
+        a->s6_addr[2] == 0x00 && a->s6_addr[3] == 0x00)
+        return 0;
+    return 1;
+}
+
+static int find_primary_ipv6(struct in6_addr *out)
+{
+    struct ifaddrs *ifaddr = NULL;
+    if (!out || getifaddrs(&ifaddr) != 0)
+        return -1;
+    int found = 0;
+    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET6)
+            continue;
+        if (!(ifa->ifa_flags & IFF_UP) || (ifa->ifa_flags & IFF_LOOPBACK))
+            continue;
+        const struct sockaddr_in6 *sa6 =
+            (const struct sockaddr_in6 *)ifa->ifa_addr;
+        if (!is_public_ipv6(&sa6->sin6_addr))
+            continue;
+        memcpy(out, &sa6->sin6_addr, 16);
+        found = 1;
+        break;
+    }
+    freeifaddrs(ifaddr);
+    return found ? 0 : -1;
+}
+
 /* Reachable "host:port" addresses: explicitly configured advertised
-   endpoints first (e.g. a companion SSH reverse-tunnel port), then the
-   primary LAN address and the UPnP external address when known. */
+   endpoints first (e.g. companion tunnels or IPv6 endpoints), then the
+   primary LAN IPv4 address, one global IPv6 address when available, and
+   the UPnP external IPv4 address when known.  IPv6 literals are bracketed. */
 static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
 {
     size_t alen = 0;
@@ -470,8 +556,16 @@ static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
             char *end = tok + strlen(tok);
             while (end > tok && (end[-1] == ' ' || end[-1] == '\t'))
                 *--end = '\0';
-            if (*tok)
-                addrs_append(out, out_len, &alen, tok);
+            if (!*tok)
+                continue;
+            char host[128];
+            uint16_t port = 0;
+            if (p2pp_parse_host_port(tok, host, sizeof(host), &port) != 0)
+                continue;
+            char normalized[160];
+            if (p2pp_format_host_port(host, port, normalized,
+                                      sizeof(normalized)) == 0)
+                addrs_append(out, out_len, &alen, normalized);
         }
     }
 
@@ -491,20 +585,45 @@ static void build_local_addrs(p2pp_daemon_t *d, char *out, size_t out_len)
                 inet_ntop(AF_INET, &me.sin_addr, ip, sizeof(ip));
                 snprintf(addr, sizeof(addr), "%s:%d", ip,
                          d->config.listen_port);
-                if (!strstr(out, addr))
-                    addrs_append(out, out_len, &alen, addr);
+                addrs_append(out, out_len, &alen, addr);
             }
         }
         close(fd);
     }
 
+    struct in6_addr v6;
+    if (d->tcp6_fd >= 0 && find_primary_ipv6(&v6) == 0) {
+        char ip6[INET6_ADDRSTRLEN];
+        char addr[96];
+        if (inet_ntop(AF_INET6, &v6, ip6, sizeof(ip6)) &&
+            p2pp_format_host_port(ip6, (uint16_t)d->config.listen_port,
+                                  addr, sizeof(addr)) == 0)
+            addrs_append(out, out_len, &alen, addr);
+    }
+
     const char *ext = d->upnp ? p2pp_upnp_external_ip(d->upnp) : NULL;
-    if (ext && ext[0] && !strstr(out, ext)) {
+    if (ext && ext[0]) {
         char addr[96];
         snprintf(addr, sizeof(addr), "%s:%d", ext,
                  d->config.listen_port);
         addrs_append(out, out_len, &alen, addr);
     }
+}
+
+/* Issue a DHT search on every enabled address family.  Returns 0 if at
+   least one family accepted the search. */
+static int daemon_dht_search(p2pp_daemon_t *d, const uint8_t infohash[20],
+                             int port)
+{
+    int rc = dht_search(infohash, port, AF_INET, dht_event_callback, d);
+    int ok = rc >= 0;
+    if (d->udp6_fd >= 0) {
+        int rc6 = dht_search(infohash, port, AF_INET6,
+                             dht_event_callback, d);
+        if (rc6 >= 0)
+            ok = 1;
+    }
+    return ok ? 0 : rc;
 }
 
 /* Start a DHT peer search for an infohash.  A pseudo-download entry is
@@ -535,7 +654,7 @@ static void start_peer_search(p2pp_daemon_t *d, const uint8_t infohash[20])
     P2PP_INFO("contact search for %02x%02x%02x%02x...",
               infohash[0], infohash[1], infohash[2], infohash[3]);
 
-    dht_search(infohash, 0, AF_INET, dht_event_callback, d);
+    daemon_dht_search(d, infohash, 0);
 }
 
 /* Is there already a connected peer with this identity? */
@@ -635,7 +754,8 @@ static void connect_contacts_for_seeds(p2pp_daemon_t *d)
         for (int i = 0; i < MAX_PEERS && planned < 8; i++) {
             p2pp_bt_peer_t *c = d->peers[i];
             if (!c || c->is_incoming || !c->remote_pk_valid ||
-                c->remote_ip_len != 4 || c->remote_port == 0)
+                (c->remote_ip_len != 4 && c->remote_ip_len != 16) ||
+                c->remote_port == 0)
                 continue;
 
             int exists = 0;
@@ -650,8 +770,10 @@ static void connect_contacts_for_seeds(p2pp_daemon_t *d)
             }
             if (exists) continue;
 
-            char ipstr[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, c->remote_ip, ipstr, sizeof(ipstr));
+            char ipstr[INET6_ADDRSTRLEN];
+            if (p2pp_format_ip(c->remote_ip, c->remote_ip_len,
+                               ipstr, sizeof(ipstr)) != 0)
+                continue;
             P2PP_INFO("seed %02x%02x... connecting to contact to serve",
                       seed->infohash[0], seed->infohash[1]);
             if (p2pp_connect_peer(d, ipstr, c->remote_port,
@@ -780,7 +902,8 @@ static void peer_endpoint_record(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
 {
     if (!d || !peer || !peer->remote_pk_valid || !peer->remote_device_pk_valid)
         return;
-    if (peer->remote_ip_len != 4) return;
+    if (peer->remote_ip_len != 4 && peer->remote_ip_len != 16)
+        return;
     int port = peer->remote_listen_port;
     if (port <= 0 && !peer->is_incoming)
         port = peer->remote_port;
@@ -788,19 +911,33 @@ static void peer_endpoint_record(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
 
     time_t now = time(NULL);
     int slot = -1;
+    int free_slot = -1;
     for (int i = 0; i < P2PP_DISC_MAX; i++) {
         if (d->peer_endpoints[i].valid &&
-            memcmp(d->peer_endpoints[i].device_pk, peer->remote_device_pk, 32) == 0) {
+            memcmp(d->peer_endpoints[i].device_pk, peer->remote_device_pk, 32) == 0 &&
+            d->peer_endpoints[i].ip_len == peer->remote_ip_len &&
+            memcmp(d->peer_endpoints[i].ip, peer->remote_ip,
+                   (size_t)peer->remote_ip_len) == 0) {
             slot = i;
             break;
         }
-        if (slot < 0 && !d->peer_endpoints[i].valid)
-            slot = i;
+        if (free_slot < 0 && !d->peer_endpoints[i].valid)
+            free_slot = i;
     }
-    if (slot < 0) slot = P2PP_DISC_MAX - 1;
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) {
+        /* Replace the oldest entry. */
+        slot = 0;
+        for (int i = 1; i < P2PP_DISC_MAX; i++) {
+            if (d->peer_endpoints[i].seen < d->peer_endpoints[slot].seen)
+                slot = i;
+        }
+    }
     memcpy(d->peer_endpoints[slot].identity_pk, peer->remote_pk, 32);
     memcpy(d->peer_endpoints[slot].device_pk, peer->remote_device_pk, 32);
-    memcpy(d->peer_endpoints[slot].ip, peer->remote_ip, 4);
+    memcpy(d->peer_endpoints[slot].ip, peer->remote_ip,
+           (size_t)peer->remote_ip_len);
+    d->peer_endpoints[slot].ip_len = (uint8_t)peer->remote_ip_len;
     d->peer_endpoints[slot].port = (uint16_t)port;
     d->peer_endpoints[slot].seen = now;
     d->peer_endpoints[slot].valid = 1;
@@ -856,12 +993,11 @@ static void on_contact_lookup(void *ud, const uint8_t pk[32],
     int tried = 0;
     for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
          tok = strtok_r(NULL, ",", &saveptr)) {
-        char ip[64];
-        int port = 0;
-        if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
-            port > 0 && port < 65536) {
-            P2PP_INFO("contact address %s:%d, connecting", ip, port);
-            p2pp_connect_peer(d, ip, (uint16_t)port, search_ih);
+        char host[128];
+        uint16_t port = 0;
+        if (p2pp_parse_host_port(tok, host, sizeof(host), &port) == 0) {
+            P2PP_INFO("contact address %s, connecting", tok);
+            daemon_connect_host(d, host, port, search_ih);
             tried++;
         }
     }
@@ -908,13 +1044,12 @@ static void on_device_lookup(void *ud, const uint8_t pk[32],
     int tried = 0;
     for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
          tok = strtok_r(NULL, ",", &saveptr)) {
-        char ip[64];
-        int port = 0;
-        if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
-            port > 0 && port < 65536) {
-            P2PP_INFO("device record %02x%02x address %s:%d, connecting",
-                      ctx->device_pk[0], ctx->device_pk[1], ip, port);
-            p2pp_connect_peer(d, ip, (uint16_t)port, ih);
+        char host[128];
+        uint16_t port = 0;
+        if (p2pp_parse_host_port(tok, host, sizeof(host), &port) == 0) {
+            P2PP_INFO("device record %02x%02x address %s, connecting",
+                      ctx->device_pk[0], ctx->device_pk[1], tok);
+            daemon_connect_host(d, host, port, ih);
             tried++;
         }
     }
@@ -940,19 +1075,43 @@ int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
             return 0;
     }
     time_t now = time(NULL);
-    for (int i = 0; i < P2PP_DISC_MAX; i++) {
-        if (!d->peer_endpoints[i].valid) continue;
-        if (memcmp(d->peer_endpoints[i].device_pk, device_pk, 32) != 0) continue;
-        if (now - d->peer_endpoints[i].seen > 900) continue;
-        char ipstr[INET_ADDRSTRLEN];
-        if (!inet_ntop(AF_INET, d->peer_endpoints[i].ip, ipstr, sizeof(ipstr)))
+    uint8_t ih[20];
+    identity_hash(identity_pk, ih);
+    int tried[4];
+    int tried_count = 0;
+    for (int attempt = 0; attempt < 4; attempt++) {
+        int best = -1;
+        for (int i = 0; i < P2PP_DISC_MAX; i++) {
+            if (!d->peer_endpoints[i].valid) continue;
+            if (memcmp(d->peer_endpoints[i].device_pk, device_pk, 32) != 0) continue;
+            if (now - d->peer_endpoints[i].seen > 900) continue;
+            if (d->peer_endpoints[i].ip_len != 4 &&
+                d->peer_endpoints[i].ip_len != 16)
+                continue;
+            int already = 0;
+            for (int j = 0; j < tried_count; j++)
+                if (tried[j] == i) { already = 1; break; }
+            if (already) continue;
+            if (best < 0 ||
+                d->peer_endpoints[i].seen > d->peer_endpoints[best].seen)
+                best = i;
+        }
+        if (best < 0)
+            break;
+        tried[tried_count++] = best;
+        char ipstr[INET6_ADDRSTRLEN];
+        if (p2pp_format_ip(d->peer_endpoints[best].ip,
+                           d->peer_endpoints[best].ip_len,
+                           ipstr, sizeof(ipstr)) != 0)
             continue;
-        uint8_t ih[20];
-        identity_hash(identity_pk, ih);
-        P2PP_INFO("device endpoint %s:%u for %02x%02x, connecting",
-                  ipstr, d->peer_endpoints[i].port,
-                  device_pk[0], device_pk[1]);
-        return p2pp_connect_peer(d, ipstr, d->peer_endpoints[i].port, ih);
+        char endpoint[160];
+        if (p2pp_format_host_port(ipstr, d->peer_endpoints[best].port,
+                                  endpoint, sizeof(endpoint)) != 0)
+            continue;
+        P2PP_INFO("device endpoint %s for %02x%02x, connecting",
+                  endpoint, device_pk[0], device_pk[1]);
+        if (p2pp_connect_peer(d, ipstr, d->peer_endpoints[best].port, ih) == 0)
+            return 0;
     }
     p2pp_device_lookup_ctx_t *ctx = calloc(1, sizeof(*ctx));
     if (!ctx) return -1;
@@ -992,7 +1151,7 @@ static void on_udp_data(int fd, uint32_t events, void *userdata)
         return;
 
     uint8_t buf[4097]; /* +1 for null terminator required by jech/dht */
-    struct sockaddr_in from;
+    struct sockaddr_storage from;
     socklen_t fromlen = sizeof(from);
 
     ssize_t len = recvfrom(fd, buf, sizeof(buf) - 1, 0,
@@ -1379,11 +1538,10 @@ static void handle_outbox(p2pp_daemon_t *d, int from_fd,
             int tried = 0;
             for (char *tok = strtok_r(addrs, ",", &saveptr); tok && tried < 4;
                  tok = strtok_r(NULL, ",", &saveptr)) {
-                char ip[64];
-                int port = 0;
-                if (sscanf(tok, "%63[^:]:%d", ip, &port) == 2 &&
-                    port > 0 && port < 65536) {
-                    p2pp_connect_peer(d, ip, (uint16_t)port, ih);
+                char host[128];
+                uint16_t port = 0;
+                if (p2pp_parse_host_port(tok, host, sizeof(host), &port) == 0) {
+                    daemon_connect_host(d, host, port, ih);
                     tried++;
                 }
             }
@@ -2230,8 +2388,8 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         }
 
                         /* Announce to DHT as seed */
-                        dht_search(d->downloads[dl].infohash, d->config.listen_port,
-                                   AF_INET, dht_event_callback, d);
+                        daemon_dht_search(d, d->downloads[dl].infohash,
+                                          d->config.listen_port);
                         announce_seeds_now(d);
 
                         p2pp_event_t ev = {0};
@@ -2311,16 +2469,34 @@ static void sweep_peer_timeouts(p2pp_daemon_t *d)
     }
 }
 
-/* TCP accept */
+/* TCP accept (IPv4 or IPv6 listener) */
 static void on_tcp_accept(int fd, uint32_t events, void *userdata)
 {
     p2pp_daemon_t *d = userdata;
     (void)events;
 
-    struct sockaddr_in addr;
+    struct sockaddr_storage addr;
     socklen_t addrlen = sizeof(addr);
-    int client_fd = accept(d->tcp_fd, (struct sockaddr *)&addr, &addrlen);
+    int client_fd = accept(fd, (struct sockaddr *)&addr, &addrlen);
     if (client_fd < 0) return;
+
+    uint8_t peer_ip[16];
+    int peer_ip_len = 0;
+    uint16_t peer_port = 0;
+    if (addr.ss_family == AF_INET) {
+        const struct sockaddr_in *sin = (const struct sockaddr_in *)&addr;
+        memcpy(peer_ip, &sin->sin_addr, 4);
+        peer_ip_len = 4;
+        peer_port = ntohs(sin->sin_port);
+    } else if (addr.ss_family == AF_INET6) {
+        const struct sockaddr_in6 *sin6 = (const struct sockaddr_in6 *)&addr;
+        memcpy(peer_ip, &sin6->sin6_addr, 16);
+        peer_ip_len = 16;
+        peer_port = ntohs(sin6->sin6_port);
+    } else {
+        close(client_fd);
+        return;
+    }
 
     {
         time_t now = time(NULL);
@@ -2334,19 +2510,23 @@ static void on_tcp_accept(int fd, uint32_t events, void *userdata)
         }
     }
 
+    char log_ip[INET6_ADDRSTRLEN] = {0};
+    char log_endpoint[160] = {0};
+    p2pp_format_ip(peer_ip, peer_ip_len, log_ip, sizeof(log_ip));
+    p2pp_format_host_port(log_ip, peer_port, log_endpoint,
+                          sizeof(log_endpoint));
+
     if (d->max_peers_per_ip > 0) {
         int same_ip = 0;
         for (int i = 0; i < MAX_PEERS; i++) {
             p2pp_bt_peer_t *other = d->peers[i];
-            if (other && other->remote_ip_len == 4 &&
-                memcmp(other->remote_ip, &addr.sin_addr, 4) == 0)
+            if (other && other->remote_ip_len == peer_ip_len &&
+                memcmp(other->remote_ip, peer_ip, (size_t)peer_ip_len) == 0)
                 same_ip++;
         }
         if (same_ip >= d->max_peers_per_ip) {
-            char ip[INET_ADDRSTRLEN];
-            inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
             P2PP_WARN("rejecting peer from %s: per-IP peer limit (%d) reached",
-                      ip, d->max_peers_per_ip);
+                      log_ip, d->max_peers_per_ip);
             close(client_fd);
             return;
         }
@@ -2396,18 +2576,16 @@ static void on_tcp_accept(int fd, uint32_t events, void *userdata)
     int flags = 1;
     ioctl(client_fd, FIONBIO, &flags);
 
-    memcpy(peer->remote_ip, &addr.sin_addr, 4);
-    peer->remote_ip_len = 4;
-    peer->remote_port = ntohs(addr.sin_port);
+    memcpy(peer->remote_ip, peer_ip, (size_t)peer_ip_len);
+    peer->remote_ip_len = peer_ip_len;
+    peer->remote_port = peer_port;
 
     d->peers[slot] = peer;
     d->peer_count++;
 
     p2pp_event_loop_add(d->loop, client_fd, P2PP_EV_READ, on_peer_data, d);
 
-    char ip[INET_ADDRSTRLEN];
-    inet_ntop(AF_INET, &addr.sin_addr, ip, sizeof(ip));
-    P2PP_INFO("accepted peer from %s:%d (fd=%d)", ip, ntohs(addr.sin_port), client_fd);
+    P2PP_INFO("accepted peer from %s (fd=%d)", log_endpoint, client_fd);
 }
 
 p2pp_config_t *p2pp_config_default(void)
@@ -2469,6 +2647,165 @@ static int create_tcp_socket(int port)
         return -1;
     }
     return fd;
+}
+
+static int create_udp_socket6(int port)
+{
+    int fd = socket(AF_INET6, SOCK_DGRAM, 0);
+    if (fd < 0) return -1;
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt));
+
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_any;
+    addr.sin6_port = htons(port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int create_tcp_socket6(int port)
+{
+    int fd = socket(AF_INET6, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+
+    int opt = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &opt, sizeof(opt));
+
+    struct sockaddr_in6 addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin6_family = AF_INET6;
+    addr.sin6_addr = in6addr_any;
+    addr.sin6_port = htons(port);
+
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return -1;
+    }
+    if (listen(fd, 16) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+static int bootstrap_node_same(const p2pp_bootstrap_node_t *a,
+                               const p2pp_bootstrap_node_t *b)
+{
+    if (a->is_ipv6 != b->is_ipv6 || a->port != b->port)
+        return 0;
+    size_t len = a->is_ipv6 ? 16 : 4;
+    return memcmp(a->ip, b->ip, len) == 0;
+}
+
+static void bootstrap_nodes_add(p2pp_bootstrap_node_t *nodes, int *num_nodes,
+                                int max_nodes,
+                                const p2pp_bootstrap_node_t *candidate)
+{
+    if (!num_nodes || *num_nodes >= max_nodes)
+        return;
+    for (int i = 0; i < *num_nodes; i++) {
+        if (bootstrap_node_same(&nodes[i], candidate))
+            return;
+    }
+    nodes[(*num_nodes)++] = *candidate;
+}
+
+static void daemon_resolve_bootstrap_hosts(p2pp_bootstrap_node_t *nodes,
+                                           int *num_nodes, int max_nodes)
+{
+    static const char *hosts[] = {
+        "router.bittorrent.com",
+        "router.utorrent.com",
+        "dht.transmissionbt.com",
+        NULL
+    };
+    for (int h = 0; hosts[h]; h++) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_DGRAM;
+        struct addrinfo *res = NULL;
+        if (getaddrinfo(hosts[h], "6881", &hints, &res) != 0 || !res)
+            continue;
+        int added_for_host = 0;
+        for (struct addrinfo *ai = res; ai && added_for_host < 2;
+             ai = ai->ai_next) {
+            p2pp_bootstrap_node_t node;
+            memset(&node, 0, sizeof(node));
+            node.port = 6881;
+            if (ai->ai_family == AF_INET) {
+                const struct sockaddr_in *sa =
+                    (const struct sockaddr_in *)ai->ai_addr;
+                memcpy(node.ip, &sa->sin_addr, 4);
+                node.is_ipv6 = 0;
+            } else if (ai->ai_family == AF_INET6) {
+                const struct sockaddr_in6 *sa6 =
+                    (const struct sockaddr_in6 *)ai->ai_addr;
+                memcpy(node.ip, &sa6->sin6_addr, 16);
+                node.is_ipv6 = 1;
+            } else {
+                continue;
+            }
+            int before = *num_nodes;
+            bootstrap_nodes_add(nodes, num_nodes, max_nodes, &node);
+            if (*num_nodes > before)
+                added_for_host++;
+        }
+        freeaddrinfo(res);
+    }
+}
+
+static void daemon_insert_bootstrap_nodes(p2pp_daemon_t *d,
+                                          const p2pp_bootstrap_node_t *nodes,
+                                          int num_nodes)
+{
+    for (int i = 0; i < num_nodes; i++) {
+        if (nodes[i].is_ipv6 && d->udp6_fd < 0)
+            continue;
+        struct sockaddr_storage ss;
+        socklen_t sslen;
+        memset(&ss, 0, sizeof(ss));
+        if (nodes[i].is_ipv6) {
+            struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&ss;
+            sa6->sin6_family = AF_INET6;
+            sa6->sin6_port = htons(nodes[i].port);
+            memcpy(&sa6->sin6_addr, nodes[i].ip, 16);
+            sslen = sizeof(*sa6);
+        } else {
+            struct sockaddr_in *sa = (struct sockaddr_in *)&ss;
+            sa->sin_family = AF_INET;
+            sa->sin_port = htons(nodes[i].port);
+            memcpy(&sa->sin_addr, nodes[i].ip, 4);
+            sslen = sizeof(*sa);
+        }
+
+        uint8_t nid[20] = {0};
+        if (nodes[i].is_ipv6) {
+            memcpy(nid, nodes[i].ip, 16);
+            nid[16] = (uint8_t)((nodes[i].port >> 8) & 0xff);
+            nid[17] = (uint8_t)(nodes[i].port & 0xff);
+            for (int j = 18; j < 20; j++)
+                nid[j] = (uint8_t)(j * 0x37 + nodes[i].ip[0]);
+        } else {
+            memcpy(nid, nodes[i].ip, 4);
+            nid[4] = (uint8_t)((nodes[i].port >> 8) & 0xff);
+            nid[5] = (uint8_t)(nodes[i].port & 0xff);
+            for (int j = 6; j < 20; j++)
+                nid[j] = (uint8_t)(j * 0x37 + nodes[i].ip[0]);
+        }
+
+        dht_insert_node(nid, (struct sockaddr *)&ss, (int)sslen);
+        dht_ping_node((struct sockaddr *)&ss, (int)sslen);
+    }
 }
 
 static int daemon_read_small_file(const char *path, char *out, size_t cap)
@@ -2948,6 +3285,8 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
     d->disc_fd = -1;
     d->udp_fd = -1;
     d->tcp_fd = -1;
+    d->udp6_fd = -1;
+    d->tcp6_fd = -1;
     d->action_pipe[0] = -1;
     d->action_pipe[1] = -1;
     d->max_peers_per_ip = daemon_env_int(
@@ -3062,6 +3401,8 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
     }
     if (d->udp_fd >= 0) close(d->udp_fd);
     if (d->tcp_fd >= 0) close(d->tcp_fd);
+    if (d->udp6_fd >= 0) close(d->udp6_fd);
+    if (d->tcp6_fd >= 0) close(d->tcp6_fd);
     if (d->disc_fd >= 0) close(d->disc_fd);
     if (d->action_pipe[0] >= 0) close(d->action_pipe[0]);
     if (d->action_pipe[1] >= 0) close(d->action_pipe[1]);
@@ -3092,6 +3433,17 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         P2PP_ERROR("failed to create TCP socket on port %d", d->config.listen_port);
         return -1;
     }
+
+    d->udp6_fd = create_udp_socket6(d->config.dht_port);
+    if (d->udp6_fd >= 0)
+        P2PP_INFO("IPv6 DHT socket enabled on UDP port %d", d->config.dht_port);
+    else
+        P2PP_INFO("IPv6 DHT unavailable; continuing IPv4-only");
+    d->tcp6_fd = create_tcp_socket6(d->config.listen_port);
+    if (d->tcp6_fd >= 0)
+        P2PP_INFO("IPv6 TCP listener enabled on port %d", d->config.listen_port);
+    else
+        P2PP_INFO("IPv6 TCP listener unavailable; continuing IPv4-only");
 
     /* LAN discovery socket (multicast) */
     d->disc_fd = -1;
@@ -3170,15 +3522,17 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         }
     }
 
-    /* Initialize DHT */
-    int rc = dht_init(d->udp_fd, -1, d->node_id, (const unsigned char *)"p2pp");
+    /* Initialize DHT (IPv4 always, IPv6 when the dual-stack socket is up) */
+    int rc = dht_init(d->udp_fd, d->udp6_fd, d->node_id,
+                      (const unsigned char *)"p2pp");
     if (rc < 0) {
         P2PP_ERROR("dht_init failed: %d", rc);
         return -1;
     }
     dht_set_read_only(d->config.dht_read_only ? 1 : 0);
-    P2PP_INFO("DHT initialized, node_id=%02x%02x%02x%02x%s...",
+    P2PP_INFO("DHT initialized, node_id=%02x%02x%02x%02x%s%s...",
               d->node_id[0], d->node_id[1], d->node_id[2], d->node_id[3],
+              d->udp6_fd >= 0 ? " (dual-stack)" : " (IPv4-only)",
               d->config.dht_read_only ? " (read-only)" : "");
 
     /* Load persisted seeded torrents from SQLite */
@@ -3280,7 +3634,7 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                         /* Resume an interrupted download. */
                         P2PP_INFO("resuming download: %s (%02x%02x...) %d/%d pieces",
                                   dl->name, ih[0], ih[1], have_count, np);
-                        dht_search(ih, 0, AF_INET, dht_event_callback, d);
+                        daemon_dht_search(d, ih, 0);
                         connect_announcers_for(d, ih);
                         emit_download_started(d, dl);
                         {
@@ -3348,8 +3702,7 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     }
 
                     /* Re-announce to DHT */
-                    dht_search(ih, d->config.listen_port, AF_INET,
-                               dht_event_callback, d);
+                    daemon_dht_search(d, ih, d->config.listen_port);
                     dl->last_announce = time(NULL);
                 }
             }
@@ -3368,50 +3721,11 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             /* Always try to get hardcoded nodes, don't gate on try_connect */
             p2pp_bootstrap_discover(bctx, nodes, &num_nodes, 64);
 
-            /* Also resolve hardcoded hosts directly and insert them */
-            static const char *bootstrap_hosts[] = {
-                "router.bittorrent.com",
-                "router.utorrent.com",
-                "dht.transmissionbt.com",
-                NULL
-            };
-            for (int h = 0; bootstrap_hosts[h]; h++) {
-                struct hostent *he = gethostbyname(bootstrap_hosts[h]);
-                if (!he || !he->h_addr_list[0]) continue;
-                struct in_addr addr;
-                memcpy(&addr, he->h_addr_list[0], sizeof(addr));
-
-                p2pp_bootstrap_node_t node = {0};
-                memcpy(node.ip, &addr.s_addr, 4);
-                node.port = 6881;
-                node.is_ipv6 = 0;
-
-                /* Check if already in list */
-                int dup = 0;
-                for (int i = 0; i < num_nodes; i++) {
-                    if (memcmp(nodes[i].ip, node.ip, 4) == 0) { dup = 1; break; }
-                }
-                if (!dup && num_nodes < 64)
-                    nodes[num_nodes++] = node;
-            }
+            /* Also resolve hardcoded hosts directly (A and AAAA). */
+            daemon_resolve_bootstrap_hosts(nodes, &num_nodes, 64);
 
             P2PP_INFO("bootstrap: inserting %d nodes into DHT", num_nodes);
-            for (int i = 0; i < num_nodes; i++) {
-                struct sockaddr_in sa = {0};
-                sa.sin_family = AF_INET;
-                sa.sin_port = htons(nodes[i].port);
-                memcpy(&sa.sin_addr.s_addr, nodes[i].ip, 4);
-
-                uint8_t nid[20] = {0};
-                memcpy(nid, nodes[i].ip, 4);
-                nid[4] = (nodes[i].port >> 8) & 0xff;
-                nid[5] = nodes[i].port & 0xff;
-                for (int j = 6; j < 20; j++)
-                    nid[j] = (uint8_t)(j * 0x37 + nodes[i].ip[0]);
-
-                dht_insert_node(nid, (struct sockaddr *)&sa, sizeof(sa));
-                dht_ping_node((struct sockaddr *)&sa, sizeof(sa));
-            }
+            daemon_insert_bootstrap_nodes(d, nodes, num_nodes);
             p2pp_bootstrap_destroy(bctx);
         }
     }
@@ -3419,14 +3733,28 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
     /* Register fds with event loop */
     p2pp_event_loop_add(d->loop, d->tcp_fd, P2PP_EV_READ, on_tcp_accept, d);
     p2pp_event_loop_add(d->loop, d->udp_fd, P2PP_EV_READ, on_udp_data, d);
+    if (d->tcp6_fd >= 0)
+        p2pp_event_loop_add(d->loop, d->tcp6_fd, P2PP_EV_READ,
+                            on_tcp_accept, d);
+    if (d->udp6_fd >= 0)
+        p2pp_event_loop_add(d->loop, d->udp6_fd, P2PP_EV_READ,
+                            on_udp_data, d);
     p2pp_event_loop_add(d->loop, d->action_pipe[0], P2PP_EV_READ, on_action_pipe, d);
 
     P2PP_INFO("daemon running, TCP port=%d UDP port=%d",
               d->config.listen_port, d->config.dht_port);
 
     while (d->running) {
-        int good, dubious, cached, incoming;
-        dht_nodes(AF_INET, &good, &dubious, &cached, &incoming);
+        int good = 0, dubious = 0, cached = 0, incoming = 0;
+        {
+            int g = 0, dbt = 0, c = 0, in = 0;
+            dht_nodes(AF_INET, &g, &dbt, &c, &in);
+            good = g; dubious = dbt; cached = c; incoming = in;
+            if (d->udp6_fd >= 0) {
+                dht_nodes(AF_INET6, &g, &dbt, &c, &in);
+                good += g; dubious += dbt; cached += c; incoming += in;
+            }
+        }
 
         int timeout = 100;
         if (d->dht_next_sleep > 0 && d->dht_next_sleep < 10)
@@ -3468,29 +3796,10 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
             }
             if (good + dubious + cached + incoming == 0) {
                 P2PP_WARN("DHT has no nodes, re-bootstrapping...");
-                static const char *re_hosts[] = {
-                    "router.bittorrent.com",
-                    "router.utorrent.com",
-                    "dht.transmissionbt.com",
-                    NULL
-                };
-                for (int h = 0; re_hosts[h]; h++) {
-                    struct hostent *he = gethostbyname(re_hosts[h]);
-                    if (!he || !he->h_addr_list[0]) continue;
-                    struct in_addr baddr;
-                    memcpy(&baddr, he->h_addr_list[0], sizeof(baddr));
-                    struct sockaddr_in sa = {0};
-                    sa.sin_family = AF_INET;
-                    sa.sin_port = htons(6881);
-                    memcpy(&sa.sin_addr.s_addr, &baddr.s_addr, 4);
-                    uint8_t nid[20] = {0};
-                    memcpy(nid, &baddr.s_addr, 4);
-                    nid[4] = 0x1A; nid[5] = 0xE1;
-                    for (int j = 6; j < 20; j++)
-                        nid[j] = (uint8_t)(j * 0x37 + ((uint8_t*)&baddr.s_addr)[0]);
-                    dht_insert_node(nid, (struct sockaddr *)&sa, sizeof(sa));
-                    dht_ping_node((struct sockaddr *)&sa, sizeof(sa));
-                }
+                p2pp_bootstrap_node_t re_nodes[16];
+                int re_count = 0;
+                daemon_resolve_bootstrap_hosts(re_nodes, &re_count, 16);
+                daemon_insert_bootstrap_nodes(d, re_nodes, re_count);
             }
         }
 
@@ -3527,16 +3836,16 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     if (!dl->active) continue;
                     if (dl->is_seed && dl->pieces && now - dl->last_announce >= 120) {
                         /* Re-announce seed to DHT */
-                        dht_search(dl->infohash, d->config.listen_port,
-                                   AF_INET, dht_event_callback, d);
+                        daemon_dht_search(d, dl->infohash,
+                                          d->config.listen_port);
                         dl->last_announce = now;
                         P2PP_INFO("re-announced seed: %02x%02x...",
                                   dl->infohash[0], dl->infohash[1]);
                     } else if (!dl->is_seed &&
                                now - dl->last_announce >= 120) {
                         /* Re-announce non-seed downloads to DHT */
-                        dht_search(dl->infohash, d->config.listen_port,
-                                   AF_INET, dht_event_callback, d);
+                        daemon_dht_search(d, dl->infohash,
+                                          d->config.listen_port);
                         dl->last_announce = now;
                         P2PP_INFO("re-searching peers: %02x%02x...",
                                   dl->infohash[0], dl->infohash[1]);
@@ -3556,13 +3865,11 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
                     identity_hash(d->identity_pk, pkh);
                     P2PP_DEBUG("announcing self under %02x%02x%02x%02x...",
                                pkh[0], pkh[1], pkh[2], pkh[3]);
-                    dht_search(pkh, d->config.listen_port, AF_INET,
-                               dht_event_callback, d);
+                    daemon_dht_search(d, pkh, d->config.listen_port);
                     if (memcmp(d->device_pk, d->identity_pk, 32) != 0) {
                         uint8_t dkh[20];
                         identity_hash(d->device_pk, dkh);
-                        dht_search(dkh, d->config.listen_port, AF_INET,
-                                   dht_event_callback, d);
+                        daemon_dht_search(d, dkh, d->config.listen_port);
                     }
                 }
             }
@@ -3832,8 +4139,7 @@ static int start_infohash_download(p2pp_daemon_t *d,
               dl->name[0] ? dl->name : "?");
 
     emit_download_started(d, dl);
-    dht_search(infohash, d->config.listen_port, AF_INET,
-               dht_event_callback, d);
+    daemon_dht_search(d, infohash, d->config.listen_port);
     connect_announcers_for(d, infohash);
     kick_download_peers(d, infohash);
 
@@ -4238,8 +4544,7 @@ int p2pp_torrent_create(p2pp_daemon_t *d, const char *filepath,
         }
 
         /* Announce to DHT */
-        dht_search(infohash, d->config.listen_port, AF_INET,
-                   dht_event_callback, d);
+        daemon_dht_search(d, infohash, d->config.listen_port);
         /* Notify connected contacts immediately (new media/post). */
         announce_seeds_now(d);
     }
@@ -4282,8 +4587,7 @@ int p2pp_torrent_seed(p2pp_daemon_t *d, const char *magnet,
     d->download_count++;
 
     /* Announce to DHT */
-    dht_search(infohash, d->config.listen_port, AF_INET,
-               dht_event_callback, d);
+    daemon_dht_search(d, infohash, d->config.listen_port);
 
     P2PP_INFO("seeding: %02x%02x%02x%02x...", infohash[0], infohash[1],
               infohash[2], infohash[3]);
@@ -4595,27 +4899,45 @@ int p2pp_daemon_create_rotation_witness(p2pp_daemon_t *d,
     return 0;
 }
 
-int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
-                      const uint8_t infohash[20])
+static int daemon_connect_ip(p2pp_daemon_t *d, const uint8_t ip[16],
+                             int ip_len, uint16_t port,
+                             const uint8_t infohash[20])
 {
+    if (!d || !ip || !infohash || port == 0 ||
+        (ip_len != 4 && ip_len != 16))
+        return -1;
+
     int slot = find_peer_slot(d);
     if (slot < 0) {
         P2PP_ERROR("no peer slot available");
         return -1;
     }
 
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int family = ip_len == 4 ? AF_INET : AF_INET6;
+    int fd = socket(family, SOCK_STREAM, 0);
     if (fd < 0) return -1;
 
     int flags = 1;
     ioctl(fd, FIONBIO, &flags);
 
-    struct sockaddr_in addr = {0};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(port);
-    inet_pton(AF_INET, ip, &addr.sin_addr);
+    struct sockaddr_storage addr;
+    socklen_t addrlen;
+    memset(&addr, 0, sizeof(addr));
+    if (ip_len == 4) {
+        struct sockaddr_in *sa = (struct sockaddr_in *)&addr;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons(port);
+        memcpy(&sa->sin_addr, ip, 4);
+        addrlen = sizeof(*sa);
+    } else {
+        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&addr;
+        sa6->sin6_family = AF_INET6;
+        sa6->sin6_port = htons(port);
+        memcpy(&sa6->sin6_addr, ip, 16);
+        addrlen = sizeof(*sa6);
+    }
 
-    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+    if (connect(fd, (struct sockaddr *)&addr, addrlen) < 0) {
         if (errno != EINPROGRESS) {
             close(fd);
             return -1;
@@ -4628,10 +4950,9 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
         return -1;
     }
 
-    if (inet_pton(AF_INET, ip, peer->remote_ip) == 1) {
-        peer->remote_ip_len = 4;
-        peer->remote_port = port;
-    }
+    memcpy(peer->remote_ip, ip, (size_t)ip_len);
+    peer->remote_ip_len = ip_len;
+    peer->remote_port = port;
 
     d->peers[slot] = peer;
     d->peer_count++;
@@ -4647,8 +4968,72 @@ int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                         (peer->send_len > 0 ? P2PP_EV_WRITE : 0),
                         on_peer_data, d);
 
-    P2PP_INFO("connecting to %s:%d (fd=%d)", ip, port, fd);
+    char ipstr[INET6_ADDRSTRLEN];
+    char endpoint[160];
+    if (p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr)) == 0 &&
+        p2pp_format_host_port(ipstr, port, endpoint, sizeof(endpoint)) == 0)
+        P2PP_INFO("connecting to %s (fd=%d)", endpoint, fd);
+    else
+        P2PP_INFO("connecting to port %u (fd=%d)", (unsigned)port, fd);
     return 0;
+}
+
+int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
+                      const uint8_t infohash[20])
+{
+    if (!ip || !infohash)
+        return -1;
+    uint8_t bytes[16];
+    int len = 0;
+    if (p2pp_parse_ip(ip, bytes, &len) != 0)
+        return -1;
+    return daemon_connect_ip(d, bytes, len, port, infohash);
+}
+
+static int daemon_connect_host(p2pp_daemon_t *d, const char *host,
+                               uint16_t port, const uint8_t infohash[20])
+{
+    if (!d || !host || !host[0] || port == 0 || !infohash)
+        return -1;
+
+    uint8_t bytes[16];
+    int len = 0;
+    if (p2pp_parse_ip(host, bytes, &len) == 0)
+        return daemon_connect_ip(d, bytes, len, port, infohash);
+
+    struct addrinfo hints;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_STREAM;
+    struct addrinfo *res = NULL;
+    char port_str[16];
+    snprintf(port_str, sizeof(port_str), "%u", (unsigned)port);
+    if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res)
+        return -1;
+
+    int rc = -1;
+    for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (ai->ai_family == AF_INET && ai->ai_addrlen >= sizeof(struct sockaddr_in)) {
+            const struct sockaddr_in *sa =
+                (const struct sockaddr_in *)ai->ai_addr;
+            memcpy(bytes, &sa->sin_addr, 4);
+            len = 4;
+        } else if (ai->ai_family == AF_INET6 &&
+                   ai->ai_addrlen >= sizeof(struct sockaddr_in6)) {
+            const struct sockaddr_in6 *sa6 =
+                (const struct sockaddr_in6 *)ai->ai_addr;
+            memcpy(bytes, &sa6->sin6_addr, 16);
+            len = 16;
+        } else {
+            continue;
+        }
+        if (daemon_connect_ip(d, bytes, len, port, infohash) == 0) {
+            rc = 0;
+            break;
+        }
+    }
+    freeaddrinfo(res);
+    return rc;
 }
 
 int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
@@ -4659,25 +5044,37 @@ int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
         return -1;
     for (int i = 0; i < MAX_PEERS; i++) {
         const p2pp_bt_peer_t *peer = d->peers[i];
-        if (!peer || !peer->remote_pk_valid || peer->remote_ip_len != 4 ||
+        if (!peer || !peer->remote_pk_valid ||
+            (peer->remote_ip_len != 4 && peer->remote_ip_len != 16) ||
             memcmp(peer->remote_pk, pk, 32) != 0)
             continue;
         int port = peer->remote_listen_port > 0 ? peer->remote_listen_port
                                                 : peer->remote_port;
         if (port <= 0 || port > 65535)
             continue;
-        if (!inet_ntop(AF_INET, peer->remote_ip, host_out, host_len))
+        if (p2pp_format_ip(peer->remote_ip, peer->remote_ip_len,
+                           host_out, host_len) != 0)
             continue;
         *port_out = (uint16_t)port;
         return 0;
     }
+    int best = -1;
     for (int i = 0; i < P2PP_DISC_MAX; i++) {
         if (!d->peer_endpoints[i].valid || d->peer_endpoints[i].port == 0 ||
             memcmp(d->peer_endpoints[i].identity_pk, pk, 32) != 0)
             continue;
-        if (!inet_ntop(AF_INET, d->peer_endpoints[i].ip, host_out, host_len))
+        if (d->peer_endpoints[i].ip_len != 4 &&
+            d->peer_endpoints[i].ip_len != 16)
             continue;
-        *port_out = d->peer_endpoints[i].port;
+        if (best < 0 ||
+            d->peer_endpoints[i].seen > d->peer_endpoints[best].seen)
+            best = i;
+    }
+    if (best >= 0 &&
+        p2pp_format_ip(d->peer_endpoints[best].ip,
+                       d->peer_endpoints[best].ip_len,
+                       host_out, host_len) == 0) {
+        *port_out = d->peer_endpoints[best].port;
         return 0;
     }
     return -1;
@@ -4689,31 +5086,9 @@ int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
     if (!d || !pk || !host || !host[0] || port == 0)
         return -1;
 
-    char ip[INET_ADDRSTRLEN];
-    struct in_addr ia;
-    if (inet_pton(AF_INET, host, &ia) == 1) {
-        if (!inet_ntop(AF_INET, &ia, ip, sizeof(ip)))
-            return -1;
-    } else {
-        struct addrinfo hints;
-        memset(&hints, 0, sizeof(hints));
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        struct addrinfo *res = NULL;
-        char port_str[16];
-        snprintf(port_str, sizeof(port_str), "%u", port);
-        if (getaddrinfo(host, port_str, &hints, &res) != 0 || !res)
-            return -1;
-        struct sockaddr_in *sa = (struct sockaddr_in *)res->ai_addr;
-        int ok = inet_ntop(AF_INET, &sa->sin_addr, ip, sizeof(ip)) != NULL;
-        freeaddrinfo(res);
-        if (!ok)
-            return -1;
-    }
-
     uint8_t ih[20];
     identity_hash(pk, ih);
-    return p2pp_connect_peer(d, ip, port, ih);
+    return daemon_connect_host(d, host, port, ih);
 }
 
 int p2pp_daemon_announce_endpoint(p2pp_daemon_t *d, const uint8_t pk[32],
@@ -4725,7 +5100,7 @@ int p2pp_daemon_announce_endpoint(p2pp_daemon_t *d, const uint8_t pk[32],
     identity_hash(pk, ih);
     P2PP_INFO("DHT assist: announcing %02x%02x%02x%02x... at TCP port %u",
               pk[0], pk[1], pk[2], pk[3], (unsigned)port);
-    if (dht_search(ih, (int)port, AF_INET, dht_event_callback, d) < 0)
+    if (daemon_dht_search(d, ih, (int)port) < 0)
         return -1;
     return 0;
 }
@@ -4986,10 +5361,10 @@ static void maybe_republish_on_network_change(p2pp_daemon_t *d)
     /* Re-announce our identity/device hashes so contacts can find the new address. */
     uint8_t pkh[20];
     identity_hash(d->identity_pk, pkh);
-    dht_search(pkh, d->config.listen_port, AF_INET, dht_event_callback, d);
+    daemon_dht_search(d, pkh, d->config.listen_port);
     if (memcmp(d->device_pk, d->identity_pk, 32) != 0) {
         identity_hash(d->device_pk, pkh);
-        dht_search(pkh, d->config.listen_port, AF_INET, dht_event_callback, d);
+        daemon_dht_search(d, pkh, d->config.listen_port);
     }
 }
 

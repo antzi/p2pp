@@ -2973,6 +2973,12 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     check(True, "independent peer reshared verified collection blocks")
 
     # Unpin + prune now evicts the unpinned cached collection content.
+    # Remove Carol from Bob's contacts just before pruning so this eviction
+    # notice is intentionally not delivered, leaving Carol with a stale
+    # provider hint as if Bob had crashed or the notice were lost; re-add the
+    # contact immediately afterwards.
+    check(bob.post("/api/contacts/remove", {"pk": carol_pk}).get("ok") is True,
+          "Bob temporarily drops Carol contact before prune")
     unpin_resp = bob.post(f"/api/catalog/collections/{made['id']}/pin",
                           {"pinned": False})
     check(unpin_resp["ok"] and unpin_resp["pinned"] is False,
@@ -2984,11 +2990,15 @@ def scenario_catalog_sync(cluster: Cluster) -> None:
     bob_coll = bob.get(f"/api/catalog/collections/{made['id']}")
     check(bob_coll["blocks_present"] == 0,
           "pruned collection content removed from cache")
+    check(bob.post("/api/contacts", {"pk": carol_pk, "name": "Catalog-Carol"}).get("ok") is True,
+          "Bob restores Carol contact after prune")
     bob.post("/api/settings", {"cache_quota_mb": 0})
 
-    # Stale provider failover: Bob still advertised in Carol's hints after its
-    # content was pruned. Bring the author back; one requested block is assigned
-    # to stale Bob, fails with block_unavailable, and Carol retries the author.
+    # Stale provider failover: Bob is still advertised in Carol's hints after
+    # its content was pruned (the drop_blocks notice was missed while Bob did
+    # not have Carol as a contact). Bring the author back; one requested block
+    # is assigned to stale Bob, fails with block_unavailable, and Carol retries
+    # the author.
     alice.start()
     alice.wait_healthy()
     carol.connect_contact_addr(alice_pk, "127.0.0.1", alice.listen_port)

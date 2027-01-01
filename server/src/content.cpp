@@ -17,6 +17,7 @@
 
 extern "C" {
 #include "p2pp/log.h"
+#include "p2pp/net_addr.h"
 }
 
 namespace cat = peeria::catalog;
@@ -283,7 +284,11 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
                                               &port) != 0 ||
                 port == 0)
                 return std::string();
-            return std::string(host) + ":" + std::to_string(port);
+            char formatted[160];
+            if (p2pp_format_host_port(host, port, formatted,
+                                      sizeof(formatted)) != 0)
+                return std::string();
+            return std::string(formatted);
         }();
         {
             std::lock_guard<std::mutex> lock(m_content_mutex);
@@ -939,18 +944,14 @@ bool Node::requestCatalogBlocks(const std::string &id,
                     auto hit = hints.find(provider_hex);
                     if (hit == hints.end() || hit->second.endpoint.empty())
                         continue;
-                    const std::string &ep = hit->second.endpoint;
-                    const size_t colon = ep.rfind(':');
-                    if (colon == std::string::npos || colon == 0 ||
-                        colon + 1 >= ep.size())
-                        continue;
-                    const std::string host = ep.substr(0, colon);
-                    const unsigned long port = std::strtoul(
-                        ep.substr(colon + 1).c_str(), nullptr, 10);
-                    if (port == 0 || port > 65535)
+                    char host[128];
+                    uint16_t port = 0;
+                    if (p2pp_parse_host_port(hit->second.endpoint.c_str(),
+                                             host, sizeof(host),
+                                             &port) != 0)
                         continue;
                     if (p2pp_daemon_connect_contact_addr(
-                            d, pk, host.c_str(), (uint16_t)port) == 0) {
+                            d, pk, host, port) == 0) {
                         queued = true;
                         used_providers.insert(provider_hex);
                         break;

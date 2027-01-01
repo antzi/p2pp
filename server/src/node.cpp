@@ -24,6 +24,7 @@ extern "C" {
 #include "p2pp/log.h"
 #include "p2pp/bt_metadata.h"
 #include "p2pp/identity.h"
+#include "p2pp/net_addr.h"
 }
 
 #ifndef PEERIA_VERSION
@@ -635,14 +636,10 @@ void Node::maybeConnectParentTunnel()
     m_parent_tunnel_last_attempt.store(now);
 
     const std::string &endpoint = m_cfg.parent_tunnel;
-    const size_t colon = endpoint.rfind(':');
-    if (colon == std::string::npos || colon == 0 ||
-        colon + 1 >= endpoint.size())
-        return;
-    const std::string host = endpoint.substr(0, colon);
-    const unsigned long port =
-        std::strtoul(endpoint.substr(colon + 1).c_str(), nullptr, 10);
-    if (port == 0 || port > 65535)
+    char host[128];
+    uint16_t port = 0;
+    if (p2pp_parse_host_port(endpoint.c_str(), host, sizeof(host),
+                             &port) != 0)
         return;
 
     bool connected = false;
@@ -655,8 +652,7 @@ void Node::maybeConnectParentTunnel()
             connected = true;
             return;
         }
-        if (p2pp_daemon_connect_contact_addr(
-                d, self, host.c_str(), static_cast<uint16_t>(port)) == 0)
+        if (p2pp_daemon_connect_contact_addr(d, self, host, port) == 0)
             scheduled = true;
     }, 10000);
     if (!ok)

@@ -252,18 +252,22 @@ int p2pp_daemon_create_rotation_witness(p2pp_daemon_t *d,
                                         uint64_t issued_at,
                                         char *out_token, size_t out_cap);
 
+/* Connect to a peer at an IPv4 or IPv6 literal address (IPv6 may be
+   bracketed). */
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
                       const uint8_t infohash[20]);
 
-/* Connect to a contact by public key at an explicit host:port (IPv4 or
-   hostname resolved to IPv4).  Uses the identity-derived infohash for the
-   BitTorrent handshake; useful for LAN tests and tunnel/forwarded endpoints. */
-/* Look up a known reachable endpoint (IPv4 host string + TCP port) for an
-   identity from active peers or the learned endpoint cache. */
+/* Look up a known reachable endpoint (IPv4 or IPv6 host string + TCP port)
+   for an identity from active peers or the learned endpoint cache. The host
+   string is unbracketed for IPv6; format with brackets when adding a port. */
 int p2pp_daemon_get_peer_endpoint(const p2pp_daemon_t *d, const uint8_t pk[32],
                                   char *host_out, size_t host_len,
                                   uint16_t *port_out);
 
+/* Connect to a contact by public key at an explicit host:port (IPv4, IPv6
+   literal, or hostname resolved via AF_UNSPEC). Uses the identity-derived
+   infohash for the BitTorrent handshake; useful for LAN tests and
+   tunnel/forwarded endpoints. */
 int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
                                      const char *host, uint16_t port);
 /* Node-assisted DHT reachability: announce through this daemon's DHT

@@ -40,17 +40,42 @@ model.
     (persisted in `app_preferences.json`), and runtime daemon API.
   - Covered by `test_bep43` and `test_bep44_codes`.
 
-## Stage 2 — connectivity (planned)
+## Stage 2 — connectivity (IPv6 implemented; uTP/holepunch evaluated, deferred)
 
-- ⬜ **BEP-32 + BEP-45 IPv6 DHT and dual-stack peer transport**: the vendored
-  `dht_fork` contains IPv6 routing-table structures and compact helpers, but
-  the daemon still opens only IPv4 UDP/TCP and calls `dht_init(fd, -1, ...)`;
-  add IPv6 sockets/listeners, peer connect/format/parse support, bootstrap,
-  PEX IPv6, BEP-46 endpoint advertising for IPv6/multi-address, and tests.
-- ⬜ **BEP-29 uTP** evaluation/transport (LEDBAT; needs a vendored library,
-  peer handshake integration, rate/DoS controls and TCP fallback).
-- ⬜ **BEP-55 holepunch** only if uTP lands; keep private/contact NAT handling
-  on existing outbox/companion SSH/LAN paths until then.
+- ✅ **BEP-32 + BEP-45 IPv6 DHT and dual-stack peer transport**
+  - The daemon opens IPv4 plus `IPV6_V6ONLY` UDP/TCP sockets on the same
+    configured ports, passes both DHT sockets to `dht_init(v4, v6, ...)`, and
+    degrades cleanly to IPv4-only when IPv6 is unavailable.
+  - All DHT searches/announces and mutable get/put announcements iterate the
+    enabled address families; incoming IPv6 `get_peers`/`values6` compact
+    peers (18 bytes) and `nodes6` are handled; bootstrapping resolves A and
+    AAAA records and accepts cached IPv6 bootstrap nodes.
+  - Peer transport is address-family agnostic: accepted peers record 4- or
+    16-byte addresses, outbound connections support IPv4/IPv6 literals or
+    AF_UNSPEC hostnames, learned device endpoints retain both families, and
+    `/api/peers/connect` accepts bracketed IPv6 `host:port` endpoints.
+  - Shared helpers (`core/include/p2pp/net_addr.h`) parse/format bracketed
+    IPv6 endpoints and drive BEP-46 identity records, content provider
+    endpoint hints, outbox/contact/device resolution, and `--parent-tunnel`.
+  - BEP-46 identity records advertise multiple endpoints, including configured
+    bracketed IPv6 entries and one global-unicast IPv6 address when available
+    (link-local/ULA/Teredo/loopback are omitted). BEP-45 guidance: the single
+    IPv4 and IPv6 sockets share one node ID per BEP-32, and multi-address peer
+    reachability is provided via the advertised endpoint list rather than
+    spawning distinct-ID DHT sockets per address.
+  - PEX compact6 codec support remains available and tested even though
+    legacy `ut_pex` is not advertised.
+  - Covered by `test_bep_ipv6` (dual-stack DHT, values6, mutable over IPv6,
+    endpoint helpers, compact6) and `test_bep_connectivity_api` (Node startup
+    logs, multi-address bracketed IPv6 BEP-46 record, IPv6 peer connection and
+    catalog/content exchange over IPv6 loopback).
+- 🟨 **BEP-29 uTP** evaluated: LEDBAT/uTP would require vendoring libutp (or a
+  compatible implementation), peer transport and congestion/rate-limit
+  integration plus fallback/DoS testing. Peeria currently keeps TCP + MSE/PE
+  as the single peer transport; implementation is deferred (no new network
+  dependency for this stage).
+- ⬜ **BEP-55 holepunch** remains gated on uTP; private/contact NAT handling
+  stays on the existing outbox/companion SSH/LAN paths.
 
 ## Stage 3 — interop / scale (partially complete, optional)
 

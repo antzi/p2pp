@@ -106,6 +106,10 @@ cmake -S . -B build \
 | `build/tests/test_bencode` | unit tests |
 | `build/tests/test_phase2` .. `test_phase4` | unit tests |
 | `build/tests/test_bep46` | BEP-44/46 unit tests |
+| `build/tests/test_bep44_codes` | BEP-44 CAS/error-code and BEP-43 tests |
+| `build/tests/test_bep43` | BEP-43 read-only DHT routing tests |
+| `build/tests/test_bep_ipv6` | BEP-32/45 IPv6 dual-stack DHT, values6, endpoint helpers, compact6 PEX tests |
+| `python3 tests/test_bep_connectivity_api.py build/server/p2ppd` | Node IPv6 peer/catalog transport and BEP-46 multi-address integration test |
 | `build/tests/test_sharing` | integration test harness |
 | `build/tests/test_mse_initiator` | MSE/PE client simulator |
 

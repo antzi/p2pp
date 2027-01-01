@@ -25,10 +25,15 @@ def main() -> int:
     check("BEP-44 CAS" in plan and "BEP-54" in plan and "BEP-43" in plan and
           "drop_blocks" in plan and "BEP-32" in plan and "BEP-45" in plan and
           "BEP-52" in plan and "BEP-40" in plan and "ut_pex" in plan and
+          "Stage 2 — connectivity (IPv6 implemented" in plan and
+          "BEP-32 + BEP-45 IPv6 DHT and dual-stack peer transport" in plan and
+          "BEP-29 uTP" in plan and "BEP-55" in plan and
           "BEP_INTEROP.md" in plan_md and
           "BitTorrent BEP hardening" in plan_md and
           "codec only" in plan_md and
-          "no external-IP binding" in plan_md,
+          "no external-IP binding" in plan_md and
+          "test_bep_ipv6" in plan_md and
+          "test_bep_connectivity_api" in plan_md,
           "BEP hardening sequence embedded in plan and status notes reconciled")
 
     dht_c = read("core/src/dht_fork/dht.c")
@@ -86,10 +91,49 @@ def main() -> int:
           (ROOT / "core/src/pex.c").is_file(),
           "PEX is codec-only and no longer advertised in extension handshakes")
 
+    net_h = read("core/include/p2pp/net_addr.h")
+    net_c = read("core/src/net_addr.c")
+    bootstrap_c = read("core/src/bootstrap.c")
+    api_cpp = read("server/src/api.cpp")
+    core_cmake = read("core/CMakeLists.txt")
+    check((ROOT / "core/include/p2pp/net_addr.h").is_file() and
+          "p2pp_parse_host_port" in net_h and
+          "p2pp_format_host_port" in net_h and
+          "p2pp_parse_host_port" in net_c and
+          "p2pp_format_host_port" in net_c and
+          "src/net_addr.c" in core_cmake,
+          "Endpoint parse/format helpers including bracketed IPv6 are shared")
+    check("udp6_fd" in daemon_c and "tcp6_fd" in daemon_c and
+          "dht_init(d->udp_fd, d->udp6_fd" in daemon_c and
+          "DHT_EVENT_VALUES6" in daemon_c and
+          "find_primary_ipv6" in daemon_c and
+          "p2pp_format_host_port" in daemon_c and
+          "create_udp_socket6" in daemon_c and
+          "create_tcp_socket6" in daemon_c and
+          "daemon_connect_host" in daemon_c and
+          "daemon_dht_search" in daemon_c,
+          "Dual-stack IPv6 DHT/peer sockets and multi-address BEP-46 advertising wired in daemon")
+    check("start_get_mutable_af" in dht_c and
+          "families[2] = { AF_INET, AF_INET6 }" in dht_c and
+          "dht_socket6 >= 0" in dht_c and
+          "getaddrinfo(default_hardcoded_hosts[i]" in bootstrap_c and
+          "AF_INET6" in bootstrap_c,
+          "DHT fork searches/announces mutable items over IPv6 and bootstrap resolves AAAA")
+    check("p2pp_format_host_port" in server_content and
+          "p2pp_parse_host_port" in server_content and
+          "p2pp_parse_host_port" in client and
+          "p2pp_parse_host_port" in api_cpp and
+          "p2pp_format_host_port" in core_c and
+          "p2pp_parse_host_port" in server_cfg and
+          "p2pp_parse_host_port" in node_cpp,
+          "Node/catalog/desktop endpoint parsing and formatting support IPv6")
     cmake = read("tests/CMakeLists.txt")
     check("test_bep44_codes" in cmake and "test_bep43" in cmake and
-          "test_content_sync" in cmake and "test_catalog_client" in cmake,
-          "new BEP hardening tests are registered")
+          "test_content_sync" in cmake and "test_catalog_client" in cmake and
+          "test_bep_ipv6" in cmake and "test_bep_connectivity_api" in cmake and
+          (ROOT / "tests/test_bep_ipv6.c").is_file() and
+          (ROOT / "tests/test_bep_connectivity_api.py").is_file(),
+          "BEP hardening, IPv6 connectivity and API tests are registered")
     print("test_bep_interop: all checks passed")
     return 0
 

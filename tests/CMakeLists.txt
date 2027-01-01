@@ -152,6 +152,11 @@ target_include_directories(test_bep43 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../cor
 target_link_libraries(test_bep43 PRIVATE p2pp_core)
 add_test(NAME test_bep43 COMMAND test_bep43)
 
+add_executable(test_bep_ipv6 test_bep_ipv6.c)
+target_include_directories(test_bep_ipv6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src)
+target_link_libraries(test_bep_ipv6 PRIVATE p2pp_core)
+add_test(NAME test_bep_ipv6 COMMAND test_bep_ipv6)
+
 add_executable(test_actions test_actions.c)
 target_link_libraries(test_actions PRIVATE p2pp_core pthread)
 add_test(NAME test_actions COMMAND test_actions)
@@ -339,6 +344,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_hardening_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_bep_hardening_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_bep_connectivity_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_connectivity_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_bep_connectivity_api PROPERTIES TIMEOUT 120)
             add_test(NAME test_retention_sync
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_sync.py
                         $<TARGET_FILE:p2ppd>)
