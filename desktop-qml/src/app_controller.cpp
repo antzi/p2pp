@@ -843,6 +843,7 @@ AppController::AppController(QObject *parent)
     m_dataDir = home + QStringLiteral("/.peeria");
 #endif
     QDir().mkpath(m_dataDir);
+    loadAppPreferences();
 #ifdef Q_OS_ANDROID
     cfg.skip_upnp = 1;
     {
@@ -872,6 +873,8 @@ AppController::AppController(QObject *parent)
     const QByteArray dataDir = m_dataDir.toUtf8();
     const QByteArray dbPath = (m_dataDir + QStringLiteral("/state.db")).toUtf8();
     const QByteArray logPath = (m_dataDir + QStringLiteral("/peeria.log")).toUtf8();
+    if (m_dhtReadOnly)
+        cfg.dht_read_only = 1;
     std::snprintf(cfg.data_dir, sizeof(cfg.data_dir), "%s", dataDir.constData());
     std::snprintf(cfg.db_path, sizeof(cfg.db_path), "%s", dbPath.constData());
     std::snprintf(cfg.log_file, sizeof(cfg.log_file), "%s", logPath.constData());
@@ -1004,7 +1007,6 @@ AppController::AppController(QObject *parent)
     loadContactShares();
     loadContactDirectories();
     loadPersistedState();
-    loadAppPreferences();
     loadChannelSubscriptions();
     loadChannelCache();
     loadPeerPolicy();
@@ -4380,6 +4382,9 @@ void AppController::loadAppPreferences()
             if (obj.contains(QStringLiteral("search_messages_enabled")))
                 m_searchMessagesEnabled =
                     obj.value(QStringLiteral("search_messages_enabled")).toBool(false);
+            if (obj.contains(QStringLiteral("dht_read_only")))
+                m_dhtReadOnly =
+                    obj.value(QStringLiteral("dht_read_only")).toBool(false);
             if (obj.contains(QStringLiteral("channel_cache_limit"))) {
                 const int lim = obj.value(QStringLiteral("channel_cache_limit")).toInt(100);
                 m_channelCacheLimit = qBound(10, lim, 2000);
@@ -4409,6 +4414,7 @@ void AppController::saveAppPreferences() const
     obj.insert(QStringLiteral("icon_only_buttons"), m_iconOnlyButtons);
     obj.insert(QStringLiteral("discoverable_hashtag_posts"), m_discoverableHashtagPosts);
     obj.insert(QStringLiteral("search_messages_enabled"), m_searchMessagesEnabled);
+    obj.insert(QStringLiteral("dht_read_only"), m_dhtReadOnly);
     obj.insert(QStringLiteral("channel_cache_limit"), m_channelCacheLimit);
     obj.insert(QStringLiteral("channel_relay_proxy"), m_channelRelayProxy);
     obj.insert(QStringLiteral("identity_anchor"), m_identityAnchor);
@@ -4456,6 +4462,19 @@ void AppController::setSearchMessagesEnabled(bool enabled)
     m_searchMessagesEnabled = enabled;
     saveAppPreferences();
     emit searchMessagesChanged();
+}
+
+void AppController::setDhtReadOnly(bool enabled)
+{
+    if (m_dhtReadOnly == enabled)
+        return;
+    m_dhtReadOnly = enabled;
+    saveAppPreferences();
+    if (m_core)
+        m_core->setDhtReadOnly(enabled);
+    emit dhtReadOnlyChanged();
+    toast(enabled ? QStringLiteral("Read-only DHT mode enabled")
+                  : QStringLiteral("Read-only DHT mode disabled"));
 }
 
 void AppController::saveVersionCheckResult() const

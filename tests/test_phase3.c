@@ -78,7 +78,30 @@ static void test_ext_handshake_encode_decode(void)
     assert(p2pp_ext_handshake_decode(buf + 6, len - 6, &ext) == 0);
     assert(ext.supports_extensions == 1);
     assert(ext.ut_metadata == 1);
-    assert(ext.ut_pex == 2);
+    /* BEP-11 PEX is codec-only and not advertised until live-wired. */
+    assert(ext.ut_pex == 0);
+
+    /* Peeria custom extensions keep stable IDs when optional extensions
+       such as ut_pex are not advertised. */
+    assert(p2pp_ext_handshake_encode_ex(
+               buf, sizeof(buf), 0, NULL, NULL, NULL, NULL,
+               "ut_metadata,chat,torrents,outbox,catalog,content", 0, 0,
+               &len) == 0);
+    {
+        size_t c2 = 0;
+        bencode_t *hd = bencode_decode((const char *)buf + 6, len - 6, &c2);
+        assert(hd && hd->type == BENCODE_DICT);
+        const bencode_t *md = bencode_dict_get(hd, "m");
+        assert(md && md->type == BENCODE_DICT);
+        assert(bencode_dict_get_int(md, "ut_metadata") == 1);
+        assert(!bencode_dict_has_key(md, "ut_pex"));
+        assert(bencode_dict_get_int(md, "chat") == 3);
+        assert(bencode_dict_get_int(md, "torrents") == 4);
+        assert(bencode_dict_get_int(md, "outbox") == 5);
+        assert(bencode_dict_get_int(md, "catalog") == 6);
+        assert(bencode_dict_get_int(md, "content") == 7);
+        bencode_free(hd);
+    }
 
     /* Identity included when provided */
     uint8_t pk[32];

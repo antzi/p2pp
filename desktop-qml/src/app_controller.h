@@ -58,6 +58,7 @@ class AppController : public QObject {
     Q_PROPERTY(bool daemonReady READ daemonReady NOTIFY daemonReadyChanged)
     Q_PROPERTY(QVariantList sharedMedia READ sharedMedia NOTIFY sharedMediaChanged)
     Q_PROPERTY(bool linkPreviewsEnabled READ linkPreviewsEnabled NOTIFY linkPreviewsChanged)
+    Q_PROPERTY(bool dhtReadOnly READ dhtReadOnly NOTIFY dhtReadOnlyChanged)
     Q_PROPERTY(bool expertMode READ expertMode NOTIFY expertModeChanged)
     Q_PROPERTY(bool iconOnlyButtons READ iconOnlyButtons NOTIFY iconOnlyButtonsChanged)
     Q_PROPERTY(bool discoverableHashtagPosts READ discoverableHashtagPosts NOTIFY discoverabilityChanged)
@@ -161,6 +162,7 @@ public:
     bool daemonReady() const { return m_daemonReady; }
     QVariantList sharedMedia() const { return m_sharedMedia; }
     bool linkPreviewsEnabled() const { return m_linkPreviewsEnabled; }
+    bool dhtReadOnly() const { return m_dhtReadOnly; }
     bool expertMode() const { return m_expertMode; }
     bool iconOnlyButtons() const { return m_iconOnlyButtons; }
     bool discoverableHashtagPosts() const { return m_discoverableHashtagPosts; }
@@ -284,6 +286,7 @@ public:
     Q_INVOKABLE void requestLinkPreview(const QString &url);
     Q_INVOKABLE void playVideoLink(const QString &url);
     Q_INVOKABLE void setLinkPreviewsEnabled(bool enabled);
+    Q_INVOKABLE void setDhtReadOnly(bool enabled);
     Q_INVOKABLE void setExpertMode(bool enabled);
     Q_INVOKABLE void setIconOnlyButtons(bool enabled);
     Q_INVOKABLE void setDiscoverableHashtagPosts(bool enabled);
@@ -508,6 +511,7 @@ signals:
     void conversationReset();
     void videoPosterReady(const QString &source, const QString &url);
     void linkPreviewsChanged();
+    void dhtReadOnlyChanged();
     void expertModeChanged();
     void iconOnlyButtonsChanged();
     void discoverabilityChanged();
@@ -714,6 +718,7 @@ private:
     ByoVmClient *m_byoVm = nullptr;
     AiService *m_aiService = nullptr;
     bool m_linkPreviewsEnabled = true;
+    bool m_dhtReadOnly = false;
     bool m_expertMode = false;
     bool m_iconOnlyButtons = false;
     bool m_discoverableHashtagPosts = false;

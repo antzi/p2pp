@@ -153,6 +153,14 @@ void collectFrameSeeds(std::vector<std::string> &seeds, Rng &rng)
     }
     {
         ContentMessage m;
+        m.type = ContentMessageType::DropBlocks;
+        m.collection = cid;
+        m.ranges = {{0, 1}, {5, 8}};
+        std::string wire;
+        if (encodeContentMessage(m, wire, err)) seeds.push_back(wire);
+    }
+    {
+        ContentMessage m;
         m.type = ContentMessageType::WantProviders;
         m.collection = cid;
         std::string wire;

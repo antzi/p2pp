@@ -127,6 +127,7 @@ struct p2pp_config {
     int use_tor;
     char tor_socks_addr[64];
     int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
+    int dht_read_only;        /* BEP-43: read-only DHT mode (ro=1, no replies) */
     char advertise_addrs[512]; /* optional comma-separated public host:port list */
     int skip_lan_discovery;   /* non-zero: do not join LAN discovery multicast */
     /* Optional seed storage callbacks (e.g. Android Keystore). When unset,
@@ -304,6 +305,8 @@ int p2pp_daemon_set_contact_auto_download(p2pp_daemon_t *d,
                                           const uint8_t pk[32], int enabled);
 
 /* Automatically share every file in a folder (optionally recursing). */
+int p2pp_daemon_set_dht_read_only(p2pp_daemon_t *d, int enabled);
+int p2pp_daemon_get_dht_read_only(const p2pp_daemon_t *d);
 int p2pp_daemon_set_auto_share(p2pp_daemon_t *d, int enabled,
                                const char *folder, int recursive);
 int p2pp_daemon_get_auto_share(p2pp_daemon_t *d, int *enabled,

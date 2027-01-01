@@ -3176,8 +3176,10 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         P2PP_ERROR("dht_init failed: %d", rc);
         return -1;
     }
-    P2PP_INFO("DHT initialized, node_id=%02x%02x%02x%02x...",
-              d->node_id[0], d->node_id[1], d->node_id[2], d->node_id[3]);
+    dht_set_read_only(d->config.dht_read_only ? 1 : 0);
+    P2PP_INFO("DHT initialized, node_id=%02x%02x%02x%02x%s...",
+              d->node_id[0], d->node_id[1], d->node_id[2], d->node_id[3],
+              d->config.dht_read_only ? " (read-only)" : "");
 
     /* Load persisted seeded torrents from SQLite */
     {
@@ -5265,6 +5267,20 @@ int p2pp_daemon_set_contact_auto_download(p2pp_daemon_t *d,
 {
     if (!d || !d->store || !pk) return -1;
     return p2pp_store_set_contact_auto_download(d->store, pk, enabled);
+}
+
+int p2pp_daemon_set_dht_read_only(p2pp_daemon_t *d, int enabled)
+{
+    if (!d) return -1;
+    d->config.dht_read_only = enabled ? 1 : 0;
+    dht_set_read_only(enabled ? 1 : 0);
+    return 0;
+}
+
+int p2pp_daemon_get_dht_read_only(const p2pp_daemon_t *d)
+{
+    if (!d) return 0;
+    return d->config.dht_read_only ? 1 : 0;
 }
 
 int p2pp_daemon_set_auto_share(p2pp_daemon_t *d, int enabled,

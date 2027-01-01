@@ -861,6 +861,11 @@ private:
                               const std::string &raw);
     void sendContentAvailability(p2pp_daemon_t *d,
                                  const uint8_t recipient_pk[32]);
+    /* BEP-54-style content-protocol eviction notice (drop_blocks). */
+    void announceBlocksDropped(
+        const std::string &collection,
+        const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+        const std::string &exclude_pk_hex = "");
     void retryContentBlockOnDaemon(p2pp_daemon_t *d, const std::string &key,
                                    const std::string &failed_provider);
     void contentMaintenanceLoop();

@@ -95,7 +95,7 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
                                  size_t *out_len)
 {
     /* BEP-10 extension handshake: bencoded dict with "m" dict
-     * e.g. d1:mi1e5:ut_metadatai1e6:ut_pexi2ee
+     * e.g. d1:mi1e5:ut_metadatai1e6:chati3ee
      * message type = 20 (extended) */
     bencode_t *dict = bencode_new_dict();
 
@@ -103,7 +103,7 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
     bencode_t *m = bencode_new_dict();
     if (our_extensions) {
         const char *ext = our_extensions;
-        int id = 1;
+        int next_id = 1;
         while (*ext) {
             size_t nlen = 0;
             const char *next = ext;
@@ -112,14 +112,33 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
             if (nlen < sizeof(key)) {
                 memcpy(key, ext, nlen);
                 key[nlen] = '\0';
-                bencode_dict_insert(m, key, bencode_new_int(id++));
+                /* Keep stable IDs for Peeria's custom extensions even when
+                   optional standard extensions (e.g. ut_pex) are not
+                   advertised. IDs 1-7 match the daemon extension handlers. */
+                int id = next_id;
+                if (strcmp(key, "ut_metadata") == 0)
+                    id = 1;
+                else if (strcmp(key, "ut_pex") == 0)
+                    id = 2;
+                else if (strcmp(key, "chat") == 0)
+                    id = 3;
+                else if (strcmp(key, "torrents") == 0)
+                    id = 4;
+                else if (strcmp(key, "outbox") == 0)
+                    id = 5;
+                else if (strcmp(key, "catalog") == 0)
+                    id = 6;
+                else if (strcmp(key, "content") == 0)
+                    id = 7;
+                bencode_dict_insert(m, key, bencode_new_int(id));
+                if (id >= next_id)
+                    next_id = id + 1;
             }
             ext = next;
             if (*ext == ',') ext++;
         }
     } else {
         bencode_dict_insert(m, "ut_metadata", bencode_new_int(1));
-        bencode_dict_insert(m, "ut_pex", bencode_new_int(2));
     }
     bencode_dict_insert(dict, "m", m);
 

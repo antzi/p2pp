@@ -106,6 +106,35 @@ int main()
     CHECK(!encodeContentMessage(bad_ranges, wire, err),
           "reversed have_blocks range rejected");
 
+    ContentMessage drop;
+    drop.type = ContentMessageType::DropBlocks;
+    drop.collection = cid;
+    drop.ranges = compressBlockRanges({1, 2, 3, 7});
+    CHECK(encodeContentMessage(drop, wire, err) &&
+              decodeContentMessage(wire, decoded, err) &&
+              decoded.type == ContentMessageType::DropBlocks &&
+              decoded.ranges == drop.ranges,
+          "drop_blocks round-trip");
+    ContentMessage bad_drop = drop;
+    bad_drop.ranges.clear();
+    CHECK(!encodeContentMessage(bad_drop, wire, err),
+          "empty drop_blocks range rejected");
+    CHECK(contentRangesOverlap({{2, 4}, {8, 9}}, 4, 5) &&
+              contentRangesOverlap({{2, 4}, {8, 9}}, 9, 9) &&
+              !contentRangesOverlap({{2, 4}, {8, 9}}, 5, 7),
+          "range overlap checks");
+    const auto subtracted = subtractBlockRanges({{0, 9}}, {{2, 3}, {7, 8}, {20, 30}});
+    const std::vector<std::pair<uint64_t, uint64_t>> expected_sub = {
+        {0, 1}, {4, 6}, {9, 9}};
+    CHECK(subtracted == expected_sub,
+          "subtractBlockRanges removes dropped ranges");
+    const auto all_removed = subtractBlockRanges({{0, 1}, {5, 5}}, {{0, 9}});
+    CHECK(all_removed.empty(), "subtractBlockRanges can remove all blocks");
+    const auto unchanged = subtractBlockRanges({{0, 3}}, {{5, 6}});
+    const std::vector<std::pair<uint64_t, uint64_t>> expected_same = {{0, 3}};
+    CHECK(unchanged == expected_same,
+          "subtractBlockRanges leaves non-overlapping ranges unchanged");
+
     ContentMessage want_providers;
     want_providers.type = ContentMessageType::WantProviders;
     want_providers.collection = cid;

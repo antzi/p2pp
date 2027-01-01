@@ -2442,12 +2442,18 @@ bool Node::mirrorUnpinCollections(const std::string &post_id,
                     ++it;
             }
         }
+        std::vector<uint64_t> dropped_blocks;
+        std::string derr;
+        m_catalog->listPresentBlocks(id, dropped_blocks, derr);
         std::error_code ec;
         const std::string root =
             (std::filesystem::path(m_cfg.data_dir) / "collections" / id)
                 .string();
         std::filesystem::remove_all(root, ec);
         m_catalog->clearPresentBlocks(id, perr);
+        if (!dropped_blocks.empty())
+            announceBlocksDropped(
+                id, peeria::catalog::compressBlockRanges(dropped_blocks));
     }
     addActivity("mirror", all ? "Unpinned all mirrored parent collections"
                               : "Unpinned mirrored parent collection");

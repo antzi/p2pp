@@ -343,6 +343,9 @@ private:
     void sendHaveBlocks(const std::string &collection,
                         const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
                         const std::string &exclude_pk_hex = "");
+    void sendDropBlocks(const std::string &collection,
+                        const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+                        const std::string &exclude_pk_hex = "");
     void broadcastHeadUpdate(const FeedHead &head);
     void loadRetentionSettings();
     void saveRetentionSettingsLocked() const;

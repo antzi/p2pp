@@ -191,6 +191,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.advertise_addrs = value;
     } else if (key == "public_url") {
         cfg.public_url = value;
+    } else if (key == "dht_read_only") {
+        if (!parseBool(value, cfg.dht_read_only)) { error = "invalid dht_read_only"; return false; }
     } else if (key == "lan_discovery") {
         if (!parseBool(value, cfg.lan_discovery)) { error = "invalid lan_discovery"; return false; }
     } else if (key == "companion") {
@@ -366,6 +368,7 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (const char *v = std::getenv("PEERIA_PUBLIC_URL")) {
         cfg.public_url = v;
     }
+    if (!envBool("PEERIA_DHT_READ_ONLY", cfg.dht_read_only, error)) return false;
     if (!envBool("PEERIA_LAN_DISCOVERY", cfg.lan_discovery, error)) return false;
     if (!envBool("PEERIA_COMPANION", cfg.companion_enabled, error)) return false;
     if (const char *v = std::getenv("PEERIA_SSH_BIND")) {
@@ -558,6 +561,14 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
         }
         if (arg == "--no-dht-assist") {
             cfg.dht_assist = false;
+            continue;
+        }
+        if (arg == "--dht-read-only") {
+            cfg.dht_read_only = true;
+            continue;
+        }
+        if (arg == "--no-dht-read-only") {
+            cfg.dht_read_only = false;
             continue;
         }
         if (arg == "--link-previews") {
@@ -830,6 +841,7 @@ void printServerUsage(const char *prog)
         "  --backup-all            Auto-fetch and cache catalog collections shared by contacts\n"
         "  --publish-profile       Publish the profile on startup\n"
         "  --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)\n"
+        "  --dht-read-only / --no-dht-read-only  BEP-43 read-only DHT mode (no query replies, ro=1)\n"
         "  --log-level LEVEL       trace, debug, info, warn, error, fatal (default: info)\n"
         "  --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)\n"
         "  --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)\n"
@@ -869,7 +881,7 @@ void printServerUsage(const char *prog)
         "PEERIA_HTTP_PORT, PEERIA_NAME, PEERIA_AUTO_SHARE, PEERIA_AUTO_SHARE_RECURSIVE,\n"
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
         "PEERIA_API_TOKEN, PEERIA_HTTP_ALLOWED_HOSTS, PEERIA_ALLOW_PRIVATE_RELAYS,\n"
-        "PEERIA_ADVERTISE_ADDRS, PEERIA_PUBLIC_URL, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
+        "PEERIA_ADVERTISE_ADDRS, PEERIA_PUBLIC_URL, PEERIA_DHT_READ_ONLY, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
         "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_SOCKS_PROXY, PEERIA_PARENT_TUNNEL,\n"

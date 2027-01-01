@@ -20,6 +20,7 @@ enum class ContentMessageType {
     BlockChunk,
     BlockUnavailable,
     HaveBlocks,
+    DropBlocks,
     WantProviders,
     Providers,
 };
@@ -39,7 +40,9 @@ struct ContentMessage {
     uint64_t total_len = 0;
     std::string data;
 
-    /* HaveBlocks: inclusive present block ranges, sorted and disjoint. */
+    /* HaveBlocks / DropBlocks: inclusive block ranges, sorted and disjoint.
+       DropBlocks announces that the sender no longer holds/serves these
+       blocks (the content-protocol equivalent of BEP-54 don't-have). */
     std::vector<std::pair<uint64_t, uint64_t>> ranges;
 
     /* Providers: provider hints for a collection. */
@@ -60,6 +63,13 @@ std::vector<std::pair<uint64_t, uint64_t>> compressBlockRanges(
     const std::vector<uint64_t> &sorted_blocks);
 bool contentRangesContain(
     const std::vector<std::pair<uint64_t, uint64_t>> &ranges, uint64_t block);
+bool contentRangesOverlap(
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+    uint64_t start, uint64_t end);
+/* Subtract dropped inclusive ranges from existing sorted/disjoint ranges. */
+std::vector<std::pair<uint64_t, uint64_t>> subtractBlockRanges(
+    const std::vector<std::pair<uint64_t, uint64_t>> &existing,
+    const std::vector<std::pair<uint64_t, uint64_t>> &dropped);
 
 /* Assemble an incoming block from sequential chunks. */
 struct BlockAssembly {

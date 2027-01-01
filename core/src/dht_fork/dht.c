@@ -266,17 +266,17 @@ static int send_get_mutable(const struct sockaddr *sa, int salen,
                             int confirm);
 static int send_put_mutable(const struct sockaddr *sa, int salen,
                             const unsigned char *tid, int tid_len,
-                            const unsigned char *target,
                             const unsigned char *salt, int salt_len,
                             const unsigned char *value, int value_len,
-                            long long seq,
+                            long long seq, int has_cas, long long cas,
                             const unsigned char *k, const unsigned char *sig,
                             const unsigned char *token, int token_len);
 struct mutable_item;
 static int send_mutable_value(const struct sockaddr *sa, int salen,
                               const unsigned char *tid, int tid_len,
                               const struct mutable_item *mi,
-                              const unsigned char *token, int token_len);
+                              const unsigned char *token, int token_len,
+                              int include_value);
 static int send_error(const struct sockaddr *sa, int salen,
                       unsigned char *tid, int tid_len,
                       int code, const char *message);
@@ -339,6 +339,11 @@ struct parsed_message {
     int has_seq;
     int has_cas;
     int has_salt;
+    int has_v;
+    int v_too_big;
+    int salt_too_big;
+    int ro;
+    long long error_code;
 };
 
 static int id_cmp(const unsigned char *id1, const unsigned char *id2);
@@ -373,6 +378,8 @@ struct mutable_put_req {
     unsigned char value[P2PP_BEP44_MAX_VALUE];
     int value_len;
     long long seq;
+    int has_cas;
+    long long cas;
     unsigned char k[32];
     unsigned char sig[64];
     struct sockaddr_storage ss;
@@ -400,20 +407,43 @@ find_mutable(const unsigned char *target,
     return NULL;
 }
 
+#define STORE_MUTABLE_OK 0
+#define STORE_MUTABLE_ERR_CAS 1
+#define STORE_MUTABLE_ERR_SEQ 2
+#define STORE_MUTABLE_ERR_CAPACITY 3
+#define STORE_MUTABLE_ERR_INVALID 4
+
 static int
 store_mutable_item(const unsigned char *target,
                    const unsigned char *salt, int salt_len,
                    const unsigned char *value, int value_len,
-                   long long seq,
+                   long long seq, int has_cas, long long cas,
                    const unsigned char *k, const unsigned char *sig)
 {
     struct mutable_item *e;
-    if(value_len <= 0 || value_len > (int)sizeof(e->value))
-        return -1;
+    if(value_len <= 0 || value_len > (int)sizeof(e->value) ||
+       !k || !sig || seq < 0)
+        return STORE_MUTABLE_ERR_INVALID;
     e = find_mutable(target, salt, salt_len);
     if(e) {
-        if(seq <= e->seq)
-            return 0;
+        /* BEP-44 CAS applies only when a value already exists. */
+        if(has_cas && cas != e->seq)
+            return STORE_MUTABLE_ERR_CAS;
+        if(seq < e->seq)
+            return STORE_MUTABLE_ERR_SEQ;
+        if(seq == e->seq) {
+            /* Equal sequence may refresh only an identical value. */
+            if(e->value_len == value_len &&
+               memcmp(e->value, value, value_len) == 0 &&
+               e->salt_len == salt_len &&
+               (salt_len == 0 || memcmp(e->salt, salt, salt_len) == 0) &&
+               memcmp(e->k, k, 32) == 0 &&
+               memcmp(e->sig, sig, 64) == 0) {
+                e->expires = now.tv_sec + 1800;
+                return STORE_MUTABLE_OK;
+            }
+            return STORE_MUTABLE_ERR_SEQ;
+        }
     } else {
         if(nummutables >= DHT_MAX_MUTABLES) {
             /* Replace an expired slot if available. */
@@ -425,7 +455,7 @@ store_mutable_item(const unsigned char *target,
                 }
             }
             if(!e)
-                return -1;
+                return STORE_MUTABLE_ERR_CAPACITY;
         } else {
             e = &mutables[nummutables++];
         }
@@ -439,11 +469,10 @@ store_mutable_item(const unsigned char *target,
     memcpy(e->value, value, value_len);
     e->value_len = value_len;
     memcpy(e->k, k, 32);
-    if(sig)
-        memcpy(e->sig, sig, 64);
+    memcpy(e->sig, sig, 64);
     e->seq = seq;
     e->expires = now.tv_sec + 1800;
-    return 0;
+    return STORE_MUTABLE_OK;
 }
 
 /* Build the canonical BEP-44 signing payload:
@@ -483,6 +512,7 @@ static const unsigned char v4prefix[16] = {
 
 static int dht_socket = -1;
 static int dht_socket6 = -1;
+static int dht_read_only = 0;
 
 static time_t search_time;
 static time_t confirm_nodes_time;
@@ -1877,7 +1907,7 @@ dht_put_mutable(const unsigned char *salt, int salt_len,
     crypto_sign_ed25519_detached(sig, NULL, payload, plen, sk);
 
     if(store_mutable_item(target, salt, salt_len, value, value_len,
-                          seq, pk, sig) != 0)
+                          seq, 0, 0, pk, sig) != STORE_MUTABLE_OK)
         return -1;
 
     return dht_announce_mutable(target, salt, salt_len);
@@ -2224,6 +2254,18 @@ dht_dump_tables(FILE *f)
     fflush(f);
 }
 
+void
+dht_set_read_only(int enabled)
+{
+    dht_read_only = enabled ? 1 : 0;
+}
+
+int
+dht_get_read_only(void)
+{
+    return dht_read_only;
+}
+
 int
 dht_init(int s, int s6, const unsigned char *id, const unsigned char *v)
 {
@@ -2517,7 +2559,18 @@ dht_periodic(const void *buf, size_t buflen,
         memset(&m, 0, sizeof(m));
         message = parse_message(buf, buflen, &m);
 
-        if(message < 0 || message == ERROR || id_cmp(m.id, zeroes) == 0) {
+        if(message == ERROR) {
+            unsigned short ttid;
+            if(m.tid_len == 4 && tid_match(m.tid, "tp", &ttid)) {
+                if(ttid < DHT_MAX_PUT_REQS && put_reqs[ttid].used) {
+                    P2PP_DEBUG("bep44: put rejected code=%lld",
+                               m.error_code);
+                    put_reqs[ttid].used = 0;
+                }
+            }
+            goto dontread;
+        }
+        if(message < 0 || id_cmp(m.id, zeroes) == 0) {
             debugf("Unparseable message: ");
             debug_printable(buf, buflen);
             debugf("\n");
@@ -2530,6 +2583,11 @@ dht_periodic(const void *buf, size_t buflen,
         }
 
         if(message > REPLY) {
+            /* BEP-43: a read-only node does not respond to any query. */
+            if(dht_read_only) {
+                debugf("Ignoring query in read-only mode.\n");
+                goto dontread;
+            }
             /* Rate limit requests. */
             if(!token_bucket()) {
                 debugf("Dropping request due to rate limiting.\n");
@@ -2744,10 +2802,11 @@ dht_periodic(const void *buf, size_t buflen,
                                    pr->target[0], pr->target[1],
                                    pr->target[2], pr->target[3]);
                         make_tid(tid, "tp", ttid);
-                        send_put_mutable(from, fromlen, tid, 4, pr->target,
+                        send_put_mutable(from, fromlen, tid, 4,
                                          pr->salt_len ? pr->salt : NULL,
                                          pr->salt_len,
                                          pr->value, pr->value_len, pr->seq,
+                                         pr->has_cas, pr->cas,
                                          pr->k, pr->sig,
                                          m.token, m.token_len);
                         pr->sent = 1;
@@ -2773,13 +2832,15 @@ dht_periodic(const void *buf, size_t buflen,
             break;
         case PING:
             debugf("Ping (%d)!\n", m.tid_len);
-            new_node(m.id, from, fromlen, 1);
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
             debugf("Sending pong.\n");
             send_pong(from, fromlen, m.tid, m.tid_len);
             break;
         case FIND_NODE:
             debugf("Find node!\n");
-            new_node(m.id, from, fromlen, 1);
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
             debugf("Sending closest nodes (%d).\n", m.want);
             send_closest_nodes(from, fromlen,
                                m.tid, m.tid_len, m.target, m.want,
@@ -2787,7 +2848,8 @@ dht_periodic(const void *buf, size_t buflen,
             break;
         case GET_PEERS:
             debugf("Get_peers!\n");
-            new_node(m.id, from, fromlen, 1);
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
             if(id_cmp(m.info_hash, zeroes) == 0) {
                 debugf("Eek!  Got get_peers with no info_hash.\n");
                 send_error(from, fromlen, m.tid, m.tid_len,
@@ -2815,7 +2877,8 @@ dht_periodic(const void *buf, size_t buflen,
             break;
         case ANNOUNCE_PEER:
             debugf("Announce peer!\n");
-            new_node(m.id, from, fromlen, 1);
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
             if(id_cmp(m.info_hash, zeroes) == 0) {
                 debugf("Announce_peer with no info_hash.\n");
                 send_error(from, fromlen, m.tid, m.tid_len,
@@ -2856,16 +2919,19 @@ dht_periodic(const void *buf, size_t buflen,
             unsigned char token[TOKEN_SIZE];
             struct mutable_item *mi;
             debugf("Get (mutable)!\n");
-            new_node(m.id, from, fromlen, 1);
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
             make_token(from, 0, token);
             mi = find_mutable(m.target,
                               m.has_salt ? m.salt : NULL, m.salt_len);
             if(mi && mi->expires >= now.tv_sec) {
+                int include_value = !(m.has_seq && m.seq >= mi->seq);
                 debugf("Sending mutable value.\n");
-                P2PP_DEBUG("bep44: serving mutable item %02x%02x%02x%02x",
-                           m.target[0], m.target[1], m.target[2], m.target[3]);
+                P2PP_DEBUG("bep44: serving mutable item %02x%02x%02x%02x%s",
+                           m.target[0], m.target[1], m.target[2], m.target[3],
+                           include_value ? "" : " (seq unchanged)");
                 send_mutable_value(from, fromlen, m.tid, m.tid_len,
-                                   mi, token, TOKEN_SIZE);
+                                   mi, token, TOKEN_SIZE, include_value);
             } else {
                 debugf("Sending nodes for get (mutable).\n");
                 send_closest_nodes(from, fromlen, m.tid, m.tid_len,
@@ -2876,13 +2942,30 @@ dht_periodic(const void *buf, size_t buflen,
         }
         case PUT_MUTABLE: {
             unsigned char payload[2048];
-            int plen;
+            unsigned char stored_target[20];
+            int plen, store_rc;
             const unsigned char *salt = m.has_salt ? m.salt : NULL;
             debugf("Put (mutable)!\n");
-            new_node(m.id, from, fromlen, 1);
-            if(m.v_len == 0 || !m.has_sig || !m.has_seq) {
+            if(!m.ro)
+                new_node(m.id, from, fromlen, 1);
+            if(m.v_too_big) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           205, "Message too big");
+                break;
+            }
+            if(m.salt_too_big || m.salt_len > 64) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           207, "Salt too big");
+                break;
+            }
+            if(!m.has_v || m.v_len == 0 || !m.has_sig || !m.has_seq) {
                 send_error(from, fromlen, m.tid, m.tid_len,
                            203, "Put with missing fields");
+                break;
+            }
+            if(m.seq < 0) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           302, "Sequence number less than current");
                 break;
             }
             plen = bep44_signing_payload(payload, sizeof(payload),
@@ -2896,11 +2979,33 @@ dht_periodic(const void *buf, size_t buflen,
                            206, "Invalid signature");
                 break;
             }
-            store_mutable_item(m.target, salt, m.salt_len,
-                               m.v, m.v_len, m.seq, m.k, m.sig);
+            /* BEP-44: the target is SHA1(k || salt), not a wire field. */
+            if(dht_mutable_target(stored_target, m.k, salt, m.salt_len) != 0) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           203, "Invalid mutable target");
+                break;
+            }
+            store_rc = store_mutable_item(stored_target, salt, m.salt_len,
+                                          m.v, m.v_len, m.seq,
+                                          m.has_cas, m.cas, m.k, m.sig);
+            if(store_rc == STORE_MUTABLE_ERR_CAS) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           301, "CAS mismatch");
+                break;
+            }
+            if(store_rc == STORE_MUTABLE_ERR_SEQ) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           302, "Sequence number less than current");
+                break;
+            }
+            if(store_rc != STORE_MUTABLE_OK) {
+                send_error(from, fromlen, m.tid, m.tid_len,
+                           203, "Failed to store mutable item");
+                break;
+            }
             P2PP_DEBUG("bep44: stored mutable item %02x%02x%02x%02x seq=%lld",
-                       m.target[0], m.target[1], m.target[2], m.target[3],
-                       m.seq);
+                       stored_target[0], stored_target[1], stored_target[2],
+                       stored_target[3], m.seq);
             send_peer_announced(from, fromlen, m.tid, m.tid_len);
             break;
         }
@@ -3106,6 +3211,12 @@ dht_ping_node(const struct sockaddr *sa, int salen)
         COPY(buf, offset, my_v, sizeof(my_v), size);    \
     }
 
+/* BEP-43: read-only nodes mark every outgoing query. */
+#define ADD_RO(buf, offset, size)                       \
+    if(dht_read_only) {                                 \
+        COPY(buf, offset, "2:roi1e", 7, size);          \
+    }
+
 static int
 dht_send(const void *buf, size_t len, int flags,
          const struct sockaddr *sa, int salen)
@@ -3144,7 +3255,9 @@ send_ping(const struct sockaddr *sa, int salen,
     int i = 0, rc;
     rc = snprintf(buf + i, 512 - i, "d1:ad2:id20:"); INC(i, rc, 512);
     COPY(buf, i, myid, 20, 512);
-    rc = snprintf(buf + i, 512 - i, "e1:q4:ping1:t%d:", tid_len);
+    rc = snprintf(buf + i, 512 - i, "e1:q4:ping"); INC(i, rc, 512);
+    ADD_RO(buf, i, 512);
+    rc = snprintf(buf + i, 512 - i, "1:t%d:", tid_len);
     INC(i, rc, 512);
     COPY(buf, i, tid, tid_len, 512);
     ADD_V(buf, i, 512);
@@ -3192,7 +3305,9 @@ send_find_node(const struct sockaddr *sa, int salen,
                       (want & WANT6) ? "2:n6" : "");
         INC(i, rc, 512);
     }
-    rc = snprintf(buf + i, 512 - i, "e1:q9:find_node1:t%d:", tid_len);
+    rc = snprintf(buf + i, 512 - i, "e1:q9:find_node"); INC(i, rc, 512);
+    ADD_RO(buf, i, 512);
+    rc = snprintf(buf + i, 512 - i, "1:t%d:", tid_len);
     INC(i, rc, 512);
     COPY(buf, i, tid, tid_len, 512);
     ADD_V(buf, i, 512);
@@ -3396,7 +3511,9 @@ send_get_peers(const struct sockaddr *sa, int salen,
                       (want & WANT6) ? "2:n6" : "");
         INC(i, rc, 512);
     }
-    rc = snprintf(buf + i, 512 - i, "e1:q9:get_peers1:t%d:", tid_len);
+    rc = snprintf(buf + i, 512 - i, "e1:q9:get_peers"); INC(i, rc, 512);
+    ADD_RO(buf, i, 512);
+    rc = snprintf(buf + i, 512 - i, "1:t%d:", tid_len);
     INC(i, rc, 512);
     COPY(buf, i, tid, tid_len, 512);
     ADD_V(buf, i, 512);
@@ -3439,7 +3556,9 @@ send_get_mutable(const struct sockaddr *sa, int salen,
     if(i > 512) goto fail;
     rc = snprintf(buf + i, 512 - i, "6:target20:"); INC(i, rc, 512);
     COPY(buf, i, target, 20, 512);
-    rc = snprintf(buf + i, 512 - i, "e1:q3:get1:t%d:", tid_len);
+    rc = snprintf(buf + i, 512 - i, "e1:q3:get"); INC(i, rc, 512);
+    ADD_RO(buf, i, 512);
+    rc = snprintf(buf + i, 512 - i, "1:t%d:", tid_len);
     INC(i, rc, 512);
     COPY(buf, i, tid, tid_len, 512);
     ADD_V(buf, i, 512);
@@ -3454,26 +3573,29 @@ send_get_mutable(const struct sockaddr *sa, int salen,
 int
 send_put_mutable(const struct sockaddr *sa, int salen,
                  const unsigned char *tid, int tid_len,
-                 const unsigned char *target,
                  const unsigned char *salt, int salt_len,
                  const unsigned char *value, int value_len,
-                 long long seq,
+                 long long seq, int has_cas, long long cas,
                  const unsigned char *k, const unsigned char *sig,
                  const unsigned char *token, int token_len)
 {
     char buf[2048];
     int i = 0, rc;
 
-    rc = snprintf(buf + i, 2048 - i, "d1:ad2:id20:"); INC(i, rc, 2048);
+    /* Inner "a" dictionary keys sorted for canonical BEP-44 bencode:
+       cas, id, k, salt, seq, sig, token, v.  The target is implied by
+       SHA1(k || salt) and intentionally omitted. */
+    rc = snprintf(buf + i, 2048 - i, "d1:ad"); INC(i, rc, 2048);
+    if(has_cas) {
+        rc = snprintf(buf + i, 2048 - i, "3:casi%llde", cas);
+        INC(i, rc, 2048);
+    }
+    rc = snprintf(buf + i, 2048 - i, "2:id20:"); INC(i, rc, 2048);
     COPY(buf, i, myid, 20, 2048);
-    append_salt(buf, &i, 2048, salt, salt_len);
-    if(i > 2048) goto fail;
-    rc = snprintf(buf + i, 2048 - i, "6:target20:"); INC(i, rc, 2048);
-    COPY(buf, i, target, 20, 2048);
-    rc = snprintf(buf + i, 2048 - i, "1:v%d:", value_len); INC(i, rc, 2048);
-    COPY(buf, i, value, value_len, 2048);
     rc = snprintf(buf + i, 2048 - i, "1:k32:"); INC(i, rc, 2048);
     COPY(buf, i, k, 32, 2048);
+    append_salt(buf, &i, 2048, salt, salt_len);
+    if(i > 2048) goto fail;
     rc = snprintf(buf + i, 2048 - i, "3:seqi%llde3:sig64:",
                   seq); INC(i, rc, 2048);
     COPY(buf, i, sig, 64, 2048);
@@ -3482,7 +3604,11 @@ send_put_mutable(const struct sockaddr *sa, int salen,
         INC(i, rc, 2048);
         COPY(buf, i, token, token_len, 2048);
     }
-    rc = snprintf(buf + i, 2048 - i, "e1:q3:put1:t%d:", tid_len);
+    rc = snprintf(buf + i, 2048 - i, "1:v%d:", value_len); INC(i, rc, 2048);
+    COPY(buf, i, value, value_len, 2048);
+    rc = snprintf(buf + i, 2048 - i, "e1:q3:put"); INC(i, rc, 2048);
+    ADD_RO(buf, i, 2048);
+    rc = snprintf(buf + i, 2048 - i, "1:t%d:", tid_len);
     INC(i, rc, 2048);
     COPY(buf, i, tid, tid_len, 2048);
     ADD_V(buf, i, 2048);
@@ -3498,7 +3624,8 @@ static int
 send_mutable_value(const struct sockaddr *sa, int salen,
                    const unsigned char *tid, int tid_len,
                    const struct mutable_item *mi,
-                   const unsigned char *token, int token_len)
+                   const unsigned char *token, int token_len,
+                   int include_value)
 {
     char buf[2048];
     int i = 0, rc;
@@ -3506,19 +3633,26 @@ send_mutable_value(const struct sockaddr *sa, int salen,
     rc = snprintf(buf + i, 2048 - i, "d1:rd2:id20:"); INC(i, rc, 2048);
     COPY(buf, i, myid, 20, 2048);
     if(mi) {
-        rc = snprintf(buf + i, 2048 - i, "1:v%d:", mi->value_len);
+        if(include_value) {
+            rc = snprintf(buf + i, 2048 - i, "1:k32:"); INC(i, rc, 2048);
+            COPY(buf, i, mi->k, 32, 2048);
+        }
+        rc = snprintf(buf + i, 2048 - i, "3:seqi%llde", mi->seq);
         INC(i, rc, 2048);
-        COPY(buf, i, mi->value, mi->value_len, 2048);
-        rc = snprintf(buf + i, 2048 - i, "1:k32:"); INC(i, rc, 2048);
-        COPY(buf, i, mi->k, 32, 2048);
-        rc = snprintf(buf + i, 2048 - i, "3:seqi%llde3:sig64:",
-                      mi->seq); INC(i, rc, 2048);
-        COPY(buf, i, mi->sig, 64, 2048);
+        if(include_value) {
+            rc = snprintf(buf + i, 2048 - i, "3:sig64:"); INC(i, rc, 2048);
+            COPY(buf, i, mi->sig, 64, 2048);
+        }
     }
     if(token_len > 0) {
         rc = snprintf(buf + i, 2048 - i, "5:token%d:", token_len);
         INC(i, rc, 2048);
         COPY(buf, i, token, token_len, 2048);
+    }
+    if(mi && include_value) {
+        rc = snprintf(buf + i, 2048 - i, "1:v%d:", mi->value_len);
+        INC(i, rc, 2048);
+        COPY(buf, i, mi->value, mi->value_len, 2048);
     }
     rc = snprintf(buf + i, 2048 - i, "e1:t%d:", tid_len); INC(i, rc, 2048);
     COPY(buf, i, tid, tid_len, 2048);
@@ -3548,7 +3682,9 @@ send_announce_peer(const struct sockaddr *sa, int salen,
                   token_len);
     INC(i, rc, 512);
     COPY(buf, i, token, token_len, 512);
-    rc = snprintf(buf + i, 512 - i, "e1:q13:announce_peer1:t%d:", tid_len);
+    rc = snprintf(buf + i, 512 - i, "e1:q13:announce_peer"); INC(i, rc, 512);
+    ADD_RO(buf, i, 512);
+    rc = snprintf(buf + i, 512 - i, "1:t%d:", tid_len);
     INC(i, rc, 512);
     COPY(buf, i, tid, tid_len, 512);
     ADD_V(buf, i, 512);
@@ -3609,6 +3745,7 @@ send_error(const struct sockaddr *sa, int salen,
 #undef INC
 #undef COPY
 #undef ADD_V
+#undef ADD_RO
 
 #ifdef HAVE_MEMMEM
 
@@ -3801,11 +3938,15 @@ parse_message(const unsigned char *buf, int buflen,
         long l;
         char *q;
         l = strtol((char*)p + 6, &q, 10);
-        if(q && *q == ':' && l > 0 && l <= (int)sizeof(m->salt)) {
-            CHECK(q + 1, l);
-            memcpy(m->salt, q + 1, l);
-            m->salt_len = l;
-            m->has_salt = 1;
+        if(q && *q == ':') {
+            if(l < 0 || l > (long)sizeof(m->salt)) {
+                m->salt_too_big = 1;
+            } else if(l > 0) {
+                CHECK(q + 1, l);
+                memcpy(m->salt, q + 1, l);
+                m->salt_len = l;
+                m->has_salt = 1;
+            }
         }
     }
 
@@ -3814,10 +3955,15 @@ parse_message(const unsigned char *buf, int buflen,
         long l;
         char *q;
         l = strtol((char*)p + 3, &q, 10);
-        if(q && *q == ':' && l > 0 && l <= (int)sizeof(m->v)) {
-            CHECK(q + 1, l);
-            memcpy(m->v, q + 1, l);
-            m->v_len = l;
+        if(q && *q == ':' && l > 0) {
+            m->has_v = 1;
+            if(l > (long)sizeof(m->v)) {
+                m->v_too_big = 1;
+            } else {
+                CHECK(q + 1, l);
+                memcpy(m->v, q + 1, l);
+                m->v_len = l;
+            }
         }
     }
 
@@ -3854,6 +4000,24 @@ parse_message(const unsigned char *buf, int buflen,
             m->cas = l;
             m->has_cas = 1;
         }
+    }
+
+    p = dht_memmem(buf, buflen, "2:roi", 5);
+    if(p) {
+        long l;
+        char *q;
+        l = strtol((char*)p + 5, &q, 10);
+        if(q && *q == 'e' && l != 0)
+            m->ro = 1;
+    }
+
+    p = dht_memmem(buf, buflen, "1:eli", 5);
+    if(p) {
+        long long l;
+        char *q;
+        l = strtoll((char*)p + 5, &q, 10);
+        if(q && *q == 'e')
+            m->error_code = l;
     }
 
 #undef CHECK

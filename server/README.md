@@ -186,6 +186,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --backup-all            Auto-fetch and cache catalog collections shared by contacts
 --publish-profile       Publish the profile on startup
 --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)
+--dht-read-only / --no-dht-read-only  BEP-43 read-only DHT mode (no query replies, ro=1)
 --log-level LEVEL       trace, debug, info, warn, error, fatal
 --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)
 --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)
@@ -226,7 +227,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_BACKUP_ALL`, `PEERIA_PUBLISH_PROFILE`,
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
 `PEERIA_HTTP_ALLOWED_HOSTS`, `PEERIA_ALLOW_PRIVATE_RELAYS`,
-`PEERIA_ADVERTISE_ADDRS`, `PEERIA_PUBLIC_URL`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
+`PEERIA_ADVERTISE_ADDRS`, `PEERIA_PUBLIC_URL`, `PEERIA_DHT_READ_ONLY`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
@@ -775,6 +776,13 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   over `AF_UNIX` with mode `0600` alongside TCP. Same routes/auth; the socket
   file is removed on clean shutdown. Example:
   `curl --unix-socket /run/peeria-node/peeria.sock http://localhost/api/state`.
+- **Read-only DHT mode (BEP-43):** `--dht-read-only`, `dht_read_only=true`
+  in `node.conf`, `PEERIA_DHT_READ_ONLY=1`, or the desktop/Android Settings →
+  Network toggle put this node in read-only DHT mode. It still queries the DHT
+  (outgoing queries carry `ro=1`) but does not respond to inbound queries and
+  other nodes do not add it to their routing tables, reducing battery/data use
+  behind restrictive NATs. Catalog/content traffic and direct connections are
+  unaffected.
 - **Catalog pins and cache quota:** `POST /api/catalog/collections/<id>/pin`
   persists collection pins in `catalog.db`; `GET /api/catalog/pins` and
   `GET /api/catalog/collections` expose them, and pinned collections (as well

@@ -64,6 +64,7 @@ CONTACT_SHARING.md  contact/profile sharing and re-sharing design, API/UI plan a
 AI.md          local-first AI assistance design and status (summaries/reviews/comments/chat)
 COMMENT_ATTACHMENTS.md  comment attachment ownership model, limits, threats and phased plan
 LEGACY_BITTORRENT.md  accepted legacy BitTorrent public-content interoperability (release mirrors + public collection export) plan
+BEP_INTEROP.md  accepted BitTorrent BEP hardening/interoperability sequence and implementation status
 AI_DISCLOSURE.md  disclosure that Peeria is developed using AI tools
 ENDORSEMENTS.md   projects used in development, software-freedom links and posters
 RETENTION.md   post distribution, post-swarm activity and retention policy design

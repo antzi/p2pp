@@ -52,6 +52,10 @@ typedef struct {
 extern FILE *dht_debug;
 
 int dht_init(int s, int s6, const unsigned char *id, const unsigned char *v);
+/* BEP-43: when enabled, outgoing queries carry ro=1 and incoming queries
+   are ignored (no responses, no routing-table insertion for queries). */
+void dht_set_read_only(int enabled);
+int dht_get_read_only(void);
 int dht_insert_node(const unsigned char *id, struct sockaddr *sa, int salen);
 int dht_ping_node(const struct sockaddr *sa, int salen);
 int dht_periodic(const void *buf, size_t buflen,

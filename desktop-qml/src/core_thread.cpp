@@ -48,6 +48,13 @@ void CoreThread::refreshContacts()
     postAction([this](p2pp_daemon_t *) { emitContacts(); });
 }
 
+void CoreThread::setDhtReadOnly(bool enabled)
+{
+    postAction([enabled](p2pp_daemon_t *d) {
+        p2pp_daemon_set_dht_read_only(d, enabled ? 1 : 0);
+    });
+}
+
 CoreThread::~CoreThread()
 {
     stopAndWait();

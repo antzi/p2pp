@@ -1407,16 +1407,17 @@ void Node::runRetentionMaintenance()
             continue;
         if (!cp.pinned && cp.evict_allowed && !cp.keep) {
             uint64_t cbytes = 0;
+            std::vector<uint64_t> dropped_blocks;
             peeria::catalog::CollectionManifest manifest;
             std::string err;
             if (m_catalog->getCollection(cp.collection, manifest, err) &&
                 manifest.block_size > 0) {
-                std::vector<uint64_t> blocks;
-                if (m_catalog->listPresentBlocks(cp.collection, blocks, err)) {
+                if (m_catalog->listPresentBlocks(cp.collection, dropped_blocks,
+                                                 err)) {
                     const uint64_t block_count =
                         (manifest.total_size + manifest.block_size - 1) /
                         manifest.block_size;
-                    for (uint64_t block : blocks) {
+                    for (uint64_t block : dropped_blocks) {
                         if (block >= block_count)
                             continue;
                         const uint64_t start = block * manifest.block_size;
@@ -1433,7 +1434,13 @@ void Node::runRetentionMaintenance()
             std::filesystem::remove_all(root, ec);
             if (ec)
                 continue;
-            if (!m_catalog->clearPresentBlocks(cp.collection, err))
+            const bool cleared =
+                m_catalog->clearPresentBlocks(cp.collection, err);
+            if (!dropped_blocks.empty())
+                announceBlocksDropped(
+                    cp.collection,
+                    peeria::catalog::compressBlockRanges(dropped_blocks));
+            if (!cleared)
                 continue;
             used = used > cbytes ? used - cbytes : 0;
             freed += cbytes;

@@ -90,8 +90,9 @@ int main(int argc, char **argv)
     std::printf("  profile  : %s%s\n",
                 snap.profile_name.empty() ? "(unnamed)" : snap.profile_name.c_str(),
                 snap.profile_published ? " (published)" : " (not published)");
-    std::printf("  network  : TCP %d, DHT/UDP %d%s\n",
-                cfg.listen_port, cfg.dht_port, cfg.skip_upnp ? " (UPnP off)" : " (UPnP on)");
+    std::printf("  network  : TCP %d, DHT/UDP %d%s%s\n",
+                cfg.listen_port, cfg.dht_port, cfg.skip_upnp ? " (UPnP off)" : " (UPnP on)",
+                cfg.dht_read_only ? " (DHT read-only)" : "");
     std::printf("  web ui   : http://%s:%d/%s\n",
                 cfg.http_bind == "0.0.0.0" ? "127.0.0.1" : cfg.http_bind.c_str(),
                 cfg.http_port, cfg.api_token.empty() ? "" : " (API token required)");

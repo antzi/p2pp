@@ -8,6 +8,7 @@
 #include <ctime>
 #include <filesystem>
 #include <map>
+#include <new>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -236,6 +237,37 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
                    msg.collection.substr(0, 12).c_str(),
                    static_cast<unsigned long long>(msg.block));
         retryContentBlockOnDaemon(m_daemon, key, sender_pk_hex);
+        return;
+    }
+
+    if (msg.type == cat::ContentMessageType::DropBlocks) {
+        std::vector<std::string> retry_keys;
+        {
+            std::lock_guard<std::mutex> lock(m_content_mutex);
+            auto cit = m_content_providers.find(msg.collection);
+            if (cit != m_content_providers.end()) {
+                auto hit = cit->second.find(sender_pk_hex);
+                if (hit != cit->second.end()) {
+                    hit->second.ranges = cat::subtractBlockRanges(
+                        hit->second.ranges, msg.ranges);
+                    if (hit->second.ranges.empty())
+                        cit->second.erase(hit);
+                }
+                if (cit->second.empty())
+                    m_content_providers.erase(cit);
+            }
+            for (const auto &kv : m_pending_blocks) {
+                if (kv.second.collection != msg.collection)
+                    continue;
+                if (!cat::contentRangesContain(msg.ranges, kv.second.block))
+                    continue;
+                if (!kv.second.provider_pk.empty() &&
+                    kv.second.provider_pk == sender_pk_hex)
+                    retry_keys.push_back(kv.first);
+            }
+        }
+        for (const std::string &key : retry_keys)
+            retryContentBlockOnDaemon(m_daemon, key, sender_pk_hex);
         return;
     }
 
@@ -478,6 +510,60 @@ void Node::sendContentAvailability(p2pp_daemon_t *d,
         if (!cat::encodeContentMessage(msg, wire, error))
             continue;
         p2pp_send_content_message(d, recipient_pk, wire.data(), wire.size());
+    }
+}
+
+void Node::announceBlocksDropped(
+    const std::string &collection,
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+    const std::string &exclude_pk_hex)
+{
+    if (!cat::isHex(collection, 64) || ranges.empty())
+        return;
+    cat::ContentMessage msg;
+    msg.type = cat::ContentMessageType::DropBlocks;
+    msg.collection = collection;
+    msg.ranges = ranges;
+    std::string wire, error;
+    if (!cat::encodeContentMessage(msg, wire, error))
+        return;
+    /* This can be called from the daemon event thread (live/catalog events)
+       as well as API/maintenance threads, so post the delivery rather than
+       waiting on callSync(). */
+    p2pp_daemon_t *daemon = m_daemon;
+    if (!daemon)
+        return;
+    struct DropJob {
+        p2pp_daemon_t *daemon;
+        std::string wire;
+        std::string exclude;
+    };
+    auto *job = new (std::nothrow) DropJob;
+    if (!job)
+        return;
+    job->daemon = daemon;
+    job->wire = wire;
+    job->exclude = exclude_pk_hex;
+    if (p2pp_daemon_post(daemon, [](void *ud) {
+            auto *j = static_cast<DropJob *>(ud);
+            if (j) {
+                p2pp_contact_t contacts[128];
+                int count = 0;
+                if (p2pp_daemon_list_contacts(j->daemon, contacts, 128,
+                                              &count) == 0) {
+                    for (int i = 0; i < count; ++i) {
+                        const std::string pk_hex = cat::toHex(contacts[i].pk, 32);
+                        if (!j->exclude.empty() && pk_hex == j->exclude)
+                            continue;
+                        p2pp_send_content_message(j->daemon, contacts[i].pk,
+                                                  j->wire.data(),
+                                                  j->wire.size());
+                    }
+                }
+                delete j;
+            }
+        }, job) != 0) {
+        delete job;
     }
 }
 

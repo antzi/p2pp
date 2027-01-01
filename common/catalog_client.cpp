@@ -2107,6 +2107,28 @@ void CatalogClient::sendHaveBlocks(
     }
 }
 
+void CatalogClient::sendDropBlocks(
+    const std::string &collection,
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+    const std::string &exclude_pk_hex)
+{
+    if (ranges.empty() || !m_cb.send_content || !m_cb.list_contacts)
+        return;
+    ContentMessage msg;
+    msg.type = ContentMessageType::DropBlocks;
+    msg.collection = collection;
+    msg.ranges = ranges;
+    std::string wire;
+    std::string error;
+    if (!encodeContentMessage(msg, wire, error))
+        return;
+    for (const std::string &pk : m_cb.list_contacts()) {
+        if (!exclude_pk_hex.empty() && pk == exclude_pk_hex)
+            continue;
+        m_cb.send_content(pk, wire);
+    }
+}
+
 bool CatalogClient::publishLocalCollection(
     const std::string &title,
     const std::vector<ContentFileSource> &sources, uint64_t now,
@@ -2293,6 +2315,34 @@ void CatalogClient::handleContentMessage(const std::string &sender_pk_hex,
     if (msg.type == ContentMessageType::BlockUnavailable) {
         retryContentBlock(blockKey(msg.collection, msg.block), sender_pk_hex,
                           now);
+        return;
+    }
+
+    if (msg.type == ContentMessageType::DropBlocks) {
+        auto cit = m_content_providers.find(msg.collection);
+        if (cit != m_content_providers.end()) {
+            auto hit = cit->second.find(sender_pk_hex);
+            if (hit != cit->second.end()) {
+                hit->second.ranges = subtractBlockRanges(hit->second.ranges,
+                                                         msg.ranges);
+                if (hit->second.ranges.empty())
+                    cit->second.erase(hit);
+            }
+            if (cit->second.empty())
+                m_content_providers.erase(cit);
+        }
+        std::vector<std::string> retry_keys;
+        for (const auto &kv : m_pending_blocks) {
+            if (kv.second.collection != msg.collection)
+                continue;
+            if (!contentRangesContain(msg.ranges, kv.second.block))
+                continue;
+            if (!kv.second.provider_pk.empty() &&
+                kv.second.provider_pk == sender_pk_hex)
+                retry_keys.push_back(kv.first);
+        }
+        for (const std::string &key : retry_keys)
+            retryContentBlock(key, sender_pk_hex, now);
         return;
     }
 
@@ -3478,6 +3528,11 @@ bool CatalogClient::purgeLocalCollection(const std::string &id_in,
         error = "catalog store unavailable";
         return false;
     }
+    std::vector<uint64_t> present;
+    std::string present_err;
+    if (m_store->listPresentBlocks(id, present, present_err) &&
+        !present.empty())
+        sendDropBlocks(id, compressBlockRanges(present));
     if (!m_store->purgeCollection(id, error))
         return false;
     if (!m_data_dir.empty()) {

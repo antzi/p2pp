@@ -219,6 +219,7 @@ bool Node::start(std::string &error)
     pc.dht_port = m_cfg.dht_port;
     pc.log_level = m_cfg.log_level;
     pc.skip_upnp = m_cfg.skip_upnp ? 1 : 0;
+    pc.dht_read_only = m_cfg.dht_read_only ? 1 : 0;
     pc.skip_lan_discovery = m_cfg.lan_discovery ? 0 : 1;
     if (!m_cfg.advertise_addrs.empty())
         std::snprintf(pc.advertise_addrs, sizeof(pc.advertise_addrs), "%s",
@@ -1064,6 +1065,10 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
                 in_flight = true;
         }
         if (in_flight) continue;
+        std::vector<uint64_t> dropped_blocks;
+        std::string derr;
+        if (m_catalog)
+            m_catalog->listPresentBlocks(c.id, dropped_blocks, derr);
         std::error_code ec;
         const std::string root =
             (std::filesystem::path(m_cfg.data_dir) / "collections" / c.id)
@@ -1071,7 +1076,11 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
         std::filesystem::remove_all(root, ec);
         if (ec) continue;
         std::string cerr;
-        if (m_catalog && !m_catalog->clearPresentBlocks(c.id, cerr))
+        const bool cleared = m_catalog && m_catalog->clearPresentBlocks(c.id, cerr);
+        if (!dropped_blocks.empty())
+            announceBlocksDropped(
+                c.id, peeria::catalog::compressBlockRanges(dropped_blocks));
+        if (!cleared)
             continue;
         used = used > c.size ? used - c.size : 0;
         freed += c.size;

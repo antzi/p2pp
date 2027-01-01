@@ -819,7 +819,7 @@ int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
     if (p2pp_ext_handshake_encode_ex(buf, sizeof(buf), metadata_size,
                                      identity_pk, root_pk, cert_token,
                                      root_chain_csv,
-                                     "ut_metadata,ut_pex,chat,torrents,outbox,catalog,content",
+                                     "ut_metadata,chat,torrents,outbox,catalog,content",
                                      conn_status, listen_port,
                                      &out_len) < 0) {
         return -1;

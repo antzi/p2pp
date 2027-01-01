@@ -110,6 +110,7 @@ const char *contentMessageTypeName(ContentMessageType type)
     case ContentMessageType::BlockChunk: return "block_chunk";
     case ContentMessageType::BlockUnavailable: return "block_unavailable";
     case ContentMessageType::HaveBlocks: return "have_blocks";
+    case ContentMessageType::DropBlocks: return "drop_blocks";
     case ContentMessageType::WantProviders: return "want_providers";
     case ContentMessageType::Providers: return "providers";
     }
@@ -124,6 +125,8 @@ bool contentMessageTypeFromName(const std::string &name, ContentMessageType &out
         out = ContentMessageType::BlockUnavailable;
     else if (name == "have_blocks")
         out = ContentMessageType::HaveBlocks;
+    else if (name == "drop_blocks")
+        out = ContentMessageType::DropBlocks;
     else if (name == "want_providers")
         out = ContentMessageType::WantProviders;
     else if (name == "providers")
@@ -162,7 +165,8 @@ bool encodeContentMessage(const ContentMessage &message, std::string &out,
         break;
     case ContentMessageType::WantProviders:
         break;
-    case ContentMessageType::HaveBlocks: {
+    case ContentMessageType::HaveBlocks:
+    case ContentMessageType::DropBlocks: {
         bencode_t *ranges = nullptr;
         if (!encodeRanges(message.ranges, &ranges, error)) {
             bencode_free(root);
@@ -287,7 +291,8 @@ bool decodeContentMessage(const std::string &raw, ContentMessage &out,
         }
         msg.offset = static_cast<uint64_t>(offset);
         msg.total_len = static_cast<uint64_t>(total_len);
-    } else if (msg.type == ContentMessageType::HaveBlocks) {
+    } else if (msg.type == ContentMessageType::HaveBlocks ||
+               msg.type == ContentMessageType::DropBlocks) {
         const bencode_t *ranges = bencode_dict_get(root, "ranges");
         if (!decodeRanges(ranges, msg.ranges, error)) {
             bencode_free(root);
@@ -357,6 +362,55 @@ bool contentRangesContain(
             return true;
     }
     return false;
+}
+
+bool contentRangesOverlap(
+    const std::vector<std::pair<uint64_t, uint64_t>> &ranges,
+    uint64_t start, uint64_t end)
+{
+    if (start > end)
+        return false;
+    for (const auto &r : ranges) {
+        if (r.second < start)
+            continue;
+        if (r.first > end)
+            break;
+        return true;
+    }
+    return false;
+}
+
+std::vector<std::pair<uint64_t, uint64_t>> subtractBlockRanges(
+    const std::vector<std::pair<uint64_t, uint64_t>> &existing,
+    const std::vector<std::pair<uint64_t, uint64_t>> &dropped)
+{
+    std::vector<std::pair<uint64_t, uint64_t>> out;
+    if (existing.empty())
+        return out;
+    if (dropped.empty())
+        return existing;
+    for (const auto &r : existing) {
+        const uint64_t a = r.first;
+        const uint64_t b = r.second;
+        uint64_t cur = a;
+        bool finished = false;
+        for (const auto &d : dropped) {
+            if (d.second < cur)
+                continue;
+            if (d.first > b)
+                break;
+            if (d.first > cur)
+                out.emplace_back(cur, d.first - 1);
+            if (d.second >= b) {
+                finished = true;
+                break;
+            }
+            cur = d.second + 1;
+        }
+        if (!finished && cur <= b)
+            out.emplace_back(cur, b);
+    }
+    return out;
 }
 
 bool BlockAssembly::addChunk(uint64_t offset, uint64_t total,

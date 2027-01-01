@@ -58,6 +58,8 @@ public:
     bool openDeviceSealed(const QByteArray &cipher, QByteArray &plain,
                           int timeout_ms = 5000);
 
+    /* Toggle BEP-43 read-only DHT mode on the running daemon. */
+    void setDhtReadOnly(bool enabled);
     /* Re-emit the contact list (e.g. after editing a contact). */
     void refreshContacts();
 

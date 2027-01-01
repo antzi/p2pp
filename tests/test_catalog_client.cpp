@@ -317,6 +317,19 @@ int main()
               bob.retentionPlacementAllowsFetch(manifest.id),
           "archive client can perform automatic fetch");
 
+    pump();
+    const size_t alice_hints_before = alice.contentStatus().provider_hints;
+    const size_t bob_hints_before = bob.contentStatus().provider_hints;
+    CHECK(alice_hints_before >= 1 && bob_hints_before >= 1,
+          "both clients exchange provider hints before eviction");
+    CHECK(bob.purgeLocalCollection(manifest.id, err),
+          "bob purges local collection copy");
+    pump();
+    CHECK(alice.contentStatus().provider_hints == alice_hints_before - 1,
+          "DropBlocks removes evicted provider hint on remote client");
+    CHECK(bob.contentStatus().provider_hints == 0,
+          "evicting client clears its provider hints");
+
     std::filesystem::remove_all(root, ec);
     if (g_failures) {
         std::fprintf(stderr, "test_catalog_client: %d failure(s)\n", g_failures);

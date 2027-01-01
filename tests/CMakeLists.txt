@@ -36,6 +36,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_release_artifacts
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_release_artifacts.py)
     set_tests_properties(test_release_artifacts PROPERTIES TIMEOUT 60)
+    add_test(NAME test_bep_interop
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_interop.py)
+    set_tests_properties(test_bep_interop PROPERTIES TIMEOUT 30)
     add_test(NAME test_fdroid
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_fdroid.py)
     set_tests_properties(test_fdroid PROPERTIES TIMEOUT 60)
@@ -138,6 +141,16 @@ add_executable(test_bep46 test_bep46.c)
 target_include_directories(test_bep46 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src)
 target_link_libraries(test_bep46 PRIVATE p2pp_core)
 add_test(NAME test_bep46 COMMAND test_bep46)
+
+add_executable(test_bep44_codes test_bep44_codes.c)
+target_include_directories(test_bep44_codes PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src)
+target_link_libraries(test_bep44_codes PRIVATE p2pp_core)
+add_test(NAME test_bep44_codes COMMAND test_bep44_codes)
+
+add_executable(test_bep43 test_bep43.c)
+target_include_directories(test_bep43 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core/src)
+target_link_libraries(test_bep43 PRIVATE p2pp_core)
+add_test(NAME test_bep43 COMMAND test_bep43)
 
 add_executable(test_actions test_actions.c)
 target_link_libraries(test_actions PRIVATE p2pp_core pthread)
@@ -322,6 +335,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_public_export_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_public_export_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_bep_hardening_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_hardening_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_bep_hardening_api PROPERTIES TIMEOUT 120)
             add_test(NAME test_retention_sync
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_sync.py
                         $<TARGET_FILE:p2ppd>)

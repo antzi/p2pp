@@ -395,21 +395,28 @@ void Node::processPendingLiveReplays()
 
 void Node::purgeNodeCollection(const std::string &id)
 {
-    if (!m_catalog || !cat::isHex(lower(id), 64))
+    const std::string cid = lower(id);
+    if (!m_catalog || !cat::isHex(cid, 64))
         return;
     std::string err;
-    m_catalog->purgeCollection(lower(id), err);
+    std::vector<uint64_t> dropped_blocks;
+    if (m_catalog->listPresentBlocks(cid, dropped_blocks, err) &&
+        !dropped_blocks.empty())
+        announceBlocksDropped(cid, cat::compressBlockRanges(dropped_blocks));
+    m_catalog->purgeCollection(cid, err);
     std::error_code ec;
     std::filesystem::remove_all(
-        std::filesystem::path(m_cfg.data_dir) / "collections" / lower(id), ec);
-    std::lock_guard<std::mutex> lock(m_content_mutex);
-    for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {
-        if (it->second.collection == lower(id))
-            it = m_pending_blocks.erase(it);
-        else
-            ++it;
+        std::filesystem::path(m_cfg.data_dir) / "collections" / cid, ec);
+    {
+        std::lock_guard<std::mutex> lock(m_content_mutex);
+        for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {
+            if (it->second.collection == cid)
+                it = m_pending_blocks.erase(it);
+            else
+                ++it;
+        }
+        m_content_providers.erase(cid);
     }
-    m_content_providers.erase(lower(id));
 }
 
 bool Node::handleLiveFrame(const std::string &sender_pk_hex,

@@ -1485,6 +1485,28 @@ Item {
                     }
                     RowLayout {
                         Layout.fillWidth: true
+                        spacing: 10
+                        Toggle {
+                            checked: app.dhtReadOnly
+                            accessibleName: "Read-only DHT mode (low data and battery)"
+                            onToggled: function(value) {
+                                app.setDhtReadOnly(value);
+                            }
+                        }
+                        Text {
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 0
+                            text: "Read-only DHT mode (low data and battery)"
+                            color: theme.text
+                            font.pixelSize: 13
+                            wrapMode: Text.Wrap
+                        }
+                        InfoTip {
+                            text: "For mobile devices, battery savers or restrictive NATs: Peeria still queries the DHT for contacts and content, but does not answer incoming DHT queries and asks other nodes not to add it to their routing tables. Outgoing queries are marked with ro=1 (BEP-43)."
+                        }
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
                         Text { text: "Connected peers"; color: theme.textMuted; font.pixelSize: 12 }
                         Item { Layout.fillWidth: true }
                         Text { text: app.peerCount; color: theme.text; font.pixelSize: 12; font.weight: Font.DemiBold }
