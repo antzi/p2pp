@@ -33,6 +33,16 @@
     <div class="wrap news-list">
       <article class="news-item">
         <time datetime="2027-01-01">2027-01-01</time>
+        <h2>Peeria 0.12.0 released: protocol hardening and lower-power DHT mode</h2>
+        <ul>
+          <li>Mutable DHT records now handle conflicting updates more safely and return clearer validation errors, making profile and device records more reliable across multiple devices and peers.</li>
+          <li>Devices announce when cached files are removed, so peers stop requesting missing pieces and find another holder sooner. This keeps media sharing responsive as caches are cleaned up.</li>
+          <li>New <b>Read-only DHT mode</b> in Settings → Network helps phones, battery savers and restrictive networks: Peeria can still look things up without answering incoming DHT queries or being added to other peers' routing tables.</li>
+          <li>An unused legacy peer-exchange announcement was removed while keeping peer/provider discovery, signed catalog content and all private sharing rules unchanged.</li>
+        </ul>
+      </article>
+      <article class="news-item">
+        <time datetime="2027-01-01">2027-01-01</time>
         <h2>Peeria 0.11.0 released: release torrents and public WebSeed sharing</h2>
         <ul>
           <li>Every public release file now also has a standard BitTorrent file, magnet link and web seed, so existing BitTorrent clients, seedboxes and HTTP mirrors can help keep Peeria releases available. Downloads remain verifiable against <code>SHA256SUMS</code>.</li>

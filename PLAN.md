@@ -807,6 +807,18 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   `test_public_export_api`; all targeted local tests passed. Stage 3 remains
   optional/later in [LEGACY_BITTORRENT.md](LEGACY_BITTORRENT.md).
 
+### Release 0.12.0 (2027-01-01)
+
+- BitTorrent BEP hardening Stage 1 and cleanup implemented: BEP-44 CAS/error
+  codes/conditional gets/implied target, content `drop_blocks` eviction notices
+  on all pruning/retention/purge paths, BEP-43 read-only DHT mode (Node
+  CLI/config/env + desktop/Android Settings toggle), and removal of unused
+  `ut_pex` advertising with reconciled PEX/BEP-42 plan notes.
+- Added `test_bep44_codes`, `test_bep43`, `test_bep_interop`,
+  `test_bep_hardening_api`; expanded content/catalog/phase3 tests. Next:
+  [BEP_INTEROP.md](BEP_INTEROP.md) Stage 2 connectivity (BEP-32/45 IPv6 DHT and
+  dual-stack transport, then uTP/holepunch evaluation).
+
 ## Known Remaining Work
 
 High priority (programme):

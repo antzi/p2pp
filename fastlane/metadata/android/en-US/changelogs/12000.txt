@@ -1,0 +1,1 @@
+Protocol hardening: safer mutable DHT updates with CAS and clearer errors, content eviction notices so peers stop requesting removed files, and a new Read-only DHT mode for lower data/battery use on mobile and restrictive networks. Unused legacy peer-exchange advertising was removed.

@@ -11,6 +11,30 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.12.0 — 2027-01-01
+
+- **BitTorrent protocol hardening / BEP quick wins (Stage 1) and cleanup:**
+  - BEP-44 completion: mutable `put` computes the storage target from
+    `SHA1(k || salt)`, emits canonical sorted bencode keys, enforces CAS with
+    `301` mismatch errors, rejects stale/conflicting sequence numbers with
+    `302`, reports oversized values/salts and invalid signatures as
+    `205`/`207`/`206` and missing fields as `203`, handles error replies and
+    conditional-seq `get` responses, and refreshes identical equal-seq values.
+  - Content-protocol `drop_blocks` eviction notices (BEP-54 concept) with
+    range subtraction from provider hints, immediate pending-request failover,
+    and announcements on cache pruning, retention eviction, live-replay purge,
+    mirror unpin and embedded client collection purge.
+  - BEP-43 read-only DHT mode: outgoing queries carry `ro=1`, read-only nodes
+    ignore inbound queries, and peers do not add `ro=1` query senders to
+    routing tables. Configured via `--dht-read-only`/`dht_read_only`/
+    `PEERIA_DHT_READ_ONLY` and desktop/Android Settings → Network (persisted).
+  - Cleanup: stopped advertising unimplemented legacy `ut_pex` while preserving
+    stable extension IDs (codec kept in `core/src/pex.c`) and reconciled
+    `PLAN.md` PEX/BEP-42 status notes. Added `test_bep44_codes`, `test_bep43`,
+    `test_bep_interop` and `test_bep_hardening_api`; expanded content/catalog
+    and phase3 tests; design/sequence documented in
+    [BEP_INTEROP.md](BEP_INTEROP.md).
+
 ## 0.11.0 — 2027-01-01
 
 - **Legacy BitTorrent public-content interoperability (Stages 1–2):**

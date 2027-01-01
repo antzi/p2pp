@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.0" date="2027-01-01">
+        <description>
+            <p>BitTorrent protocol hardening: BEP-44 CAS/error-code completion and conditional mutable gets, content-protocol drop_blocks eviction notices with provider-hint cleanup and pending failover, BEP-43 read-only DHT mode (Node config/env and desktop/Android Settings toggle), and removal of unused ut_pex advertising with reconciled plan/docs. Includes the 0.11.0 release torrent/WebSeed and public collection export features.</p>
+        </description>
+    </release>
     <release version="0.11.0" date="2027-01-01">
         <description>
             <p>Legacy BitTorrent public-content interoperability: release downloads now include standard .torrent, magnet and BEP-19 WebSeed metadata, and Peeria Node can explicitly export a complete public collection (referenced by a signed discoverable author post) as a deterministic standard torrent and WebSeed with permanence warnings, range serving, removal and cache-prune protection. Private, comment-attachment, message and non-discoverable content is rejected.</p>

@@ -15,7 +15,7 @@
 #include "worker_controller_client.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.11.0"
+#define PEERIA_VERSION "0.12.0"
 #endif
 
 int main(int argc, char *argv[])
