@@ -1010,6 +1010,8 @@ int Node::pruneCacheOnDaemon(uint64_t *freed_out)
                     continue;
                 if (pinned)
                     continue;
+                if (isCollectionPublicExported(entry.first))
+                    continue;
                 CatalogCandidate cc;
                 cc.received_at = entry.second;
                 cc.size = cbytes;

@@ -499,6 +499,8 @@ std::vector<std::string> allowedHosts(const ServerConfig &cfg)
     }
     addAllowedHostList(cfg.http_allowed_hosts, allowed);
     addAllowedHostList(cfg.advertise_addrs, allowed);
+    if (!cfg.public_url.empty())
+        addAllowedHostList(cfg.public_url, allowed);
     return allowed;
 }
 
@@ -1106,6 +1108,130 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         resp.status = 200;
         resp.contentType = "application/javascript; charset=utf-8";
         resp.body = kQrCodegenJs;
+        if (method == "HEAD")
+            resp.suppressBody = true;
+        return resp;
+    }
+    /* Explicitly exported public collections only: tokenless torrent download
+       and WebSeed range serving for legacy BitTorrent/WebSeed clients. */
+    if (path.rfind("/public/collections/", 0) == 0) {
+        if (method != "GET" && method != "HEAD")
+            return jsonError(405, "method not allowed");
+        const std::string prefix = "/public/collections/";
+        const std::string suffix = ".torrent";
+        const std::string rest = path.substr(prefix.size());
+        if (rest.size() <= suffix.size() ||
+            rest.compare(rest.size() - suffix.size(), suffix.size(), suffix) != 0)
+            return jsonError(404, "not found");
+        const std::string id =
+            lower(rest.substr(0, rest.size() - suffix.size()));
+        if (!peeria::catalog::isHex(id, 64))
+            return jsonError(400, "collection id must be 64 hexadecimal characters");
+        std::string torrent_bytes, err;
+        if (!node.getPublicCollectionTorrent(id, torrent_bytes, err))
+            return jsonError(404, err.empty() ? "not publicly exported" : err);
+        HttpResponse resp;
+        resp.status = 200;
+        resp.contentType = "application/x-bittorrent";
+        resp.body = std::move(torrent_bytes);
+        resp.headers.emplace_back(
+            "Content-Disposition",
+            "attachment; filename=\"" + id + ".torrent\"");
+        if (method == "HEAD")
+            resp.suppressBody = true;
+        return resp;
+    }
+    if (path.rfind("/webseed/", 0) == 0) {
+        if (method != "GET" && method != "HEAD")
+            return jsonError(405, "method not allowed");
+        const std::string prefix = "/webseed/";
+        const std::string rest = path.substr(prefix.size());
+        const size_t first = rest.find('/');
+        if (first == std::string::npos)
+            return jsonError(404, "not found");
+        const std::string id = lower(rest.substr(0, first));
+        const std::string remainder = rest.substr(first + 1);
+        const size_t second = remainder.find('/');
+        if (second == std::string::npos)
+            return jsonError(404, "not found");
+        const std::string torrent_name =
+            urlDecode(remainder.substr(0, second));
+        const std::string file_path =
+            urlDecode(remainder.substr(second + 1));
+        if (!peeria::catalog::isHex(id, 64) || torrent_name.empty() ||
+            file_path.empty())
+            return jsonError(404, "not found");
+        peeria::catalog::CollectionFile file_info;
+        std::string local_path, mime, err;
+        uint64_t size = 0;
+        bool complete = false;
+        if (!node.publicCollectionWebseedFileInfo(
+                id, torrent_name, file_path, file_info, local_path, mime,
+                size, complete, err))
+            return jsonError(404, err.empty() ? "not found" : err);
+        uint64_t start = 0;
+        uint64_t end = size > 0 ? size - 1 : 0;
+        bool partial = false;
+        bool unsatisfiable = false;
+        auto rit = req.headers.find("range");
+        if (rit != req.headers.end() && size > 0) {
+            const std::string &range = rit->second;
+            if (range.rfind("bytes=", 0) == 0) {
+                std::string spec = range.substr(6);
+                const size_t comma = spec.find(',');
+                if (comma != std::string::npos)
+                    spec = spec.substr(0, comma);
+                const size_t dash = spec.find('-');
+                if (dash != std::string::npos) {
+                    const std::string a = spec.substr(0, dash);
+                    const std::string b = spec.substr(dash + 1);
+                    try {
+                        if (a.empty() && !b.empty()) {
+                            const uint64_t suffix = std::stoull(b);
+                            if (suffix == 0) {
+                                unsatisfiable = true;
+                            } else {
+                                start = suffix >= size ? 0 : size - suffix;
+                                end = size - 1;
+                                partial = true;
+                            }
+                        } else if (!a.empty()) {
+                            start = std::stoull(a);
+                            if (start >= size) {
+                                unsatisfiable = true;
+                            } else {
+                                end = b.empty()
+                                          ? size - 1
+                                          : std::min<uint64_t>(
+                                                size - 1, std::stoull(b));
+                                if (end >= start)
+                                    partial = true;
+                                else
+                                    unsatisfiable = true;
+                            }
+                        }
+                    } catch (...) {
+                        partial = false;
+                        unsatisfiable = false;
+                    }
+                }
+            }
+        }
+        if (unsatisfiable || (partial && (start >= size || end < start)))
+            return jsonError(416, "range not satisfiable");
+        HttpResponse resp;
+        resp.status = partial ? 206 : 200;
+        setSafeCollectionFileHeaders(resp, mime, file_path);
+        resp.filePath = local_path;
+        resp.fileOffset = partial ? start : 0;
+        resp.fileLength = partial ? (end - start + 1) : size;
+        resp.headers.emplace_back("Accept-Ranges", "bytes");
+        if (partial) {
+            resp.headers.emplace_back(
+                "Content-Range", "bytes " + std::to_string(start) + "-" +
+                                     std::to_string(end) + "/" +
+                                     std::to_string(size));
+        }
         if (method == "HEAD")
             resp.suppressBody = true;
         return resp;
@@ -1813,6 +1939,24 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         (method == "GET" || method == "HEAD")) {
         const std::string prefix = "/api/catalog/collections/";
         const std::string rest = path.substr(prefix.size());
+        const std::string public_export_suffix = "/public-export";
+        if (rest.size() > public_export_suffix.size() &&
+            rest.compare(rest.size() - public_export_suffix.size(),
+                         public_export_suffix.size(),
+                         public_export_suffix) == 0) {
+            const std::string id =
+                lower(rest.substr(0, rest.size() - public_export_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            std::string response, err;
+            if (!node.collectionPublicExportJson(id, response, err))
+                return jsonError(err == "not publicly exported" ||
+                                         err == "collection not found"
+                                     ? 404
+                                     : 400,
+                                 err);
+            return jsonResponse(200, response);
+        }
         const std::string placement_suffix = "/placement";
         if (rest.size() > placement_suffix.size() &&
             rest.compare(rest.size() - placement_suffix.size(),
@@ -3390,6 +3534,45 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path.rfind("/api/catalog/collections/", 0) == 0 && method == "POST") {
         const std::string prefix = "/api/catalog/collections/";
         const std::string rest = path.substr(prefix.size());
+        const std::string public_export_remove_suffix =
+            "/public-export/remove";
+        if (rest.size() > public_export_remove_suffix.size() &&
+            rest.compare(rest.size() - public_export_remove_suffix.size(),
+                         public_export_remove_suffix.size(),
+                         public_export_remove_suffix) == 0) {
+            const std::string id = lower(rest.substr(
+                0, rest.size() - public_export_remove_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            std::string response, err;
+            if (!node.removePublicCollectionExport(id, response, err))
+                return jsonError(400, err);
+            return jsonResponse(200, response);
+        }
+        const std::string public_export_suffix = "/public-export";
+        if (rest.size() > public_export_suffix.size() &&
+            rest.compare(rest.size() - public_export_suffix.size(),
+                         public_export_suffix.size(),
+                         public_export_suffix) == 0) {
+            const std::string id = lower(rest.substr(
+                0, rest.size() - public_export_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            Value ebody;
+            std::string eparse_error;
+            if (!parseJsonBody(req, ebody, eparse_error))
+                return jsonError(400, eparse_error);
+            if (!ebody.getBool("confirm_public", false))
+                return jsonError(400,
+                    "explicit confirm_public=true is required: public export "
+                    "makes the collection available to standard BitTorrent "
+                    "clients and WebSeed mirrors");
+            std::string response, err;
+            if (!node.createPublicCollectionExport(id, response, err))
+                return jsonError(err == "collection not found" ? 404 : 400,
+                                 err);
+            return jsonResponse(200, response);
+        }
         const std::string pin_suffix = "/pin";
         if (rest.size() > pin_suffix.size() &&
             rest.compare(rest.size() - pin_suffix.size(), pin_suffix.size(),

@@ -28,8 +28,8 @@ validate or relay any of that. Therefore:
 
 ## Stage 1 — release artifacts (low effort, no app protocol changes)
 
-Status: 🟨 planned (implemented by `scripts/peeria-release-torrents.py`,
-release workflow wiring and download-page links).
+Status: ✅ implemented (`scripts/peeria-release-torrents.py`, release
+workflow wiring, EN/BG download-page links, `test_release_artifacts`).
 
 - Each release artifact gets a deterministic standard v1 `.torrent` (single
   file, SHA-1 pieces, trackerless/BEP-5 DHT compatible) with a BEP-19
@@ -44,7 +44,9 @@ release workflow wiring and download-page links).
 
 ## Stage 2 — explicit public collection export (Node first)
 
-Status: 🟨 planned (designed below; implementation begins after Stage 1).
+Status: ✅ implemented (`common/collection_torrent.*`, Node public export
+API/public torrent/WebSeed routes, Web UI controls, `test_collection_torrent`,
+`test_public_export_api`).
 
 ### Eligibility (public content only)
 

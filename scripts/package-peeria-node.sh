@@ -96,6 +96,9 @@ backup_all=false
 # api_token=change-me
 # Enable UPnP discovery if this host is behind a home router (off by default):
 # upnp=false
+# Optional public base URL for explicit public collection BitTorrent/WebSeed exports
+# (only discoverable public collections can be exported; see LEGACY_BITTORRENT.md):
+# public_url=https://node.example.com
 EOF
 printf '/etc/peeria-node/node.conf\n' > "$STAGE/DEBIAN/conffiles"
 chmod 0644 "$STAGE/DEBIAN/conffiles"

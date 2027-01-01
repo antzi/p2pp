@@ -35,6 +35,8 @@ services:
       # Companion SSH gateway (off by default; see server/README.md)
       PEERIA_COMPANION: "${PEERIA_COMPANION:-0}"
       # PEERIA_PUBLIC_HOST: "node.example.com"
+      # Public base URL for explicit public collection BitTorrent/WebSeed exports:
+      # PEERIA_PUBLIC_URL: "https://node.example.com"
       # PEERIA_SSH_BIND: "0.0.0.0"
       # PEERIA_SSH_PORT: "2222"
       # PEERIA_TUNNEL_PORT: "16881"

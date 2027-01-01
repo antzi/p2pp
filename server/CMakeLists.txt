@@ -25,6 +25,7 @@ add_executable(p2ppd
     src/contact_share.cpp
     src/retention.cpp
     src/content.cpp
+    src/public_export.cpp
     src/workers.cpp
     src/worker_controller.cpp
     src/endorsements.cpp

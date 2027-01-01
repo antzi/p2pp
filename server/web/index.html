@@ -463,7 +463,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   <section class="page" id="page-transfers">
     <div class="card">
       <div class="card-title">Collections</div>
-      <div class="hint">Signed catalog collections hosted, cached or pinned by this node. Share new folders from the Catalog tab.</div>
+      <div class="hint">Signed catalog collections hosted, cached or pinned by this node. Share new folders from the Catalog tab. Explicit <b>Public torrent</b> export is only available for complete collections referenced by a signed discoverable post by their author; it makes content permanently copyable by standard BitTorrent/WebSeed clients, so never export private or contact-scoped material.</div>
       <div class="list" id="catalog-collections-list" style="margin-top:12px"></div>
     </div>
   </section>
@@ -1050,6 +1050,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let retentionOverrideItems = [];
   let retentionLoaded = false;
   let catalogCollectionsData = null;
+  let collectionPublicExportInfo = {};
   let liveEventsData = null;
   let liveEventsRenderKey = "";
   let liveRefreshInFlight = false;
@@ -2879,19 +2880,39 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const title = c.title || (String(c.id || "").substring(0, 12) + "…");
       const detail = fmtSize(total) + " · " + (Number(c.file_count) || 0) + " file(s) · " +
         pct + "% · " + present + "/" + blockCount + " blocks";
+      const exp = collectionPublicExportInfo[c.id] || null;
+      const expHtml = exp
+        ? '<div class="item-sub" style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:8px">' +
+            '<b>Public BitTorrent/WebSeed export</b> · ' + esc(String(exp.warning || "Public export; copies cannot be recalled.")) +
+            '<div class="mono" style="margin-top:4px">WebSeed: ' + esc(exp.webseed_url || "") + '</div>' +
+            '<div class="mono" id="public-magnet-' + esc(c.id) + '" style="margin-top:4px">' + esc(exp.magnet || "") + '</div>' +
+            '<div class="row-between" style="margin-top:6px"><span class="small muted">Infohash: ' + esc(exp.infohash || "") + '</span>' +
+            '<span class="item-actions">' +
+              '<a class="btn small" href="' + esc(exp.torrent_url || "#") + '" target="_blank" rel="noopener">Download .torrent</a>' +
+              '<button class="btn small" data-copy="public-magnet-' + esc(c.id) + '">Copy magnet</button>' +
+            '</span></div></div>'
+        : '';
       return '<div class="item"><div class="item-col">' +
         '<div class="row-between"><div class="item-title">' + esc(title) +
-          (c.pinned ? ' <span class="pill seeding">Pinned</span>' : '') + '</div>' +
+          (c.pinned ? ' <span class="pill seeding">Pinned</span>' : '') +
+          (c.public_exported ? ' <span class="pill">Public torrent</span>' : '') + '</div>' +
         '<span class="pill ' + status + '">' + status + '</span></div>' +
         '<div class="item-sub mono">' + esc(c.id) + '</div>' +
         '<div class="progress ' + status + '"><div style="width:' + pct + '%"></div></div>' +
-        '<div class="item-sub">' + esc(detail) + '</div></div>' +
+        '<div class="item-sub">' + esc(detail) + '</div>' + expHtml + '</div>' +
         '<div class="item-actions">' +
           (c.complete ? '' : '<button class="btn small" data-action="catalog-collection-fetch" data-id="' +
             esc(c.id) + '">Fetch</button>') +
           '<button class="btn small" data-action="catalog-collection-pin" data-id="' +
             esc(c.id) + '" data-pinned="' + (c.pinned ? "1" : "0") + '">' +
             (c.pinned ? "Unpin" : "Pin") + '</button>' +
+          (c.public_exported
+            ? '<button class="btn small" data-action="catalog-collection-public-export-info" data-id="' +
+                esc(c.id) + '">Torrent info</button>' +
+              '<button class="btn small danger" data-action="catalog-collection-public-export-remove" data-id="' +
+                esc(c.id) + '">Stop export</button>'
+            : '<button class="btn small" data-action="catalog-collection-public-export" data-id="' +
+                esc(c.id) + '">Public torrent</button>') +
         '</div></div>';
     }).join("");
   }
@@ -5732,6 +5753,36 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast(pinned ? "Collection pinned" : "Collection unpinned");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Pin failed", true); }
+    } else if (action === "catalog-collection-public-export") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id) return;
+      if (!confirm("Export this collection publicly to standard BitTorrent/WebSeed?\n\nOnly continue for content intended for unrestricted public distribution. Legacy BitTorrent/WebSeed clients can copy, seed and mirror it; stopping the export later cannot recall existing copies. Private, comment-attachment, message and non-discoverable content is rejected by the Node.")) return;
+      try {
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export", { confirm_public: true });
+        collectionPublicExportInfo[id] = res;
+        showToast("Public torrent export created");
+        await refreshCatalog();
+        renderCatalogCollections();
+      } catch (e) { showToast(e.message || "Public export failed", true); }
+    } else if (action === "catalog-collection-public-export-info") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id) return;
+      try {
+        const res = await apiFetch("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export");
+        collectionPublicExportInfo[id] = res;
+        renderCatalogCollections();
+      } catch (e) { showToast(e.message || "Torrent info failed", true); }
+    } else if (action === "catalog-collection-public-export-remove") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id) return;
+      if (!confirm("Stop this Node from serving the public torrent/WebSeed for this collection? Copies already downloaded by legacy clients cannot be recalled.")) return;
+      try {
+        await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export/remove", {});
+        delete collectionPublicExportInfo[id];
+        showToast("Public torrent export stopped");
+        await refreshCatalog();
+        renderCatalogCollections();
+      } catch (e) { showToast(e.message || "Stop export failed", true); }
     } else if (action === "refresh-live") {
       liveEventsRenderKey = "";
       await refreshLiveEvents();

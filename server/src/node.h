@@ -443,6 +443,29 @@ public:
                                std::string &error);
     bool catalogCollectionsJson(size_t limit, std::string &response_json,
                                 std::string &error);
+    /* Explicit public BitTorrent/WebSeed export (discoverable public
+       collections only; never automatic and never for private content). */
+    bool collectionPublicExportEligible(const std::string &id,
+                                        std::string &error);
+    bool createPublicCollectionExport(const std::string &id,
+                                      std::string &response_json,
+                                      std::string &error);
+    bool collectionPublicExportJson(const std::string &id,
+                                    std::string &response_json,
+                                    std::string &error);
+    bool removePublicCollectionExport(const std::string &id,
+                                      std::string &response_json,
+                                      std::string &error);
+    bool getPublicCollectionTorrent(const std::string &id,
+                                    std::string &torrent_bytes,
+                                    std::string &error);
+    bool publicCollectionWebseedFileInfo(
+        const std::string &id, const std::string &torrent_name,
+        const std::string &path,
+        peeria::catalog::CollectionFile &out_file, std::string &local_path,
+        std::string &mime, uint64_t &size, bool &complete,
+        std::string &error);
+    bool isCollectionPublicExported(const std::string &id) const;
     bool requestCatalogCollectionMessage(const std::string &peer_pk_hex,
                                          const std::string &collection_id,
                                          bool blocks_only);
@@ -1164,6 +1187,7 @@ private:
     std::unique_ptr<WorkerController> m_worker_controller;
     mutable std::mutex m_catalog_mutex;
     std::mutex m_catalog_publish_mutex;
+    mutable std::mutex m_public_export_mutex;
     mutable std::mutex m_retention_mutex;
     peeria::catalog::RetentionSettings m_retention_settings;
     bool m_retention_dirty = false;

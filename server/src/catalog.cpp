@@ -1803,10 +1803,14 @@ bool Node::catalogCollectionsJson(size_t limit, std::string &response_json,
         bool blocks_known = false;
         uint64_t blocks_present = 0;
         bool pinned = false;
+        cat::CollectionPublicExport public_export;
+        bool public_exported = false;
         std::string ierr;
         m_catalog->hasCollectionBlockHashes(meta.id, blocks_known, ierr);
         m_catalog->countPresentBlocks(meta.id, blocks_present, ierr);
         m_catalog->isCollectionPinned(meta.id, pinned, ierr);
+        m_catalog->getCollectionPublicExport(meta.id, public_export,
+                                             public_exported, ierr);
         const uint64_t block_count = meta.block_size > 0
             ? (meta.total_size + meta.block_size - 1) / meta.block_size
             : 0;
@@ -1827,7 +1831,11 @@ bool Node::catalogCollectionsJson(size_t limit, std::string &response_json,
             << (block_count > 0 && blocks_present >= block_count ? "true"
                                                                   : "false")
             << ",\"pinned\":" << (pinned ? "true" : "false")
-            << "}";
+            << ",\"public_exported\":"
+            << (public_exported ? "true" : "false");
+        if (public_exported)
+            out << ",\"public_infohash\":" << quote(public_export.infohash);
+        out << "}";
     }
     out << "]}\n";
     response_json = out.str();
@@ -1857,6 +1865,11 @@ bool Node::catalogCollectionJson(const std::string &id,
     bool pinned = false;
     if (!m_catalog->isCollectionPinned(id, pinned, error))
         return false;
+    cat::CollectionPublicExport public_export;
+    bool public_exported = false;
+    if (!m_catalog->getCollectionPublicExport(id, public_export,
+                                              public_exported, error))
+        return false;
     const uint64_t block_count = manifest.block_size > 0
         ? (manifest.total_size + manifest.block_size - 1) / manifest.block_size
         : 0;
@@ -1868,7 +1881,13 @@ bool Node::catalogCollectionJson(const std::string &id,
                     ",\"blocks_present\":" +
                     std::to_string(blocks_present) +
                     ",\"pinned\":" +
-                    (pinned ? "true" : "false") + "}\n";
+                    (pinned ? "true" : "false") +
+                    ",\"public_exported\":" +
+                    (public_exported ? "true" : "false") +
+                    (public_exported
+                         ? ",\"public_infohash\":" + quote(public_export.infohash)
+                         : std::string()) +
+                    "}\n";
     return true;
 }
 

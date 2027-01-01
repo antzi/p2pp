@@ -1389,6 +1389,8 @@ void Node::runRetentionMaintenance()
         const RetentionCollectionPlan &cp = kv.second;
         if (!cp.has_references)
             continue;
+        if (isCollectionPublicExported(cp.collection))
+            continue;
         bool busy = false;
         {
             std::lock_guard<std::mutex> lock(m_content_mutex);

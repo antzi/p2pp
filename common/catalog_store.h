@@ -53,6 +53,13 @@ struct CollectionMeta {
     uint64_t received_at = 0;
 };
 
+struct CollectionPublicExport {
+    std::string collection_id;
+    std::string infohash;    /* standard BitTorrent v1 infohash, 40 hex */
+    std::string webseed_url; /* BEP-19 root ending in '/' */
+    uint64_t exported_at = 0;
+};
+
 struct FeedCursor {
     bool valid = false;
     uint64_t ts = 0;
@@ -429,6 +436,19 @@ public:
     bool listDownloadedCollectionsWithBlocks(
         std::vector<std::pair<std::string, uint64_t>> &out,
         std::string &error) const;
+    /* Explicit public BitTorrent/WebSeed exports (public content only). */
+    bool setCollectionPublicExport(const std::string &id,
+                                   const std::string &infohash,
+                                   const std::string &webseed_url,
+                                   uint64_t now, std::string &error);
+    bool getCollectionPublicExport(const std::string &id,
+                                   CollectionPublicExport &out, bool &exists,
+                                   std::string &error) const;
+    bool removeCollectionPublicExport(const std::string &id,
+                                      bool &removed, std::string &error);
+    bool listCollectionPublicExports(size_t limit,
+                                     std::vector<CollectionPublicExport> &out,
+                                     std::string &error) const;
 
 private:
     bool exec(const char *sql, std::string &error);

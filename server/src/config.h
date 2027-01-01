@@ -22,6 +22,7 @@ struct ServerConfig {
     bool allow_private_relays = false; /* opt-in for loopback/LAN relay URLs */
     bool publish_profile = false;   /* publish profile on startup */
     std::string advertise_addrs;    /* optional public host:port list for the identity record */
+    std::string public_url;         /* optional public HTTP(S) base URL for WebSeed/public collection exports */
     bool lan_discovery = true;      /* join LAN discovery multicast (off for isolated/NAT tests) */
     bool companion_enabled = false; /* managed OpenSSH companion gateway */
     std::string ssh_bind = "127.0.0.1";

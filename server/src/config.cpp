@@ -95,6 +95,45 @@ bool hasUnsafeHeaderChars(const std::string &value)
     return false;
 }
 
+bool normalizePublicUrl(std::string &url, std::string &error)
+{
+    url = trim(url);
+    while (!url.empty() && url.back() == '/')
+        url.pop_back();
+    if (url.empty())
+        return true;
+    if (url.size() >= 512) {
+        error = "public_url is too long";
+        return false;
+    }
+    std::string rest;
+    if (url.rfind("https://", 0) == 0)
+        rest = url.substr(8);
+    else if (url.rfind("http://", 0) == 0)
+        rest = url.substr(7);
+    else {
+        error = "public_url must use http:// or https://";
+        return false;
+    }
+    if (rest.empty() || rest[0] == '/') {
+        error = "public_url must include a host";
+        return false;
+    }
+    for (unsigned char c : url) {
+        if (c <= 0x20 || c == 0x7f || c == '?' || c == '#') {
+            error = "public_url contains invalid characters";
+            return false;
+        }
+    }
+    const size_t slash = rest.find('/');
+    const std::string authority = rest.substr(0, slash);
+    if (authority.empty() || authority.find('@') != std::string::npos) {
+        error = "public_url must not include credentials";
+        return false;
+    }
+    return true;
+}
+
 bool readStateBool(const std::string &path, bool &out)
 {
     std::ifstream f(path);
@@ -150,6 +189,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         if (!parseBool(value, cfg.publish_profile)) { error = "invalid publish_profile"; return false; }
     } else if (key == "advertise_addrs") {
         cfg.advertise_addrs = value;
+    } else if (key == "public_url") {
+        cfg.public_url = value;
     } else if (key == "lan_discovery") {
         if (!parseBool(value, cfg.lan_discovery)) { error = "invalid lan_discovery"; return false; }
     } else if (key == "companion") {
@@ -321,6 +362,9 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     if (!envBool("PEERIA_ALLOW_PRIVATE_RELAYS", cfg.allow_private_relays, error)) return false;
     if (const char *v = std::getenv("PEERIA_ADVERTISE_ADDRS")) {
         cfg.advertise_addrs = v;
+    }
+    if (const char *v = std::getenv("PEERIA_PUBLIC_URL")) {
+        cfg.public_url = v;
     }
     if (!envBool("PEERIA_LAN_DISCOVERY", cfg.lan_discovery, error)) return false;
     if (!envBool("PEERIA_COMPANION", cfg.companion_enabled, error)) return false;
@@ -575,6 +619,11 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.advertise_addrs = value;
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "public-url", value, missing)) {
+            if (missing) { error = "--public-url requires a value"; return false; }
+            cfg.public_url = value;
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "ssh-bind", value, missing)) {
             if (missing) { error = "--ssh-bind requires a value"; return false; }
             cfg.ssh_bind = value;
@@ -708,6 +757,8 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
     }
 
     if (cfg.data_dir.empty()) { error = "data directory must not be empty"; return false; }
+    if (!normalizePublicUrl(cfg.public_url, error))
+        return false;
     if (cfg.http_bind.empty()) { error = "http bind address must not be empty"; return false; }
     if (hasUnsafeHeaderChars(cfg.api_token)) {
         error = "api token must not contain control characters";
@@ -783,6 +834,7 @@ void printServerUsage(const char *prog)
         "  --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)\n"
         "  --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)\n"
         "  --advertise-addrs LIST  Comma-separated public host:port endpoints for identity record\n"
+        "  --public-url URL        Public http(s) base URL for explicit public collection WebSeed exports\n"
         "  --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery\n"
         "  --companion             Enable managed OpenSSH companion gateway for the parent\n"
         "  --ssh-bind ADDR         Companion SSH listen address (default: 127.0.0.1)\n"
@@ -817,7 +869,7 @@ void printServerUsage(const char *prog)
         "PEERIA_HTTP_PORT, PEERIA_NAME, PEERIA_AUTO_SHARE, PEERIA_AUTO_SHARE_RECURSIVE,\n"
         "PEERIA_BACKUP_ALL, PEERIA_PUBLISH_PROFILE, PEERIA_UPNP, PEERIA_LOG_LEVEL,\n"
         "PEERIA_API_TOKEN, PEERIA_HTTP_ALLOWED_HOSTS, PEERIA_ALLOW_PRIVATE_RELAYS,\n"
-        "PEERIA_ADVERTISE_ADDRS, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
+        "PEERIA_ADVERTISE_ADDRS, PEERIA_PUBLIC_URL, PEERIA_LAN_DISCOVERY, PEERIA_COMPANION,\n"
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
         "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_SOCKS_PROXY, PEERIA_PARENT_TUNNEL,\n"

@@ -696,6 +696,12 @@ bool CatalogStore::initSchema()
         "  collection_id TEXT PRIMARY KEY,"
         "  pinned_at INTEGER NOT NULL,"
         "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
+        "CREATE TABLE IF NOT EXISTS collection_public_exports ("
+        "  collection_id TEXT PRIMARY KEY,"
+        "  infohash TEXT NOT NULL,"
+        "  webseed_url TEXT NOT NULL,"
+        "  exported_at INTEGER NOT NULL,"
+        "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
         "CREATE TABLE IF NOT EXISTS hashtags ("
         "  tag TEXT NOT NULL,"
         "  entry_id TEXT NOT NULL,"
@@ -4918,6 +4924,147 @@ bool CatalogStore::listPinnedCollections(std::vector<std::string> &ids,
         int rc = sqlite3_step(sel.stmt);
         if (rc == SQLITE_ROW) {
             ids.push_back(colText(sel.stmt, 0));
+        } else if (rc == SQLITE_DONE) {
+            break;
+        } else {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool CatalogStore::setCollectionPublicExport(
+    const std::string &id, const std::string &infohash,
+    const std::string &webseed_url, uint64_t now, std::string &error)
+{
+    error.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (!isHex(id, 64) || !isHex(infohash, 40) || webseed_url.empty()) {
+        error = "invalid public export metadata";
+        return false;
+    }
+    bool exists = false;
+    if (!hasCollection(id, exists, error))
+        return false;
+    if (!exists) {
+        error = "collection not found";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt ins;
+    if (!prepare(m_db,
+                 "INSERT INTO collection_public_exports(collection_id, infohash, "
+                 "webseed_url, exported_at) VALUES(?, ?, ?, ?) "
+                 "ON CONFLICT(collection_id) DO UPDATE SET "
+                 "infohash=excluded.infohash, "
+                 "webseed_url=excluded.webseed_url, "
+                 "exported_at=excluded.exported_at;",
+                 ins, error))
+        return false;
+    bindText(ins.stmt, 1, id);
+    bindText(ins.stmt, 2, infohash);
+    bindText(ins.stmt, 3, webseed_url);
+    sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(now));
+    if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    return true;
+}
+
+bool CatalogStore::getCollectionPublicExport(
+    const std::string &id, CollectionPublicExport &out, bool &exists,
+    std::string &error) const
+{
+    error.clear();
+    out = CollectionPublicExport();
+    exists = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT collection_id, infohash, webseed_url, exported_at "
+                 "FROM collection_public_exports WHERE collection_id = ?;",
+                 sel, error))
+        return false;
+    bindText(sel.stmt, 1, id);
+    int rc = sqlite3_step(sel.stmt);
+    if (rc == SQLITE_ROW) {
+        out.collection_id = colText(sel.stmt, 0);
+        out.infohash = colText(sel.stmt, 1);
+        out.webseed_url = colText(sel.stmt, 2);
+        out.exported_at = colInt64(sel.stmt, 3);
+        exists = true;
+        return true;
+    }
+    if (rc == SQLITE_DONE)
+        return true;
+    error = sqlite3_errmsg(m_db);
+    return false;
+}
+
+bool CatalogStore::removeCollectionPublicExport(const std::string &id,
+                                                bool &removed,
+                                                std::string &error)
+{
+    error.clear();
+    removed = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt del;
+    if (!prepare(m_db,
+                 "DELETE FROM collection_public_exports WHERE collection_id = ?;",
+                 del, error))
+        return false;
+    bindText(del.stmt, 1, id);
+    if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+        error = sqlite3_errmsg(m_db);
+        return false;
+    }
+    removed = sqlite3_changes(m_db) > 0;
+    return true;
+}
+
+bool CatalogStore::listCollectionPublicExports(
+    size_t limit, std::vector<CollectionPublicExport> &out,
+    std::string &error) const
+{
+    error.clear();
+    out.clear();
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    if (limit == 0)
+        return true;
+    std::lock_guard<std::mutex> lock(m_mutex);
+    Stmt sel;
+    if (!prepare(m_db,
+                 "SELECT collection_id, infohash, webseed_url, exported_at "
+                 "FROM collection_public_exports "
+                 "ORDER BY exported_at ASC, collection_id ASC LIMIT ?;",
+                 sel, error))
+        return false;
+    sqlite3_bind_int64(sel.stmt, 1, static_cast<sqlite3_int64>(limit));
+    while (true) {
+        int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW) {
+            CollectionPublicExport e;
+            e.collection_id = colText(sel.stmt, 0);
+            e.infohash = colText(sel.stmt, 1);
+            e.webseed_url = colText(sel.stmt, 2);
+            e.exported_at = colInt64(sel.stmt, 3);
+            out.push_back(std::move(e));
         } else if (rc == SQLITE_DONE) {
             break;
         } else {

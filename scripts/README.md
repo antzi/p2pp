@@ -12,6 +12,7 @@ scripts/
 ├── package-peeria-flatpak.sh   Build a Flatpak bundle from packaging/flatpak/org.peeria.Peeria.yaml
 ├── package-peeria-node.sh      Build Linux .deb + .tar.gz for p2ppd
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
+├── peeria-release-torrents.py  Deterministic .torrent/magnet/WebSeed metadata for release artifacts
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
 ├── build-android.sh            Build the Qt 6 Quick Android APK/AAB (debug, signed release or F-Droid variant)
 ├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
@@ -443,7 +444,10 @@ Android, generates `SHA256SUMS`, and uploads them to the GitHub Release.
    - generates `dist/SHA256SUMS`;
    - builds and pushes `antzi/peeria-node:<version>` and
      `antzi/peeria-node:latest` to Docker Hub;
-   - creates the GitHub Release `v<version>` and uploads all files.
+   - generates deterministic trackerless `.torrent` files with BEP-19 WebSeed URLs plus
+     `peeria-<version>-release-torrents.json` (infohashes, magnet links, WebSeed URLs) for
+     every release artifact, includes them in `SHA256SUMS`, and creates the GitHub Release
+     `v<version>` uploading all files.
 
 GitHub repository secrets required for releases:
 - Docker Hub: `DOCKERHUB_USERNAME` = `antzi`, `DOCKERHUB_TOKEN` = a Docker Hub access token with Read & Write permission.

@@ -190,6 +190,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)
 --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)
 --advertise-addrs LIST  Comma-separated public host:port list for the BEP-46 identity record
+--public-url URL        Public http(s) base URL for explicit public collection WebSeed exports
 --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)
 --parent-tunnel HOST:PORT  Reuse a paired companion reverse tunnel to reach the primary device (delegated/mobile nodes)
 --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery
@@ -225,7 +226,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_BACKUP_ALL`, `PEERIA_PUBLISH_PROFILE`,
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
 `PEERIA_HTTP_ALLOWED_HOSTS`, `PEERIA_ALLOW_PRIVATE_RELAYS`,
-`PEERIA_ADVERTISE_ADDRS`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
+`PEERIA_ADVERTISE_ADDRS`, `PEERIA_PUBLIC_URL`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
@@ -265,8 +266,8 @@ required whenever `http_bind` is not loopback (for example, the Docker image's
 `0.0.0.0` bind and `docker-compose.yml` require `PEERIA_API_TOKEN`).
 
 The HTTP API validates `Host` against loopback names, literal IPs (when bound
-to a wildcard address), `public_host`, `advertise_addrs`, and any additional
-`http_allowed_hosts` / `--http-allowed-host` entries. State-changing requests
+to a wildcard address), `public_host`, `advertise_addrs`, `public_url`, and any
+additional `http_allowed_hosts` / `--http-allowed-host` entries. State-changing requests
 from a different `Origin`/`Referer` (or `Sec-Fetch-Site: cross-site`) are
 rejected. When placing a reverse proxy in front of a hostname such as
 `node.example.com`, add `http_allowed_hosts=node.example.com` (or pass
@@ -312,8 +313,9 @@ is explicitly enabled for a trusted local relay.
 | GET | `/api/live/seed-settings` | — | Global live background-seeding limits (`enabled`, `background_seeding`, `max_storage_mb`, `max_events`, `max_chunks_per_relay`) |
 | POST | `/api/live/seed-settings` | partial settings JSON | Update/persist global live background-seeding limits in `<data_dir>/live_seed.json` |
 | GET | `/api/catalog/posts/overlay` | `?post_id=<64 hex>` | Effective hashtags/discoverability/comment policy plus signed update/retraction overlay and retracted status |
-| GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness and pin state |
-| GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status and present block count |
+| GET | `/api/catalog/collections` | `?limit=N` | Catalog collections with block progress, completeness, pin state and explicit `public_exported`/`public_infohash` status |
+| GET | `/api/catalog/collections/<id>` | — | Collection manifest, block index status, present block count and public export flags |
+| GET | `/api/catalog/collections/<id>/public-export` | — | Metadata for an explicit public BitTorrent/WebSeed export (`infohash`, `magnet`, `webseeds`, `torrent_url`, warning); 404 when not exported |
 | GET | `/api/catalog/collections/<id>/files/<path>` | optional `Range` header | Streams a verified collection file (`Content-Type` by extension; supports Range for video seeking and progressively serves still-downloading audio/video by requesting/awaiting only the blocks needed for the requested range). If API token auth is on, use `?token=<token>` in media URLs. |
 | GET | `/api/catalog/pins` | — | Pinned collection IDs |
 | GET | `/api/catalog/content/status` | — | Content scheduler diagnostics (pending blocks, provider hints, received/served blocks, retries) |
@@ -381,6 +383,8 @@ is explicitly enabled for a trusted local relay.
 | POST | `/api/catalog/collections` | raw signed collection manifest JSON | Import a signed collection manifest (signature verified) |
 | POST | `/api/catalog/collections/<id>/fetch` | `{"files":["media/photo.jpg"]}` or `{}` | Schedule verified block fetch for selected files (or all blocks) |
 | POST | `/api/catalog/collections/<id>/pin` | `{"pinned":true|false}` | Pin/unpin a collection from cache pruning |
+| POST | `/api/catalog/collections/<id>/public-export` | `{"confirm_public":true}` | Explicitly export a complete public collection as a deterministic standard BitTorrent v1 `.torrent` + BEP-19 WebSeed (requires configured `public_url`, explicit confirmation and a signed discoverable author post; rejects private/message/comment content) |
+| POST | `/api/catalog/collections/<id>/public-export/remove` | `{}` | Stop this Node's public WebSeed/torrent serving (cannot recall copies already downloaded by legacy clients) |
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
@@ -489,6 +493,52 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   -d '{"peer":"<contact-hex64>","text":"Look at this","media":[{"path":"/shared/photo.jpg"}]}' \
   http://127.0.0.1:8787/api/messages
 ```
+
+### Explicit public BitTorrent/WebSeed collection export
+
+Legacy BitTorrent is supported only as an untrusted **public**
+publication/mirroring layer; it never carries Peeria's catalog/social protocol
+and is never used for private or contact-scoped data (see
+`LEGACY_BITTORRENT.md` in the repository root). Public export is always an
+explicit operator action:
+
+1. Configure `public_url=https://node.example.com` (`--public-url` /
+   `PEERIA_PUBLIC_URL` / `public_url=...`).
+2. Ensure the collection is complete and verified locally and is referenced by
+   at least one signed **discoverable** feed post by the collection author.
+   Non-discoverable posts, message attachments, commenter-owned comment
+   attachments and audience-restricted live replays are rejected.
+3. Call `POST /api/catalog/collections/<id>/public-export` with
+   `{"confirm_public":true}` (or use the Web UI **Public torrent** button and
+   confirmation warning).
+
+The Node deterministically maps the signed collection manifest to a
+trackerless standard v1 multi-file torrent: `info.name` is
+`peeria-<id prefix>`, `info.piece length` equals the collection `block_size`
+(power of two, 16 KiB–16 MiB), files are listed in signed manifest path order,
+and every `info.pieces` SHA-1 is computed only after verifying the
+corresponding block against the signed SHA-256 Merkle manifest. The outer
+`url-list` points to `<public_url>/webseed/<id>/` with a trailing slash
+(BEP-19 multi-file WebSeed root); clients append the torrent name and relative
+file path. The `infohash`, `magnet` link and `.torrent` URL are returned and
+stored in `catalog.db` (`collection_public_exports`); the cached `.torrent` is
+written mode 0600 under `<data>/public_exports/<id>.torrent`.
+
+While exported, the Node serves:
+
+- `GET /public/collections/<id>.torrent` (no API token; `application/x-bittorrent`),
+- `GET`/`HEAD /webseed/<id>/<torrent-name>/<path>` (no API token; Range/HEAD
+  support, exact manifest path matching, safe download-only headers, served
+  from the existing verified collection files).
+
+Exported collections are protected from cache pruning and retention eviction.
+Removing the export (`POST .../public-export/remove`) stops serving on this
+Node and deletes the cached torrent, but cannot recall copies already
+downloaded by standard BitTorrent/WebSeed clients. Exports are plaintext and
+permanently copyable; only export content intended for unrestricted public
+distribution. The Web UI Collections card shows public export status, a
+permanence warning, `.torrent`/magnet/WebSeed details and a **Stop export**
+action.
 
 ### Link previews and video links
 
@@ -727,7 +777,8 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   `curl --unix-socket /run/peeria-node/peeria.sock http://localhost/api/state`.
 - **Catalog pins and cache quota:** `POST /api/catalog/collections/<id>/pin`
   persists collection pins in `catalog.db`; `GET /api/catalog/pins` and
-  `GET /api/catalog/collections` expose them, and pinned collections are
+  `GET /api/catalog/collections` expose them, and pinned collections (as well
+  as explicitly public-exported collections while the export exists) are
   protected from automatic cache pruning. `cache_quota_mb`
   (`--cache-quota-mb` / `PEERIA_CACHE_QUOTA_MB` / `/api/settings`) prunes the
   oldest unpinned cached collections (authored collections with sources are

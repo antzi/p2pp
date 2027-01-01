@@ -6,6 +6,7 @@ add_library(peeria_catalog STATIC
     catalog_protocol.cpp
     collection.cpp
     collection_content.cpp
+    collection_torrent.cpp
     feed.cpp
     hashtags.cpp
     post_activity.cpp

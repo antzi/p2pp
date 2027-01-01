@@ -33,6 +33,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_release_announcer
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_release_announcer.py)
     set_tests_properties(test_release_announcer PROPERTIES TIMEOUT 60)
+    add_test(NAME test_release_artifacts
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_release_artifacts.py)
+    set_tests_properties(test_release_artifacts PROPERTIES TIMEOUT 60)
     add_test(NAME test_fdroid
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_fdroid.py)
     set_tests_properties(test_fdroid PROPERTIES TIMEOUT 60)
@@ -204,6 +207,10 @@ add_executable(test_content_sync test_content_sync.cpp)
 target_link_libraries(test_content_sync PRIVATE peeria_catalog sodium)
 add_test(NAME test_content_sync COMMAND test_content_sync)
 
+add_executable(test_collection_torrent test_collection_torrent.cpp)
+target_link_libraries(test_collection_torrent PRIVATE peeria_catalog p2pp_core sodium OpenSSL::Crypto)
+add_test(NAME test_collection_torrent COMMAND test_collection_torrent)
+
 add_executable(test_catalog_client test_catalog_client.cpp)
 target_link_libraries(test_catalog_client PRIVATE peeria_catalog sodium)
 add_test(NAME test_catalog_client COMMAND test_catalog_client)
@@ -311,6 +318,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_retention_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_public_export_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_public_export_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_public_export_api PROPERTIES TIMEOUT 120)
             add_test(NAME test_retention_sync
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_sync.py
                         $<TARGET_FILE:p2ppd>)
