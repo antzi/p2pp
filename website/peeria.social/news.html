@@ -32,6 +32,15 @@
   <section style="padding-top:12px">
     <div class="wrap news-list">
       <article class="news-item">
+        <time datetime="2027-01-01">2027-01-01</time>
+        <h2>Peeria 0.11.0 released: release torrents and public WebSeed sharing</h2>
+        <ul>
+          <li>Every public release file now also has a standard BitTorrent file, magnet link and web seed, so existing BitTorrent clients, seedboxes and HTTP mirrors can help keep Peeria releases available. Downloads remain verifiable against <code>SHA256SUMS</code>.</li>
+          <li>Peeria Node can explicitly publish a finished public collection as a standard BitTorrent download and serve it as a web seed while it stays online. The option appears on the Collections page with a clear warning and is allowed only for complete collections referenced by a public discoverable post from their author.</li>
+          <li>Private posts, messages, comment attachments and audience-restricted content cannot be exported. Stopping an export stops this server from sharing it, but copies already downloaded by others cannot be recalled — only export content meant for unrestricted public distribution.</li>
+        </ul>
+      </article>
+      <article class="news-item">
         <time datetime="2026-12-31">2026-12-31</time>
         <h2>Peeria 0.10.0 released: comment attachments and lighter media sharing</h2>
         <ul>

@@ -11,6 +11,33 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.11.0 — 2027-01-01
+
+- **Legacy BitTorrent public-content interoperability (Stages 1–2):**
+  - Release artifacts now get deterministic trackerless standard BitTorrent v1
+    `.torrent` files with BEP-19 WebSeed URLs pointing at their exact GitHub
+    Release assets, plus a `peeria-<version>-release-torrents.json` manifest
+    with sizes, SHA-256 digests, infohashes, magnet links and WebSeed URLs
+    (`scripts/peeria-release-torrents.py`; included in `SHA256SUMS`). The EN/BG
+    download page resolves `.torrent` links and renders the manifest details
+    alongside direct downloads and `SHA256SUMS`.
+  - Peeria Node adds explicit **Public torrent** export for complete signed
+    collections referenced by a discoverable author post:
+    `--public-url`/`public_url`/`PEERIA_PUBLIC_URL`, `confirm_public: true`,
+    deterministic standard v1 multi-file mapping (`info.piece length` equals the
+    collection `block_size`, SHA-1 pieces generated only after SHA-256 Merkle
+    verification), persisted `collection_public_exports` metadata and mode-0600
+    cached torrent, tokenless `/public/collections/<id>.torrent` and
+    `/webseed/<id>/<name>/<path>` GET/HEAD/Range serving, removal endpoint and
+    cache-prune/retention protection. Non-discoverable posts, message/comment
+    attachments, audience-restricted content and collections without
+    `public_url` are rejected; the Node Web UI exposes a warning, export/remove
+    controls and `.torrent`/magnet/WebSeed details.
+  - Added `test_collection_torrent`, `test_release_artifacts` and
+    `test_public_export_api`; design/guardrails documented in
+    [LEGACY_BITTORRENT.md](LEGACY_BITTORRENT.md). Stage 3 (optional public-only
+    fallback fetching from legacy swarms) remains planned.
+
 ## 0.10.0 — 2026-12-31
 
 - **Comment attachments (commenter-owned, bounded, explicit-load):**

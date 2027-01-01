@@ -1,0 +1,1 @@
+Release artifacts now include standard BitTorrent files, magnet links and WebSeed mirrors. Peeria Node can explicitly publish a complete public collection as a Torrent/WebSeed with a clear permanence warning; private, comment-attachment, message and non-discoverable content is rejected.

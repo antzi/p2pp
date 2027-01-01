@@ -771,6 +771,18 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   updated. Phase 3 comment retraction/tombstone and metadata-strip/alt-text
   polish remain follow-ups.
 
+### Release 0.11.0 (2027-01-01)
+
+- Legacy BitTorrent public-content interoperability Stages 1–2 implemented:
+  release-artifact `.torrent`/magnet/BEP-19 WebSeed generation and download-page
+  links; Node explicit public collection export with signed-manifest-authoritative
+  deterministic v1 multi-file torrent mapping, tokenless public `.torrent` and
+  `/webseed` Range serving, persistence/pruning protection, removal and Web UI
+  warning/controls; private/comment/message/non-discoverable content rejected.
+- Added `test_collection_torrent`, `test_release_artifacts` and
+  `test_public_export_api`; all targeted local tests passed. Stage 3 remains
+  optional/later in [LEGACY_BITTORRENT.md](LEGACY_BITTORRENT.md).
+
 ## Known Remaining Work
 
 High priority (programme):

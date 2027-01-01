@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.11.0" date="2027-01-01">
+        <description>
+            <p>Legacy BitTorrent public-content interoperability: release downloads now include standard .torrent, magnet and BEP-19 WebSeed metadata, and Peeria Node can explicitly export a complete public collection (referenced by a signed discoverable author post) as a deterministic standard torrent and WebSeed with permanence warnings, range serving, removal and cache-prune protection. Private, comment-attachment, message and non-discoverable content is rejected.</p>
+        </description>
+    </release>
     <release version="0.10.0" date="2026-12-31">
         <description>
             <p>Comment attachments release: comments can carry bounded attachments (max 4 files, 16 KiB text, 25 MiB file/total) stored in commenter-owned signed catalog collections while post authors and holders keep only the bounded signed comment index. Attachments are never auto-fetched on the post author; readers load them explicitly from the commenter or post swarm, active content stays download-only, and desktop/Android plus Node Web UI comment composers support local/shared media with privacy warnings. Includes the 0.9.1 feed and media preview polish.</p>
