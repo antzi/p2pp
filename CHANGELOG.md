@@ -11,6 +11,35 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.13.0 — 2027-01-01
+
+- **BitTorrent BEP Stage 2 connectivity — dual-stack IPv4/IPv6 DHT and peer
+  transport (BEP-32/BEP-45) plus IPv6/multi-address BEP-46 records:**
+  - Daemon opens IPv6 UDP/TCP sockets (`IPV6_V6ONLY`) alongside IPv4 on the
+    same configured ports, initializes the DHT with both routing tables, and
+    degrades cleanly to IPv4-only when IPv6 is unavailable.
+  - DHT searches/announces and mutable get/put announcements iterate both
+    enabled address families; IPv6 `get_peers`/`values6` (18-byte compact
+    peers) and `nodes6` are handled; bootstrapping resolves A and AAAA records
+    and accepts cached IPv6 nodes.
+  - Peer transport accepts IPv6 literals/hostnames and `/api/peers/connect`
+    bracketed IPv6 endpoints (`[::1]:port`); accepted/outbound peers and the
+    per-device endpoint cache store both families; contact/device/outbox and
+    catalog content provider hints parse/format bracketed IPv6 endpoints.
+  - BEP-46 identity records advertise multiple endpoints, including configured
+    bracketed IPv6 entries and one global-unicast IPv6 address when available
+    (link-local/ULA/Teredo/loopback omitted). IPv4/IPv6 sockets share one node
+    ID per BEP-32 with multi-address peer reachability via the advertised list.
+  - PEX compact6 encode/decode remains tested (legacy `ut_pex` still not
+    advertised). BEP-29 uTP evaluated and deferred (TCP+MSE/PE retained); BEP-55
+    holepunch remains gated on uTP.
+  - Added `test_bep_ipv6` (dual-stack DHT protocol, values6, IPv6 mutable
+    get/put, endpoint helpers, compact6 PEX) and `test_bep_connectivity_api`
+    (Node IPv6 startup, bracketed BEP-46 multi-address record, IPv6 peer
+    connection and catalog/content exchange over IPv6 loopback); extended
+    `test_bep_interop` and updated the multi-peer stale-provider scenario for
+    eviction-notice behavior. Includes all 0.12.0 hardening changes.
+
 ## 0.12.0 — 2027-01-01
 
 - **BitTorrent protocol hardening / BEP quick wins (Stage 1) and cleanup:**

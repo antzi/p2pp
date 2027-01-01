@@ -1,0 +1,1 @@
+Dual-stack networking: Peeria now uses IPv6 when your connection supports it for DHT discovery, direct peer connections and media sharing, including multiple advertised IPv4/IPv6 addresses. Devices without IPv6 continue on IPv4 automatically. Also includes the protocol hardening, eviction notices and read-only DHT mode from 0.12.0.

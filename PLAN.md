@@ -826,6 +826,20 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   [BEP_INTEROP.md](BEP_INTEROP.md) Stage 2 connectivity (BEP-32/45 IPv6 DHT and
   dual-stack transport, then uTP/holepunch evaluation).
 
+### Release 0.13.0 (2027-01-01)
+
+- BitTorrent BEP Stage 2 connectivity implemented: dual-stack IPv4/IPv6 DHT
+  (`dht_init(v4,v6)`, dual-family searches/announces/mutable get+put,
+  `values6` handling, A/AAAA bootstrap) and peer transport (IPv6
+  listeners/connects, endpoint helpers, bracketed IPv6 Node API/contact/catalog
+  endpoints, multi-family device endpoint cache), plus multi-address BEP-46
+  identity record advertising including IPv6. BEP-29 uTP evaluated/deferred;
+  BEP-55 gated on uTP.
+- Added `test_bep_ipv6` and `test_bep_connectivity_api`; updated multi-peer
+  stale-provider scenario for `drop_blocks` notices. Next: optional Stage 3
+  interop/scale items (BEP-52 v2/hybrid public export, selected-file magnets,
+  public-only fallback fetching, BEP-40) and broader roadmap items.
+
 ## Known Remaining Work
 
 High priority (programme):
