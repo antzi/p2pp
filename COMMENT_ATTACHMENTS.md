@@ -148,8 +148,26 @@ peer that explicitly fetches/pins them), not automatically by the post author.
       AI thread/AI-chat panels and desktop/Android `AiThreadDialog`/`AiDraftDialog`
       expose explicit opt-in toggles defaulting off; desktop/Android
       `AppController` passes the flag into `loadAiPostContext`.
-- [ ] Follow-ups: further retention/purge tuning for comment-only collections
-      and cross-device availability, and broader shared-media cleanup policies.
+- [x] Retention/cleanup tuning and cross-device availability: collections
+      referenced only by live signed comments are classified separately
+      (`CollectionReferences`/`getCollectionReferences`, excluding retracted
+      comments and feed/pending/pin/export references). Retention policy adds
+      `comment_attachment_retention_seconds` (default 30 days) and
+      `comment_attachment_priority` (default 8) and exposes them in the
+      Node/desktop structured policy editors. Commenter-owned attachment
+      collections remain protected while referenced; cached remote copies are
+      evicted under quota before ordinary content and expire after the cache
+      window, and comment attachments are never auto-fetched unless explicitly
+      pinned/overridden. Retention plan reports `comment_attachment:owned` /
+      `comment_attachment:cached` decisions. Owned-device retention inventories
+      include `comment_only_collections` and `comment_only_collection_ids`
+      (synced and aggregated) so linked devices know which comment-only copies
+      are available. `POST /api/catalog/collections/cleanup` (Node) and
+      `CatalogClient::cleanupLocalCollections` (shared desktop/Android core)
+      provide safe dry-run-by-default unreferenced collection cleanup with a
+      minimum-age policy, preserve pinned/exported/referenced copies, and prune
+      orphaned sanitized comment sources; Node Web UI Collections exposes a
+      dry-run/confirm action.
 
 ## Implementation notes
 
@@ -193,11 +211,17 @@ peer that explicitly fetches/pins them), not automatically by the post author.
 - `test_comments_workflow` covers media refs, media-only comments, Node
   `media_paths`, metadata stripping/opt-out, `media_alt`, signed retraction,
   pinned/referenced/`delete_attachments:false` retention, unreferenced
-  collection + sanitized-source cleanup and delegated-device sync of
+  collection + sanitized-source cleanup, comment-only retention plan/inventory,
+  dry-run/age/applied unreferenced cleanup and delegated-device sync of
   comments/retractions; `test_post_activity_swarm` verifies the post author
   cannot retract another commenter's comment and explicitly discovers/fetches
   commenter-owned attachments. `test_catalog_client` covers shared-core comment
-  retraction cleanup of collections and sanitized sources.
+  retraction cleanup of collections and sanitized sources, comment-only
+  classification/inventory and dry-run/applied cleanup of unreferenced
+  collections plus orphan sanitized sources. `test_retention_policy` covers
+  comment-attachment retention/priority/no-auto-fetch decisions;
+  `test_retention_api`/`test_retention_sync` cover policy fields, inventory
+  fields and structured UI controls.
 - `test_feed_compact_gallery` static checks cover comment media rendering,
   explicit load wiring, composer chips/shared picker, alt-text fields,
   retraction controls and Web UI manual load controls.

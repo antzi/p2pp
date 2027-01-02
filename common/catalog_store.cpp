@@ -4960,6 +4960,44 @@ bool CatalogStore::listCollectionsWithPresentBlocks(
     return true;
 }
 
+bool CatalogStore::collectionPresentBytes(const std::string &id_in,
+                                          uint64_t &bytes,
+                                          std::string &error) const
+{
+    error.clear();
+    bytes = 0;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string id = id_in;
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    if (!isHex(id, 64)) {
+        error = "collection id must be 64 hex";
+        return false;
+    }
+    CollectionManifest manifest;
+    if (!getCollection(id, manifest, error))
+        return false;
+    if (manifest.block_size == 0 || manifest.total_size == 0)
+        return true;
+    std::vector<uint64_t> blocks;
+    if (!listPresentBlocks(id, blocks, error))
+        return false;
+    const uint64_t block_count =
+        (manifest.total_size + manifest.block_size - 1) / manifest.block_size;
+    for (uint64_t block : blocks) {
+        if (block >= block_count)
+            continue;
+        const uint64_t start = block * manifest.block_size;
+        bytes += std::min<uint64_t>(manifest.block_size,
+                                    manifest.total_size - start);
+    }
+    return true;
+}
 
 bool CatalogStore::clearPresentBlocks(const std::string &id,
                                       std::string &error)
@@ -5191,12 +5229,12 @@ bool CatalogStore::getCollectionPublicExport(
     return false;
 }
 
-bool CatalogStore::isCollectionReferenced(const std::string &id_in,
-                                          bool &referenced,
-                                          std::string &error) const
+bool CatalogStore::getCollectionReferences(const std::string &id_in,
+                                           CollectionReferences &out,
+                                           std::string &error) const
 {
     error.clear();
-    referenced = false;
+    out = CollectionReferences();
     if (!ok()) {
         error = m_error.empty() ? "catalog store is not open" : m_error;
         return false;
@@ -5211,24 +5249,70 @@ bool CatalogStore::isCollectionReferenced(const std::string &id_in,
         return false;
     }
     std::lock_guard<std::mutex> lock(m_mutex);
-    const char *raw_queries[] = {
-        "SELECT COUNT(*) FROM entries WHERE instr(raw, ?) > 0;",
-        "SELECT COUNT(*) FROM pending_entries WHERE instr(raw, ?) > 0;",
-        "SELECT COUNT(*) FROM post_activity WHERE instr(raw, ?) > 0;",
-    };
-    for (const char *sql : raw_queries) {
+    auto rawExists = [&](const char *sql, bool &found) -> bool {
+        found = false;
         Stmt sel;
         if (!prepare(m_db, sql, sel, error))
             return false;
         bindText(sel.stmt, 1, id);
         const int rc = sqlite3_step(sel.stmt);
-        if (rc == SQLITE_ROW && colInt64(sel.stmt, 0) > 0) {
-            referenced = true;
-            return true;
-        }
-        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+        if (rc == SQLITE_ROW)
+            found = colInt64(sel.stmt, 0) > 0;
+        else if (rc != SQLITE_DONE) {
             error = sqlite3_errmsg(m_db);
             return false;
+        }
+        return true;
+    };
+    if (!rawExists("SELECT COUNT(*) FROM entries WHERE instr(raw, ?) > 0;",
+                   out.feed_entry) ||
+        !rawExists("SELECT COUNT(*) FROM pending_entries "
+                   "WHERE instr(raw, ?) > 0;",
+                   out.pending_entry))
+        return false;
+    {
+        Stmt sel;
+        if (!prepare(m_db,
+                     "SELECT raw FROM post_activity "
+                     "WHERE kind = 'comment' AND instr(raw, ?) > 0 "
+                     "AND id NOT IN (SELECT target_id FROM "
+                     "post_activity_retractions) "
+                     "ORDER BY ts ASC, id ASC LIMIT 4096;",
+                     sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        while (true) {
+            const int rc = sqlite3_step(sel.stmt);
+            if (rc == SQLITE_DONE)
+                break;
+            if (rc != SQLITE_ROW) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+            PostActivity activity;
+            std::string rerr;
+            if (!parsePostActivityJson(colText(sel.stmt, 0), activity, rerr))
+                continue;
+            bool references = false;
+            for (const FeedMediaRef &m : activity.media) {
+                if (m.collection == id) {
+                    references = true;
+                    break;
+                }
+            }
+            if (!references)
+                continue;
+            ++out.comment_count;
+            out.latest_comment_ts =
+                std::max(out.latest_comment_ts, activity.ts);
+            if (out.comments.size() < 128) {
+                CollectionCommentRef ref;
+                ref.activity_id = activity.id;
+                ref.post_id = activity.post_id;
+                ref.author = activity.author;
+                ref.ts = activity.ts;
+                out.comments.push_back(std::move(ref));
+            }
         }
     }
     const char *key_queries[] = {
@@ -5236,21 +5320,22 @@ bool CatalogStore::isCollectionReferenced(const std::string &id_in,
         "SELECT COUNT(*) FROM collection_public_exports "
         "WHERE collection_id = ?;",
     };
-    for (const char *sql : key_queries) {
-        Stmt sel;
-        if (!prepare(m_db, sql, sel, error))
+    bool *flags[] = {&out.pinned, &out.public_export};
+    for (size_t i = 0; i < 2; ++i) {
+        if (!rawExists(key_queries[i], *flags[i]))
             return false;
-        bindText(sel.stmt, 1, id);
-        const int rc = sqlite3_step(sel.stmt);
-        if (rc == SQLITE_ROW && colInt64(sel.stmt, 0) > 0) {
-            referenced = true;
-            return true;
-        }
-        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
-            error = sqlite3_errmsg(m_db);
-            return false;
-        }
     }
+    return true;
+}
+
+bool CatalogStore::isCollectionReferenced(const std::string &id_in,
+                                          bool &referenced,
+                                          std::string &error) const
+{
+    CollectionReferences refs;
+    if (!getCollectionReferences(id_in, refs, error))
+        return false;
+    referenced = refs.referenced();
     return true;
 }
 

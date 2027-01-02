@@ -117,6 +117,7 @@ Item {
     readonly property var retEngagementDefs: [
         { key: "shared", label: "Shared by me" },
         { key: "commented", label: "Commented by me" },
+        { key: "comment_attachment", label: "Comment attachment (explicit load only)" },
         { key: "positive_reaction", label: "Positive content reaction" },
         { key: "positive_assessment", label: "Positive post assessment" },
         { key: "negative_assessment", label: "Negative post assessment" }

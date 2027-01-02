@@ -480,6 +480,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         </select>
       </div>
       <div class="list" id="catalog-collections-list" style="margin-top:12px"></div>
+      <div class="form-row" style="margin-top:10px">
+        <button class="btn small" data-action="catalog-collection-cleanup">Clean up unreferenced</button>
+        <span class="hint">Previews unreferenced local collections older than 24h and unused sanitized comment sources before purging; pinned, exported and referenced copies are always preserved.</span>
+      </div>
     </div>
   </section>
 
@@ -929,7 +933,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
     <div class="card">
       <div class="card-title">About</div>
-      <div>Peeria Node <span id="about-version">0.19.0</span></div>
+      <div>Peeria Node <span id="about-version">0.20.0</span></div>
       <div class="tagline" style="color:var(--accent);margin:4px 0 8px;font-size:12px;font-weight:600">Your people. Your media. Your network — nobody else's.</div>
       <div class="hint">No central server. Content stays available as long as at least one peer holds a copy.</div>
       <div class="hint" style="margin-top:8px">Peeria is free software provided &ldquo;as is&rdquo;, without warranty of any kind. The developers, maintainers, and contributors accept no liability for app usage, user content, peer/node actions, data loss, or third-party services; you are solely responsible for your use and legal compliance. <a href="https://peeria.social/disclaimer" target="_blank" rel="noopener">Legal disclaimer</a>.</div>
@@ -4232,6 +4236,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   const RETENTION_ENGAGEMENT_DEFS = [
     ["shared", "Shared by me"],
     ["commented", "Commented by me"],
+    ["comment_attachment", "Comment attachment (explicit load only)"],
     ["positive_reaction", "Positive content reaction"],
     ["positive_assessment", "Positive post assessment"],
     ["negative_assessment", "Negative post assessment"]
@@ -5871,6 +5876,30 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         showToast("Requested " + (res.requested_blocks || 0) + " block(s)");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Fetch failed", true); }
+    } else if (action === "catalog-collection-cleanup") {
+      try {
+        const preview = await postJson("/api/catalog/collections/cleanup", {
+          dry_run: true, min_age_seconds: 86400
+        });
+        const count = Number(preview.collection_count || 0);
+        const files = Number(preview.sanitized_file_count || 0);
+        if (!count && !files) {
+          showToast("No unreferenced collections or sanitized sources older than 24h");
+          return;
+        }
+        if (!confirm("Remove " + count + " unreferenced collection(s) (" +
+                     fmtSize(preview.freed_bytes || 0) + ") and " + files +
+                     " unused sanitized comment source(s) (" +
+                     fmtSize(preview.sanitized_bytes || 0) +
+                     ")? Copies on other peers are not affected.")) return;
+        const res = await postJson("/api/catalog/collections/cleanup", {
+          dry_run: false, min_age_seconds: 86400
+        });
+        showToast("Removed " + Number(res.collection_count || 0) +
+                  " collection(s), freed " + fmtSize(res.freed_bytes || 0));
+        await refreshCatalog();
+        await refresh();
+      } catch (e) { showToast(e.message || "Cleanup failed", true); }
     } else if (action === "catalog-collection-pin") {
       const id = el.getAttribute("data-id") || "";
       const pinned = el.getAttribute("data-pinned") !== "1";

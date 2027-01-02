@@ -53,6 +53,38 @@ struct CollectionMeta {
     uint64_t received_at = 0;
 };
 
+struct CollectionCommentRef {
+    std::string activity_id;
+    std::string post_id;
+    std::string author;
+    uint64_t ts = 0;
+};
+
+/* Reference roles for a locally held collection. Feed/pending scans are
+   conservative substring checks (preserving prior cleanup safety), while
+   comment references are verified against signed post-activity media arrays
+   and exclude retracted comments. */
+struct CollectionReferences {
+    bool feed_entry = false;
+    bool pending_entry = false;
+    bool pinned = false;
+    bool public_export = false;
+    uint64_t comment_count = 0;
+    uint64_t latest_comment_ts = 0;
+    std::vector<CollectionCommentRef> comments;
+
+    bool referenced() const
+    {
+        return feed_entry || pending_entry || pinned || public_export ||
+               comment_count > 0;
+    }
+    bool comment_only() const
+    {
+        return comment_count > 0 && !feed_entry && !pending_entry &&
+               !pinned && !public_export;
+    }
+};
+
 struct CollectionPublicExport {
     std::string collection_id;
     std::string infohash;    /* primary infohash: v1 when present, else v2 */
@@ -428,6 +460,9 @@ public:
     bool listCollectionsWithPresentBlocks(size_t limit,
                                           std::vector<std::string> &ids,
                                           std::string &error) const;
+    /* Bytes represented by locally present blocks of a collection. */
+    bool collectionPresentBytes(const std::string &id, uint64_t &bytes,
+                                std::string &error) const;
     bool clearPresentBlocks(const std::string &id, std::string &error);
     bool setCollectionPinned(const std::string &id, bool pinned,
                              uint64_t now, std::string &error);
@@ -459,6 +494,10 @@ public:
     bool listCollectionPublicExports(size_t limit,
                                      std::vector<CollectionPublicExport> &out,
                                      std::string &error) const;
+    /* Detailed reference roles for a locally held collection. */
+    bool getCollectionReferences(const std::string &id,
+                                 CollectionReferences &out,
+                                 std::string &error) const;
     /* True when a collection id still appears in any stored feed entry,
        pending entry, post activity, pin or public export. Used before purging
        unreferenced commenter-owned attachment collections. */

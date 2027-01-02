@@ -11,6 +11,37 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.20.0 — 2027-01-02
+
+- **Comment attachment retention, cross-device availability and safe cleanup:**
+  - Added detailed collection reference roles (`CatalogStore::getCollectionReferences`,
+    `CatalogStore::collectionPresentBytes`) distinguishing live signed comment
+    references from feed/pending entry, pin and public-export references while
+    ignoring retracted comments.
+  - Extended the retention policy with editable
+    `comment_attachment_retention_seconds` (default 30 days) and
+    `comment_attachment_priority` (default 8) fields, exposed in Node Web and
+    desktop/Android structured policy editors. Commenter-owned attachment
+    collections remain protected while referenced; cached remote copies are
+    explicit-load-only (never auto-fetched, replica floor cleared), evict under
+    quota before ordinary content and expire after the cache window, with
+    `comment_attachment:owned`/`:cached` plan reasons.
+  - Extended owned-device retention inventories with
+    `comment_only_collections` and `comment_only_collection_ids` (synced,
+    persisted and aggregated) so linked devices report comment-only attachment
+    availability.
+  - Added dry-run-by-default unreferenced collection cleanup with a minimum-age
+    policy, preserving referenced/pinned/exported copies and removing orphaned
+    `<data>/sanitized_media/` comment sources: Node
+    `POST /api/catalog/collections/cleanup`, shared
+    `CatalogClient::cleanupLocalCollections`, and a Node Web UI Collections
+    preview/confirm action.
+  - Added `common/collection_cleanup.{h,cpp}` and extended
+    `test_retention_policy`, `test_catalog_client`, `test_comments_workflow`,
+    `test_retention_api` and `test_retention_sync`; updated
+    `COMMENT_ATTACHMENTS.md`, `RETENTION.md`, `README.md`, `server/README.md`
+    and `PLAN.md`.
+
 ## 0.19.0 — 2027-01-02
 
 - **Comment attachment explicit metadata context for assistant drafts:**

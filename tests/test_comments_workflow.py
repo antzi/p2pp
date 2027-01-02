@@ -186,6 +186,23 @@ def main() -> int:
         check(status == 200 and fetched.get("ok") is True,
               "explicit comment attachment fetch endpoint serves the commenter collection")
 
+        status, plan = primary.get("/api/retention/plan?post_id=" + post_id)
+        col_plan = next((c for c in plan.get("collections", [])
+                         if c.get("collection") == collection_id), {})
+        reasons = col_plan.get("reasons", [])
+        check(status == 200 and col_plan.get("keep") is True and
+              col_plan.get("auto_fetch") is False and
+              "comment_attachment" in reasons and
+              "comment_attachment:owned" in reasons,
+              "retention plan protects commenter-owned attachment without auto-fetch")
+        status, inv = primary.get("/api/retention/inventory")
+        check(status == 200 and
+              collection_id in inv.get("local", {}).get(
+                  "comment_only_collection_ids", []) and
+              inv.get("local", {}).get("comment_only_collections", 0) >= 1 and
+              "unique_comment_only_collections" in inv.get("aggregate", {}),
+              "retention inventory advertises comment-only attachment availability")
+
         status, bad = primary.post("/api/catalog/comments", {
             "post_id": post_id, "text": "too many",
             "media": [media_ref] * 5,
@@ -482,6 +499,54 @@ def main() -> int:
         check(media_comment_id not in remaining_ids and
               collection_id not in collection_ids,
               "default retraction cleanup removes the now-unreferenced media collection")
+
+        # Safe unreferenced shared-media cleanup: dry-run previews by default,
+        # min_age_seconds protects fresh uploads, and applied cleanup removes
+        # only unreferenced collections.
+        orphan_asset = root / "orphan-shared.bin"
+        orphan_asset.write_bytes(b"orphan-shared-media" * 64)
+        status, orphan = primary.post("/api/catalog/collections/local", {
+            "title": "Orphan shared media",
+            "files": [{
+                "path": str(orphan_asset),
+                "collection_path": "media/orphan-shared.bin",
+                "mime": "application/octet-stream",
+                "kind": "file",
+            }],
+        })
+        orphan_id = orphan.get("id", "")
+        check(status == 200 and len(orphan_id) == 64,
+              "unreferenced shared-media collection created for cleanup")
+        status, preview = primary.post("/api/catalog/collections/cleanup", {
+            "min_age_seconds": 0})
+        check(status == 200 and preview.get("dry_run") is True and
+              preview.get("applied") is False and
+              orphan_id in preview.get("collection_ids", []) and
+              preview.get("collection_count", 0) >= 1,
+              "cleanup preview reports unreferenced collections without deleting")
+        status, aged = primary.post("/api/catalog/collections/cleanup", {
+            "dry_run": True, "min_age_seconds": 3600})
+        check(status == 200 and orphan_id not in aged.get("collection_ids", []),
+              "cleanup age policy protects recently uploaded collections")
+        status, bad_cleanup = primary.post("/api/catalog/collections/cleanup", {
+            "min_age_seconds": -1})
+        check(status == 400 and "min_age_seconds" in
+              bad_cleanup.get("error", "").lower(),
+              "cleanup validates min_age_seconds")
+        status, applied = primary.post("/api/catalog/collections/cleanup", {
+            "dry_run": False, "min_age_seconds": 0})
+        check(status == 200 and applied.get("applied") is True and
+              orphan_id in applied.get("collection_ids", []),
+              "explicit cleanup applies to unreferenced shared-media collection")
+        status, _ = primary.get("/api/catalog/collections/" + orphan_id)
+        check(status in (400, 404),
+              "cleaned-up unreferenced shared-media collection is no longer served")
+
+        web = (ROOT / "server/web/index.html").read_text(encoding="utf-8")
+        check("catalog-collection-cleanup" in web and
+              "/api/catalog/collections/cleanup" in web and
+              "Comment attachment (explicit load only)" in web,
+              "Node Web UI exposes cleanup and comment-attachment policy controls")
 
         print("test_comments_workflow: all checks passed")
         return 0

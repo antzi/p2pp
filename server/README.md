@@ -297,12 +297,12 @@ services.
 | GET | `/api/version` | — | Current Peeria Node application version |
 | GET | `/api/version/check` | optional `?force=1` | Best-effort update check using the latest published GitHub Release (`https://api.github.com/repos/antzi/p2pp/releases/latest`) as canonical source of truth; draft/prerelease/assetless releases are not advertised; returns `current_version`, `latest_version`, `update_available`, status, `update_url` and `source_url` (cached 1h per source unless forced; `PEERIA_VERSION_CHECK_URL`/`PEERIA_UPDATE_URL` are test/private-mirror overrides) |
 | GET | `/api/retention` | — | Effective retention policy defaults, per-post/per-author overrides and synced override `conflicts` (`retention_policy.json`) |
-| POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities, auto-fetch flags) | Update retention defaults and clear stale conflicts; persisted mode 0600 |
+| POST | `/api/retention/policy` | partial policy JSON (`tiers`, engagement durations/priorities including `comment_attachment_retention_seconds`/`comment_attachment_priority`, auto-fetch flags) | Update retention defaults and clear stale conflicts; persisted mode 0600 |
 | GET | `/api/retention/plan` | optional `?post_id=<64 hex>` | Explainable retention decisions for posts and referenced collections (keep/evict, auto-fetch, reasons, availability hold/deadline, complete/partial replica counts, priority, expiry, completeness, pin state) |
 | POST | `/api/retention/override` | `{"scope":"post"|"author","id":"<64 hex>","pin":true|"stop_seeding":true|"priority":N|"auto_fetch":bool|"ttl_seconds":N|"expires_at":N|"replace":bool|"clear":true}` | Set/clear a per-post or per-author retention override; `replace:true` replaces all fields (omitted fields are cleared) and clears stale conflicts |
 | POST | `/api/retention/conflicts/clear` | `{}` | Dismiss recorded cross-device retention override conflicts and sync the cleared list |
 | POST | `/api/retention/run` | `{}` | Run retention maintenance now (expiry/stop-seeding eviction, priority-aware pruning, throttled quota-aware auto-fetch) and return the refreshed plan |
-| GET | `/api/retention/inventory` | — | Local/remote owned-device retention inventory summaries (role, bytes/quota, complete/partial/protected counts, retained collections) and aggregate totals |
+| GET | `/api/retention/inventory` | — | Local/remote owned-device retention inventory summaries (role, bytes/quota, complete/partial/protected counts, retained collections, comment-only attachment collection counts/IDs for cross-device availability) and aggregate totals |
 | POST | `/api/retention/node` | `{"role":"archive"|"opportunistic"|"limited"}` | Set this node's retention role (persisted mode 0600, synced in own-device inventory; limited skips auto-fetch) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
 | GET | `/api/network/diagnostics` | — | Runtime transport diagnostics: uTP enabled/shared-DHT/active links/connect/accept/fallback counters, holepunch rendezvous/connect/error counters, DHT node counts and read-only mode, peers, cache usage, public export URL and private relay/fetch policy state |
@@ -394,6 +394,7 @@ services.
 | POST | `/api/catalog/collections/local` | `{"title":"…","files":[{"path":"/shared/photo.jpg","collection_path":"media/photo.jpg"}]}` | Publish a signed local collection from files (Merkle block root + hashes) |
 | POST | `/api/catalog/collections/folder` | `{"folder":"/shared/album","recursive":true,"title":"…","max_files":64,"max_bytes":…}` | Share a folder as bounded signed collections |
 | POST | `/api/catalog/collections` | raw signed collection manifest JSON | Import a signed collection manifest (signature verified) |
+| POST | `/api/catalog/collections/cleanup` | `{"dry_run":true,"min_age_seconds":86400,"max_collections":256,"include_sanitized":true}` (body optional; dry-run is the default) | Preview or apply cleanup of locally unreferenced collections older than `min_age_seconds` (referenced/pinned/public-exported collections are preserved; `dry_run:false` purges) and orphaned `<data>/sanitized_media/` comment sources; returns IDs/counts/bytes and skip counters |
 | POST | `/api/catalog/collections/<id>/fetch` | `{"files":["media/photo.jpg"]}` or `{}` | Schedule verified block fetch for selected files (or all blocks) |
 | POST | `/api/catalog/collections/<id>/pin` | `{"pinned":true|false}` | Pin/unpin a collection from cache pruning |
 | POST | `/api/catalog/collections/<id>/public-export` | `{"confirm_public":true,"format":"v1\|v2\|hybrid"}` | Explicitly export a complete public collection as a deterministic standard BitTorrent `.torrent` + BEP-19 WebSeed (`format` defaults to `v1`; v2/hybrid use BEP-52 file trees/piece layers, hybrid adds BEP-47 padding files and both v1/v2 multihashes; requires configured `public_url`, explicit confirmation and a signed discoverable author post; rejects private/message/comment content) |
@@ -840,7 +841,14 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   comments can carry per-attachment alt text/captions and authors can retract
   their own comments with signed tombstones (`POST
   /api/catalog/comments/retract`). Peers that already downloaded copies may
-  retain them.
+  retain them. Collections referenced only by live comments are reported in
+  retention plans/inventories (`comment_attachment:owned`/`:cached` and
+  `comment_only_collection_ids`): commenter-owned copies stay protected while
+  referenced, cached remote copies use the explicit-load cache TTL (default
+  30 days) and low eviction priority without auto-fetch, and
+  `POST /api/catalog/collections/cleanup` safely previews/removes older
+  unreferenced collections and orphan sanitized sources (Node Web UI
+  Collections exposes a preview/confirm action).
 - **Read-only DHT mode (BEP-43):** `--dht-read-only`, `dht_read_only=true`
   in `node.conf`, `PEERIA_DHT_READ_ONLY=1`, or the desktop/Android Settings →
   Network toggle put this node in read-only DHT mode. It still queries the DHT

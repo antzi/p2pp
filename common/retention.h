@@ -42,12 +42,14 @@ struct RetentionPolicy {
 
     uint64_t shared_retention_seconds = 0;
     uint64_t commented_retention_seconds = 0;
+    uint64_t comment_attachment_retention_seconds = 0;
     uint64_t positive_reaction_retention_seconds = 0;
     uint64_t positive_assessment_retention_seconds = 0;
     uint64_t negative_assessment_retention_seconds = 0;
 
     int shared_priority = 0;
     int commented_priority = 0;
+    int comment_attachment_priority = 0;
     int positive_reaction_priority = 0;
     int positive_assessment_priority = 0;
     int negative_assessment_priority = 0;
@@ -107,6 +109,9 @@ struct RetentionPostSignals {
     RetentionRelation share_relation = RetentionRelation::Unknown;
     bool shared_by_user = false;
     bool commented_by_user = false;
+    /* Collection is referenced only by signed comment attachments and is
+       evaluated as an explicit-load comment media cache, never auto-fetched. */
+    bool comment_attachment = false;
     bool positive_content_reaction = false;
     bool negative_content_reaction = false;
     bool positive_post_assessment = false;
@@ -114,6 +119,7 @@ struct RetentionPostSignals {
     int64_t post_ts = 0;
     int64_t shared_by_user_ts = 0;
     int64_t commented_ts = 0;
+    int64_t comment_attachment_ts = 0;
     int64_t positive_reaction_ts = 0;
     int64_t positive_assessment_ts = 0;
     int64_t negative_assessment_ts = 0;

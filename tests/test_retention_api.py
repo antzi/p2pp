@@ -44,19 +44,25 @@ def main() -> int:
               len(settings["conflicts"]) == 0 and
               settings.get("policy", {}).get("tiers", {}).get("own", {}).get("protected_tier") is True and
               settings["policy"]["tiers"]["endorsed_contact"]["min_complete_replicas"] == 3 and
-              settings["policy"]["auto_fetch_on_comment"] is True,
+              settings["policy"]["auto_fetch_on_comment"] is True and
+              settings["policy"]["comment_attachment_retention_seconds"] == 2592000 and
+              settings["policy"]["comment_attachment_priority"] == 8,
               "retention API exposes editable defaults and empty conflict list")
 
         status, updated = node.post("/api/retention/policy", {
             "tiers": {"regular_contact": {"ttl_seconds": 123456}},
             "auto_fetch_on_comment": False,
             "commented_retention_seconds": 777,
+            "comment_attachment_retention_seconds": 456,
+            "comment_attachment_priority": 3,
         })
         check(status == 200 and
               updated["policy"]["tiers"]["regular_contact"]["ttl_seconds"] == 123456 and
               updated["policy"]["tiers"]["endorsed_contact"]["ttl_seconds"] == 7776000 and
               updated["policy"]["auto_fetch_on_comment"] is False and
-              updated["policy"]["commented_retention_seconds"] == 777,
+              updated["policy"]["commented_retention_seconds"] == 777 and
+              updated["policy"]["comment_attachment_retention_seconds"] == 456 and
+              updated["policy"]["comment_attachment_priority"] == 3,
               "retention policy accepts partial user edits")
 
         status, _ = node.post("/api/retention/policy", {
@@ -319,13 +325,16 @@ def main() -> int:
               "buildRetentionPolicyStructuredPayload" in web and
               "RETENTION_TIER_DEFS" in web and
               "RETENTION_ENGAGEMENT_DEFS" in web and
+              "Comment attachment (explicit load only)" in web and
               "ret-policy-auto-fetch-share" in web and
               "ret-policy-freshness" in web and
               "ret-tier-" in web and
               "ret-eng-" in web and
               "Default policy (structured)" in web and
-              "Advanced policy JSON" in web,
-              "Node Web UI edits default retention policy with structured fields and JSON fallback")
+              "Advanced policy JSON" in web and
+              "catalog-collection-cleanup" in web and
+              "/api/catalog/collections/cleanup" in web,
+              "Node Web UI edits default retention policy with structured fields/JSON fallback and cleanup")
         check("Structured override editor" in settings and
               "retPinDraft" in settings and "retStopDraft" in settings and
               "retAutoFetchDraft" in settings and
@@ -349,6 +358,7 @@ def main() -> int:
               "retPolicyFreshnessDraft" in settings and
               "retTierDrafts" in settings and
               "retEngagementDrafts" in settings and
+              "Comment attachment (explicit load only)" in settings and
               "loadRetentionPolicyDraft" in settings and
               "updateRetTierDraft" in settings and
               "updateRetEngagementDraft" in settings and
@@ -374,7 +384,10 @@ def main() -> int:
               "retention_node.json" in cc_cpp and
               'm_retention_role = "opportunistic"' in cc_h and
               "retentionInventorySyncJson" in cc_cpp and
-              "retentionInventoryJson" in cc_cpp,
+              "retentionInventoryJson" in cc_cpp and
+              "cleanupLocalCollections" in cc_h and
+              "comment_only_collection_ids" in cc_cpp and
+              "collection_cleanup" in cc_cpp,
               "Desktop/Android retention role, inventory sync and placement gating are wired")
 
         print("test_retention_api: all checks passed")

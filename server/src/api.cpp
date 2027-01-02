@@ -33,7 +33,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.19.0"
+#define PEERIA_VERSION "0.20.0"
 #endif
 
 namespace {
@@ -2381,6 +2381,38 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/companion/directory") {
         std::string response, err;
         if (!node.companionAcceptDirectory(req.body, response, err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
+
+    if (path == "/api/catalog/collections/cleanup" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot clean up collections");
+        bool dry_run = true;
+        uint64_t min_age_seconds = 86400;
+        size_t max_collections = 256;
+        bool include_sanitized = true;
+        if (!req.body.empty()) {
+            Value cbody;
+            std::string cparse_error;
+            if (!parseJsonBody(req, cbody, cparse_error))
+                return jsonError(400, cparse_error);
+            dry_run = cbody.getBool("dry_run", true);
+            const long long age = cbody.getInt("min_age_seconds", 86400);
+            if (age < 0)
+                return jsonError(400, "min_age_seconds must be >= 0");
+            min_age_seconds = static_cast<uint64_t>(age);
+            const long long maxc = cbody.getInt("max_collections", 256);
+            if (maxc <= 0)
+                return jsonError(400, "max_collections must be positive");
+            max_collections = static_cast<size_t>(
+                std::min<long long>(maxc, 4096));
+            include_sanitized = cbody.getBool("include_sanitized", true);
+        }
+        std::string response, err;
+        if (!node.cleanupCatalogCollections(dry_run, min_age_seconds,
+                                            max_collections, include_sanitized,
+                                            response, err))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

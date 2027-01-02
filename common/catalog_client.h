@@ -102,9 +102,11 @@ struct RetentionInventory {
     uint64_t complete_collections = 0;
     uint64_t partial_collections = 0;
     uint64_t protected_collections = 0;
+    uint64_t comment_only_collections = 0;
     uint64_t updated_at = 0;
     std::vector<std::string> retained_collections;
     std::vector<std::string> complete_collection_ids;
+    std::vector<std::string> comment_only_collection_ids;
 };
 
 /* Shared catalog/content client for embedded apps and tests. Owns a
@@ -306,6 +308,13 @@ public:
                                         uint64_t now,
                                         std::string &error) const;
     bool purgeLocalCollection(const std::string &id, std::string &error);
+    /* Explicit safe cleanup of unreferenced local collections and orphaned
+       sanitized comment sources. Dry-run is the default caller behavior; the
+       caller must pass dry_run=false to purge. */
+    bool cleanupLocalCollections(bool dry_run, uint64_t min_age_seconds,
+                                 size_t max_collections,
+                                 std::string &response_json,
+                                 std::string &error);
 
     /* Run timeout/retry maintenance for pending block requests. */
     void runMaintenance(uint64_t now);

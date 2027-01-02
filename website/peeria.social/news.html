@@ -33,6 +33,16 @@
     <div class="wrap news-list">
       <article class="news-item">
         <time datetime="2027-01-02">2027-01-02</time>
+        <h2>Peeria 0.20.0 released: clearer cleanup and retention for comment attachments</h2>
+        <ul>
+          <li>Attachments used only by comments now have dedicated retention controls. Attachments you added to your own comments stay protected while that comment exists, while copies cached from other people's comments use a lower-priority cache window (30 days by default) and are only fetched when you explicitly choose <b>Load attachment</b> — never automatically.</li>
+          <li>Retention plans now explain comment-only attachment decisions, and linked owned devices report which comment-only attachment collections they hold, making cross-device availability visible without copying media automatically.</li>
+          <li>The Peeria Node Web interface Collections page adds a <b>Clean up unreferenced</b> action that first previews unreferenced local collections older than 24 hours and unused cleaned comment image sources, then removes them only after confirmation. Referenced, pinned and public-exported collections are always preserved.</li>
+          <li>All existing privacy and sharing rules remain unchanged: comment attachments stay commenter-owned and explicit-load, private or contact-scoped content is never exported publicly, and local-first defaults are preserved.</li>
+        </ul>
+      </article>
+      <article class="news-item">
+        <time datetime="2027-01-02">2027-01-02</time>
         <h2>Peeria 0.19.0 released: optional attachment caption context for comment-thread assistant drafts</h2>
         <ul>
           <li>Comment-thread and discussion assistant drafts can now explicitly opt in to include attachment names and user-provided captions in their context, helping drafts understand which files a comment refers to. This option is off by default, and attachment file bytes are never read or sent.</li>

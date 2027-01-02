@@ -404,6 +404,11 @@ public:
                                    std::string &response_json,
                                    std::string &error);
     void runRetentionMaintenance();
+    bool cleanupCatalogCollections(bool dry_run, uint64_t min_age_seconds,
+                                   size_t max_collections,
+                                   bool include_sanitized,
+                                   std::string &response_json,
+                                   std::string &error);
     bool publishCatalogReaction(const std::string &post_id,
                                 const std::string &reaction, bool remove,
                                 std::string &response_json, std::string &error,
@@ -1283,8 +1288,10 @@ private:
         uint64_t complete_collections = 0;
         uint64_t partial_collections = 0;
         uint64_t protected_collections = 0;
+        uint64_t comment_only_collections = 0;
         std::vector<std::string> retained_collections;
         std::vector<std::string> complete_collection_ids;
+        std::vector<std::string> comment_only_collection_ids;
         uint64_t updated_at = 0;
     };
     std::string m_retention_role = "archive";

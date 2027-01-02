@@ -1,0 +1,1 @@
+Comment-only attachment collections now have explicit-load retention policy controls (protected owned copies, low-priority remote cache TTL, never auto-fetched), appear in owned-device retention inventories, and can be safely cleaned up with a dry-run-by-default unreferenced collection and orphan sanitized-source cleanup action.

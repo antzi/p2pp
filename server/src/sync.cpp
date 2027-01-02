@@ -754,6 +754,8 @@ void Node::applySyncStateJson(const std::string &json)
                 std::max<long long>(0, inv->getInt("partial_collections", 0)));
             item.protected_collections = static_cast<uint64_t>(
                 std::max<long long>(0, inv->getInt("protected_collections", 0)));
+            item.comment_only_collections = static_cast<uint64_t>(
+                std::max<long long>(0, inv->getInt("comment_only_collections", 0)));
             item.updated_at = static_cast<uint64_t>(
                 std::max<long long>(0, inv->getInt("updated_at", 0)));
             if (const Value *arr = inv->get("retained_collections")) {
@@ -773,6 +775,16 @@ void Node::applySyncStateJson(const std::string &json)
                             peeria::catalog::isHex(cv.string, 64) &&
                             item.complete_collection_ids.size() < 512)
                             item.complete_collection_ids.push_back(cv.string);
+                    }
+                }
+            }
+            if (const Value *arr = inv->get("comment_only_collection_ids")) {
+                if (arr->isArray()) {
+                    for (const Value &cv : arr->array) {
+                        if (cv.isString() &&
+                            peeria::catalog::isHex(cv.string, 64) &&
+                            item.comment_only_collection_ids.size() < 512)
+                            item.comment_only_collection_ids.push_back(cv.string);
                     }
                 }
             }

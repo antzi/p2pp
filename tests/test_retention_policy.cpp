@@ -1,5 +1,6 @@
 #include "retention.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -42,6 +43,9 @@ int main()
               policy.peer_review_in_retention == false &&
               policy.peer_review_negative_threshold == 2,
           "availability/peer-review defaults");
+    CHECK(policy.comment_attachment_retention_seconds == 30 * day &&
+              policy.comment_attachment_priority == 8,
+          "comment attachment cache defaults");
     RetentionSettings settings = defaultRetentionSettings();
     settings.post_overrides["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"] =
         RetentionOverride();
@@ -398,6 +402,75 @@ int main()
               "{\"peer_review_negative_threshold\":0}", bad_peer_policy) &&
               !applyRetentionPolicyJson(bad_peer_policy, patched, err),
           "peer-review threshold validates range");
+
+    // Comment-only attachment collections: owned copies stay protected while
+    // remote cached copies expire on the explicit-load cache TTL and are never
+    // auto-fetched, even if ordinary comment engagement would auto-fetch.
+    sig = base;
+    sig.author_relation = RetentionRelation::Own;
+    sig.comment_attachment = true;
+    sig.comment_attachment_ts = t0;
+    sig.now = t0 + 100;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.keep && !d.evict_allowed && d.retain_until == 0 &&
+              d.protected_item && !d.auto_fetch &&
+              d.min_complete_replicas == 0 &&
+              std::find(d.reasons.begin(), d.reasons.end(),
+                        "comment_attachment") != d.reasons.end(),
+          "owned comment attachment is protected without auto-fetch");
+    sig = base;
+    sig.author_relation = RetentionRelation::Unknown;
+    sig.comment_attachment = true;
+    sig.comment_attachment_ts = t0;
+    sig.now = t0 + 10 * day;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.keep && !d.evict_allowed && !d.auto_fetch &&
+              d.priority == policy.comment_attachment_priority &&
+              d.retain_until ==
+                  static_cast<uint64_t>(t0 +
+                                        policy.comment_attachment_retention_seconds) &&
+              std::find(d.reasons.begin(), d.reasons.end(),
+                        "comment_attachment:explicit_load_only") !=
+                  d.reasons.end(),
+          "cached remote comment attachment follows explicit-load TTL and priority");
+    sig.now = t0 + 31 * day;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.evict_allowed && !d.keep && !d.auto_fetch &&
+              d.min_complete_replicas == 0,
+          "cached remote comment attachment expires after cache TTL");
+    sig = base;
+    sig.author_relation = RetentionRelation::RegularContact;
+    sig.comment_attachment = true;
+    sig.comment_attachment_ts = t0 + 5 * day;
+    sig.commented_by_user = true;
+    sig.commented_ts = t0 + 5 * day;
+    sig.now = t0 + 20 * day;
+    d = evaluateRetention(policy, sig);
+    CHECK(d.keep && d.priority >= policy.commented_priority && !d.auto_fetch &&
+              d.retain_until ==
+                  static_cast<uint64_t>(t0 + 5 * day +
+                                        policy.commented_retention_seconds),
+          "own comment referencing shared media retains it without auto-fetch");
+    RetentionOverride attachment_pin;
+    attachment_pin.set = true;
+    attachment_pin.pin = true;
+    sig = base;
+    sig.author_relation = RetentionRelation::Unknown;
+    sig.comment_attachment = true;
+    sig.comment_attachment_ts = t0;
+    sig.now = t0 + 90 * day;
+    d = evaluateRetention(policy, sig, nullptr, &attachment_pin);
+    CHECK(d.keep && !d.evict_allowed && d.retain_until == 0 && d.auto_fetch,
+          "explicit pin override can protect a comment attachment");
+    peeria::json::Value comment_patch;
+    CHECK(peeria::json::parse(
+              "{\"comment_attachment_retention_seconds\":1234,"
+              "\"comment_attachment_priority\":-3}",
+              comment_patch) &&
+              applyRetentionPolicyJson(comment_patch, patched, err) &&
+              patched.comment_attachment_retention_seconds == 1234 &&
+              patched.comment_attachment_priority == -3,
+          "comment attachment policy fields update from JSON");
 
     // Reaction/assessment classifiers.
     CHECK(isPositiveContentReaction("❤️") &&

@@ -362,12 +362,14 @@ RetentionPolicy defaultRetentionPolicy()
 
     p.shared_retention_seconds = 180 * kDay;
     p.commented_retention_seconds = 60 * kDay;
+    p.comment_attachment_retention_seconds = 30 * kDay;
     p.positive_reaction_retention_seconds = 30 * kDay;
     p.positive_assessment_retention_seconds = 30 * kDay;
     p.negative_assessment_retention_seconds = 1 * kDay;
 
     p.shared_priority = 70;
     p.commented_priority = 60;
+    p.comment_attachment_priority = 8;
     p.positive_reaction_priority = 55;
     p.positive_assessment_priority = 45;
     p.negative_assessment_priority = 5;
@@ -411,6 +413,8 @@ std::string retentionPolicyToJson(const RetentionPolicy &policy)
         << policy.shared_retention_seconds
         << ",\"commented_retention_seconds\":"
         << policy.commented_retention_seconds
+        << ",\"comment_attachment_retention_seconds\":"
+        << policy.comment_attachment_retention_seconds
         << ",\"positive_reaction_retention_seconds\":"
         << policy.positive_reaction_retention_seconds
         << ",\"positive_assessment_retention_seconds\":"
@@ -419,6 +423,8 @@ std::string retentionPolicyToJson(const RetentionPolicy &policy)
         << policy.negative_assessment_retention_seconds
         << ",\"shared_priority\":" << policy.shared_priority
         << ",\"commented_priority\":" << policy.commented_priority
+        << ",\"comment_attachment_priority\":"
+        << policy.comment_attachment_priority
         << ",\"positive_reaction_priority\":"
         << policy.positive_reaction_priority
         << ",\"positive_assessment_priority\":"
@@ -551,6 +557,8 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
     if (!applyU64("shared_retention_seconds", policy.shared_retention_seconds) ||
         !applyU64("commented_retention_seconds",
                   policy.commented_retention_seconds) ||
+        !applyU64("comment_attachment_retention_seconds",
+                  policy.comment_attachment_retention_seconds) ||
         !applyU64("positive_reaction_retention_seconds",
                   policy.positive_reaction_retention_seconds) ||
         !applyU64("positive_assessment_retention_seconds",
@@ -564,6 +572,8 @@ bool applyRetentionPolicyJson(const json::Value &root, RetentionPolicy &policy,
         return false;
     applyInt("shared_priority", policy.shared_priority);
     applyInt("commented_priority", policy.commented_priority);
+    applyInt("comment_attachment_priority",
+             policy.comment_attachment_priority);
     applyInt("positive_reaction_priority", policy.positive_reaction_priority);
     applyInt("positive_assessment_priority",
              policy.positive_assessment_priority);
@@ -907,6 +917,32 @@ RetentionDecision evaluateRetention(
         decision.priority =
             std::max(decision.priority, policy.positive_assessment_priority);
         decision.reasons.push_back("positive_post_assessment");
+    }
+    if (post_signals.comment_attachment) {
+        /* Comment attachments are explicit-load content: readers never
+           auto-fetch them, and cached remote copies decay below ordinary
+           content unless the user directly engaged with a referencing post
+           or comment. Commenter-owned copies keep the author tier. */
+        const int64_t ts = eventTimestamp(post_signals.comment_attachment_ts,
+                                          post_ts, now);
+        extendUntil(decision,
+                    durationUntil(ts,
+                                  policy.comment_attachment_retention_seconds));
+        decision.priority =
+            std::max(decision.priority, policy.comment_attachment_priority);
+        const bool local_engagement =
+            post_signals.shared_by_user || post_signals.commented_by_user ||
+            post_signals.positive_content_reaction ||
+            post_signals.positive_post_assessment;
+        if (!local_engagement &&
+            post_signals.author_relation != RetentionRelation::Own) {
+            decision.priority =
+                std::min(decision.priority, policy.comment_attachment_priority);
+        }
+        decision.auto_fetch = false;
+        decision.min_complete_replicas = 0;
+        decision.reasons.push_back("comment_attachment");
+        decision.reasons.push_back("comment_attachment:explicit_load_only");
     }
     if (post_signals.negative_post_assessment) {
         const bool protected_author =

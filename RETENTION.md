@@ -89,6 +89,7 @@ requirements (longest retention, highest priority, any protection reason).
 | Endorsed contact | Long retention/high priority; availability floor |
 | Shared by user | Retain while share exists |
 | Commented by user | Extended retention and full-media fetch |
+| Comment-only attachment collection | Commenter-owned copies stay protected while referenced; cached remote copies use explicit-load cache TTL (default 30 days), low priority (default 8) and never auto-fetch |
 | Positive content reaction | Modest extension and full-media fetch |
 | Regular contact | Moderate retention |
 | Shared by endorsed contact | Longer baseline than regular/unknown share |
@@ -191,10 +192,25 @@ Implemented in this slice (`0.3.0`):
   the same retention engine and local policy/overrides. Per-collection
   retention details are expandable in the Feed showing completeness, local pin
   state and decision reasons for each media collection.
+- Comment-only attachment retention/cleanup: collections referenced only by
+  live signed comments are classified separately (`getCollectionReferences`,
+  excluding retracted comments, feed/pending entries, pins and public exports).
+  The retention policy adds editable `comment_attachment_retention_seconds`
+  (default 30 days) and `comment_attachment_priority` (default 8) fields in the
+  Node/desktop structured editors. Commenter-owned copies remain protected
+  while referenced; cached remote copies are explicitly-load-only
+  (`auto_fetch=false`, minimum-replica floor cleared), evict under quota before
+  ordinary content and expire after the cache window; plans include
+  `comment_attachment:owned`/`:cached` reasons. Explicit pins/overrides can
+  still keep/fetch. `POST /api/catalog/collections/cleanup` and
+  `CatalogClient::cleanupLocalCollections` provide dry-run-by-default cleanup
+  of unreferenced collections older than `min_age_seconds` (default 24h),
+  preserving referenced/pinned/exported collections and removing orphaned
+  sanitized comment sources; Node Web UI exposes a preview/confirm action.
 - Retention inventory and node roles: `GET /api/retention/inventory` reports
   local/remote owned-device retention summaries (role, used/quota bytes,
-  complete/partial/protected collections, retained and complete collection IDs)
-  and aggregate totals; `POST /api/retention/node` sets local role
+  complete/partial/protected collections, comment-only collection counts/IDs,
+  retained and complete collection IDs) and aggregate totals; `POST /api/retention/node` sets local role
   (`archive`/`opportunistic`/`limited`, persisted mode 0600); compact
   inventories sync through encrypted own-device state and are persisted on the
   primary and on desktop/Android clients (`retention_inventories.json`).

@@ -367,6 +367,28 @@ int main()
         CHECK(alice.publishComment(entry.id, "", "second reference", {cref},
                                    c2, err, now),
               "second comment references attachment collection");
+        CollectionReferences comment_refs;
+        CHECK(alice.store().getCollectionReferences(comment_col.id,
+                                                    comment_refs, err) &&
+                  comment_refs.comment_only() &&
+                  comment_refs.comment_count == 2 &&
+                  comment_refs.referenced() && !comment_refs.feed_entry,
+              "comment attachment collection is classified as comment-only");
+        const std::string comment_inventory =
+            alice.retentionInventorySyncJson();
+        CHECK(comment_inventory.find("\"comment_only_collections\":1") !=
+                  std::string::npos &&
+                  comment_inventory.find(comment_col.id) != std::string::npos &&
+                  comment_inventory.find("comment_only_collection_ids") !=
+                      std::string::npos,
+              "client retention inventory advertises comment-only attachment collections");
+        std::string cleanup_response;
+        CHECK(alice.cleanupLocalCollections(true, 0, 256, cleanup_response,
+                                            err) &&
+                  cleanup_response.find("\"dry_run\":true") !=
+                      std::string::npos &&
+                  cleanup_response.find(comment_col.id) == std::string::npos,
+              "cleanup preview never selects referenced comment attachments");
         CHECK(alice.publishCommentRetract(entry.id, c1.id, "remove first",
                                           r1, err, now),
               "first comment retracts with default cleanup");
@@ -380,6 +402,44 @@ int main()
               "unreferenced attachment collection is purged after last retraction");
         CHECK(!std::filesystem::exists(sanitized_src),
               "internal sanitized source file is removed with collection");
+
+        const std::string orphan_src =
+            dir_a + "/sanitized_media/comment-orphan.bin";
+        {
+            std::ofstream out(orphan_src,
+                              std::ios::binary | std::ios::trunc);
+            out << "unreferenced sanitized source bytes";
+        }
+        ContentFileSource osrc;
+        osrc.path = "media/comment-orphan.bin";
+        osrc.source_path = orphan_src;
+        osrc.mime = "application/octet-stream";
+        osrc.kind = "file";
+        osrc.allow_internal_data_source = true;
+        CollectionManifest orphan_col;
+        CHECK(alice.publishLocalCollection("Unreferenced attachment", {osrc},
+                                           now, orphan_col, err),
+              "unreferenced local attachment collection publishes");
+        CHECK(alice.cleanupLocalCollections(true, 0, 256, cleanup_response,
+                                            err) &&
+                  cleanup_response.find(orphan_col.id) != std::string::npos &&
+                  cleanup_response.find("\"sanitized_file_count\":1") !=
+                      std::string::npos,
+              "cleanup preview reports unreferenced collection and sanitized source");
+        CHECK(std::filesystem::exists(orphan_src) &&
+                  alice.store().getCollection(orphan_col.id, check_manifest,
+                                              err),
+              "cleanup preview does not remove data");
+        CHECK(alice.cleanupLocalCollections(false, 0, 256, cleanup_response,
+                                            err) &&
+                  cleanup_response.find("\"applied\":true") !=
+                      std::string::npos &&
+                  cleanup_response.find("\"collection_count\":1") !=
+                      std::string::npos &&
+                  !std::filesystem::exists(orphan_src) &&
+                  !alice.store().getCollection(orphan_col.id, check_manifest,
+                                               err),
+              "applied cleanup purges unreferenced collection and sanitized source");
     }
 
     std::filesystem::remove_all(root, ec);

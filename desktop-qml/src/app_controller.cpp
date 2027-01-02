@@ -26,7 +26,7 @@
 #include "media_sanitize.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.19.0"
+#define PEERIA_VERSION "0.20.0"
 #endif
 
 #include <QClipboard>

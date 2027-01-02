@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.20.0" date="2027-01-02">
+        <description>
+            <p>Comment-only attachment collections now have explicit-load retention policy fields (commenter-owned copies stay protected while referenced, cached remote copies use a bounded low-priority cache TTL and are never auto-fetched), appear in synced owned-device retention inventories for cross-device availability, and can be cleaned up safely with a dry-run-by-default action that preserves referenced, pinned and exported collections while removing unreferenced copies and orphaned sanitized sources. Node Web UI adds cleanup and structured comment-attachment policy controls.</p>
+        </description>
+    </release>
     <release version="0.19.0" date="2027-01-02">
         <description>
             <p>Comment-thread and discussion assistant drafts can now explicitly opt in to include comment attachment names and captions metadata (off by default; file bytes are never read or sent), with default-off toggles in Peeria Node Web UI and desktop/Android dialog UI. Privacy, sharing and local-first guardrails are unchanged.</p>

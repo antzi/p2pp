@@ -126,8 +126,11 @@ def main() -> int:
         inv = wait_until(primary_sees_device_inventory, timeout=35,
                          description="device retention inventory syncs to primary")
         check(inv.get("aggregate", {}).get("device_count", 0) >= 2 and
-              "quota_bytes" in inv.get("aggregate", {}),
-              "retention inventory aggregates owned device capacity/roles")
+              "quota_bytes" in inv.get("aggregate", {}) and
+              "comment_only_collections" in inv.get("local", {}) and
+              "comment_only_collection_ids" in inv.get("local", {}) and
+              "unique_comment_only_collections" in inv.get("aggregate", {}),
+              "retention inventory aggregates owned device capacity/roles and comment-only availability")
 
         # Concurrent offline overrides on both sides produce a visible conflict
         # with local/remote values, newest value kept, propagated and dismissible.

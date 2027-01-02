@@ -1,4 +1,5 @@
 #include "catalog_client.h"
+#include "collection_cleanup.h"
 #include "hashtags.h"
 #include "post_activity.h"
 #include "peer_policy.h"
@@ -45,6 +46,7 @@ std::string retentionInventoryToJson(const RetentionInventory &x)
         << ",\"complete_collections\":" << x.complete_collections
         << ",\"partial_collections\":" << x.partial_collections
         << ",\"protected_collections\":" << x.protected_collections
+        << ",\"comment_only_collections\":" << x.comment_only_collections
         << ",\"updated_at\":" << x.updated_at
         << ",\"retained_collections\":[";
     bool first = true;
@@ -56,6 +58,13 @@ std::string retentionInventoryToJson(const RetentionInventory &x)
     out << "],\"complete_collection_ids\":[";
     first = true;
     for (const std::string &cid : x.complete_collection_ids) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(cid);
+    }
+    out << "],\"comment_only_collection_ids\":[";
+    first = true;
+    for (const std::string &cid : x.comment_only_collection_ids) {
         if (!first) out << ",";
         first = false;
         out << json::quote(cid);
@@ -83,10 +92,13 @@ bool parseRetentionInventory(const json::Value &o, RetentionInventory &item)
         std::max<long long>(0, o.getInt("partial_collections", 0)));
     item.protected_collections = static_cast<uint64_t>(
         std::max<long long>(0, o.getInt("protected_collections", 0)));
+    item.comment_only_collections = static_cast<uint64_t>(
+        std::max<long long>(0, o.getInt("comment_only_collections", 0)));
     item.updated_at = static_cast<uint64_t>(
         std::max<long long>(0, o.getInt("updated_at", 0)));
     item.retained_collections.clear();
     item.complete_collection_ids.clear();
+    item.comment_only_collection_ids.clear();
     if (const json::Value *arr = o.get("retained_collections")) {
         if (arr->isArray()) {
             for (const json::Value &cv : arr->array) {
@@ -102,6 +114,15 @@ bool parseRetentionInventory(const json::Value &o, RetentionInventory &item)
                 if (cv.isString() && isHex(cv.string, 64) &&
                     item.complete_collection_ids.size() < 512)
                     item.complete_collection_ids.push_back(cv.string);
+            }
+        }
+    }
+    if (const json::Value *arr = o.get("comment_only_collection_ids")) {
+        if (arr->isArray()) {
+            for (const json::Value &cv : arr->array) {
+                if (cv.isString() && isHex(cv.string, 64) &&
+                    item.comment_only_collection_ids.size() < 512)
+                    item.comment_only_collection_ids.push_back(cv.string);
             }
         }
     }
@@ -256,6 +277,8 @@ void CatalogClient::loadRetentionSettings()
                         std::max<long long>(0, o.getInt("partial_collections", 0)));
                     item.protected_collections = static_cast<uint64_t>(
                         std::max<long long>(0, o.getInt("protected_collections", 0)));
+                    item.comment_only_collections = static_cast<uint64_t>(
+                        std::max<long long>(0, o.getInt("comment_only_collections", 0)));
                     item.updated_at = static_cast<uint64_t>(
                         std::max<long long>(0, o.getInt("updated_at", 0)));
                     if (const peeria::json::Value *arr =
@@ -275,6 +298,16 @@ void CatalogClient::loadRetentionSettings()
                                 if (cv.isString() && isHex(cv.string, 64) &&
                                     item.complete_collection_ids.size() < 512)
                                     item.complete_collection_ids.push_back(cv.string);
+                            }
+                        }
+                    }
+                    if (const peeria::json::Value *arr =
+                            o.get("comment_only_collection_ids")) {
+                        if (arr->isArray()) {
+                            for (const peeria::json::Value &cv : arr->array) {
+                                if (cv.isString() && isHex(cv.string, 64) &&
+                                    item.comment_only_collection_ids.size() < 512)
+                                    item.comment_only_collection_ids.push_back(cv.string);
                             }
                         }
                     }
@@ -323,6 +356,7 @@ void CatalogClient::saveRemoteRetentionInventoriesLocked() const
           << ",\"complete_collections\":" << r.complete_collections
           << ",\"partial_collections\":" << r.partial_collections
           << ",\"protected_collections\":" << r.protected_collections
+          << ",\"comment_only_collections\":" << r.comment_only_collections
           << ",\"updated_at\":" << r.updated_at
           << ",\"retained_collections\":[";
         bool cf = true;
@@ -334,6 +368,13 @@ void CatalogClient::saveRemoteRetentionInventoriesLocked() const
         f << "],\"complete_collection_ids\":[";
         cf = true;
         for (const std::string &cid : r.complete_collection_ids) {
+            if (!cf) f << ",";
+            cf = false;
+            f << peeria::json::quote(cid);
+        }
+        f << "],\"comment_only_collection_ids\":[";
+        cf = true;
+        for (const std::string &cid : r.comment_only_collection_ids) {
             if (!cf) f << ",";
             cf = false;
             f << peeria::json::quote(cid);
@@ -568,6 +609,13 @@ RetentionInventory CatalogClient::localRetentionInventory() const
         bool pinned = false;
         if (m_store->isCollectionPinned(id, pinned, err) && pinned)
             ++item.protected_collections;
+        CollectionReferences refs;
+        if (m_store->getCollectionReferences(id, refs, err) &&
+            refs.comment_only()) {
+            ++item.comment_only_collections;
+            if (item.comment_only_collection_ids.size() < 512)
+                item.comment_only_collection_ids.push_back(id);
+        }
         if (item.retained_collections.size() < 512)
             item.retained_collections.push_back(id);
     }
@@ -597,11 +645,15 @@ std::string CatalogClient::retentionInventoryJson() const
     uint64_t total_complete = local.complete_collections;
     uint64_t total_partial = local.partial_collections;
     uint64_t total_protected = local.protected_collections;
+    uint64_t total_comment_only = local.comment_only_collections;
     std::set<std::string> unique_retained(local.retained_collections.begin(),
                                           local.retained_collections.end());
     std::set<std::string> unique_complete(
         local.complete_collection_ids.begin(),
         local.complete_collection_ids.end());
+    std::set<std::string> unique_comment_only(
+        local.comment_only_collection_ids.begin(),
+        local.comment_only_collection_ids.end());
     for (const auto &kv : remotes) {
         const RetentionInventory &r = kv.second;
         total_used += r.used_bytes;
@@ -609,10 +661,13 @@ std::string CatalogClient::retentionInventoryJson() const
         total_complete += r.complete_collections;
         total_partial += r.partial_collections;
         total_protected += r.protected_collections;
+        total_comment_only += r.comment_only_collections;
         unique_retained.insert(r.retained_collections.begin(),
                                r.retained_collections.end());
         unique_complete.insert(r.complete_collection_ids.begin(),
                                r.complete_collection_ids.end());
+        unique_comment_only.insert(r.comment_only_collection_ids.begin(),
+                                   r.comment_only_collection_ids.end());
     }
     std::ostringstream out;
     out << "{\"ok\":true,\"local\":" << retentionInventoryToJson(local)
@@ -625,9 +680,11 @@ std::string CatalogClient::retentionInventoryJson() const
         << ",\"complete_collections\":" << total_complete
         << ",\"partial_collections\":" << total_partial
         << ",\"protected_collections\":" << total_protected
+        << ",\"comment_only_collections\":" << total_comment_only
         << ",\"unique_retained_collections\":" << unique_retained.size()
         << ",\"unique_complete_collections\":" << unique_complete.size()
-        << "}}\n";
+        << ",\"unique_comment_only_collections\":"
+        << unique_comment_only.size() << "}}\n";
     return out.str();
 }
 
@@ -3672,6 +3729,73 @@ bool CatalogClient::purgeLocalCollection(const std::string &id_in,
             ++it;
     }
     m_content_providers.erase(id);
+    return true;
+}
+
+bool CatalogClient::cleanupLocalCollections(bool dry_run,
+                                            uint64_t min_age_seconds,
+                                            size_t max_collections,
+                                            std::string &response_json,
+                                            std::string &error)
+{
+    error.clear();
+    if (!m_store) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const uint64_t now = static_cast<uint64_t>(std::time(nullptr));
+    CollectionCleanupPlan plan;
+    if (!buildCollectionCleanupPlan(
+            *m_store, now, min_age_seconds, max_collections,
+            [this](const std::string &cid) {
+                for (const auto &kv : m_pending_blocks) {
+                    if (kv.second.collection == cid)
+                        return true;
+                }
+                return false;
+            },
+            plan, error))
+        return false;
+    std::vector<std::string> removed_ids;
+    uint64_t freed = 0;
+    for (const CollectionCleanupCandidate &candidate : plan.candidates) {
+        if (!dry_run) {
+            std::string purge_error;
+            if (!purgeLocalCollection(candidate.meta.id, purge_error)) {
+                error = purge_error;
+                return false;
+            }
+        }
+        removed_ids.push_back(candidate.meta.id);
+        freed += candidate.present_bytes;
+    }
+    uint64_t sanitized_files = 0;
+    uint64_t sanitized_bytes = 0;
+    std::set<std::string> ignoring(removed_ids.begin(), removed_ids.end());
+    if (!cleanupOrphanSanitizedFiles(*m_store, m_data_dir, now,
+                                     min_age_seconds, dry_run, ignoring, 4096,
+                                     sanitized_files, sanitized_bytes, error))
+        return false;
+    std::ostringstream out;
+    out << "{\"ok\":true,\"dry_run\":"
+        << (dry_run ? "true" : "false")
+        << ",\"applied\":" << (dry_run ? "false" : "true")
+        << ",\"min_age_seconds\":" << min_age_seconds
+        << ",\"collection_ids\":[";
+    bool first = true;
+    for (const std::string &cid : removed_ids) {
+        if (!first) out << ",";
+        first = false;
+        out << json::quote(cid);
+    }
+    out << "],\"collection_count\":" << removed_ids.size()
+        << ",\"freed_bytes\":" << freed
+        << ",\"sanitized_file_count\":" << sanitized_files
+        << ",\"sanitized_bytes\":" << sanitized_bytes
+        << ",\"skipped_referenced\":" << plan.skipped_referenced
+        << ",\"skipped_recent\":" << plan.skipped_recent
+        << ",\"skipped_busy\":" << plan.skipped_busy << "}\n";
+    response_json = out.str();
     return true;
 }
 
