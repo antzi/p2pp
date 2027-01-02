@@ -22,6 +22,7 @@
 #include "live_encoder.h"
 #include "channel_manifest.h"
 #include "channel_block.h"
+#include "media_sanitize.h"
 
 #ifndef PEERIA_VERSION
 #define PEERIA_VERSION "0.14.0"
@@ -277,8 +278,21 @@ bool publishLocalMediaFiles(cat::CatalogClient &catalog,
                             const QStringList &rawNames,
                             uint64_t now,
                             std::vector<cat::FeedMediaRef> &out,
-                            QString &error)
+                            QString &error,
+                            const QString &dataDir = QString(),
+                            bool stripImageMetadata = false)
 {
+    struct TempFiles {
+        QStringList paths;
+        bool keep = false;
+        ~TempFiles()
+        {
+            if (keep)
+                return;
+            for (const QString &p : paths)
+                QFile::remove(p);
+        }
+    } tempFiles;
     std::vector<cat::ContentFileSource> sources;
     QStringList displayNames;
     std::set<std::string> usedPaths;
@@ -304,10 +318,40 @@ bool publishLocalMediaFiles(cat::CatalogClient &catalog,
         while (!usedPaths.insert(colPath).second)
             colPath = "media/" + std::to_string(suffix++) + "-" +
                       safe.toStdString();
+        const QString mime = mimeForName(safe);
+        QString sourcePath = clean;
+        if (stripImageMetadata &&
+            (mime == QLatin1String("image/jpeg") ||
+             mime == QLatin1String("image/png") ||
+             mime == QLatin1String("image/webp"))) {
+            if (dataDir.isEmpty()) {
+                error = QStringLiteral("data directory unavailable for metadata stripping");
+                return false;
+            }
+            const QString sanitizedDir = dataDir + QStringLiteral("/sanitized_media");
+            if (!QDir().mkpath(sanitizedDir)) {
+                error = QStringLiteral("cannot create sanitized media directory");
+                return false;
+            }
+            const QString ext = fi.suffix().trimmed();
+            const QString sanitizedPath = sanitizedDir + QStringLiteral("/comment-") +
+                QString::number(QRandomGenerator::global()->generate64(), 16) +
+                (ext.isEmpty() ? QString() : QStringLiteral(".") + ext);
+            std::string serr;
+            if (!cat::stripImageMetadataFile(clean.toStdString(),
+                                             mime.toStdString(),
+                                             sanitizedPath.toStdString(), serr)) {
+                error = QStringLiteral("Failed to strip image metadata: %1")
+                            .arg(QString::fromStdString(serr));
+                return false;
+            }
+            tempFiles.paths.append(sanitizedPath);
+            sourcePath = sanitizedPath;
+        }
         cat::ContentFileSource src;
         src.path = colPath;
-        src.source_path = clean.toStdString();
-        src.mime = mimeForName(safe).toStdString();
+        src.source_path = sourcePath.toStdString();
+        src.mime = mime.toStdString();
         src.kind = kindForName(safe).toStdString();
         sources.push_back(std::move(src));
         displayNames.push_back(display);
@@ -323,6 +367,7 @@ bool publishLocalMediaFiles(cat::CatalogClient &catalog,
         error = QString::fromStdString(err);
         return false;
     }
+    tempFiles.keep = true;
     const size_t n = std::min(manifest.files.size(), sources.size());
     for (size_t i = 0; i < n; ++i) {
         const cat::CollectionFile &f = manifest.files[i];
@@ -3285,6 +3330,19 @@ void AppController::refreshFeed()
                     cm.insert(QStringLiteral("text"),
                               QString::fromStdString(a.text));
                     QVariantList cmedia;
+                    QStringList mediaAlt;
+                    if (!a.extra.empty()) {
+                        QJsonParseError eerr;
+                        const QJsonDocument edoc = QJsonDocument::fromJson(
+                            QByteArray::fromStdString(a.extra), &eerr);
+                        if (eerr.error == QJsonParseError::NoError && edoc.isObject()) {
+                            const QJsonArray alts =
+                                edoc.object().value(QStringLiteral("media_alt")).toArray();
+                            for (const QJsonValue &av : alts)
+                                mediaAlt.append(av.toString());
+                        }
+                    }
+                    int mediaIndex = 0;
                     for (const cat::FeedMediaRef &m : a.media) {
                         /* Comment attachments are commenter-owned collections:
                            never auto-fetch them on feed refresh and do not add
@@ -3301,6 +3359,11 @@ void AppController::refreshFeed()
                         info.insert(QStringLiteral("commentAuthorPk"), author);
                         info.insert(QStringLiteral("requiresLoad"),
                                     !info.value(QStringLiteral("available")).toBool());
+                        if (mediaIndex < mediaAlt.size() &&
+                            !mediaAlt.at(mediaIndex).trimmed().isEmpty())
+                            info.insert(QStringLiteral("altText"),
+                                        mediaAlt.at(mediaIndex).trimmed());
+                        ++mediaIndex;
                         cmedia.append(info);
                     }
                     cm.insert(QStringLiteral("media"), cmedia);
@@ -6440,6 +6503,37 @@ void AppController::reactToPost(const QString &postId, const QString &infohash,
         });
 }
 
+void AppController::retractComment(const QString &postId,
+                                   const QString &commentId)
+{
+    const QString pid = lowerStr(postId.trimmed());
+    const QString cid = lowerStr(commentId.trimmed());
+    if (!cat::isHex(pid.toStdString(), 64) ||
+        !cat::isHex(cid.toStdString(), 64)) {
+        toast(QStringLiteral("Invalid comment reference"));
+        return;
+    }
+    if (!m_daemonReady || !m_core || !m_core->isCatalogReady())
+        return;
+    m_core->postCatalogAction(
+        [this, pid, cid](p2pp_daemon_t *, cat::CatalogClient &catalog) {
+            cat::PostActivity activity;
+            std::string err;
+            const bool ok = catalog.publishCommentRetract(
+                pid.toStdString(), cid.toStdString(), "", activity, err);
+            const QString message = ok ? QString() : QString::fromStdString(err);
+            QMetaObject::invokeMethod(this, [this, ok, message]() {
+                if (ok) {
+                    toast(QStringLiteral("Comment retracted"));
+                    refreshFeed();
+                } else {
+                    toast(QStringLiteral("Could not retract comment: %1")
+                              .arg(message));
+                }
+            }, Qt::QueuedConnection);
+        });
+}
+
 void AppController::createComment(const QString &postId,
                                    const QString &parentId,
                                    const QString &text)
@@ -6453,7 +6547,8 @@ void AppController::createCommentWithMedia(const QString &postId,
                                            const QString &text,
                                            const QStringList &paths,
                                            const QStringList &names,
-                                           const QStringList &attachMediaInfohashes)
+                                           const QStringList &attachMediaInfohashes,
+                                           const QString &altText)
 {
     const QString body = text.trimmed();
     const QString pid = lowerStr(postId.trimmed());
@@ -6522,8 +6617,9 @@ void AppController::createCommentWithMedia(const QString &postId,
         return;
     }
     const QString selfPk = lowerStr(m_identityPkHex);
+    const QString cleanAlt = altText.trimmed();
     m_core->postCatalogAction(
-        [this, pid, parent, body, paths, names, attached, selfPk](
+        [this, pid, parent, body, paths, names, attached, selfPk, cleanAlt](
             p2pp_daemon_t *, cat::CatalogClient &catalog) {
             cat::PostActivity activity;
             std::string err;
@@ -6590,7 +6686,7 @@ void AppController::createCommentWithMedia(const QString &postId,
                 std::vector<cat::FeedMediaRef> refs;
                 QString localError;
                 if (!publishLocalMediaFiles(catalog, paths, names, now, refs,
-                                            localError)) {
+                                            localError, m_dataDir, true)) {
                     const QString message = localError;
                     QMetaObject::invokeMethod(this, [this, message]() {
                         toast(QStringLiteral("Failed to share attachment: %1")
@@ -6618,9 +6714,13 @@ void AppController::createCommentWithMedia(const QString &postId,
                 if (refs.size() > cat::kMaxCommentMediaRefs) {
                     err = "comment has too many media attachments";
                 } else {
+                    std::vector<std::string> mediaAlt;
+                    if (!cleanAlt.isEmpty())
+                        mediaAlt.push_back(cleanAlt.toStdString());
                     ok = catalog.publishComment(
                         pid.toStdString(), parent.toStdString(),
-                        body.toStdString(), refs, activity, err, 0, proofs);
+                        body.toStdString(), refs, activity, err, 0, proofs,
+                        mediaAlt);
                 }
             }
             const QString message = ok ? QString() : QString::fromStdString(err);

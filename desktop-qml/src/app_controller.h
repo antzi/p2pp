@@ -264,12 +264,15 @@ public:
     Q_INVOKABLE void createComment(const QString &postId,
                                    const QString &parentId,
                                    const QString &text);
+    Q_INVOKABLE void retractComment(const QString &postId,
+                                    const QString &commentId);
     Q_INVOKABLE void createCommentWithMedia(const QString &postId,
                                             const QString &parentId,
                                             const QString &text,
                                             const QStringList &paths,
                                             const QStringList &names,
-                                            const QStringList &attachMediaInfohashes);
+                                            const QStringList &attachMediaInfohashes,
+                                            const QString &altText = QString());
     Q_INVOKABLE void assessPost(const QString &postId,
                                 const QString &assessment, bool remove);
     Q_INVOKABLE void fetchCatalogMedia(const QString &collection, const QString &path);

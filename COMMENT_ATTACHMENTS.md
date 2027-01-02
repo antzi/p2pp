@@ -1,9 +1,10 @@
 # Comment Attachments
 
-> Status: **Option A implemented (Phases 0–2)** — commenter-owned attachments
+> Status: **Option A implemented (Phases 0–3)** — commenter-owned attachments
 > with a bounded signed comment index on the post swarm, explicit-load display
-> on desktop/Android and Node Web UI, and bounded composer support across all
-> surfaces. Phase 3 permanence/privacy polish remains a tracked follow-up.
+> on desktop/Android and Node Web UI, bounded composer support, signed
+> comment retraction/tombstones, attachment alt text/captions and default
+> JPEG/PNG/WebP metadata stripping for newly uploaded image attachments.
 
 Comment attachments reuse Peeria's signed catalog collections and Merkle block
 transfer. The comment record stays a small signed `peeria-post-activity-v1`
@@ -105,16 +106,35 @@ peer that explicitly fetches/pins them), not automatically by the post author.
       accepts shared-file paths with the same limits.
 - [x] Attachment-privacy warning in the composer.
 
-### Phase 3 — Permanence and polish (planned)
+### Phase 3 — Permanence and polish (implemented, with follow-ups)
 
-- [ ] Author-side comment retraction/delete (signed tombstone/overlay) so
-      commenters can request removal of their own text/attachment references;
-      document that peers holding copies may retain them.
-- [ ] Optional metadata stripping for newly uploaded images and alt-text/caption
-      support.
-- [ ] Further retention/purge tuning for comment-only collections and
-      cross-device availability; optional explicit AI attachment context as a
-      later opt-in feature.
+- [x] Author-side comment retraction/delete via signed `comment_retract`
+      activity tombstones (`POST /api/catalog/comments/retract`,
+      `CatalogClient::publishCommentRetract`, `Node::retractCatalogComment`).
+      Only the original comment author can retract; local storage deletes the
+      comment/FTS index entry and records a tombstone keyed by target id so
+      late replays are ignored. Tombstones replicate through post-activity sync,
+      remove the comment and attachment references from comments/activity APIs
+      and AI/social views, and survive sync to delegated devices and post-swarm
+      peers. Desktop/Android comment rows and Node Web UI expose Delete
+      controls for own comments with the warning that peers holding copies may
+      retain them.
+- [x] Attachment alt-text/caption support: API accepts bounded `media_alt`
+      strings aligned to attachment indexes; the signed comment `extra` stores
+      them, Node/desktop/Android composers provide an optional alt-text field,
+      and Node Web UI/desktop/Android render alt text/captions (including image
+      `alt` attributes and accessible labels).
+- [x] Default metadata stripping for newly uploaded comment image
+      attachments: shared `common/media_sanitize.*` removes JPEG EXIF/XMP/IPTC/
+      comments, PNG textual/tEXt/zTXt/iTXt/eXIf/tIME and WebP EXIF/XMP chunks
+      with WebP flag/RIFF size updates. Node `media_paths` strips by default
+      (`strip_metadata:false` opts out per request); desktop/Android comment
+      local-file publication strips and persists sanitized source files under
+      `<data>/sanitized_media/`; non-JPEG/PNG/WebP attachments are untouched.
+- [ ] Follow-ups: further retention/purge tuning for comment-only collections
+      and cross-device availability (sanitized source files persist while the
+      authored collection exists); optional explicit AI attachment context as
+      a later opt-in feature.
 
 ## Implementation notes
 
@@ -126,22 +146,33 @@ peer that explicitly fetches/pins them), not automatically by the post author.
   attachments as commenter-owned collections and accepts existing shared-media
   refs; comment media is resolved without auto-fetch/shared-media pollution and
   loaded only through `fetchCommentAttachment`.
-- Node `POST /api/catalog/comments` accepts `media` refs and bounded
-  `media_paths`; `POST /api/catalog/comments/attachment/fetch` performs
-  commenter metadata discovery plus explicit block fetch; comments/activity
-  responses include `media_info` for manual Web UI rendering.
+- Node `POST /api/catalog/comments` accepts `media` refs, bounded `media_paths`
+  and `media_alt`; it strips image metadata from local `media_paths` by default
+  (`strip_metadata:false` opts out). `POST /api/catalog/comments/retract`
+  publishes an author-signed tombstone; `POST
+  /api/catalog/comments/attachment/fetch` performs commenter metadata discovery
+  plus explicit block fetch; comments/activity responses include `media_info`
+  for manual Web UI rendering.
+- Shared `common/media_sanitize.*` performs byte-level JPEG/PNG/WebP metadata
+  stripping without image decoding; it is used by Node `media_paths` and the
+  desktop/Android comment local-file publisher. Sanitized authored sources are
+  persisted under `<data>/sanitized_media/` so collection serving/export keeps
+  working after the request.
 - Hidden/blocked comments are filtered by the existing listing/moderation path
   before attachment refs or media info are exposed.
 
 ## Testing expectations
 
 - `test_comment_attachments` C++ unit checks cover activity caps, media-only
-  comments, unsupported kinds/MIME and roundtrip verification.
+  comments, unsupported kinds/MIME, alt text validation/roundtrip, signed
+  comment retractions and malformed retraction rejection.
+- `test_media_sanitize` C++ unit checks cover JPEG/PNG/WebP metadata stripping,
+  RIFF/VP8X updates and invalid/unsupported inputs.
 - `test_comments_workflow` covers media refs, media-only comments, Node
-  `media_paths`, local manifest validation, explicit fetch, limits and delegated
-  device sync; `test_post_activity_swarm` verifies the post author does not
-  auto-fetch a commenter's collection and explicitly discovers/fetches it from
-  the commenter.
+  `media_paths`, metadata stripping/opt-out, `media_alt`, signed retraction and
+  delegated-device sync of comments/retractions; `test_post_activity_swarm`
+  verifies the post author cannot retract another commenter's comment and
+  explicitly discovers/fetches commenter-owned attachments.
 - `test_feed_compact_gallery` static checks cover comment media rendering,
-  explicit load wiring, composer chips/shared picker and Web UI manual load
-  controls.
+  explicit load wiring, composer chips/shared picker, alt-text fields,
+  retraction controls and Web UI manual load controls.

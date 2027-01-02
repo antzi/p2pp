@@ -259,6 +259,7 @@ public:
     bool callSync(const std::function<void(p2pp_daemon_t *)> &fn, int timeout_ms = 30000);
 
     NodeSnapshot snapshot();
+    std::string networkDiagnosticsJson();
 
     bool publishProfile(std::string &entry_id, std::string &error);
     void recordOutgoingMessage(const std::string &peer_pk_hex, const std::string &text);
@@ -276,7 +277,13 @@ public:
         const std::string &post_id, const std::string &parent_id,
         const std::string &text,
         const std::vector<peeria::catalog::FeedMediaRef> &media,
-        std::string &response_json, std::string &error);
+        std::string &response_json, std::string &error,
+        const std::vector<std::string> &media_alt = {});
+    bool retractCatalogComment(const std::string &post_id,
+                               const std::string &comment_id,
+                               const std::string &reason,
+                               std::string &response_json,
+                               std::string &error);
     bool catalogCommentsJson(const std::string &post_id, size_t limit,
                              std::string &response_json, std::string &error);
     bool fetchCommentAttachment(const std::string &post_id,

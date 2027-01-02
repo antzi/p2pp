@@ -102,6 +102,43 @@ bool validateCommentLimits(const std::string &text,
     return true;
 }
 
+bool hasUnsafeCommentTextBytes(const std::string &text)
+{
+    for (unsigned char c : text)
+        if (c < 0x20 || c == 0x7f)
+            return true;
+    return false;
+}
+
+bool validateCommentAltArray(const std::vector<std::string> &alt,
+                             size_t media_count, std::string &error)
+{
+    if (alt.size() > media_count) {
+        error = "comment media_alt has more entries than attachments";
+        return false;
+    }
+    for (const std::string &text : alt) {
+        if (text.size() > kMaxCommentMediaAltBytes) {
+            error = "comment attachment alt text is too large";
+            return false;
+        }
+        if (hasUnsafeCommentTextBytes(text)) {
+            error = "comment attachment alt text contains control characters";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool validateCommentAltExtra(const std::string &extra, size_t media_count,
+                             std::string &error)
+{
+    std::vector<std::string> alt;
+    if (!parseCommentMediaAlt(extra, alt, error))
+        return false;
+    return validateCommentAltArray(alt, media_count, error);
+}
+
 void appendMedia(std::string &out, const std::vector<FeedMediaRef> &media)
 {
     appendField(out, static_cast<uint64_t>(media.size()));
@@ -122,6 +159,101 @@ const char *postActivityCapability(const std::string &kind)
     if (kind == "reaction" || kind == "assessment")
         return "react";
     return "post";
+}
+
+std::string buildCommentExtra(const std::string &post_id,
+                              const std::string &parent_id,
+                              const std::vector<std::string> &media_alt)
+{
+    json::Value root;
+    root.type = json::Type::Object;
+    auto setString = [&](const char *key, const std::string &value) {
+        json::Value v;
+        v.type = json::Type::String;
+        v.string = value;
+        root.object[key] = std::move(v);
+    };
+    setString("post_id", post_id);
+    setString("parent_id", parent_id);
+    bool have_alt = false;
+    for (const std::string &text : media_alt)
+        if (!text.empty())
+            have_alt = true;
+    if (have_alt) {
+        json::Value arr;
+        arr.type = json::Type::Array;
+        for (size_t i = 0; i < media_alt.size(); ++i) {
+            json::Value v;
+            v.type = json::Type::String;
+            v.string = media_alt[i];
+            arr.array.push_back(std::move(v));
+        }
+        root.object["media_alt"] = std::move(arr);
+    }
+    return json::serialize(root);
+}
+
+bool parseCommentMediaAlt(const std::string &extra,
+                          std::vector<std::string> &out,
+                          std::string &error)
+{
+    error.clear();
+    out.clear();
+    if (extra.empty())
+        return true;
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "comment extra metadata must be a JSON object";
+        return false;
+    }
+    const json::Value *arr = root.get("media_alt");
+    if (!arr)
+        return true;
+    if (!arr->isArray()) {
+        error = "comment media_alt must be an array";
+        return false;
+    }
+    if (arr->array.size() > kMaxCommentMediaRefs) {
+        error = "comment media_alt has too many entries";
+        return false;
+    }
+    for (const json::Value &v : arr->array) {
+        if (!v.isString()) {
+            error = "comment media_alt entries must be strings";
+            return false;
+        }
+        out.push_back(v.string);
+    }
+    return true;
+}
+
+bool parseCommentRetractExtra(const std::string &extra,
+                              std::string &target_id, std::string &reason,
+                              std::string &error)
+{
+    error.clear();
+    target_id.clear();
+    reason.clear();
+    json::Value root;
+    if (!json::parse(extra, root) || !root.isObject()) {
+        error = "comment retraction requires JSON extra metadata";
+        return false;
+    }
+    target_id = root.getString("target_id", "");
+    reason = root.getString("reason", "");
+    if (!isHex(target_id, 64)) {
+        error = "comment retraction target_id must be 64 hex";
+        return false;
+    }
+    if (reason.size() > kMaxCommentRetractReasonBytes) {
+        error = "comment retraction reason is too large";
+        return false;
+    }
+    if (hasUnsafeCommentTextBytes(reason)) {
+        error = "comment retraction reason contains control characters";
+        return false;
+    }
+    return true;
 }
 
 std::string postActivityPayload(const PostActivity &a)
@@ -150,7 +282,8 @@ bool preparePostActivity(PostActivity &a, std::string &signing_bytes,
     error.clear();
     signing_bytes.clear();
     a.version = 1;
-    if (a.kind != "comment" && a.kind != "reaction" && a.kind != "assessment") {
+    if (a.kind != "comment" && a.kind != "comment_retract" &&
+        a.kind != "reaction" && a.kind != "assessment") {
         error = "unsupported post activity kind";
         return false;
     }
@@ -184,6 +317,16 @@ bool preparePostActivity(PostActivity &a, std::string &signing_bytes,
         if (!validateCommentLimits(a.text, a.media, error))
             return false;
         if (!peer::validateCommentProofsExtra(a.extra, error))
+            return false;
+        if (!validateCommentAltExtra(a.extra, a.media.size(), error))
+            return false;
+    } else if (a.kind == "comment_retract") {
+        if (!a.text.empty() || !a.media.empty() || !a.parent_id.empty()) {
+            error = "comment retraction cannot carry comment content";
+            return false;
+        }
+        std::string target_id, reason;
+        if (!parseCommentRetractExtra(a.extra, target_id, reason, error))
             return false;
     } else {
         if (!validateReactionExtra(a.extra, a.kind, error))
@@ -324,8 +467,19 @@ bool parsePostActivityJson(const std::string &raw, PostActivity &out,
     }
     if (!validateMedia(a.media, error))
         return false;
-    if (a.kind == "comment" && !validateCommentLimits(a.text, a.media, error))
-        return false;
+    if (a.kind == "comment") {
+        if (!validateCommentLimits(a.text, a.media, error) ||
+            !validateCommentAltExtra(a.extra, a.media.size(), error))
+            return false;
+    } else if (a.kind == "comment_retract") {
+        if (!a.text.empty() || !a.media.empty() || !a.parent_id.empty()) {
+            error = "comment retraction cannot carry comment content";
+            return false;
+        }
+        std::string target_id, reason;
+        if (!parseCommentRetractExtra(a.extra, target_id, reason, error))
+            return false;
+    }
     if (a.id != computePostActivityId(a)) {
         error = "post activity id does not match canonical payload";
         return false;
@@ -339,8 +493,8 @@ bool verifyPostActivity(const PostActivity &a, uint64_t now,
 {
     error.clear();
     if (a.version != 1 ||
-        (a.kind != "comment" && a.kind != "reaction" &&
-         a.kind != "assessment")) {
+        (a.kind != "comment" && a.kind != "comment_retract" &&
+         a.kind != "reaction" && a.kind != "assessment")) {
         error = "post activity is malformed";
         return false;
     }
@@ -360,7 +514,16 @@ bool verifyPostActivity(const PostActivity &a, uint64_t now,
             error = "comment requires text or media";
             return false;
         }
-        if (!validateCommentLimits(a.text, a.media, error))
+        if (!validateCommentLimits(a.text, a.media, error) ||
+            !validateCommentAltExtra(a.extra, a.media.size(), error))
+            return false;
+    } else if (a.kind == "comment_retract") {
+        if (!a.text.empty() || !a.media.empty() || !a.parent_id.empty()) {
+            error = "comment retraction cannot carry comment content";
+            return false;
+        }
+        std::string target_id, reason;
+        if (!parseCommentRetractExtra(a.extra, target_id, reason, error))
             return false;
     } else {
         if (!validateReactionExtra(a.extra, a.kind, error))

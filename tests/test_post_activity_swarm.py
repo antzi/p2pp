@@ -239,6 +239,13 @@ def main() -> int:
               "assessment" not in feed_kinds,
               "post activity never appears in author catalog feeds")
 
+        status, bad_retract = alice.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": comment_id,
+            "reason": "not mine",
+        })
+        check(status == 400 and "author" in bad_retract.get("error", "").lower(),
+              "non-author cannot retract another commenter's signed comment")
+
         status, peer = alice.get("/api/catalog/peer-review?post_id=" + post_id)
         trust_counts = (peer.get("counts") or {}).get("trust", {})
         check(status == 200 and trust_counts.get("raw") == 1 and

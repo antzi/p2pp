@@ -16,6 +16,9 @@ struct ContentFileSource {
     std::string source_path; /* local file on disk */
     std::string mime;
     std::string kind;
+    /* Internal daemon-created sanitized sources under the data directory are
+       allowed only when the server explicitly marks them. */
+    bool allow_internal_data_source = false;
 };
 
 struct CollectionContent {

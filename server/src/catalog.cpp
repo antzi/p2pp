@@ -704,7 +704,8 @@ bool Node::publishCatalogComment(
     const std::string &post_id, const std::string &parent_id,
     const std::string &text,
     const std::vector<cat::FeedMediaRef> &media,
-    std::string &response_json, std::string &error)
+    std::string &response_json, std::string &error,
+    const std::vector<std::string> &media_alt)
 {
     error.clear();
     const std::string pid = lower(post_id);
@@ -729,6 +730,16 @@ bool Node::publishCatalogComment(
     if (media.size() > cat::kMaxCommentMediaRefs) {
         error = "comment has too many media attachments";
         return false;
+    }
+    if (media_alt.size() > media.size()) {
+        error = "comment media_alt has more entries than attachments";
+        return false;
+    }
+    for (const std::string &alt : media_alt) {
+        if (alt.size() > cat::kMaxCommentMediaAltBytes) {
+            error = "comment attachment alt text is too large";
+            return false;
+        }
     }
     if (!m_catalog->validateCommentMediaReferences(media, true, error))
         return false;
@@ -755,8 +766,7 @@ bool Node::publishCatalogComment(
     std::vector<std::string> proofs;
     if (!commentProofsForPost(target.author, pmeta, proofs, error))
         return false;
-    std::string comment_extra = "{\"post_id\":" + quote(pid) +
-                               ",\"parent_id\":" + quote(parent) + "}";
+    std::string comment_extra = cat::buildCommentExtra(pid, parent, media_alt);
     if (!proofs.empty()) {
         const std::string merged =
             peeria::peer::mergeCommentProofsExtra(comment_extra, proofs, error);
@@ -786,6 +796,65 @@ bool Node::publishCatalogComment(
     broadcastPostActivity(activity);
     ensurePostMediaRetained(pid, "comment");
     addActivity("catalog", "Published comment " + activity.id.substr(0, 12));
+    return true;
+}
+
+bool Node::retractCatalogComment(const std::string &post_id,
+                                 const std::string &comment_id,
+                                 const std::string &reason,
+                                 std::string &response_json,
+                                 std::string &error)
+{
+    error.clear();
+    const std::string pid = lower(post_id);
+    const std::string cid = lower(comment_id);
+    if (!cat::isHex(pid, 64) || !cat::isHex(cid, 64)) {
+        error = "post_id and comment_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (reason.size() > cat::kMaxCommentRetractReasonBytes) {
+        error = "comment retraction reason is too large";
+        return false;
+    }
+    if (!m_catalog || !m_catalog_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    std::string raw;
+    cat::PostActivity target;
+    if (!m_catalog->getPostActivityRaw(cid, raw, error) ||
+        !cat::parsePostActivityJson(raw, target, error)) {
+        error = "comment not found locally";
+        return false;
+    }
+    if (target.kind != "comment" || target.post_id != pid) {
+        error = "comment retraction target does not match post";
+        return false;
+    }
+    if (lower(target.author) != lower(m_identity_pk_hex)) {
+        error = "only the comment author can retract a comment";
+        return false;
+    }
+    std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
+    cat::PostActivity activity;
+    activity.kind = "comment_retract";
+    activity.post_id = pid;
+    activity.ts = static_cast<uint64_t>(std::time(nullptr));
+    activity.extra = "{\"target_id\":" + quote(cid) +
+                     ",\"reason\":" + quote(reason) + "}";
+    if (!signAndStorePostActivity(activity, error))
+        return false;
+    const std::string activity_raw =
+        trimTrailingNewline(cat::buildPostActivityJson(activity));
+    std::ostringstream out;
+    out << "{\"ok\":true,\"id\":" << quote(activity.id)
+        << ",\"kind\":\"comment_retract\",\"post_id\":" << quote(pid)
+        << ",\"comment_id\":" << quote(cid)
+        << ",\"reason\":" << quote(reason)
+        << ",\"retracted\":true,\"activity\":" << activity_raw << "}\n";
+    response_json = out.str();
+    broadcastPostActivity(activity);
+    addActivity("catalog", "Retracted comment " + cid.substr(0, 12));
     return true;
 }
 
@@ -1283,7 +1352,8 @@ bool Node::publishCatalogCollectionLocal(
     }
     if (!allow_internal_data_source) {
         for (const cat::ContentFileSource &src : sources) {
-            if (isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
+            if (!src.allow_internal_data_source &&
+                isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
                 error = "source path is not allowed: " + src.path;
                 return false;
             }

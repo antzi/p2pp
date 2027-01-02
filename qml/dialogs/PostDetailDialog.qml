@@ -10,6 +10,7 @@ Dialog {
     property string postId: ""
     property var post: ({})
     property string commentDraft: ""
+    property string commentAltText: ""
     property var commentAttachments: []
     property bool commentPickerActive: false
     property bool contactAdded: false
@@ -150,11 +151,13 @@ Dialog {
         }
         if (paths.length > 0 || mediaIhs.length > 0) {
             app.createCommentWithMedia(root.postId, "", root.commentDraft,
-                                       paths, names, mediaIhs);
+                                       paths, names, mediaIhs,
+                                       root.commentAltText.trim());
         } else {
             app.createComment(root.postId, "", root.commentDraft);
         }
         root.commentDraft = "";
+        root.commentAltText = "";
         root.commentAttachments = [];
         detailCommentField.text = "";
         Qt.callLater(root.reload);
@@ -1144,6 +1147,18 @@ Dialog {
                                             font.pixelSize: 9
                                         }
                                         AppButton {
+                                            visible: modelData.self === true
+                                            text: "Delete"
+                                            variant: "ghost"
+                                            small: true
+                                            accessibleName: "Retract comment"
+                                            onClicked: {
+                                                app.retractComment(root.postId,
+                                                                   modelData.id || "");
+                                                Qt.callLater(root.reload);
+                                            }
+                                        }
+                                        AppButton {
                                             visible: !!(root.post && root.post.selfPost)
                                             text: "Hide"
                                             variant: "ghost"
@@ -1204,6 +1219,17 @@ Dialog {
                             color: theme.textMuted
                             font.pixelSize: 9
                             wrapMode: Text.Wrap
+                        }
+                        AppTextField {
+                            visible: root.commentAttachments.length > 0
+                            Layout.fillWidth: true
+                            placeholderText: "Alt text / caption for first attachment (optional)"
+                            accessibleName: "Comment attachment alt text"
+                            text: root.commentAltText
+                            onTextChanged: {
+                                if (root.commentAltText !== text)
+                                    root.commentAltText = text;
+                            }
                         }
                         RowLayout {
                             Layout.fillWidth: true

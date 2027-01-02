@@ -652,6 +652,15 @@ bool CatalogStore::initSchema()
         "  peer_pk TEXT NOT NULL,"
         "  last_seen INTEGER NOT NULL,"
         "  PRIMARY KEY(post_id, peer_pk));"
+        "CREATE TABLE IF NOT EXISTS post_activity_retractions ("
+        "  target_id TEXT PRIMARY KEY,"
+        "  post_id TEXT NOT NULL,"
+        "  author TEXT NOT NULL,"
+        "  retract_id TEXT NOT NULL,"
+        "  ts INTEGER NOT NULL,"
+        "  reason TEXT NOT NULL DEFAULT '');"
+        "CREATE INDEX IF NOT EXISTS idx_post_activity_retractions_post "
+        "  ON post_activity_retractions(post_id);"
         "CREATE TABLE IF NOT EXISTS collections ("
         "  id TEXT PRIMARY KEY,"
         "  author TEXT NOT NULL,"
@@ -1504,11 +1513,107 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
     if (activity.kind == "comment" &&
         !validateCommentMediaReferences(activity.media, false, error))
         return false;
+    std::string retract_target;
+    std::string retract_reason;
+    if (activity.kind == "comment_retract" &&
+        !parseCommentRetractExtra(activity.extra, retract_target, retract_reason,
+                                  error))
+        return false;
     std::lock_guard<std::mutex> lock(m_mutex);
     if (activity.kind == "comment" &&
         !verifyCommentAllowedLocked(m_db, activity.post_id, activity, now,
                                     true, error))
         return false;
+    if (activity.kind == "comment") {
+        /* A previously accepted retraction tombstones any late replay of the
+           original comment (same author only). */
+        Stmt retr;
+        if (!prepare(m_db,
+                     "SELECT author FROM post_activity_retractions "
+                     "WHERE target_id = ?;",
+                     retr, error))
+            return false;
+        bindText(retr.stmt, 1, activity.id);
+        const int rc = sqlite3_step(retr.stmt);
+        if (rc == SQLITE_ROW) {
+            if (colText(retr.stmt, 0) == activity.author) {
+                if (parsed)
+                    *parsed = std::move(activity);
+                return true;
+            }
+        } else if (rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    if (activity.kind == "comment_retract") {
+        Stmt existing;
+        if (!prepare(m_db,
+                     "SELECT author FROM post_activity_retractions "
+                     "WHERE target_id = ?;",
+                     existing, error))
+            return false;
+        bindText(existing.stmt, 1, retract_target);
+        const int erc = sqlite3_step(existing.stmt);
+        if (erc == SQLITE_ROW) {
+            if (colText(existing.stmt, 0) != activity.author) {
+                error = "comment retraction author does not match comment author";
+                return false;
+            }
+            if (parsed)
+                *parsed = std::move(activity);
+            return true;
+        }
+        if (erc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+        Stmt target;
+        if (!prepare(m_db,
+                     "SELECT author, post_id, kind FROM post_activity "
+                     "WHERE id = ?;",
+                     target, error))
+            return false;
+        bindText(target.stmt, 1, retract_target);
+        const int trc = sqlite3_step(target.stmt);
+        if (trc == SQLITE_ROW) {
+            if (colText(target.stmt, 2) != "comment" ||
+                colText(target.stmt, 1) != activity.post_id) {
+                error = "comment retraction target does not match post";
+                return false;
+            }
+            if (colText(target.stmt, 0) != activity.author) {
+                error = "only the comment author can retract a comment";
+                return false;
+            }
+            Stmt del_fts;
+            if (!prepare(m_db,
+                         "DELETE FROM post_activity_fts WHERE activity_id = ?;",
+                         del_fts, error))
+                return false;
+            bindText(del_fts.stmt, 1, retract_target);
+            if (sqlite3_step(del_fts.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+            if (target.stmt) {
+                sqlite3_finalize(target.stmt);
+                target.stmt = nullptr;
+            }
+            Stmt del;
+            if (!prepare(m_db, "DELETE FROM post_activity WHERE id = ?;", del,
+                         error))
+                return false;
+            bindText(del.stmt, 1, retract_target);
+            if (sqlite3_step(del.stmt) != SQLITE_DONE) {
+                error = sqlite3_errmsg(m_db);
+                return false;
+            }
+        } else if (trc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
     {
         Stmt exists;
         if (!prepare(m_db, "SELECT raw FROM post_activity WHERE id = ?;",
@@ -1577,6 +1682,25 @@ bool CatalogStore::addPostActivity(const std::string &raw, uint64_t now,
         error = sqlite3_errmsg(m_db);
         return false;
     }
+    if (activity.kind == "comment_retract") {
+        Stmt rins;
+        if (!prepare(m_db,
+                     "INSERT OR REPLACE INTO post_activity_retractions("
+                     "target_id, post_id, author, retract_id, ts, reason) "
+                     "VALUES(?, ?, ?, ?, ?, ?);",
+                     rins, error))
+            return false;
+        bindText(rins.stmt, 1, retract_target);
+        bindText(rins.stmt, 2, activity.post_id);
+        bindText(rins.stmt, 3, activity.author);
+        bindText(rins.stmt, 4, activity.id);
+        sqlite3_bind_int64(rins.stmt, 5, static_cast<sqlite3_int64>(activity.ts));
+        bindText(rins.stmt, 6, retract_reason);
+        if (sqlite3_step(rins.stmt) != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
     inserted = true;
     if (!indexActivityLocked(activity, error))
         return false;
@@ -1596,8 +1720,10 @@ bool CatalogStore::getPostActivityRaw(const std::string &id, std::string &raw,
     }
     std::lock_guard<std::mutex> lock(m_mutex);
     Stmt sel;
-    if (!prepare(m_db, "SELECT raw FROM post_activity WHERE id = ?;", sel,
-                 error))
+    if (!prepare(m_db,
+                 "SELECT raw FROM post_activity WHERE id = ? "
+                 "AND id NOT IN (SELECT target_id FROM post_activity_retractions);",
+                 sel, error))
         return false;
     bindText(sel.stmt, 1, id);
     int rc = sqlite3_step(sel.stmt);
@@ -1631,6 +1757,8 @@ bool CatalogStore::listPostActivity(const std::string &post_id, size_t limit,
     Stmt sel;
     if (!prepare(m_db,
                  "SELECT raw FROM post_activity WHERE post_id = ? "
+                 "AND (kind != 'comment' OR id NOT IN "
+                 "  (SELECT target_id FROM post_activity_retractions)) "
                  "ORDER BY ts ASC, id ASC LIMIT ?;",
                  sel, error))
         return false;

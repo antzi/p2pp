@@ -1652,6 +1652,51 @@ NodeSnapshot Node::snapshot()
     return s;
 }
 
+std::string Node::networkDiagnosticsJson()
+{
+    NodeSnapshot snap = snapshot();
+    p2pp_network_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    bool have_stats = false;
+    const bool synced = callSync([&](p2pp_daemon_t *d) {
+        have_stats = p2pp_daemon_get_network_stats(d, &stats) == 0;
+    }, 10000);
+    std::ostringstream out;
+    out << "{\"ok\":" << (snap.ok ? "true" : "false")
+        << ",\"listen_port\":" << snap.listen_port
+        << ",\"dht_port\":" << snap.dht_port
+        << ",\"utp_enabled\":" << (stats.utp_enabled ? "true" : "false")
+        << ",\"utp_shared_dht\":" << (stats.utp_shared_dht ? "true" : "false")
+        << ",\"dht_read_only\":" << (stats.dht_read_only ? "true" : "false")
+        << ",\"utp_active_links\":" << stats.utp_active_links
+        << ",\"utp_connects\":" << stats.utp_connects
+        << ",\"utp_accepts\":" << stats.utp_accepts
+        << ",\"utp_fallbacks\":" << stats.utp_fallbacks
+        << ",\"holepunch_rendezvous\":" << stats.holepunch_rendezvous
+        << ",\"holepunch_connects\":" << stats.holepunch_connects
+        << ",\"holepunch_errors\":" << stats.holepunch_errors
+        << ",\"peers\":" << snap.peers
+        << ",\"dht\":{\"good\":" << snap.dht_good
+        << ",\"dubious\":" << snap.dht_dubious
+        << ",\"cached\":" << snap.dht_cached
+        << ",\"incoming\":" << snap.dht_incoming << "}"
+        << ",\"cache\":{\"quota_bytes\":" << snap.cache_quota_bytes
+        << ",\"used_bytes\":" << snap.cache_used_bytes
+        << ",\"pinned_count\":" << snap.cache_pinned_count << "}"
+        << ",\"public_url_configured\":"
+        << (!m_cfg.public_url.empty() ? "true" : "false")
+        << ",\"allow_private_relays\":"
+        << (m_cfg.allow_private_relays ? "true" : "false")
+        << ",\"stats_available\":" << (synced && have_stats ? "true" : "false")
+        << "}\n";
+    if (!snap.ok)
+        out.str("");
+    if (!snap.ok) {
+        return std::string();
+    }
+    return out.str();
+}
+
 bool Node::publishProfile(std::string &entry_id, std::string &error)
 {
     entry_id.clear();

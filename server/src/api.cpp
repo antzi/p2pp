@@ -26,6 +26,7 @@
 #include "json.h"
 #include "link_preview.h"
 #include "media.h"
+#include "media_sanitize.h"
 #include "collection.h"
 #include "worker_controller.h"
 #include "web_ui_embedded.h"
@@ -1267,6 +1268,12 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
     if (path == "/api/version" && method == "GET") {
         return jsonResponse(200, "{\"ok\":true,\"version\":" +
                                  quote(PEERIA_VERSION) + "}\n");
+    }
+    if (path == "/api/network/diagnostics" && method == "GET") {
+        const std::string diagnostics = node.networkDiagnosticsJson();
+        if (diagnostics.empty())
+            return jsonError(503, "daemon unavailable");
+        return jsonResponse(200, diagnostics);
     }
     if (path == "/api/version/check" && method == "GET") {
         bool force = false;
@@ -3385,6 +3392,23 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
             return jsonError(400, err);
         return jsonResponse(200, response);
     }
+    if (path == "/api/catalog/comments/retract" && method == "POST") {
+        if (cfg.companion_enabled)
+            return jsonError(403, "companion mode cannot retract catalog comments");
+        Value rbody;
+        std::string rparse_error;
+        if (!parseJsonBody(req, rbody, rparse_error))
+            return jsonError(400, rparse_error);
+        const std::string post_id = rbody.getString("post_id", "");
+        const std::string comment_id = rbody.getString(
+            "comment_id", rbody.getString("activity_id", ""));
+        const std::string reason = rbody.getString("reason", "");
+        std::string response, err;
+        if (!node.retractCatalogComment(post_id, comment_id, reason, response,
+                                        err))
+            return jsonError(400, err);
+        return jsonResponse(200, response);
+    }
     if (path == "/api/catalog/comments" && method == "POST") {
         if (cfg.companion_enabled)
             return jsonError(403, "companion mode cannot publish catalog comments");
@@ -3418,6 +3442,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 media.push_back(std::move(ref));
             }
         }
+        const bool strip_metadata = cbody.getBool("strip_metadata", true);
         if (const Value *pv = cbody.get("media_paths")) {
             if (!pv->isArray())
                 return jsonError(400, "media_paths must be an array");
@@ -3427,7 +3452,19 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 std::string mime;
                 std::string kind;
                 uint64_t size = 0;
+                bool internal_source = false;
             };
+            struct TempSanitized {
+                std::vector<std::string> paths;
+                bool keep = false;
+                ~TempSanitized()
+                {
+                    if (keep)
+                        return;
+                    for (const std::string &p : paths)
+                        ::unlink(p.c_str());
+                }
+            } sanitized;
             std::vector<PendingPath> inputs;
             uint64_t total = 0;
             for (const Value &item : pv->array) {
@@ -3450,15 +3487,54 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 std::error_code ec;
                 if (!std::filesystem::is_regular_file(path, ec))
                     return jsonError(400, "media file not found on server: " + path);
-                const uint64_t size =
+                uint64_t size =
                     static_cast<uint64_t>(std::filesystem::file_size(path, ec));
                 if (ec)
                     return jsonError(400, "cannot read media file: " + path);
                 if (size > peeria::catalog::kMaxCommentMediaFileBytes ||
                     size > peeria::catalog::kMaxCommentMediaTotalBytes - total)
                     return jsonError(400, "comment attachments are too large");
+                const std::string mime = mediaMime(name);
+                const std::string kind = mediaKind(name);
+                bool internal_source = false;
+                if (strip_metadata &&
+                    (mime == "image/jpeg" || mime == "image/jpg" ||
+                     mime == "image/png" || mime == "image/webp")) {
+                    const std::filesystem::path sanitized_dir =
+                        std::filesystem::path(cfg.data_dir) / "sanitized_media";
+                    std::error_code dec;
+                    std::filesystem::create_directories(sanitized_dir, dec);
+                    if (dec)
+                        return jsonError(400, "cannot create sanitized media directory");
+                    std::string tmpl = (sanitized_dir / "comment-XXXXXX").string();
+                    std::vector<char> tmpl_buf(tmpl.begin(), tmpl.end());
+                    tmpl_buf.push_back('\0');
+                    const int fd = mkstemp(tmpl_buf.data());
+                    if (fd < 0)
+                        return jsonError(500, "cannot allocate sanitized media file");
+                    ::close(fd);
+                    const std::string temp_path(tmpl_buf.data());
+                    sanitized.paths.push_back(temp_path);
+                    std::string strip_error;
+                    if (!peeria::catalog::stripImageMetadataFile(
+                            path, mime, temp_path, strip_error))
+                        return jsonError(400, "cannot strip image metadata from " +
+                                                 path + ": " + strip_error);
+                    std::error_code sec;
+                    const uint64_t stripped_size = static_cast<uint64_t>(
+                        std::filesystem::file_size(temp_path, sec));
+                    if (sec)
+                        return jsonError(500, "cannot inspect sanitized image");
+                    if (stripped_size == 0 ||
+                        stripped_size > peeria::catalog::kMaxCommentMediaFileBytes ||
+                        stripped_size > peeria::catalog::kMaxCommentMediaTotalBytes - total)
+                        return jsonError(400, "comment attachments are too large");
+                    path = temp_path;
+                    size = stripped_size;
+                    internal_source = true;
+                }
                 total += size;
-                inputs.push_back({path, name, mediaMime(name), mediaKind(name), size});
+                inputs.push_back({path, name, mime, kind, size, internal_source});
             }
             if (media.size() + inputs.size() >
                 peeria::catalog::kMaxCommentMediaRefs)
@@ -3477,6 +3553,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                     src.source_path = in.path;
                     src.mime = in.mime;
                     src.kind = in.kind;
+                    src.allow_internal_data_source = in.internal_source;
                     sources.push_back(std::move(src));
                 }
                 std::string collection_response, collection_error;
@@ -3485,6 +3562,7 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                                             : std::string("Comment attachments"),
                         sources, collection_response, collection_error))
                     return jsonError(400, collection_error);
+                sanitized.keep = true;
                 Value parsed;
                 if (!peeria::json::parse(collection_response, parsed) ||
                     !parsed.isObject())
@@ -3506,11 +3584,26 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         }
         if (media.size() > peeria::catalog::kMaxCommentMediaRefs)
             return jsonError(400, "too many comment attachments (max 4)");
+        std::vector<std::string> media_alt;
+        if (const Value *av = cbody.get("media_alt")) {
+            if (!av->isArray())
+                return jsonError(400, "media_alt must be an array");
+            for (const Value &item : av->array) {
+                if (!item.isString())
+                    return jsonError(400, "media_alt entries must be strings");
+                if (item.string.size() >
+                    peeria::catalog::kMaxCommentMediaAltBytes)
+                    return jsonError(400, "comment attachment alt text is too large");
+                media_alt.push_back(item.string);
+            }
+        }
+        if (media_alt.size() > media.size())
+            return jsonError(400, "media_alt has more entries than attachments");
         if (text.empty() && media.empty())
             return jsonError(400, "comment text or media is required");
         std::string response, err;
         if (!node.publishCatalogComment(post_id, parent_id, text, media,
-                                        response, err))
+                                        response, err, media_alt))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

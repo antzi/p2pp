@@ -113,7 +113,8 @@ public:
                                             const QString &, const QString &) {}
     Q_INVOKABLE void createCommentWithMedia(const QString &, const QString &,
                                             const QString &, const QStringList &,
-                                            const QStringList &, const QStringList &) {}
+                                            const QStringList &, const QStringList &,
+                                            const QString &) {}
     Q_INVOKABLE QVariantMap localMediaPreview(const QString &path,
                                               const QString &name) const
     {

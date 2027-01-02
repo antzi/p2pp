@@ -449,6 +449,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         </div>
         <div class="kv"><span>Listen port (TCP)</span><b id="stat-listen">6881</b></div>
         <div class="kv"><span>DHT port (UDP)</span><b id="stat-dhtport">6881</b></div>
+        <div class="kv"><span>uTP transport</span><b id="stat-utp">Off</b></div>
+        <div class="kv"><span>uTP connections</span><b id="stat-utp-links">—</b></div>
+        <div class="kv"><span>uTP TCP fallbacks</span><b id="stat-utp-fallbacks">—</b></div>
+        <div class="kv"><span>Holepunch target/connect/error</span><b id="stat-holepunch">—</b></div>
+        <div class="kv"><span>DHT mode</span><b id="stat-dht-mode">Normal</b></div>
+        <div class="kv"><span>Public export URL</span><b id="stat-public-url">Not configured</b></div>
+        <div class="kv"><span>Private relay/fetch URLs</span><b id="stat-private-relays">Blocked</b></div>
         <div class="kv"><span>Uploaded</span><b id="stat-uploaded">0 B</b></div>
         <div class="kv"><span>Backup mode</span><b id="stat-backup">Off</b></div>
       </div>
@@ -464,6 +471,14 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     <div class="card">
       <div class="card-title">Collections</div>
       <div class="hint">Signed catalog collections hosted, cached or pinned by this node. Share new folders from the Catalog tab. Explicit <b>Public torrent</b> export is only available for complete collections referenced by a signed discoverable post by their author; it makes content permanently copyable by standard BitTorrent/WebSeed clients, so never export private or contact-scoped material.</div>
+      <div class="form-row" style="margin-top:10px">
+        <label class="hint" for="public-export-format" style="margin:0">Public export format</label>
+        <select id="public-export-format">
+          <option value="v1">v1 (legacy compatible, default)</option>
+          <option value="hybrid">hybrid (BEP-52 v1+v2)</option>
+          <option value="v2">v2 (BEP-52 SHA-256 only)</option>
+        </select>
+      </div>
       <div class="list" id="catalog-collections-list" style="margin-top:12px"></div>
     </div>
   </section>
@@ -1051,6 +1066,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   let retentionLoaded = false;
   let catalogCollectionsData = null;
   let collectionPublicExportInfo = {};
+  let networkDiagnosticsData = null;
   let liveEventsData = null;
   let liveEventsRenderKey = "";
   let liveRefreshInFlight = false;
@@ -2881,15 +2897,26 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const detail = fmtSize(total) + " · " + (Number(c.file_count) || 0) + " file(s) · " +
         pct + "% · " + present + "/" + blockCount + " blocks";
       const exp = collectionPublicExportInfo[c.id] || null;
+      const expFormat = exp ? String(exp.format || "v1") : "";
+      const selectedMagnet = exp && exp.selected_magnet
+        ? '<div class="mono" id="public-selected-magnet-' + esc(c.id) + '" style="margin-top:4px">' + esc(exp.selected_magnet) + '</div>' +
+          '<button class="btn small" data-copy="public-selected-magnet-' + esc(c.id) + '">Copy selected-file magnet</button>'
+        : '';
       const expHtml = exp
         ? '<div class="item-sub" style="margin-top:8px;padding:8px;border:1px solid var(--border);border-radius:8px">' +
-            '<b>Public BitTorrent/WebSeed export</b> · ' + esc(String(exp.warning || "Public export; copies cannot be recalled.")) +
+            '<b>Public BitTorrent/WebSeed export</b> (' + esc(expFormat) + ') · ' + esc(String(exp.warning || "Public export; copies cannot be recalled.")) +
             '<div class="mono" style="margin-top:4px">WebSeed: ' + esc(exp.webseed_url || "") + '</div>' +
+            (exp.infohash_v1 ? '<div class="mono">v1 infohash: ' + esc(exp.infohash_v1) + '</div>' : '') +
+            (exp.infohash_v2 ? '<div class="mono">v2 infohash: ' + esc(exp.infohash_v2) + '</div>' : '') +
             '<div class="mono" id="public-magnet-' + esc(c.id) + '" style="margin-top:4px">' + esc(exp.magnet || "") + '</div>' +
+            selectedMagnet +
             '<div class="row-between" style="margin-top:6px"><span class="small muted">Infohash: ' + esc(exp.infohash || "") + '</span>' +
             '<span class="item-actions">' +
               '<a class="btn small" href="' + esc(exp.torrent_url || "#") + '" target="_blank" rel="noopener">Download .torrent</a>' +
               '<button class="btn small" data-copy="public-magnet-' + esc(c.id) + '">Copy magnet</button>' +
+              (exp.selected_file_magnets_supported !== false
+                ? '<button class="btn small" data-action="catalog-collection-public-export-magnet" data-id="' + esc(c.id) + '">Selected magnet</button>'
+                : '') +
             '</span></div></div>'
         : '';
       return '<div class="item"><div class="item-col">' +
@@ -2906,6 +2933,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           '<button class="btn small" data-action="catalog-collection-pin" data-id="' +
             esc(c.id) + '" data-pinned="' + (c.pinned ? "1" : "0") + '">' +
             (c.pinned ? "Unpin" : "Pin") + '</button>' +
+          '<button class="btn small ghost" data-action="catalog-collection-public-fetch" data-id="' +
+            esc(c.id) + '">WebSeed fallback</button>' +
           (c.public_exported
             ? '<button class="btn small" data-action="catalog-collection-public-export-info" data-id="' +
                 esc(c.id) + '">Torrent info</button>' +
@@ -3126,13 +3155,19 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         })) && c.author !== selfPk;
         const cname = profileNames[c.author] || peerLabel(c.author);
         const when = c.ts ? new Date(c.ts * 1000).toLocaleString() : "";
+        const ownDelete = c.author === selfPk
+          ? '<div class="form-row" style="margin-top:4px">' +
+            '<button class="btn small ghost" data-action="web-comment-retract" data-post-id="' +
+            esc(e.id || "") + '" data-comment-id="' + esc(c.id || "") +
+            '">Delete</button></div>'
+          : '';
         return '<div class="comment-item' + (isReply ? ' reply' : '') +
           (fromContact ? ' from-contact' : '') + '">' +
           '<div class="meta">' + esc(cname) + (fromContact ? ' · contact' : '') +
           (isReply ? ' · reply' : '') + (when ? ' · ' + esc(when) : '') + '</div>' +
           '<div class="comment-text">' + linkifyText(c.text || "") + '</div>' +
           renderCommentMedia(c, catalogActivityMediaData[postIdKey] || {}) +
-          '</div>';
+          ownDelete + '</div>';
       }).join("") : '<div class="hint" style="margin-top:6px">No comments yet.</div>';
       return '<div class="card"><div class="meta"><span title="' + esc(e.author || "") + '">' +
         esc(author) + '</span>' + addAuthorButton + ' · ' + esc(ts) +
@@ -3157,7 +3192,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         '<div class="form-row" style="margin-top:4px">' +
         '<input id="comment-media-input-' + postId + '" class="mono" list="shared-files" placeholder="Attach shared files (optional): /shared/photo.jpg, …">' +
         '</div>' +
-        '<div class="hint" style="margin-top:4px">Attachments are shared from this node as commenter-owned collections (max 4 files / 25 MiB total; not encrypted).</div>' +
+        '<div class="form-row" style="margin-top:4px">' +
+        '<input id="comment-alt-input-' + postId + '" maxlength="512" placeholder="Alt text / caption for first attachment (optional)">' +
+        '</div>' +
+        '<div class="hint" style="margin-top:4px">Attachments are shared from this node as commenter-owned collections (max 4 files / 25 MiB total; not encrypted). New image attachments have EXIF/XMP metadata stripped by default.</div>' +
         '</div></div>';
     }).join("");
     hydrateLinkPreviews(el);
@@ -3181,11 +3219,18 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         const author = ((c.author || "").substring(0, 12) + "…");
         const isReply = !!(extra.parent_id && extra.parent_id.length);
         const when = c.ts ? new Date(c.ts * 1000).toLocaleString() : "";
+        const selfPkNow = state && state.identity_pk || "";
+        const ownDelete = c.author === selfPkNow
+          ? '<div class="form-row" style="margin-top:4px">' +
+            '<button class="btn small ghost" data-action="web-comment-retract" data-post-id="' +
+            esc(postId) + '" data-comment-id="' + esc(c.id || "") +
+            '">Delete</button></div>'
+          : '';
         return '<div class="comment-item' + (isReply ? ' reply' : '') + '">' +
           '<div class="meta">' + esc(author) + (isReply ? ' · reply' : '') +
           (when ? ' · ' + esc(when) : '') + '</div>' +
           '<div class="comment-text">' + linkifyText(c.text || "") + '</div>' +
-          renderCommentMedia(c, mediaInfo) + '</div>';
+          renderCommentMedia(c, mediaInfo) + ownDelete + '</div>';
       }).join("");
     } catch (e) { /* ignore */ }
   }
@@ -3235,6 +3280,33 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     $("net-dot").className = "dot" + (online ? " green" : "");
     $("dht-good").textContent = net.dht_good || 0;
     $("peers").textContent = net.peers || 0;
+  }
+
+  function renderNetworkDiagnostics() {
+    const d = networkDiagnosticsData;
+    if (!d) return;
+    const set = function (id, value) {
+      const el = $(id);
+      if (el) el.textContent = value;
+    };
+    set("stat-utp", d.utp_enabled
+        ? (d.utp_shared_dht ? "On (shared DHT/UDP)" : "On (dedicated UDP)")
+        : "Off");
+    set("stat-utp-links", String(d.utp_active_links || 0) + " active · " +
+        String(d.utp_connects || 0) + " out · " + String(d.utp_accepts || 0) + " in");
+    set("stat-utp-fallbacks", String(d.utp_fallbacks || 0));
+    set("stat-holepunch", String(d.holepunch_rendezvous || 0) + " / " +
+        String(d.holepunch_connects || 0) + " / " + String(d.holepunch_errors || 0));
+    set("stat-dht-mode", d.dht_read_only ? "Read-only" : "Normal");
+    set("stat-public-url", d.public_url_configured ? "Configured" : "Not configured");
+    set("stat-private-relays", d.allow_private_relays ? "Allowed" : "Blocked");
+  }
+
+  async function refreshNetworkDiagnostics() {
+    try {
+      networkDiagnosticsData = await apiFetch("/api/network/diagnostics");
+      renderNetworkDiagnostics();
+    } catch (e) { /* diagnostics are optional */ }
   }
 
   function renderOverview() {
@@ -3474,7 +3546,12 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
 
   function commentMediaItems(c, mediaInfo) {
     const list = (c && c.media) || [];
-    return list.map(function (m) {
+    let alts = [];
+    try {
+      const extra = JSON.parse((c && c.extra) || "{}") || {};
+      if (Array.isArray(extra.media_alt)) alts = extra.media_alt;
+    } catch (_) { alts = []; }
+    return list.map(function (m, index) {
       const key = String(m.collection || "") + ":" + String(m.path || "");
       const info = (mediaInfo && mediaInfo[key]) || {};
       const out = {};
@@ -3484,6 +3561,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       if (info.kind) out.kind = info.kind;
       out.available = !!info.available;
       out.progress = Number(info.progress || 0);
+      if (typeof alts[index] === "string" && alts[index].trim())
+        out.altText = alts[index].trim();
       return out;
     });
   }
@@ -3493,27 +3572,31 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (!list.length) return "";
     const cards = list.map(function (m) {
       const name = m.name || m.path || "attachment";
+      const altText = m.altText || "";
+      const caption = altText
+        ? '<div class="hint" style="margin:4px 0 0">' + esc(altText) + '</div>'
+        : '';
       const active = commentMimeIsActive(m.mime);
       const kind = active ? "file" : (m.kind || "file");
       const url = mediaUrlFor(m);
       if (m.available) {
         if (kind === "image") {
           return '<div class="media-tile"><img src="' + esc(url) + '" alt="' +
-            esc(name) + '" loading="lazy" data-action="zoom-image" data-src="' +
-            esc(url) + '" data-name="' + esc(name) + '"></div>';
+            esc(altText || name) + '" loading="lazy" data-action="zoom-image" data-src="' +
+            esc(url) + '" data-name="' + esc(name) + '">' + caption + '</div>';
         }
         if (kind === "video") {
           return '<div class="media-tile"><video class="post-video" controls preload="metadata" src="' +
-            esc(url) + '"></video></div>';
+            esc(url) + '" aria-label="' + esc(altText || name) + '"></video>' + caption + '</div>';
         }
         if (kind === "audio") {
           return '<div class="media-tile"><div style="padding:8px"><div class="item-sub">' +
             esc(name) + '</div><audio controls preload="metadata" src="' + esc(url) +
-            '"></audio></div></div>';
+            '"></audio>' + caption + '</div></div>';
         }
         return '<div class="media-tile media-file"><div><div class="item-title">' +
           esc(name) + '</div><div class="item-sub">' + esc(fmtSize(m.size)) +
-          '</div></div><a class="btn small" href="' + esc(url) +
+          '</div></div>' + caption + '<a class="btn small" href="' + esc(url) +
           '" download="' + esc(name) + '">Download</a></div>';
       }
       const pct = Math.max(0, Math.min(100, Math.round((Number(m.progress) || 0) * 100)));
@@ -3526,7 +3609,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       return '<div class="media-tile media-file"><div><div class="item-title">' +
         esc(name) + '</div><div class="item-sub">' + esc(fmtSize(m.size)) +
         (pct > 0 ? ' · ' + pct + '%' : '') +
-        '</div></div>' + button + '</div>';
+        '</div></div>' + caption + button + '</div>';
     }).join("");
     return '<div class="comment-media">' + cards + '</div>';
   }
@@ -4863,6 +4946,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const data = await apiFetch("/api/state");
       state = data;
       renderAll();
+      refreshNetworkDiagnostics();
       refreshCatalog();
       refreshLiveEvents();
       refreshAiConfig();
@@ -4997,6 +5081,15 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         }
         moderation += '</div>';
       }
+      const ownDelete = c.author === (state && state.identity_pk)
+        ? '<button class="btn small ghost" data-action="web-comment-retract" data-post-id="' +
+          esc(postId) + '" data-comment-id="' + esc(c.id || "") + '">Delete</button>'
+        : '';
+      if (ownDelete) {
+        moderation = moderation
+          ? moderation.replace('</div>', ownDelete + '</div>')
+          : '<div class="form-row" style="margin-top:4px">' + ownDelete + '</div>';
+      }
       return '<div class="comment-item"><div class="meta">' +
         esc(peerLabel(c.author)) + '</div><div class="comment-text">' +
         linkifyText(c.text || "") + '</div>' +
@@ -5052,6 +5145,22 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       } else if (kind === "collection") {
         setTab("transfers");
       }
+    } else if (action === "web-comment-retract") {
+      const postId = el.getAttribute("data-post-id") || "";
+      const commentId = el.getAttribute("data-comment-id") || "";
+      if (!postId || !commentId) return;
+      if (!confirm("Delete this comment and its attachment references? Peers that already downloaded copies may retain them.")) return;
+      try {
+        await postJson("/api/catalog/comments/retract", {
+          post_id: postId, comment_id: commentId
+        });
+        showToast("Comment retracted");
+        await refreshCatalog();
+        if ($("web-post-detail") && !$("web-post-detail").classList.contains("hidden"))
+          await openWebPostDetail(postId);
+        else if ($("comments-" + postId))
+          await loadCommentsForPost(postId);
+      } catch (e) { showToast(e.message || "Comment retraction failed", true); }
     } else if (action === "web-mod-hide") {
       const postId = el.getAttribute("data-post-id") || "";
       const activityId = el.getAttribute("data-activity-id") || "";
@@ -5675,11 +5784,13 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const postId = el.getAttribute("data-post-id") || "";
       const input = $("comment-input-" + postId);
       const mediaInput = $("comment-media-input-" + postId);
+      const altInput = $("comment-alt-input-" + postId);
       const text = input ? input.value.trim() : "";
       const mediaPaths = mediaInput
         ? mediaInput.value.split(/[,\n]/).map(function (s) { return s.trim(); })
             .filter(function (s) { return s.length > 0; })
         : [];
+      const altText = altInput ? altInput.value.trim() : "";
       if (!postId || (!text && mediaPaths.length === 0)) {
         showToast("Write a comment or attach a file first", true);
         return;
@@ -5689,12 +5800,16 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
         return;
       }
       try {
-        await postJson("/api/catalog/comments", {
+        const commentBody = {
           post_id: postId, text: text,
           media_paths: mediaPaths.map(function (p) { return { path: p }; })
-        });
+        };
+        if (altText && mediaPaths.length > 0)
+          commentBody.media_alt = [altText];
+        await postJson("/api/catalog/comments", commentBody);
         if (input) input.value = "";
         if (mediaInput) mediaInput.value = "";
+        if (altInput) altInput.value = "";
         showToast("Comment published");
         await refreshCatalog();
       } catch (e) { showToast(e.message || "Comment failed", true); }
@@ -5756,20 +5871,59 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     } else if (action === "catalog-collection-public-export") {
       const id = el.getAttribute("data-id") || "";
       if (!id) return;
-      if (!confirm("Export this collection publicly to standard BitTorrent/WebSeed?\n\nOnly continue for content intended for unrestricted public distribution. Legacy BitTorrent/WebSeed clients can copy, seed and mirror it; stopping the export later cannot recall existing copies. Private, comment-attachment, message and non-discoverable content is rejected by the Node.")) return;
+      const formatEl = $("public-export-format");
+      const format = formatEl ? formatEl.value : "v1";
+      if (!confirm("Export this collection publicly as a " + format + " torrent to standard BitTorrent/WebSeed?\n\nOnly continue for content intended for unrestricted public distribution. Legacy BitTorrent/WebSeed clients can copy, seed and mirror it; stopping the export later cannot recall existing copies. Private, comment-attachment, message and non-discoverable content is rejected by the Node.")) return;
       try {
-        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export", { confirm_public: true });
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export", { confirm_public: true, format: format });
         collectionPublicExportInfo[id] = res;
-        showToast("Public torrent export created");
+        showToast("Public " + format + " torrent export created");
         await refreshCatalog();
         renderCatalogCollections();
       } catch (e) { showToast(e.message || "Public export failed", true); }
+    } else if (action === "catalog-collection-public-export-magnet") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id) return;
+      try {
+        const detail = await apiFetch("/api/catalog/collections/" + encodeURIComponent(id));
+        const files = ((detail.collection && detail.collection.files) || [])
+          .map(function (f) { return f.path; }).filter(Boolean);
+        const suggested = files.length ? files.join(", ") : "";
+        const input = prompt("Selected-file magnet (BEP-53 so=) paths, comma-separated:\n" +
+          (files.length ? "Available: " + files.join(", ") : ""), suggested);
+        if (input === null) return;
+        const wanted = input.split(",").map(function (s) { return s.trim(); })
+          .filter(function (s) { return s.length > 0; });
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export/magnet", { files: wanted });
+        collectionPublicExportInfo[id] = Object.assign({}, collectionPublicExportInfo[id] || {}, { selected_magnet: res.magnet, selected_indices: res.indices });
+        showToast("Selected-file magnet created");
+        renderCatalogCollections();
+      } catch (e) { showToast(e.message || "Selected-file magnet failed", true); }
+    } else if (action === "catalog-collection-public-fetch") {
+      const id = el.getAttribute("data-id") || "";
+      if (!id) return;
+      if (!confirm("Fetch missing blocks for this public collection from an explicit WebSeed or legacy torrent URL? Every block is verified against the signed collection manifest before storing.")) return;
+      const source = prompt("WebSeed root URL (ending in /) or .torrent URL:", "");
+      if (!source) return;
+      const filesPrompt = prompt("Optional comma-separated collection file paths (leave blank for all files):", "");
+      if (filesPrompt === null) return;
+      const files = filesPrompt.split(",").map(function (s) { return s.trim(); })
+        .filter(function (s) { return s.length > 0; });
+      const body = { files: files };
+      if (/\.torrent(\?|$)/i.test(source.trim())) body.torrent_url = source.trim();
+      else body.webseed = source.trim();
+      try {
+        const res = await postJson("/api/catalog/collections/" + encodeURIComponent(id) + "/public-fetch", body);
+        showToast("Public fallback fetched " + String(res.fetched_blocks || 0) +
+                  " block(s), verified against the signed manifest");
+        await refreshCatalog();
+      } catch (e) { showToast(e.message || "Public fallback fetch failed", true); }
     } else if (action === "catalog-collection-public-export-info") {
       const id = el.getAttribute("data-id") || "";
       if (!id) return;
       try {
         const res = await apiFetch("/api/catalog/collections/" + encodeURIComponent(id) + "/public-export");
-        collectionPublicExportInfo[id] = res;
+        collectionPublicExportInfo[id] = Object.assign({}, collectionPublicExportInfo[id] || {}, res);
         renderCatalogCollections();
       } catch (e) { showToast(e.message || "Torrent info failed", true); }
     } else if (action === "catalog-collection-public-export-remove") {

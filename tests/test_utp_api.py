@@ -68,6 +68,14 @@ def main() -> int:
                    timeout=15, description="uTP shared sockets enabled")
         check("DHT initialized" in node_log(a),
               "uTP shares the DHT UDP socket when ports match")
+        status, diag = a.api("GET", "/api/network/diagnostics")
+        check(status == 200 and diag.get("ok") and diag.get("utp_enabled") is True and
+              diag.get("utp_shared_dht") is True and
+              diag.get("listen_port") == a.tcp and
+              diag.get("dht_port") == a.tcp and
+              isinstance(diag.get("dht"), dict) and
+              isinstance(diag.get("cache"), dict),
+              "network diagnostics API reports shared uTP/DHT transport state")
 
         apk, bpk = connect(a, b)
         wait_until(lambda: peers(a) >= 1 and peers(b) >= 1,
@@ -122,6 +130,14 @@ def main() -> int:
             "GET", f"/api/catalog/collections/{cid}/files/media/utp-media.bin")
         check(status == 200 and body == data,
               "catalog data transfers intact over shared-socket uTP transport")
+        status, diag_a = a.api("GET", "/api/network/diagnostics")
+        status2, diag_b = b.api("GET", "/api/network/diagnostics")
+        check(status == 200 and status2 == 200 and
+              int(diag_a.get("utp_connects", 0)) >= 1 and
+              int(diag_b.get("utp_accepts", 0)) >= 1 and
+              int(diag_a.get("utp_active_links", 0)) >= 1 and
+              diag_a.get("stats_available") is True,
+              "network diagnostics expose uTP connection counters")
     finally:
         a.stop()
         b.stop()
@@ -145,6 +161,10 @@ def main() -> int:
                    timeout=25, description="uTP fallback to TCP")
         check("uTP connected to" not in node_log(c),
               "initiator falls back to TCP when remote uTP times out")
+        status, fb_diag = c.api("GET", "/api/network/diagnostics")
+        check(status == 200 and int(fb_diag.get("utp_fallbacks", 0)) >= 1 and
+              fb_diag.get("utp_enabled") is True,
+              "network diagnostics count TCP fallback attempts")
         wait_until(lambda: "peer ext handshake:" in node_log(c) and
                    "holepunch=0" in node_log(c),
                    timeout=10, description="remote omitted holepunch extension")
@@ -209,6 +229,13 @@ def main() -> int:
                     "holepunch connect to" in node_log(h_c)),
                    timeout=10, description="holepunch connect messages")
         check(True, "BEP-55 holepunch creates a direct uTP connection via relay")
+        status, relay_diag = h_b.api("GET", "/api/network/diagnostics")
+        status_a, a_diag = h_a.api("GET", "/api/network/diagnostics")
+        check(status == 200 and status_a == 200 and
+              int(relay_diag.get("holepunch_rendezvous", 0)) >= 1 and
+              int(a_diag.get("holepunch_connects", 0)) +
+              int(a_diag.get("holepunch_errors", 0)) >= 1,
+              "network diagnostics expose holepunch counters")
 
         status, res = h_a.api("POST", "/api/peers/holepunch", {
             "relay": "00" * 32, "host": "127.0.0.1", "port": h_c.tcp})

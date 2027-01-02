@@ -325,6 +325,31 @@ def main() -> int:
           "commentMimeIsActive" in web_ui and
           "Load attachment" in web_ui,
           "Node Web UI renders comment attachments manually and posts bounded media_paths")
+    check("media_alt" in web_ui and "comment-alt-input-" in web_ui and
+          "altText" in web_ui and
+          "web-comment-retract" in web_ui and
+          "/api/catalog/comments/retract" in web_ui and
+          "comment-alt-input-" in web_ui,
+          "Node Web UI supports comment alt text, metadata stripping notice and retraction")
+    check("app.retractComment(" in feed and
+          "app.retractComment(" in detail and
+          "app.retractComment(" in thread and
+          "retractComment" in app_h and
+          "void AppController::retractComment(" in app_cpp and
+          "publishCommentRetract" in app_cpp and
+          "altText" in app_cpp and
+          "altText" in comment_grid and
+          "media_sanitize.h" in app_cpp and
+          "stripImageMetadataFile" in app_cpp,
+          "desktop/Android comment retraction, alt text display and image metadata stripping are wired")
+    check("public-export-format" in web_ui and
+          "catalog-collection-public-export-magnet" in web_ui and
+          "catalog-collection-public-fetch" in web_ui and
+          "infohash_v1" in web_ui and "infohash_v2" in web_ui and
+          "refreshNetworkDiagnostics" in web_ui and
+          "/api/network/diagnostics" in web_ui and
+          "stat-utp-links" in web_ui and "stat-holepunch" in web_ui,
+          "Node Web UI exposes public export formats/magnets/fallback and network diagnostics")
     print("test_feed_compact_gallery: all checks passed")
     return 0
 

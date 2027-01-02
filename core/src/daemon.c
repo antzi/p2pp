@@ -160,6 +160,12 @@ struct p2pp_daemon {
     unsigned utp_rate_count;
     time_t holepunch_rate_window;
     unsigned holepunch_rate_count;
+    uint64_t net_utp_connects;
+    uint64_t net_utp_accepts;
+    uint64_t net_utp_fallbacks;
+    uint64_t net_holepunch_rendezvous;
+    uint64_t net_holepunch_connects;
+    uint64_t net_holepunch_errors;
     p2pp_utp_link_t *utp_links;
 
     uint8_t node_id[20];
@@ -1831,8 +1837,11 @@ static void daemon_utp_on_accept(void *userdata, p2pp_utp_conn_t *conn)
     memcpy(link->peer_ip, ip, (size_t)ip_len);
     link->peer_ip_len = ip_len;
     link->peer_port = port;
-    if (!daemon_utp_attach_peer(d, link, 1))
+    if (daemon_utp_attach_peer(d, link, 1)) {
+        d->net_utp_accepts++;
+    } else {
         daemon_utp_abort_link(link);
+    }
 }
 
 static void daemon_utp_on_connect(void *userdata, p2pp_utp_conn_t *conn)
@@ -1842,7 +1851,9 @@ static void daemon_utp_on_connect(void *userdata, p2pp_utp_conn_t *conn)
     if (!d || !link || link->closing)
         return;
     if (!link->peer_attached && link->outgoing) {
-        if (!daemon_utp_attach_peer(d, link, 0)) {
+        if (daemon_utp_attach_peer(d, link, 0)) {
+            d->net_utp_connects++;
+        } else {
             link->need_fallback = 1;
         }
     }
@@ -1945,6 +1956,7 @@ static void daemon_utp_sweep(p2pp_daemon_t *d)
                 P2PP_INFO("uTP connect to peer failed/timed out; falling back to TCP");
                 link->outgoing = 0;
                 link->need_fallback = 0;
+                d->net_utp_fallbacks++;
                 daemon_connect_ip_ex(d, link->peer_ip, link->peer_ip_len,
                                      link->peer_port, link->infohash, 0);
                 daemon_utp_abort_link(link);
@@ -1957,6 +1969,7 @@ static void daemon_utp_sweep(p2pp_daemon_t *d)
                 link->outgoing = 0;
                 link->need_fallback = 0;
                 P2PP_INFO("uTP connection failed; falling back to TCP");
+                d->net_utp_fallbacks++;
                 daemon_connect_ip_ex(d, link->peer_ip, link->peer_ip_len,
                                      link->peer_port, link->infohash, 0);
                 daemon_utp_abort_link(link);
@@ -2565,7 +2578,9 @@ static void daemon_handle_holepunch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                         (uint32_t)buf[2 + ip_len + 5];
 
     if (msg_type == 0x00) { /* rendezvous */
+        d->net_holepunch_rendezvous++;
         if (daemon_local_endpoint_matches(d, ip, ip_len, port)) {
+            d->net_holepunch_errors++;
             daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 4);
             return;
         }
@@ -2580,10 +2595,12 @@ static void daemon_handle_holepunch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
             }
         }
         if (!target) {
+            d->net_holepunch_errors++;
             daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 2);
             return;
         }
         if (target->ut_holepunch_id <= 0) {
+            d->net_holepunch_errors++;
             daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 3);
             return;
         }
@@ -2593,6 +2610,7 @@ static void daemon_handle_holepunch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
         if (peer->remote_ip_len != 4 && peer->remote_ip_len != 16)
             return;
         if (sender_port == 0) {
+            d->net_holepunch_errors++;
             daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 1);
             return;
         }
@@ -2621,14 +2639,18 @@ static void daemon_handle_holepunch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
             return;
         if (daemon_utp_start_connect(d, ip, ip_len, port,
                                      peer->infohash) == 0) {
+            d->net_holepunch_connects++;
             char ipstr[INET6_ADDRSTRLEN];
             if (p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr)) == 0)
                 P2PP_INFO("holepunch connect to %s:%u", ipstr,
                           (unsigned)port);
+        } else {
+            d->net_holepunch_errors++;
         }
         return;
     }
     if (msg_type == 0x02) { /* error */
+        d->net_holepunch_errors++;
         char ipstr[INET6_ADDRSTRLEN] = {0};
         p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr));
         P2PP_WARN("holepunch rendezvous error %u for %s:%u",
@@ -5671,6 +5693,31 @@ int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled)
         mse_init(&d->mse_state);
         mse_generate_keypair(&d->mse_state);
     }
+    return 0;
+}
+
+int p2pp_daemon_get_network_stats(const p2pp_daemon_t *d,
+                                  p2pp_network_stats_t *out)
+{
+    if (!d || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->utp_enabled = d->utp_ctx != NULL;
+    out->utp_shared_dht = d->utp_shared_dht;
+    out->dht_read_only = d->config.dht_read_only;
+    out->listen_port = d->config.listen_port;
+    out->dht_port = d->config.dht_port;
+    uint32_t active = 0;
+    for (const p2pp_utp_link_t *l = d->utp_links; l; l = l->next)
+        if (!l->closing)
+            active++;
+    out->utp_active_links = active;
+    out->utp_connects = d->net_utp_connects;
+    out->utp_accepts = d->net_utp_accepts;
+    out->utp_fallbacks = d->net_utp_fallbacks;
+    out->holepunch_rendezvous = d->net_holepunch_rendezvous;
+    out->holepunch_connects = d->net_holepunch_connects;
+    out->holepunch_errors = d->net_holepunch_errors;
     return 0;
 }
 

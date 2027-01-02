@@ -816,7 +816,7 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
 - Version markers bumped to 0.10.0 / Android versionCode 10000; CHANGELOG,
   Flatpak/Fastlane/F-Droid metadata, README/scripts and EN/BG website news
   updated. Phase 3 comment retraction/tombstone and metadata-strip/alt-text
-  polish remain follow-ups.
+  polish are implemented in 0.15.0.
 
 ### Release 0.11.0 (2027-01-01)
 
@@ -868,6 +868,25 @@ Detailed formats, verification rules, threat notes and rollout are in [IDENTITY.
   `test_collection_torrent`, `test_public_export_api`, `test_bep_interop` and
   docs. Guardrails unchanged: public-only legacy BitTorrent/WebSeed, signed
   manifest authoritative, no private/contact content in public swarms.
+
+### Release 0.15.0 (2027-01-02)
+
+- **Comment attachments Phase 3:** signed author-only `comment_retract`
+  tombstones (`POST /api/catalog/comments/retract`) remove local comments/FTS
+  and attachment refs and sync retractions to post-swarm peers and delegated
+  devices; optional `media_alt` alt text/captions are signed in comment extra
+  metadata with Node Web UI/desktop/Android composer and viewer support; new
+  image comment attachments strip JPEG EXIF/XMP/IPTC/comments, PNG text/EXIF
+  chunks and WebP EXIF/XMP chunks by default (Node `strip_metadata:false` opt
+  out; desktop/Android local uploads persist sanitized sources under
+  `<data>/sanitized_media/`). Added `test_media_sanitize`; expanded comment
+  unit/workflow/static tests and `COMMENT_ATTACHMENTS.md`.
+- **Node Web UI + diagnostics:** Collections card exposes v1/hybrid/v2 public
+  export format selection, BEP-53 selected-file magnet generation and explicit
+  WebSeed/torrent fallback fetch; `GET /api/network/diagnostics` reports uTP
+  connect/accept/fallback and BEP-55 holepunch counters plus DHT/cache/policy
+  state, rendered in the Network & storage card. Extended `test_utp_api` with
+  diagnostics assertions.
 
 ## Known Remaining Work
 
@@ -980,6 +999,7 @@ Polish:
 | `test_core_thread_catalog` | Daemon-thread catalog publish + loopback media stream server token auth, HEAD/full/suffix/Range/416 and traversal checks | ✅ |
 | `test_multi_peer_endorsements` | Phase 7.6 M4 `endorse` scenario: multi-claim endorsement propagation, graph-relative trusted count/unendorsed warnings, endorser root rotation survival + contact witness co-signing, untrusted/Sybil forwarded endorsement excluded from trusted count, non-endorser withdrawal rejected, withdrawal under rotated chain, delegated device-signed endorsement with embedded cert/chain proof, device without `endorse` capability rejected, Web UI endorsement/warning surface (also `mailbox` covers sealed companion mailbox endorsement relay) | ✅ |
 | `test_bep40` | BEP-40 canonical peer priority IPv4/IPv6 mask CRC32C vectors and invalid-argument handling | ✅ |
+| `test_media_sanitize` | JPEG/PNG/WebP metadata stripping (EXIF/XMP/IPTC/text/comments, WebP RIFF/VP8X updates) and invalid/unsupported inputs | ✅ |
 | `test_collection_torrent` | Deterministic public collection v1/v2/hybrid torrent mapping (BEP-47 padding, BEP-52 file tree/piece layers, v1/v2 infohashes), SHA-1/SHA-256 verification against signed manifest, magnets, BEP-53 selected-file `so=` indices and unsafe/invalid rejection | ✅ |
 | `test_public_export_api` | Node explicit public collection export guards (confirm flag, public_url, discoverable author post, comment-attachment rejection), v1/v2/hybrid format switching, tokenless torrent/WebSeed Range/HEAD serving, selected-file magnet endpoint (padding indices, v2-only rejection), restart persistence/regeneration, removal and Web UI controls | ✅ |
 | `test_public_fallback_api` | Explicit public-only WebSeed/torrent_url/local-export fallback fetch, signed discoverable author eligibility, SSRF/private opt-in guard, tampered-block rejection without storage, idempotency and verified file serving | ✅ |

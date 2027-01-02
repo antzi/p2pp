@@ -17,6 +17,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import urllib.request
 from test_recovery_workflow import Node, wait_until
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,6 +28,13 @@ def check(condition, message):
     if not condition:
         raise SystemExit(f"FAIL: {message}")
     print(f"  ok: {message}")
+
+
+def raw_get(node, path):
+    req = urllib.request.Request(node.base + path,
+                                 headers={"X-Peeria-Token": node.token})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        return resp.status, resp.read()
 
 
 def main() -> int:
@@ -198,7 +206,11 @@ def main() -> int:
               "comment rejects attachment metadata that does not match the collection")
 
         path_asset = root / "comment-path.jpg"
-        path_asset.write_bytes(bytes(range(256)) * 64)
+        path_asset.write_bytes(
+            b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+            b"\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+            b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00"
+            b"\x11\x22\x33\xff\xd9")
         status, path_comment = primary.post("/api/catalog/comments", {
             "post_id": post_id, "text": "shared file attachment",
             "media_paths": [str(path_asset)],
@@ -214,6 +226,121 @@ def main() -> int:
               (path_collection.get("collection") or {}).get("author") ==
               primary.state()["identity_pk"],
               "comment attachment collection is authored by the commenter")
+
+        # New image comment attachments strip EXIF/text metadata by default and
+        # carry optional per-attachment alt text; callers can opt out.
+        import struct
+
+        def png_chunk(kind, data):
+            return (struct.pack(">I", len(data)) + kind + data +
+                    b"\x00\x00\x00\x00")
+
+        meta_bytes = (b"\x89PNG\r\n\x1a\n" +
+                      png_chunk(b"IHDR", b"\x00" * 13) +
+                      png_chunk(b"tEXt", b"Comment\x00SECRET-LOCATION") +
+                      png_chunk(b"IDAT", b"\x11\x22\x33\x44") +
+                      png_chunk(b"IEND", b""))
+        meta_asset = root / "comment-meta.png"
+        meta_asset.write_bytes(meta_bytes)
+        status, meta_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id,
+            "text": "image with alt text",
+            "media_paths": [{"path": str(meta_asset), "name": "comment-meta.png"}],
+            "media_alt": ["A tiny diagram of the network"],
+        })
+        meta_activity = meta_comment.get("activity") or {}
+        meta_extra = json.loads(meta_activity.get("extra", "{}"))
+        meta_ref = (meta_activity.get("media") or [{}])[0]
+        meta_comment_id = meta_comment.get("id", "")
+        check(status == 200 and len(meta_comment_id) == 64 and
+              meta_extra.get("media_alt") == ["A tiny diagram of the network"] and
+              meta_ref.get("size", 0) < len(meta_bytes),
+              "comment media_alt is signed and image metadata stripping shrinks attachment")
+        status, stored_meta = raw_get(
+            primary, "/api/catalog/collections/" + meta_ref.get("collection", "") +
+            "/files/" + meta_ref.get("path", ""))
+        check(status == 200 and b"SECRET-LOCATION" not in stored_meta and
+              stored_meta.startswith(b"\x89PNG\r\n\x1a\n") and
+              len(stored_meta) == meta_ref.get("size"),
+              "stripped image attachment has no metadata and matches signed size")
+        status, keep_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id,
+            "text": "metadata kept opt-out",
+            "media_paths": [str(meta_asset)],
+            "strip_metadata": False,
+        })
+        keep_ref = ((keep_comment.get("activity") or {}).get("media") or [{}])[0]
+        status2, kept_bytes = raw_get(
+            primary, "/api/catalog/collections/" + keep_ref.get("collection", "") +
+            "/files/" + keep_ref.get("path", ""))
+        check(status == 200 and status2 == 200 and
+              b"SECRET-LOCATION" in kept_bytes,
+              "comment attachment metadata stripping can be explicitly disabled")
+
+        # Author-signed comment retraction tombstones the comment and its
+        # attachment references without touching other comments.
+        retract_comment_id = path_activity.get("id", "")
+        status, retracted = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": retract_comment_id,
+            "reason": "posted by mistake",
+        })
+        check(status == 200 and retracted.get("retracted") is True and
+              retracted.get("kind") == "comment_retract" and
+              retracted.get("comment_id") == retract_comment_id,
+              "comment author retracts own comment with a signed tombstone")
+        retract_extra = json.loads((retracted.get("activity") or {}).get("extra", "{}"))
+        check(retract_extra.get("target_id") == retract_comment_id and
+              retract_extra.get("reason") == "posted by mistake",
+              "comment retraction tombstone records target/reason")
+        _, comments_after = primary.get("/api/catalog/comments?post_id=" + post_id)
+        check(retract_comment_id not in
+              {c.get("id") for c in comments_after.get("comments", [])} and
+              media_comment_id in
+              {c.get("id") for c in comments_after.get("comments", [])},
+              "retracted comment disappears while other comments remain")
+        _, activity_after = primary.get("/api/catalog/activity?post_id=" + post_id)
+        retract_record = next(
+            (r for r in activity_after.get("records", [])
+             if r.get("kind") == "comment_retract" and
+             json.loads(r.get("extra", "{}")).get("target_id") == retract_comment_id),
+            None)
+        check(retract_record is not None and retract_record.get("author") ==
+              primary.state()["identity_pk"],
+              "signed comment retraction is visible in post activity")
+        status, bad = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": retract_comment_id,
+        })
+        check(status == 400, "retracting an already retracted comment is rejected")
+        status, bad = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": comment_id,
+            "reason": "x" * 513,
+        })
+        check(status == 400 and "reason" in bad.get("error", "").lower(),
+              "comment retraction rejects oversized reason")
+        status, bad = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": "not-a-comment",
+        })
+        check(status == 400, "comment retraction validates comment id")
+        # Reply threads keep working and the reply remains after its parent is
+        # retracted; deleting a media comment removes its media_info entry.
+        status, retracted_media = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": media_comment_id,
+        })
+        check(status == 200, "retracting a media comment succeeds")
+        _, after_media_retract = primary.get(
+            "/api/catalog/comments?post_id=" + post_id)
+        check(media_comment_id not in
+              {c.get("id") for c in after_media_retract.get("comments", [])},
+              "retracted media comment is removed from comments API")
+        # Recreate a known media comment for the delegated-device sync check
+        # below (the original media_comment_id was intentionally retracted).
+        status, media_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "synced media comment",
+            "media": [media_ref],
+        })
+        media_comment_id = media_comment.get("id", "")
+        check(status == 200 and len(media_comment_id) == 64,
+              "replacement media comment created for delegated sync")
 
         too_big = root / "comment-too-big.bin"
         with open(too_big, "wb") as fh:
@@ -277,6 +404,20 @@ def main() -> int:
         wait_until(primary_has_delegated_comment, timeout=35,
                    description="delegated comment syncs back to primary")
         check(True, "delegated device comment syncs back to the primary")
+
+        status, delegated_retract = device.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": delegated_id,
+        })
+        check(status == 200 and delegated_retract.get("retracted") is True,
+              "delegated device retracts its own synced comment")
+
+        def primary_hides_delegated_comment():
+            status, d = primary.get("/api/catalog/comments?post_id=" + post_id)
+            return all(c.get("id") != delegated_id for c in d.get("comments", []))
+
+        wait_until(primary_hides_delegated_comment, timeout=35,
+                   description="delegated retraction syncs back to primary")
+        check(True, "comment retraction syncs between delegated devices")
 
         print("test_comments_workflow: all checks passed")
         return 0

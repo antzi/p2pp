@@ -300,6 +300,7 @@ services.
 | GET | `/api/retention/inventory` | — | Local/remote owned-device retention inventory summaries (role, bytes/quota, complete/partial/protected counts, retained collections) and aggregate totals |
 | POST | `/api/retention/node` | `{"role":"archive"|"opportunistic"|"limited"}` | Set this node's retention role (persisted mode 0600, synced in own-device inventory; limited skips auto-fetch) |
 | GET | `/api/state` | — | Full snapshot: identity (`identity_pk`/`root_pk`, `device_pk`, `device_cert`, `delegated_device`), profile, network, contacts, messages, activity, catalog cache quota/usage/pins, companion mirror status, endorsements |
+| GET | `/api/network/diagnostics` | — | Runtime transport diagnostics: uTP enabled/shared-DHT/active links/connect/accept/fallback counters, holepunch rendezvous/connect/error counters, DHT node counts and read-only mode, peers, cache usage, public export URL and private relay/fetch policy state |
 | GET | `/api/status` | — | Snapshot without messages/activity |
 | GET | `/api/contacts` | — | Contacts with catalog auto-fetch flags (`auto_download`), `contact_shares` and fork warnings |
 | GET | `/api/contacts/shares` | — | Visible feed and private signed contact shares with resolved subject/sharer names, `direct` marker, profile-entry state, signed device-directory state/count, provenance/trust labels, notes and timestamps |
@@ -307,7 +308,8 @@ services.
 | GET | `/api/catalog/peer-review` | `?post_id=<64 hex>` | Graph-weighted post-quality peer-review summary (raw/weighted counts, contact/endorsed breakdown, self state, trusted positive/negative weights) |
 | GET | `/api/catalog/activity` | `?post_id=<64 hex>&limit=N` | Signed post-swarm activity records (comments, content reactions, post assessments), oldest-first; only records for locally held posts are available |
 | GET | `/api/catalog/comments` | `?post_id=<64 hex>&limit=N` | Signed comment/reply activity records for a post, oldest-first, plus `media_info` status map for explicit attachment rendering |
-| POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…],"media_paths":[…]}` | Publish a signed post-scoped comment/reply activity record for a locally held post (max 4 attachments, 16 KiB text, 25 MiB file/total); `media` refs must resolve to known collections, `media_paths` publishes commenter-owned collections; never enters author feeds |
+| POST | `/api/catalog/comments` | `{"post_id":"<post-id>","parent_id":"<optional-reply-to>","text":"…","media":[…],"media_paths":[…],"media_alt":["…"],"strip_metadata":true}` | Publish a signed post-scoped comment/reply activity record for a locally held post (max 4 attachments, 16 KiB text, 25 MiB file/total); `media` refs must resolve to known collections, `media_paths` publishes commenter-owned collections and strips JPEG/PNG/WebP metadata by default (`strip_metadata:false` opts out), `media_alt` supplies per-attachment alt text/captions; never enters author feeds |
+| POST | `/api/catalog/comments/retract` | `{"post_id":"<64 hex>","comment_id":"<64 hex>","reason":"…"}` | Author-signed comment tombstone (`comment_retract`); only the comment author can retract; deletes the local comment/FTS entry and attachment references, replicates through post activity and survives late replay suppression |
 | POST | `/api/catalog/comments/attachment/fetch` | `{"post_id":"<64 hex>","activity_id":"<64 hex>","collection":"<64 hex>","path":"…"}` | Explicit comment attachment load: requests missing collection metadata from the commenter/post swarm and fetches the selected path blocks; never auto-fetched on publish |
 | GET | `/api/catalog/feed` | `?limit=N&before_ts=&before_id=&authors=a,b` | Signed catalog feed entries (`post`/`profile`; comments/reactions/assessments and `live_state` overlay entries excluded from the main feed; retracted posts excluded) with cursor pagination and author feed heads |
 | GET | `/api/live/events` | — | Effective live events (announcement post + merged signed live-state/replay/tombstone metadata, local seeded chunk count/bytes, local audience eligibility) and global live seeding settings |
@@ -379,8 +381,8 @@ services.
 | POST | `/api/catalog/posts` | `{"text":"…","media":[…],"repost_of":"<entry id>","discoverable":false,"comment_policy":"anyone\|nobody\|followers\|following\|followers+following\|friends"}` | Queue a signed catalog post/share entry (sealed within ~1s); canonical hashtags, effective channel `discoverable` flag and `comment_policy` (defaults to the node's account comment policy) are signed into `extra`; `repost_of` must reference a locally held post and carries a signed `referenced_author` hint so contacts resolve the original post/feed from the sharer |
 | POST | `/api/catalog/posts/update` | `{"post_id":"<64 hex>","hashtags":["tag"],"discoverable":true,"comment_policy":"friends"}` | Author-signed metadata update overlay (`peeria-post-update-v1`); unspecified fields preserve effective metadata; broadcast to post-swarm peers |
 | POST | `/api/catalog/posts/retract` | `{"post_id":"<64 hex>","reason":"…"}` | Author-signed terminal retraction (`peeria-post-retract-v1`); hides the post from feed/search/channels and rejects new comments |
-| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"","text":"…","media":[…]}` | Publish a signed comment; enforces the post's signed comment audience (OP always allowed), attaching/verifying signed follow/unfollow proofs for restricted audiences, plus bounded comment attachment refs/paths |
-| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"<optional comment id>","text":"…","media":[]}` | Publish a signed post-swarm comment/reply activity record; target post and parent must be held locally; never enters author feeds |
+| POST | `/api/catalog/comments` | `{"post_id":"<64 hex>","parent_id":"","text":"…","media":[…],"media_paths":[…],"media_alt":["…"],"strip_metadata":true}` | Publish a signed comment; enforces the post's signed comment audience (OP always allowed), attaching/verifying signed follow/unfollow proofs for restricted audiences, plus bounded comment attachment refs/paths, alt text and default image metadata stripping |
+| POST | `/api/catalog/comments/retract` | `{"post_id":"<64 hex>","comment_id":"<64 hex>","reason":"…"}` | Publish an author-signed comment retraction/tombstone; removes local text/media references and syncs removal to post-swarm peers/delegated devices |
 | POST | `/api/catalog/comments/attachment/fetch` | `{"post_id":"<64 hex>","activity_id":"<64 hex>","collection":"<64 hex>","path":"…"}` | Explicit comment attachment load for the commenter-owned collection model (metadata request + block fetch) |
 | POST | `/api/catalog/reactions` | `{"post_id":"<64 hex>","reaction":"❤️","remove":false,"scope":"content|post"}` | Publish signed post-swarm activity: `scope:"content"` stores a `reaction`; `scope:"post"` stores an `assessment` (trust/doubt/quality signals) |
 | POST | `/api/catalog/profile` | `{"name":"…"}` | Queue a signed catalog profile entry |
@@ -566,9 +568,10 @@ Removing the export (`POST .../public-export/remove`) stops serving on this
 Node and deletes the cached torrent, but cannot recall copies already
 downloaded by standard BitTorrent/WebSeed clients. Exports are plaintext and
 permanently copyable; only export content intended for unrestricted public
-distribution. The Web UI Collections card shows public export status, a
-permanence warning, `.torrent`/magnet/WebSeed details and a **Stop export**
-action.
+distribution. The Web UI Collections card shows public export status,
+format/infohashes, a permanence warning, `.torrent`/magnet/WebSeed details,
+format selection (`v1`/`hybrid`/`v2`), **Selected magnet** BEP-53 generation,
+**WebSeed fallback** fetch and a **Stop export** action.
 
 ### Link previews and video links
 
@@ -815,6 +818,20 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   remote uTP connect fails or times out. `ut_holepunch` is advertised only
   while uTP is active and `POST /api/peers/holepunch` asks a connected relay
   to coordinate a direct uTP connection. Defaults to off.
+- **Network diagnostics:** `GET /api/network/diagnostics` reports live uTP
+  connection/fallback and BEP-55 holepunch counters plus DHT, cache, public
+  export URL and private-relay policy state; the Web UI overview renders these
+  in the **Network & storage** card. The Collections card exposes v1/v2/hybrid
+  public export format selection, selected-file magnet generation and explicit
+  WebSeed/torrent fallback fetch.
+- **Comment attachment permanence/privacy:** new local image attachments strip
+  JPEG EXIF/XMP/IPTC/comments, PNG text/EXIF chunks and WebP EXIF/XMP chunks by
+  default (Node `strip_metadata:false` opts out; desktop/Android comment local
+  publication persists sanitized sources under `<data>/sanitized_media/`);
+  comments can carry per-attachment alt text/captions and authors can retract
+  their own comments with signed tombstones (`POST
+  /api/catalog/comments/retract`). Peers that already downloaded copies may
+  retain them.
 - **Read-only DHT mode (BEP-43):** `--dht-read-only`, `dht_read_only=true`
   in `node.conf`, `PEERIA_DHT_READ_ONLY=1`, or the desktop/Android Settings →
   Network toggle put this node in read-only DHT mode. It still queries the DHT

@@ -59,7 +59,8 @@ Item {
             delegate: Item {
                 id: tile
                 width: root.tileSize
-                height: root.tileSize + tileLabel.implicitHeight + 4
+                height: root.tileSize + tileLabel.implicitHeight + 4 +
+                        (altLabel.visible ? altLabel.implicitHeight + 2 : 0)
 
                 MediaGalleryThumb {
                     id: thumb
@@ -106,6 +107,22 @@ Item {
                     elide: Text.ElideMiddle
                     maximumLineCount: 1
                     horizontalAlignment: Text.AlignHCenter
+                }
+
+                Text {
+                    id: altLabel
+                    visible: !!(modelData.altText && String(modelData.altText).length > 0)
+                    anchors.top: tileLabel.bottom
+                    anchors.topMargin: 2
+                    width: parent.width
+                    text: modelData.altText || ""
+                    color: theme.textMuted
+                    font.pixelSize: 8
+                    elide: Text.ElideRight
+                    maximumLineCount: 2
+                    wrapMode: Text.Wrap
+                    horizontalAlignment: Text.AlignHCenter
+                    Accessible.name: "Attachment description: " + text
                 }
             }
         }

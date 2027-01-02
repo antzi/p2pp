@@ -14,6 +14,7 @@ Dialog {
     property var stack: []
     property var post: ({})
     property string replyDraft: ""
+    property string replyAltText: ""
     property var replyAttachments: []
     property bool commentPickerActive: false
     readonly property bool mobilePlatform: Qt.platform.os === "android" ||
@@ -95,6 +96,7 @@ Dialog {
         next.push(String(commentId));
         root.stack = next;
         root.replyDraft = "";
+        root.replyAltText = "";
         root.replyAttachments = [];
     }
 
@@ -102,6 +104,7 @@ Dialog {
         if ((root.stack || []).length > 1) {
             root.stack = root.stack.slice(0, root.stack.length - 1);
             root.replyDraft = "";
+            root.replyAltText = "";
             root.replyAttachments = [];
         } else {
             root.close();
@@ -191,11 +194,13 @@ Dialog {
         }
         if (paths.length > 0 || mediaIhs.length > 0) {
             app.createCommentWithMedia(root.postId, root.currentCommentId,
-                                       root.replyDraft, paths, names, mediaIhs);
+                                       root.replyDraft, paths, names, mediaIhs,
+                                       root.replyAltText.trim());
         } else {
             app.createComment(root.postId, root.currentCommentId, root.replyDraft);
         }
         root.replyDraft = "";
+        root.replyAltText = "";
         root.replyAttachments = [];
         Qt.callLater(root.reload);
     }
@@ -306,6 +311,15 @@ Dialog {
                                     maximumLineCount: 1
                                 }
                             }
+                            AppButton {
+                                visible: root.currentComment.self === true
+                                text: "Delete"
+                                variant: "ghost"
+                                small: true
+                                accessibleName: "Retract comment"
+                                onClicked: app.retractComment(root.postId,
+                                                              root.currentComment.id || "")
+                            }
                         }
 
                         LinkifiedText {
@@ -411,6 +425,16 @@ Dialog {
                                             color: theme.textMuted
                                             font.pixelSize: 10
                                         }
+                                        AppButton {
+                                            visible: responseCard.comment.self === true
+                                            text: "Delete"
+                                            variant: "ghost"
+                                            small: true
+                                            accessibleName: "Retract comment"
+                                            onClicked: app.retractComment(
+                                                root.postId,
+                                                responseCard.comment.id || "")
+                                        }
                                     }
                                     LinkifiedText {
                                         Layout.fillWidth: true
@@ -448,6 +472,17 @@ Dialog {
                             color: theme.textMuted
                             font.pixelSize: 9
                             wrapMode: Text.Wrap
+                        }
+                        AppTextField {
+                            visible: root.replyAttachments.length > 0
+                            Layout.fillWidth: true
+                            placeholderText: "Alt text / caption for first attachment (optional)"
+                            accessibleName: "Reply attachment alt text"
+                            text: root.replyAltText
+                            onTextChanged: {
+                                if (root.replyAltText !== text)
+                                    root.replyAltText = text;
+                            }
                         }
                         RowLayout {
                             Layout.fillWidth: true

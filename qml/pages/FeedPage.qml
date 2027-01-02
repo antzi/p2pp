@@ -1439,6 +1439,7 @@ Item {
                 readonly property bool reshared: !!postStats.resharedByMe
                 property bool showComments: false
                 property string commentDraft: ""
+                property string commentAltText: ""
                 property string replyTargetId: ""
                 property string replyTargetName: ""
                 property var commentAttachments: []
@@ -1528,11 +1529,13 @@ Item {
                     if (paths.length > 0 || mediaIhs.length > 0) {
                         app.createCommentWithMedia(model.postId, replyTargetId,
                                                    commentDraft, paths, names,
-                                                   mediaIhs);
+                                                   mediaIhs,
+                                                   commentAltText.trim());
                     } else {
                         app.createComment(model.postId, replyTargetId, commentDraft);
                     }
                     commentDraft = "";
+                    commentAltText = "";
                     postCard.commentAttachments = [];
                     replyTargetId = "";
                     replyTargetName = "";
@@ -2394,6 +2397,15 @@ Item {
                                                         accessibleName: "Reply to comment"
                                                         onClicked: postCard.startReply(modelData)
                                                     }
+                                                    AppButton {
+                                                        visible: modelData.self === true
+                                                        text: "Delete"
+                                                        variant: "ghost"
+                                                        small: true
+                                                        accessibleName: "Retract comment"
+                                                        onClicked: app.retractComment(postCard.postId,
+                                                                                      modelData.id || "")
+                                                    }
                                                 }
                                                 Text {
                                                     Layout.fillWidth: true
@@ -2456,6 +2468,17 @@ Item {
                                 color: theme.textMuted
                                 font.pixelSize: 9
                                 wrapMode: Text.Wrap
+                            }
+                            AppTextField {
+                                visible: postCard.commentAttachments.length > 0
+                                Layout.fillWidth: true
+                                placeholderText: "Alt text / caption for first attachment (optional)"
+                                accessibleName: "Comment attachment alt text"
+                                text: postCard.commentAltText
+                                onTextChanged: {
+                                    if (postCard.commentAltText !== text)
+                                        postCard.commentAltText = text;
+                                }
                             }
                             RowLayout {
                                 Layout.fillWidth: true

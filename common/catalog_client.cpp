@@ -1867,7 +1867,8 @@ bool CatalogClient::publishComment(const std::string &post_id,
                                    const std::vector<FeedMediaRef> &media,
                                    PostActivity &out_activity,
                                    std::string &error, uint64_t now,
-                                   const std::vector<std::string> &relation_proofs)
+                                   const std::vector<std::string> &relation_proofs,
+                                   const std::vector<std::string> &media_alt)
 {
     error.clear();
     if (!m_store || !m_sync) {
@@ -1891,6 +1892,16 @@ bool CatalogClient::publishComment(const std::string &post_id,
     if (media.size() > kMaxCommentMediaRefs) {
         error = "comment has too many media attachments";
         return false;
+    }
+    if (media_alt.size() > media.size()) {
+        error = "comment media_alt has more entries than attachments";
+        return false;
+    }
+    for (const std::string &alt : media_alt) {
+        if (alt.size() > kMaxCommentMediaAltBytes) {
+            error = "comment attachment alt text is too large";
+            return false;
+        }
     }
     if (!m_store->validateCommentMediaReferences(media, true, error))
         return false;
@@ -1919,8 +1930,7 @@ bool CatalogClient::publishComment(const std::string &post_id,
     activity.text = text;
     activity.media = media;
     activity.ts = now;
-    activity.extra = "{\"post_id\":" + json::quote(pid) +
-                     ",\"parent_id\":" + json::quote(parent) + "}";
+    activity.extra = buildCommentExtra(pid, parent, media_alt);
     if (!relation_proofs.empty()) {
         const std::string merged = peer::mergeCommentProofsExtra(
             activity.extra, relation_proofs, error);
@@ -1933,6 +1943,70 @@ bool CatalogClient::publishComment(const std::string &post_id,
     out_activity = activity;
     broadcastPostActivity(activity);
     ensurePostMediaRetained(pid, now, "comment");
+    return true;
+}
+
+bool CatalogClient::publishCommentRetract(const std::string &post_id,
+                                          const std::string &comment_id,
+                                          const std::string &reason,
+                                          PostActivity &out_activity,
+                                          std::string &error, uint64_t now)
+{
+    error.clear();
+    if (!m_store || !m_sync) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    const std::string pid = lower(post_id);
+    const std::string cid = lower(comment_id);
+    if (!isHex(pid, 64) || !isHex(cid, 64)) {
+        error = "post_id and comment_id must be 64 hexadecimal characters";
+        return false;
+    }
+    if (reason.size() > kMaxCommentRetractReasonBytes) {
+        error = "comment retraction reason is too large";
+        return false;
+    }
+    if (!identityReady()) {
+        error = "identity/device certificate is not ready";
+        return false;
+    }
+    std::string raw;
+    PostActivity target;
+    if (!m_store->getPostActivityRaw(cid, raw, error) ||
+        !parsePostActivityJson(raw, target, error)) {
+        error = "comment not found locally";
+        return false;
+    }
+    if (target.kind != "comment" || target.post_id != pid) {
+        error = "comment retraction target does not match post";
+        return false;
+    }
+    if (lower(target.author) != lower(m_identity.identity_pk)) {
+        error = "only the comment author can retract a comment";
+        return false;
+    }
+    if (now == 0)
+        now = static_cast<uint64_t>(std::time(nullptr));
+    json::Value extra;
+    extra.type = json::Type::Object;
+    json::Value targetv;
+    targetv.type = json::Type::String;
+    targetv.string = cid;
+    extra.object["target_id"] = std::move(targetv);
+    json::Value reasonv;
+    reasonv.type = json::Type::String;
+    reasonv.string = reason;
+    extra.object["reason"] = std::move(reasonv);
+    PostActivity activity;
+    activity.kind = "comment_retract";
+    activity.post_id = pid;
+    activity.ts = now;
+    activity.extra = json::serialize(extra);
+    if (!signAndStorePostActivity(activity, now, error))
+        return false;
+    out_activity = activity;
+    broadcastPostActivity(activity);
     return true;
 }
 

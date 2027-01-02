@@ -195,7 +195,13 @@ public:
                         const std::vector<FeedMediaRef> &media,
                         PostActivity &out_activity, std::string &error,
                         uint64_t now = 0,
-                        const std::vector<std::string> &relation_proofs = {});
+                        const std::vector<std::string> &relation_proofs = {},
+                        const std::vector<std::string> &media_alt = {});
+    bool publishCommentRetract(const std::string &post_id,
+                               const std::string &comment_id,
+                               const std::string &reason,
+                               PostActivity &out_activity,
+                               std::string &error, uint64_t now = 0);
     bool publishReaction(const std::string &post_id,
                          const std::string &reaction, bool remove,
                          const std::string &scope,

@@ -206,6 +206,23 @@ int p2pp_daemon_remove_torrent(p2pp_daemon_t *d, const uint8_t infohash[20],
 int p2pp_set_mse_enabled(p2pp_daemon_t *d, int enabled);
 
 int p2pp_get_peer_count(p2pp_daemon_t *d);
+/* Runtime transport/holepunch diagnostics for `/api/network/diagnostics`. */
+typedef struct {
+    int utp_enabled;
+    int utp_shared_dht;
+    int dht_read_only;
+    int listen_port;
+    int dht_port;
+    uint32_t utp_active_links;
+    uint64_t utp_connects;
+    uint64_t utp_accepts;
+    uint64_t utp_fallbacks;
+    uint64_t holepunch_rendezvous;
+    uint64_t holepunch_connects;
+    uint64_t holepunch_errors;
+} p2pp_network_stats_t;
+int p2pp_daemon_get_network_stats(const p2pp_daemon_t *d,
+                                  p2pp_network_stats_t *out);
 
 const uint8_t *p2pp_daemon_get_identity_pk(const p2pp_daemon_t *d);
 const uint8_t *p2pp_daemon_get_root_pk(const p2pp_daemon_t *d);

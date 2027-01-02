@@ -21,10 +21,12 @@ constexpr size_t kMaxCommentMediaRefs = 4;
 constexpr size_t kMaxCommentTextBytes = 16 * 1024;
 constexpr uint64_t kMaxCommentMediaFileBytes = 25ULL * 1024 * 1024;
 constexpr uint64_t kMaxCommentMediaTotalBytes = 25ULL * 1024 * 1024;
+constexpr size_t kMaxCommentMediaAltBytes = 512;
+constexpr size_t kMaxCommentRetractReasonBytes = 512;
 
 struct PostActivity {
     int version = 1;
-    std::string kind;      /* comment | reaction | assessment */
+    std::string kind;      /* comment | comment_retract | reaction | assessment */
     std::string id;        /* sha256 of canonical payload */
     std::string post_id;   /* canonical target post id, 64 hex */
     std::string parent_id; /* comment parent activity id, empty or 64 hex */
@@ -49,6 +51,18 @@ bool parsePostActivityJson(const std::string &raw, PostActivity &out,
                            std::string &error);
 bool verifyPostActivity(const PostActivity &activity, uint64_t now,
                         uint64_t skew_seconds, std::string &error);
+
+/* Build/parse comment extra metadata (post/parent ids, optional per-attachment
+   alt text and signed audience proofs). */
+std::string buildCommentExtra(const std::string &post_id,
+                              const std::string &parent_id,
+                              const std::vector<std::string> &media_alt);
+bool parseCommentMediaAlt(const std::string &extra,
+                          std::vector<std::string> &out,
+                          std::string &error);
+bool parseCommentRetractExtra(const std::string &extra,
+                              std::string &target_id, std::string &reason,
+                              std::string &error);
 
 } // namespace catalog
 } // namespace peeria
