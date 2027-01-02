@@ -1,0 +1,1 @@
+Peeria Node's optional at-rest key file now also encrypts chat history, provider configuration keys, backup vault tokens and worker controller state; legacy files migrate automatically and missing or wrong keys fail safely. Databases, logs, metadata and cached media remain plaintext for now.

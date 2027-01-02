@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.18.0" date="2027-01-02">
+        <description>
+            <p>Peeria Node's optional at-rest key file now also protects chat history, provider configuration/API key, backup vault tokens and worker controller/worker state files with PEF1 encrypted blobs in addition to identity/root/device seeds; legacy plaintext files migrate and missing or wrong keys fail closed. Databases, logs, metadata and cached media remain plaintext for now.</p>
+        </description>
+    </release>
     <release version="0.17.0" date="2027-01-02">
         <description>
             <p>Locale-independent JSON number parsing/serialization fixes for comma-decimal system locales, plus ASan/UBSan sanitizer, expanded parser/activity/image-sanitizer fuzzing and comma-locale regression CI checks. No sharing, privacy or guardrail changes.</p>

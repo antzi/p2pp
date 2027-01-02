@@ -33,6 +33,15 @@
     <div class="wrap news-list">
       <article class="news-item">
         <time datetime="2027-01-02">2027-01-02</time>
+        <h2>Peeria 0.18.0 released: broader encrypted-at-rest protection for node chat and settings</h2>
+        <ul>
+          <li>When Peeria Node's optional encryption key is enabled, it now also encrypts chat history, provider configuration and keys, backup vault tokens, and worker management state on disk, in addition to the identity, root and device keys protected earlier.</li>
+          <li>Existing plaintext files migrate automatically when a key is enabled, and a missing or wrong key fails safely instead of discarding data. Databases, application logs, metadata settings and cached media remain unencrypted on disk for now.</li>
+          <li>All existing privacy and sharing rules remain unchanged: comment attachments stay commenter-owned and explicit-load, private or contact-scoped content is never exported publicly, and local-first defaults are preserved.</li>
+        </ul>
+      </article>
+      <article class="news-item">
+        <time datetime="2027-01-02">2027-01-02</time>
         <h2>Peeria 0.17.0 released: reliable number formatting in every locale and stronger automated checks</h2>
         <ul>
           <li>Numbers and JSON payloads now stay valid regardless of the system language or regional setting, including systems that use a comma instead of a dot as the decimal separator.</li>

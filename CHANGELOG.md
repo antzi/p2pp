@@ -11,6 +11,29 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.18.0 — 2027-01-02
+
+- **Node sensitive operational-file at-rest encryption:**
+  - Added `server/src/node_file_at_rest.{h,cpp}` (`PEF1` magic, random nonce,
+    XSalsa20-Poly1305, BLAKE2b key derivation from the external
+    `seed_key_file` with a distinct domain-separation context, atomic
+    mode-0600 writes, legacy plaintext migration and fail-closed
+    missing/wrong-key reads).
+  - When `seed_key_file` is configured, `p2ppd` now also protects
+    `messages.log` (and rotated `messages.log.1`), `ai_config.json` (provider
+    API key), `ai_sync_state.json`, `backup_replica_targets.json` (vault
+    tokens), `worker_controller.json` (worker API tokens/state) and
+    `workers.json`. Legacy plaintext files migrate in place on first read and
+    encrypted files fail closed without the key. Encrypted state snapshot
+    export/import decrypts and re-protects worker/controller state for the
+    target node.
+  - Added `test_node_file_at_rest` and `test_node_file_at_rest_api`, included
+    the unit test in `scripts/run-sanitizer-tests.sh`, and documented the exact
+    protected vs still-plaintext scope (`state.db`, `catalog.db`, `peeria.log`,
+    `worker_audit.jsonl`, peer-policy/channel/retention/contact-directory
+    metadata, mailbox metadata, cached content and media collections) in
+    `server/README.md`, `IDENTITY.md`, `README.md` and `PLAN.md`.
+
 ## 0.17.0 — 2027-01-02
 
 - **Locale-safe JSON and sanitizer/fuzz/locale CI hardening:**
