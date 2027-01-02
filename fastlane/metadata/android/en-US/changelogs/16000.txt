@@ -1,0 +1,1 @@
+Comment retraction now also cleans up unreferenced comment-attachment copies and sanitized images locally (copies already downloaded by peers may remain). Peeria Node can optionally encrypt its identity/root/device seed key files at rest with a key kept outside the data directory; recovery and root rotation keep working and missing or wrong keys fail safely.

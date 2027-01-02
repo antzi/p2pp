@@ -11,6 +11,40 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.16.0 — 2027-01-02
+
+- **Comment attachment retraction cleanup:**
+  - Retracting a comment (`CatalogClient::publishCommentRetract`,
+    `Node::retractCatalogComment`) now purges locally unreferenced
+    commenter-owned attachment collections and deletes internal sanitized source
+    files under `<data>/sanitized_media/`. Collections still referenced by
+    another comment, message, pin or public export are preserved, and
+    `POST /api/catalog/comments/retract` accepts `delete_attachments:false` to
+    keep them explicitly. Peers that already downloaded copies are unaffected.
+  - Extended `test_comments_workflow`, `test_catalog_client` and
+    `test_media_sanitize` (truncated/random-input robustness checks); updated
+    `COMMENT_ATTACHMENTS.md`.
+- **Optional Node seed-at-rest encryption (first server at-rest slice):**
+  - `p2ppd` accepts `seed_key_file` (config), `--seed-key-file` and
+    `PEERIA_SEED_KEY_FILE`. When set, `identity.seed`, `root.seed` and
+    `device.seed` are stored as mode-0600 `*.seed.enc` blobs using libsodium
+    XSalsa20-Poly1305 with a 32-byte key derived via domain-separated BLAKE2b
+    from a key file containing at least 16 bytes, which must live outside the
+    data directory; commented systemd `LoadCredential` examples were added to
+    the unit/config templates.
+  - Legacy plaintext seeds are migrated and removed on first load; missing,
+    wrong, corrupted or unreadable keys fail closed instead of generating a
+    new identity; recovery export, own-device recovery shares, root rotation
+    and emergency rotation use encrypted seeds transparently; the configured
+    key file is blocked from local collection/message attachment imports;
+    `/api/state` and startup output report `seed_at_rest`.
+  - Added `test_seed_at_rest` and `test_seed_at_rest_api`, extended
+    `test_recovery_workflow` to run its owner node with an encrypted seed, and
+    documented the slice plus its remaining plaintext scope (`state.db`,
+    `catalog.db`, logs, messages, catalogs, cached content and other
+    operational files) in `server/README.md`, `IDENTITY.md`, `scripts/README.md`,
+    `PLAN.md` and `README.md`.
+
 ## 0.15.0 — 2027-01-02
 
 - **Comment attachments Phase 3 — retraction, alt text and metadata stripping:**
