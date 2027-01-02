@@ -944,6 +944,7 @@ std::string stateJson(const NodeSnapshot &snap, const ServerConfig &cfg, bool fu
     }
     out << "]"
         << ",\"delegated_device\":" << (snap.delegated_device ? "true" : "false")
+        << ",\"seed_at_rest\":" << (snap.seed_at_rest ? "true" : "false")
         << ",\"profile_name\":" << quote(snap.profile_name)
         << ",\"profile_entry_id\":" << quote(snap.profile_entry_id)
         << ",\"profile_published\":" << (snap.profile_published ? "true" : "false")
@@ -3403,9 +3404,11 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         const std::string comment_id = rbody.getString(
             "comment_id", rbody.getString("activity_id", ""));
         const std::string reason = rbody.getString("reason", "");
+        const bool delete_attachments =
+            rbody.getBool("delete_attachments", true);
         std::string response, err;
         if (!node.retractCatalogComment(post_id, comment_id, reason, response,
-                                        err))
+                                        err, delete_attachments))
             return jsonError(400, err);
         return jsonResponse(200, response);
     }

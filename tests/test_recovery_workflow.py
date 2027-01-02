@@ -160,6 +160,9 @@ def main() -> int:
     p2ppd = sys.argv[1]
     root = Path(tempfile.mkdtemp(prefix="peeria-recovery-test-"))
     owner = Node(p2ppd, root / "owner", "owner-token")
+    owner_seed_key = root / "owner-seed.key"
+    owner_seed_key.write_bytes(secrets.token_bytes(32))
+    os.chmod(owner_seed_key, 0o600)
     peer = Node(p2ppd, root / "peer", "peer-token")
     restored = Node(p2ppd, root / "restored", "restored-token")
     restored2 = Node(p2ppd, root / "restored2", "restored2-token")
@@ -173,13 +176,20 @@ def main() -> int:
     auto_owner = Node(p2ppd, root / "auto-owner", "auto-owner-token")
     auto_holder = Node(p2ppd, root / "auto-holder", "auto-holder-token")
     try:
-        owner.start()
+        owner.start(extra=["--seed-key-file", str(owner_seed_key)])
         peer.start()
         status, owner_state = owner.get("/api/state")
         status, peer_state = peer.get("/api/state")
         owner_pk = owner_state["identity_pk"]
         peer_pk = peer_state["identity_pk"]
         check(owner_pk != peer_pk, "owner and trusted peer are distinct identities")
+        check(owner_state.get("seed_at_rest") is True and
+              (owner.data_dir / "identity.seed.enc").is_file() and
+              (owner.data_dir / "root.seed.enc").is_file() and
+              not (owner.data_dir / "identity.seed").exists() and
+              not (owner.data_dir / "root.seed").exists() and
+              (os.stat(owner.data_dir / "identity.seed.enc").st_mode & 0o777) == 0o600,
+              "owner node keeps identity/root seeds encrypted at rest during recovery workflows")
 
         # Make each other trusted contacts and connect over P2P.
         check(owner.post("/api/contacts", {"pk": peer_pk, "name": "Trusted Peer"})[0] == 200,

@@ -110,6 +110,8 @@ int main(int argc, char **argv)
         std::printf("  companion : SSH %s:%d, parent tunnel %s:%d\n",
                     cfg.ssh_bind.c_str(), cfg.ssh_port,
                     cfg.public_host.c_str(), cfg.tunnel_port);
+    std::printf("  seed at rest: %s\n",
+                snap.seed_at_rest ? "encrypted (key file configured)" : "off");
     std::printf("  backup-all : %s\n", snap.backup_all ? "on" : "off");
     std::fflush(stdout);
 

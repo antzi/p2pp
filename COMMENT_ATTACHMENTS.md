@@ -131,10 +131,17 @@ peer that explicitly fetches/pins them), not automatically by the post author.
       (`strip_metadata:false` opts out per request); desktop/Android comment
       local-file publication strips and persists sanitized source files under
       `<data>/sanitized_media/`; non-JPEG/PNG/WebP attachments are untouched.
+- [x] Local cleanup for retracted comment attachments: when the comment author
+      retracts a comment, unreferenced commenter-owned attachment collections
+      are purged locally (Node + shared desktop/Android catalog client) and
+      their internal sanitized source files under `<data>/sanitized_media/`
+      are deleted. Collections still referenced by another comment, message,
+      pin or public export are preserved; `POST /api/catalog/comments/retract`
+      accepts `delete_attachments:false` to keep them explicitly. Peers that
+      already downloaded copies are not affected.
 - [ ] Follow-ups: further retention/purge tuning for comment-only collections
-      and cross-device availability (sanitized source files persist while the
-      authored collection exists); optional explicit AI attachment context as
-      a later opt-in feature.
+      and cross-device availability, optional explicit AI attachment context as
+      a later opt-in feature, and broader shared-media cleanup policies.
 
 ## Implementation notes
 
@@ -167,12 +174,16 @@ peer that explicitly fetches/pins them), not automatically by the post author.
   comments, unsupported kinds/MIME, alt text validation/roundtrip, signed
   comment retractions and malformed retraction rejection.
 - `test_media_sanitize` C++ unit checks cover JPEG/PNG/WebP metadata stripping,
-  RIFF/VP8X updates and invalid/unsupported inputs.
+  RIFF/VP8X updates, truncated/random-input robustness and invalid/unsupported
+  inputs.
 - `test_comments_workflow` covers media refs, media-only comments, Node
-  `media_paths`, metadata stripping/opt-out, `media_alt`, signed retraction and
-  delegated-device sync of comments/retractions; `test_post_activity_swarm`
-  verifies the post author cannot retract another commenter's comment and
-  explicitly discovers/fetches commenter-owned attachments.
+  `media_paths`, metadata stripping/opt-out, `media_alt`, signed retraction,
+  pinned/referenced/`delete_attachments:false` retention, unreferenced
+  collection + sanitized-source cleanup and delegated-device sync of
+  comments/retractions; `test_post_activity_swarm` verifies the post author
+  cannot retract another commenter's comment and explicitly discovers/fetches
+  commenter-owned attachments. `test_catalog_client` covers shared-core comment
+  retraction cleanup of collections and sanitized sources.
 - `test_feed_compact_gallery` static checks cover comment media rendering,
   explicit load wiring, composer chips/shared picker, alt-text fields,
   retraction controls and Web UI manual load controls.

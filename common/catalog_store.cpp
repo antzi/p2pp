@@ -5191,6 +5191,69 @@ bool CatalogStore::getCollectionPublicExport(
     return false;
 }
 
+bool CatalogStore::isCollectionReferenced(const std::string &id_in,
+                                          bool &referenced,
+                                          std::string &error) const
+{
+    error.clear();
+    referenced = false;
+    if (!ok()) {
+        error = m_error.empty() ? "catalog store is not open" : m_error;
+        return false;
+    }
+    std::string id = id_in;
+    std::transform(id.begin(), id.end(), id.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    if (!isHex(id, 64)) {
+        error = "collection id must be 64 hex";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(m_mutex);
+    const char *raw_queries[] = {
+        "SELECT COUNT(*) FROM entries WHERE instr(raw, ?) > 0;",
+        "SELECT COUNT(*) FROM pending_entries WHERE instr(raw, ?) > 0;",
+        "SELECT COUNT(*) FROM post_activity WHERE instr(raw, ?) > 0;",
+    };
+    for (const char *sql : raw_queries) {
+        Stmt sel;
+        if (!prepare(m_db, sql, sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        const int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW && colInt64(sel.stmt, 0) > 0) {
+            referenced = true;
+            return true;
+        }
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    const char *key_queries[] = {
+        "SELECT COUNT(*) FROM collection_pins WHERE collection_id = ?;",
+        "SELECT COUNT(*) FROM collection_public_exports "
+        "WHERE collection_id = ?;",
+    };
+    for (const char *sql : key_queries) {
+        Stmt sel;
+        if (!prepare(m_db, sql, sel, error))
+            return false;
+        bindText(sel.stmt, 1, id);
+        const int rc = sqlite3_step(sel.stmt);
+        if (rc == SQLITE_ROW && colInt64(sel.stmt, 0) > 0) {
+            referenced = true;
+            return true;
+        }
+        if (rc != SQLITE_ROW && rc != SQLITE_DONE) {
+            error = sqlite3_errmsg(m_db);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool CatalogStore::removeCollectionPublicExport(const std::string &id,
                                                 bool &removed,
                                                 std::string &error)

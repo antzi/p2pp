@@ -209,6 +209,13 @@ add_executable(test_media_sanitize test_media_sanitize.cpp)
 target_link_libraries(test_media_sanitize PRIVATE peeria_catalog sodium)
 add_test(NAME test_media_sanitize COMMAND test_media_sanitize)
 
+add_executable(test_seed_at_rest test_seed_at_rest.cpp
+    ${CMAKE_SOURCE_DIR}/server/src/seed_at_rest.cpp)
+target_include_directories(test_seed_at_rest PRIVATE
+    ${CMAKE_SOURCE_DIR}/server/src)
+target_link_libraries(test_seed_at_rest PRIVATE sodium)
+add_test(NAME test_seed_at_rest COMMAND test_seed_at_rest)
+
 add_executable(test_channel_manifest test_channel_manifest.cpp)
 target_link_libraries(test_channel_manifest PRIVATE peeria_catalog sodium)
 add_test(NAME test_channel_manifest COMMAND test_channel_manifest)
@@ -324,6 +331,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_comments_workflow.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_comments_workflow PROPERTIES TIMEOUT 120)
+            add_test(NAME test_seed_at_rest_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_seed_at_rest_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_seed_at_rest_api PROPERTIES TIMEOUT 180)
             add_test(NAME test_post_activity_swarm
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_post_activity_swarm.py
                         $<TARGET_FILE:p2ppd>)

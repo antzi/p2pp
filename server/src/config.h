@@ -52,6 +52,7 @@ struct ServerConfig {
     std::string socks_proxy;        /* optional SOCKS5/HTTP proxy for outbound relay fetches */
     std::string parent_tunnel;      /* host:port of a paired companion reverse tunnel */
                                  /* (delegated/mobile devices reuse it to reach primary) */
+    std::string seed_key_file;      /* optional key file for seed-at-rest encryption */
     std::string config_path;
     bool show_help = false;
     bool show_version = false;

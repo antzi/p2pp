@@ -65,6 +65,9 @@ Restart=on-failure
 RestartSec=5
 # Optional: override environment variables in /etc/peeria-node/peeria-node.env
 EnvironmentFile=-/etc/peeria-node/peeria-node.env
+# Optional seed-at-rest encryption key (store a 32-byte key outside StateDirectory):
+# LoadCredential=seed_key:/etc/peeria-node/seed.key
+# Environment=PEERIA_SEED_KEY_FILE=%d/seed_key
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
@@ -96,6 +99,8 @@ backup_all=false
 # api_token=change-me
 # Enable UPnP discovery if this host is behind a home router (off by default):
 # upnp=false
+# Optional seed-at-rest encryption key file (mode 0600, stored outside data_dir):
+# seed_key_file=/etc/peeria-node/seed.key
 # Optional public base URL for explicit public collection BitTorrent/WebSeed exports
 # (only discoverable public collections can be exported; see LEGACY_BITTORRENT.md):
 # public_url=https://node.example.com

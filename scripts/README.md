@@ -506,6 +506,8 @@ sudo apt install ./dist/peeria_0.1.0_amd64.deb
 sudo apt install ./dist/peeria-node_0.1.0_amd64.deb
 sudo systemctl enable --now peeria-node
 sudo editor /etc/peeria-node/node.conf   # set api_token, auto_share, etc.
+# Optional seed-at-rest encryption: keep a 32-byte key outside the data dir and
+# pass it via PEERIA_SEED_KEY_FILE / seed_key_file (prefer systemd LoadCredential).
 sudo systemctl restart peeria-node
 ```
 

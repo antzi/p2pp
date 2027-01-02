@@ -14,6 +14,9 @@ Restart=on-failure
 RestartSec=5
 # Optional: override environment variables in /etc/peeria-node/peeria-node.env
 EnvironmentFile=-/etc/peeria-node/peeria-node.env
+# Optional seed-at-rest encryption key (store a 32-byte key outside StateDirectory):
+# LoadCredential=seed_key:/etc/peeria-node/seed.key
+# Environment=PEERIA_SEED_KEY_FILE=%d/seed_key
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

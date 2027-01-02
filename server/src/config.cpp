@@ -234,6 +234,8 @@ bool applyKeyValue(ServerConfig &cfg, const std::string &key, const std::string 
         cfg.socks_proxy = value;
     } else if (key == "parent_tunnel") {
         cfg.parent_tunnel = value;
+    } else if (key == "seed_key_file") {
+        cfg.seed_key_file = expandTilde(value);
     } else if (key == "link_previews") {
         if (!parseBool(value, cfg.link_previews)) { error = "invalid link_previews"; return false; }
     } else if (key == "worker_provider") {
@@ -408,6 +410,9 @@ bool applyEnvironment(ServerConfig &cfg, bool &backup_set, std::string &error)
     }
     if (const char *v = std::getenv("PEERIA_PARENT_TUNNEL")) {
         cfg.parent_tunnel = v;
+    }
+    if (const char *v = std::getenv("PEERIA_SEED_KEY_FILE")) {
+        if (*v) cfg.seed_key_file = expandTilde(v);
     }
     if (const char *v = std::getenv("PEERIA_WORKER_PROVIDER")) {
         std::string value = v;
@@ -719,6 +724,11 @@ bool loadServerConfig(int argc, char **argv, ServerConfig &cfg, std::string &err
             cfg.parent_tunnel = value;
             continue;
         }
+        if (requireValue(argc, argv, i, arg, "seed-key-file", value, missing)) {
+            if (missing || value.empty()) { error = "--seed-key-file requires a value"; return false; }
+            cfg.seed_key_file = expandTilde(value);
+            continue;
+        }
         if (requireValue(argc, argv, i, arg, "data-dir", value, missing)) {
             if (missing) { error = "--data-dir requires a value"; return false; }
             cfg.data_dir = value;
@@ -896,6 +906,7 @@ void printServerUsage(const char *prog)
         "  --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)\n"
         "  --socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches\n"
         "  --parent-tunnel H:P     Reuse a paired companion reverse tunnel to reach the primary device\n"
+        "  --seed-key-file PATH    Encrypt identity/root/device seed files at rest with key material from PATH\n"
         "  --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)\n"
         "  --allow-private-relays  Allow loopback/LAN hosts for channel relay fetches (default: off)\n"
         "  --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)\n"
@@ -915,7 +926,7 @@ void printServerUsage(const char *prog)
         "PEERIA_SSH_BIND, PEERIA_SSH_PORT, PEERIA_PUBLIC_HOST, PEERIA_TUNNEL_PORT,\n"
         "PEERIA_SSHD_BIN, PEERIA_COMPANION_URL, PEERIA_COMPANION_API_TOKEN,\n"
         "PEERIA_UNIX_SOCKET, PEERIA_CACHE_QUOTA_MB, PEERIA_DHT_ASSIST, PEERIA_SOCKS_PROXY, PEERIA_PARENT_TUNNEL,\n"
-        "PEERIA_LINK_PREVIEWS, PEERIA_WORKER_PROVIDER, PEERIA_WORKER_PROVISIONER_ENV_FILE,\n"
+        "PEERIA_SEED_KEY_FILE, PEERIA_LINK_PREVIEWS, PEERIA_WORKER_PROVIDER, PEERIA_WORKER_PROVISIONER_ENV_FILE,\n"
         "PEERIA_WORKER_DAILY_PROVISION_LIMIT, PEERIA_WORKER_PRIMARY_HOST).\n",
         prog);
 }

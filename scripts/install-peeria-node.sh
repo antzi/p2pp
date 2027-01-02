@@ -1070,6 +1070,8 @@ backup_all=$BACKUP_ALL
 # auto_share_recursive=true
 # UPnP discovery (off by default):
 # upnp=false
+# Optional seed-at-rest encryption key file (keep outside $DATA_DIR):
+# seed_key_file=$CONFIG_DIR/seed.key
 EOF
         run_root install -m 0644 -o root -g root "$TMPDIR_WORK/node.conf" "$config_file"
         run_root install -d -m 0755 -o root -g root "$DATA_DIR"
@@ -1106,6 +1108,9 @@ StateDirectory=$INSTANCE_NAME
 ConfigurationDirectory=$INSTANCE_NAME
 ExecStart=/usr/bin/p2ppd --config $config_file
 EnvironmentFile=-$env_file
+# Optional seed-at-rest encryption key (store a 32-byte key outside $DATA_DIR):
+# LoadCredential=seed_key:$CONFIG_DIR/seed.key
+# Environment=PEERIA_SEED_KEY_FILE=%d/seed_key
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

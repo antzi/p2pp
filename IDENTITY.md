@@ -772,6 +772,20 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   contact's verified signed profile entry on feed refresh and persists it,
   preserving explicit local names.
 
+- **Optional server seed-at-rest slice (0.16.0):** `p2ppd` supports
+  `seed_key_file` / `--seed-key-file` / `PEERIA_SEED_KEY_FILE` to encrypt
+  `identity.seed`, `root.seed` and `device.seed` at rest as mode-0600
+  `*.seed.enc` blobs (XSalsa20-Poly1305, domain-separated BLAKE2b key
+  derivation from a key file kept outside the data directory, e.g. a systemd
+  credential). Existing plaintext seeds migrate and are removed on first load;
+  missing/wrong/corrupt keys fail closed instead of generating a new identity;
+  recovery export, own-device shares and root rotation use the key
+  transparently; the configured key file is blocked from local import/message
+  attachment endpoints; `/api/state` reports `seed_at_rest`. Covered by
+  `test_seed_at_rest` and `test_seed_at_rest_api`, and the recovery workflow
+  runs with an encrypted owner seed. This is the first slice only:
+  operational databases, logs, messages, catalogs, cached content and
+  controller files remain plaintext.
 - **Encrypted operational-state snapshot replication slice:** primary nodes can
   export a root-signed, passphrase-encrypted `peeria-state-snapshot-v1`
   (`POST /api/identity/state/export`, `peeria-recovery.py export-state`)
@@ -799,8 +813,10 @@ when no local core is running, per-device catalog/pin sync beyond feed/state,
 coordinated multi-device promotion/quorum and server-loss detection (fallback
 promotion and device-loss rotation remain explicit except opt-in backup-
 compromise auto-rotation), full conflict resolution for removals across all
-linked devices (desktop/primary tombstone path is implemented), and
-self-managed server at-rest/E2E encryption.
+linked devices (desktop/primary tombstone path is implemented), and full
+self-managed server at-rest/E2E encryption of databases/logs/messages/catalogs/
+cached content (identity/root/device seed files now have an optional key-file
+at-rest slice).
 
 ## 9. Milestones (Phase 7.6)
 

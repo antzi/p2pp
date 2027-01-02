@@ -17,6 +17,7 @@
 #include "json.h"
 #include "mailbox.h"
 #include "media.h"
+#include "seed_at_rest.h"
 #include "server_link_preview.h"
 #include "worker_controller.h"
 
@@ -111,6 +112,62 @@ std::string Node::identityPkHex() const
     return m_identity_pk_hex;
 }
 
+int Node::seedLoadCallback(void *userdata, const char *name, uint8_t out[32])
+{
+    if (!userdata)
+        return -1;
+    return static_cast<Node *>(userdata)->loadSeedBytes(name, out);
+}
+
+int Node::seedSaveCallback(void *userdata, const char *name,
+                           const uint8_t seed[32])
+{
+    if (!userdata)
+        return -1;
+    return static_cast<Node *>(userdata)->saveSeedBytes(name, seed);
+}
+
+void Node::setSeedError(const std::string &error)
+{
+    std::lock_guard<std::mutex> lock(m_seed_error_mutex);
+    m_seed_error = error;
+}
+
+std::string Node::seedError() const
+{
+    std::lock_guard<std::mutex> lock(m_seed_error_mutex);
+    return m_seed_error;
+}
+
+int Node::loadSeedBytes(const char *name, uint8_t out[32])
+{
+    if (!name || !out)
+        return -1;
+    bool found = false;
+    std::string error;
+    if (!peeria::readSeedFile(m_cfg.data_dir, name, m_cfg.seed_key_file,
+                              out, found, error)) {
+        setSeedError(std::string("seed load failed for ") + name + ": " + error);
+        return -1;
+    }
+    setSeedError("");
+    return found ? 1 : 0;
+}
+
+int Node::saveSeedBytes(const char *name, const uint8_t seed[32])
+{
+    if (!name || !seed)
+        return -1;
+    std::string error;
+    if (!peeria::saveSeedFile(m_cfg.data_dir, name, m_cfg.seed_key_file,
+                              seed, error)) {
+        setSeedError(std::string("seed save failed for ") + name + ": " + error);
+        return -1;
+    }
+    setSeedError("");
+    return 0;
+}
+
 void Node::taskTrampoline(void *userdata)
 {
     auto *holder = static_cast<std::shared_ptr<Task> *>(userdata);
@@ -160,6 +217,14 @@ bool Node::start(std::string &error)
     if (ec) {
         error = "cannot create data directory " + m_cfg.data_dir + ": " + ec.message();
         return false;
+    }
+    if (!m_cfg.seed_key_file.empty()) {
+        std::string seed_error;
+        if (!peeria::validateSeedKeyFile(m_cfg.seed_key_file, m_cfg.data_dir,
+                                         seed_error)) {
+            error = "seed key file invalid: " + seed_error;
+            return false;
+        }
     }
 
     loadMessages();
@@ -226,10 +291,16 @@ bool Node::start(std::string &error)
     if (!m_cfg.advertise_addrs.empty())
         std::snprintf(pc.advertise_addrs, sizeof(pc.advertise_addrs), "%s",
                       m_cfg.advertise_addrs.c_str());
+    pc.seed_userdata = this;
+    pc.seed_load = &Node::seedLoadCallback;
+    pc.seed_save = &Node::seedSaveCallback;
 
     m_daemon = p2pp_daemon_create(&pc);
     if (!m_daemon) {
         error = "failed to create Peeria core daemon";
+        const std::string seed_error = seedError();
+        if (!seed_error.empty())
+            error += ": " + seed_error;
         return false;
     }
 
@@ -1503,6 +1574,7 @@ NodeSnapshot Node::snapshot()
     s.device_cert_token = m_device_cert_token;
     s.root_chain_tokens = m_root_chain_tokens;
     s.delegated_device = m_delegated_device;
+    s.seed_at_rest = !m_cfg.seed_key_file.empty();
     s.listen_port = m_cfg.listen_port;
     s.dht_port = m_cfg.dht_port;
     {

@@ -5149,7 +5149,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       const postId = el.getAttribute("data-post-id") || "";
       const commentId = el.getAttribute("data-comment-id") || "";
       if (!postId || !commentId) return;
-      if (!confirm("Delete this comment and its attachment references? Peers that already downloaded copies may retain them.")) return;
+      if (!confirm("Delete this comment and its attachment references? Unreferenced commenter-owned attachment copies on this device are removed; peers that already downloaded copies may retain them.")) return;
       try {
         await postJson("/api/catalog/comments/retract", {
           post_id: postId, comment_id: commentId

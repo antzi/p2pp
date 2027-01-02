@@ -20,6 +20,7 @@ add_executable(p2ppd
     src/mailbox.cpp
     src/devices.cpp
     src/recovery.cpp
+    src/seed_at_rest.cpp
     src/sync.cpp
     src/catalog.cpp
     src/contact_share.cpp

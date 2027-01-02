@@ -147,7 +147,8 @@ Open `http://<vm-ip>:8787/` (or use an SSH tunnel
 When the API token is configured (required for non-loopback binds), the Web UI prompts for it on first load.
 
 Data lives in the `peeria-data` volume (`/data` in the container):
-`identity.seed`, `state.db`, `catalog.db`, `autoshare.json`,
+`identity.seed` (or encrypted `identity.seed.enc` when seed-at-rest is enabled),
+`root.seed`/`root.seed.enc`, `state.db`, `catalog.db`, `autoshare.json`,
 `contact_auto_download.json`, `messages.log`, `peeria.log` and `backup_all`.
 Mount `/shared` with the files you want the node to seed.
 
@@ -197,6 +198,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --public-url URL        Public http(s) base URL for explicit public collection WebSeed exports
 --dht-assist / --no-dht-assist  Companion node announces the parent tunnel endpoint in the DHT (default: on)
 --parent-tunnel HOST:PORT  Reuse a paired companion reverse tunnel to reach the primary device (delegated/mobile nodes)
+--seed-key-file PATH    Encrypt identity/root/device seed files at rest with key material from PATH
 --lan-discovery / --no-lan-discovery  Enable/disable LAN multicast discovery
 --companion             Enable managed OpenSSH companion gateway for the parent user
 --ssh-bind ADDR         Companion SSH listen address (default: 127.0.0.1)
@@ -235,9 +237,10 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
 `PEERIA_CACHE_QUOTA_MB`, `PEERIA_DHT_ASSIST`, `PEERIA_PARENT_TUNNEL`,
-`PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`, `PEERIA_COMPANION_URL`,
-`PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`, `PEERIA_CACHE_QUOTA_MB`,
-`PEERIA_SOCKS_PROXY`, `PEERIA_LINK_PREVIEWS`, `PEERIA_WORKER_PROVIDER`,
+`PEERIA_SEED_KEY_FILE`, `PEERIA_SSH_MAX_SESSIONS`, `PEERIA_SSH_IDLE_TIMEOUT`,
+`PEERIA_COMPANION_URL`, `PEERIA_COMPANION_API_TOKEN`, `PEERIA_UNIX_SOCKET`,
+`PEERIA_CACHE_QUOTA_MB`, `PEERIA_SOCKS_PROXY`, `PEERIA_LINK_PREVIEWS`,
+`PEERIA_WORKER_PROVIDER`,
 `PEERIA_WORKER_PROVISIONER_ENV_FILE`, `PEERIA_WORKER_DAILY_PROVISION_LIMIT`,
 `PEERIA_WORKER_PRIMARY_HOST`. Optional video-link resolution also honours
 `PEERIA_YTDLP_BIN` (otherwise `yt-dlp` is looked up on `PATH`; if missing,
@@ -255,6 +258,8 @@ name=My Peeria Node
 backup_all=true
 auto_share=/shared
 auto_share_recursive=true
+# Optional: encrypt identity/root/device seed files at rest (keep key outside data_dir)
+# seed_key_file=/etc/peeria-node/seed.key
 ```
 
 Note: `api_token` is required whenever `http_bind` is not loopback.
@@ -1190,6 +1195,36 @@ share or sends a private signed envelope to selected contacts;
 UI People tab provides Share, a feed/private recipient form, Add person,
 re-Share and Hide actions, with private shares marked in the list.
 
+### Optional seed-at-rest encryption
+
+By default `p2ppd` stores `identity.seed`, `root.seed` and `device.seed` as
+mode-0600 plaintext files in the data directory. Set `seed_key_file` in
+`node.conf` (or `--seed-key-file PATH` / `PEERIA_SEED_KEY_FILE=PATH`) to
+encrypt them at rest as `*.seed.enc` (mode 0600) using libsodium
+XSalsa20-Poly1305 under a 32-byte key derived with domain-separated BLAKE2b
+from the key file. The key file must contain at least 16 bytes (use 32 random
+bytes) and must live outside the data directory; for systemd deployments keep it
+in a root-only file and pass it as a service credential, for example:
+
+```ini
+# /etc/peeria-node/seed.key, mode 0600 root:root
+# in the systemd unit:
+# LoadCredential=seed_key:/etc/peeria-node/seed.key
+# Environment=PEERIA_SEED_KEY_FILE=%d/seed_key
+```
+
+Legacy plaintext seed files are encrypted and removed automatically on first
+load when the key file is configured. If an encrypted `*.seed.enc` exists but
+the key file is missing, wrong, corrupted or unreadable, startup fails closed
+instead of generating a replacement identity. Recovery-bundle export,
+own-device recovery shares, root rotation and emergency rotation all use the
+configured key transparently, and the key file itself is blocked from local
+Node file-import/message-attachment APIs. This slice protects identity seed
+files only; `state.db`, `catalog.db`, logs, messages, cached content and other
+operational files remain plaintext until the full server at-rest/E2E design is
+implemented. Keep a working encrypted recovery bundle export before enabling a
+key file, and store the key separately from backups and the data directory.
+
 ### Multi-device identity, linking, routing, sync & endorsements (Phase 7.6 M1–M4)
 
 `p2ppd` can run as a **primary/root device** or as a **delegated device** sharing
@@ -1208,7 +1243,7 @@ the same stable `identity_id`:
   `identity.seed`). Startup verifies the certificate and root chain and refuses
   to run if invalid/expired/tampered; delegated devices never hold the root
   key. `/api/state`/`/api/status` expose `identity_pk`/`root_pk`, `root_chain`,
-  `device_pk`, `device_cert`, `delegated_device` and `devices`.
+  `device_pk`, `device_cert`, `delegated_device`, `seed_at_rest` and `devices`.
 - **Pairing/linking:** primary creates a 10-minute code via
   `POST /api/devices/pair/start`; the new device submits its `device_pk` via
   `POST /api/devices/pair/request` (or `scripts/peeria-device-pair.py request

@@ -219,9 +219,9 @@ def main() -> int:
         check(status == 200 and len(path_activity.get("media") or []) == 1 and
               path_activity["media"][0].get("kind") == "image",
               "comment media_paths publishes a commenter-owned collection and ref")
+        path_collection_id = (path_activity.get("media") or [{}])[0].get("collection", "")
         status, path_collection = primary.get(
-            "/api/catalog/collections/" +
-            (path_activity.get("media") or [{}])[0].get("collection", ""))
+            "/api/catalog/collections/" + path_collection_id)
         check(status == 200 and
               (path_collection.get("collection") or {}).get("author") ==
               primary.state()["identity_pk"],
@@ -263,6 +263,8 @@ def main() -> int:
               stored_meta.startswith(b"\x89PNG\r\n\x1a\n") and
               len(stored_meta) == meta_ref.get("size"),
               "stripped image attachment has no metadata and matches signed size")
+        sanitized_dir = primary.data_dir / "sanitized_media"
+        sanitized_before = len(list(sanitized_dir.glob("*"))) if sanitized_dir.is_dir() else 0
         status, keep_comment = primary.post("/api/catalog/comments", {
             "post_id": post_id,
             "text": "metadata kept opt-out",
@@ -276,6 +278,19 @@ def main() -> int:
         check(status == 200 and status2 == 200 and
               b"SECRET-LOCATION" in kept_bytes,
               "comment attachment metadata stripping can be explicitly disabled")
+
+        # Pinned commenter-owned attachment collections survive comment
+        # retraction; unreferenced ones are cleaned up locally.
+        primary.post("/api/catalog/collections/" + meta_ref["collection"] +
+                     "/pin", {"pinned": True})
+        status, _ = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": meta_comment_id,
+            "reason": "keep pinned attachment",
+        })
+        meta_col_state = primary.get(
+            "/api/catalog/collections/" + meta_ref["collection"])
+        check(status == 200 and meta_col_state[0] == 200,
+              "pinned comment attachment collection is retained after retraction")
 
         # Author-signed comment retraction tombstones the comment and its
         # attachment references without touching other comments.
@@ -307,6 +322,18 @@ def main() -> int:
         check(retract_record is not None and retract_record.get("author") ==
               primary.state()["identity_pk"],
               "signed comment retraction is visible in post activity")
+        primary_collections = {
+            c.get("id") for c in primary.get(
+                "/api/catalog/collections?limit=200")[1].get("collections", [])
+        }
+        sanitized_after = len(list(sanitized_dir.glob("*"))) if sanitized_dir.is_dir() else 0
+        check(path_collection_id not in primary_collections and
+              sanitized_after == sanitized_before - 1,
+              "unreferenced comment attachment collection and sanitized source are cleaned up")
+        status, _ = primary.get(
+            "/api/catalog/collections/" + path_collection_id)
+        check(status in (400, 404),
+              "cleaned-up comment attachment collection is no longer served")
         status, bad = primary.post("/api/catalog/comments/retract", {
             "post_id": post_id, "comment_id": retract_comment_id,
         })
@@ -322,11 +349,30 @@ def main() -> int:
         })
         check(status == 400, "comment retraction validates comment id")
         # Reply threads keep working and the reply remains after its parent is
-        # retracted; deleting a media comment removes its media_info entry.
+        # retracted. A collection still referenced by another comment is kept.
+        status, ref_comment = primary.post("/api/catalog/comments", {
+            "post_id": post_id, "text": "another reference to same media",
+            "media": [media_ref],
+        })
+        ref_comment_id = ref_comment.get("id", "")
+        check(status == 200 and len(ref_comment_id) == 64,
+              "second comment references the same attachment collection")
         status, retracted_media = primary.post("/api/catalog/comments/retract", {
             "post_id": post_id, "comment_id": media_comment_id,
         })
         check(status == 200, "retracting a media comment succeeds")
+        # The collection remains because ref_comment still references it.
+        status, still_ref = primary.get(
+            "/api/catalog/collections/" + collection_id)
+        check(status == 200, "collection referenced by another comment is retained")
+        status, ref_retract = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": ref_comment_id,
+            "delete_attachments": False,
+        })
+        check(status == 200, "comment retraction can opt out of attachment cleanup")
+        status, kept_col = primary.get(
+            "/api/catalog/collections/" + collection_id)
+        check(status == 200, "delete_attachments=false retains the unreferenced collection")
         _, after_media_retract = primary.get(
             "/api/catalog/comments?post_id=" + post_id)
         check(media_comment_id not in
@@ -418,6 +464,24 @@ def main() -> int:
         wait_until(primary_hides_delegated_comment, timeout=35,
                    description="delegated retraction syncs back to primary")
         check(True, "comment retraction syncs between delegated devices")
+
+        # Retract the final media comment using default cleanup; the now
+        # unreferenced attachment collection is removed on the primary.
+        status, _ = primary.post("/api/catalog/comments/retract", {
+            "post_id": post_id, "comment_id": media_comment_id,
+        })
+        check(status == 200, "replacement media comment retracted")
+        remaining_ids = {
+            c.get("id") for c in primary.get(
+                "/api/catalog/comments?post_id=" + post_id)[1].get("comments", [])
+        }
+        collection_ids = {
+            c.get("id") for c in primary.get(
+                "/api/catalog/collections?limit=200")[1].get("collections", [])
+        }
+        check(media_comment_id not in remaining_ids and
+              collection_id not in collection_ids,
+              "default retraction cleanup removes the now-unreferenced media collection")
 
         print("test_comments_workflow: all checks passed")
         return 0

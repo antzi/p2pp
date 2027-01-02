@@ -1950,7 +1950,8 @@ bool CatalogClient::publishCommentRetract(const std::string &post_id,
                                           const std::string &comment_id,
                                           const std::string &reason,
                                           PostActivity &out_activity,
-                                          std::string &error, uint64_t now)
+                                          std::string &error, uint64_t now,
+                                          bool delete_attachments)
 {
     error.clear();
     if (!m_store || !m_sync) {
@@ -1986,6 +1987,9 @@ bool CatalogClient::publishCommentRetract(const std::string &post_id,
         error = "only the comment author can retract a comment";
         return false;
     }
+    std::set<std::string> attachment_collections;
+    for (const FeedMediaRef &m : target.media)
+        attachment_collections.insert(m.collection);
     if (now == 0)
         now = static_cast<uint64_t>(std::time(nullptr));
     json::Value extra;
@@ -2007,6 +2011,21 @@ bool CatalogClient::publishCommentRetract(const std::string &post_id,
         return false;
     out_activity = activity;
     broadcastPostActivity(activity);
+    if (delete_attachments) {
+        for (const std::string &cid : attachment_collections) {
+            CollectionManifest manifest;
+            std::string rerr;
+            if (!m_store->getCollection(cid, manifest, rerr) ||
+                lower(manifest.author) != lower(m_identity.identity_pk))
+                continue;
+            bool referenced = false;
+            if (!m_store->isCollectionReferenced(cid, referenced, rerr) ||
+                referenced)
+                continue;
+            std::string purge_error;
+            (void)purgeLocalCollection(cid, purge_error);
+        }
+    }
     return true;
 }
 
@@ -3602,6 +3621,10 @@ bool CatalogClient::purgeLocalCollection(const std::string &id_in,
     if (m_store->listPresentBlocks(id, present, present_err) &&
         !present.empty())
         sendDropBlocks(id, compressBlockRanges(present));
+    std::map<std::string, std::string> sources;
+    std::string sources_err;
+    const bool have_sources =
+        m_store->getCollectionSources(id, sources, sources_err);
     if (!m_store->purgeCollection(id, error))
         return false;
     if (!m_data_dir.empty()) {
@@ -3611,6 +3634,35 @@ bool CatalogClient::purgeLocalCollection(const std::string &id_in,
         if (ec && ec != std::errc::no_such_file_or_directory) {
             error = "cannot remove local replay files: " + ec.message();
             return false;
+        }
+        if (have_sources) {
+            std::error_code root_ec;
+            const std::filesystem::path sanitized_root =
+                std::filesystem::weakly_canonical(
+                    std::filesystem::path(m_data_dir) / "sanitized_media",
+                    root_ec);
+            if (!root_ec) {
+                for (const auto &kv : sources) {
+                    std::error_code sec;
+                    const std::filesystem::path src =
+                        std::filesystem::weakly_canonical(kv.second, sec);
+                    if (sec)
+                        continue;
+                    auto it = sanitized_root.begin();
+                    auto pit = src.begin();
+                    bool within = true;
+                    for (; it != sanitized_root.end(); ++it, ++pit) {
+                        if (it->empty())
+                            continue;
+                        if (pit == src.end() || *pit != *it) {
+                            within = false;
+                            break;
+                        }
+                    }
+                    if (within && pit != src.end())
+                        std::filesystem::remove(src, sec);
+                }
+            }
         }
     }
     for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {

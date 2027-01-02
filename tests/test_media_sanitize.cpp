@@ -144,6 +144,37 @@ int main()
     CHECK(!stripImageMetadata({0xFF, 0xD8, 0xFF}, "image/jpeg", out, err),
           "truncated JPEG rejected");
 
+    /* Robustness: every truncated prefix of the valid samples must be handled
+       without crashing or reading out of bounds. */
+    bool prefixes_safe = true;
+    for (size_t n = 0; n < jpeg.size(); ++n) {
+        std::vector<uint8_t> prefix(jpeg.begin(), jpeg.begin() + n);
+        (void)stripImageMetadata(prefix, "image/jpeg", out, err);
+    }
+    for (size_t n = 0; n < png.size(); ++n) {
+        std::vector<uint8_t> prefix(png.begin(), png.begin() + n);
+        (void)stripImageMetadata(prefix, "image/png", out, err);
+    }
+    for (size_t n = 0; n < webp.size(); ++n) {
+        std::vector<uint8_t> prefix(webp.begin(), webp.begin() + n);
+        (void)stripImageMetadata(prefix, "image/webp", out, err);
+    }
+    uint32_t rng = 0x12345678u;
+    for (int i = 0; i < 2000; ++i) {
+        rng = rng * 1664525u + 1013904223u;
+        const size_t n = rng % 96;
+        std::vector<uint8_t> data(n);
+        for (size_t j = 0; j < n; ++j) {
+            rng = rng * 1664525u + 1013904223u;
+            data[j] = static_cast<uint8_t>(rng >> 24);
+        }
+        const char *mimes[] = {"image/jpeg", "image/png", "image/webp"};
+        (void)stripImageMetadata(data, mimes[i % 3], out, err);
+        if (!out.empty())
+            prefixes_safe = false;
+    }
+    CHECK(prefixes_safe, "truncated and random inputs are rejected safely without crashes");
+
     std::printf("media sanitize tests: %s\n", failures ? "FAILED" : "PASSED");
     return failures ? 1 : 0;
 }

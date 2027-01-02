@@ -14,6 +14,7 @@
 
 #include "json.h"
 #include "media.h"
+#include "seed_at_rest.h"
 
 extern "C" {
 #include "p2pp/identity.h"
@@ -319,21 +320,6 @@ bool normalizeReplicaOrigin(const std::string &raw, std::string &out,
     }
     out = "http://" + rest;
     return true;
-}
-
-bool readBinaryFile(const std::string &path, std::vector<uint8_t> &out)
-{
-    out.clear();
-    std::ifstream f(path, std::ios::binary);
-    if (!f) return false;
-    f.seekg(0, std::ios::end);
-    const std::streamoff len = f.tellg();
-    if (len < 0 || len > 4096) return false;
-    f.seekg(0, std::ios::beg);
-    out.resize(static_cast<size_t>(len));
-    if (len > 0)
-        f.read(reinterpret_cast<char *>(out.data()), len);
-    return f.good() || f.eof();
 }
 
 std::string ownDeviceShareManifestBytes(const std::string &share_id,
@@ -1024,45 +1010,58 @@ bool Node::buildOwnDeviceShareFor(const std::string &device_pk_hex,
         directory_raw = buildDeviceDirectoryJson(m_device_directory);
     }
 
-    std::vector<uint8_t> identity_seed, root_seed;
-    if (!readBinaryFile(m_cfg.data_dir + "/identity.seed", identity_seed) ||
-        identity_seed.size() != 32 ||
-        !readBinaryFile(m_cfg.data_dir + "/root.seed", root_seed) ||
-        root_seed.size() != 32) {
+    uint8_t identity_seed[32] = {0};
+    uint8_t root_seed[32] = {0};
+    bool found = false;
+    std::string seed_error;
+    if (!peeria::readSeedFile(m_cfg.data_dir, "identity.seed",
+                              m_cfg.seed_key_file, identity_seed, found,
+                              seed_error) ||
+        !found ||
+        !peeria::readSeedFile(m_cfg.data_dir, "root.seed",
+                              m_cfg.seed_key_file, root_seed, found,
+                              seed_error) ||
+        !found) {
+        sodium_memzero(identity_seed, sizeof(identity_seed));
+        sodium_memzero(root_seed, sizeof(root_seed));
         error = "identity/root seed files are unavailable";
+        if (!seed_error.empty())
+            error += ": " + seed_error;
         return false;
     }
     if (sodium_init() < 0) {
+        sodium_memzero(identity_seed, sizeof(identity_seed));
+        sodium_memzero(root_seed, sizeof(root_seed));
         error = "sodium unavailable";
         return false;
     }
     uint8_t id_pk[32], rt_pk[32], expected_id[32], expected_root[32];
     uint8_t id_sk[64], rt_sk[64];
-    crypto_sign_seed_keypair(id_pk, id_sk, identity_seed.data());
-    crypto_sign_seed_keypair(rt_pk, rt_sk, root_seed.data());
+    crypto_sign_seed_keypair(id_pk, id_sk, identity_seed);
+    crypto_sign_seed_keypair(rt_pk, rt_sk, root_seed);
     sodium_memzero(id_sk, sizeof(id_sk));
     sodium_memzero(rt_sk, sizeof(rt_sk));
     if (p2pp_hex_to_bytes(identity_hex.c_str(), expected_id, 32) != 0 ||
         p2pp_hex_to_bytes(root_hex.c_str(), expected_root, 32) != 0 ||
         memcmp(id_pk, expected_id, 32) != 0 ||
         memcmp(rt_pk, expected_root, 32) != 0) {
-        sodium_memzero(identity_seed.data(), identity_seed.size());
-        sodium_memzero(root_seed.data(), root_seed.size());
+        sodium_memzero(identity_seed, sizeof(identity_seed));
+        sodium_memzero(root_seed, sizeof(root_seed));
         error = "seed files do not match current identity/root";
         return false;
     }
     uint8_t enc_pk[32];
     if (p2pp_hex_to_bytes(recipient_enc_hex.c_str(), enc_pk, 32) != 0) {
-        sodium_memzero(identity_seed.data(), identity_seed.size());
-        sodium_memzero(root_seed.data(), root_seed.size());
+        sodium_memzero(identity_seed, sizeof(identity_seed));
+        sodium_memzero(root_seed, sizeof(root_seed));
         error = "recipient encryption key invalid";
         return false;
     }
     uint8_t seeds[64];
-    memcpy(seeds, identity_seed.data(), 32);
-    memcpy(seeds + 32, root_seed.data(), 32);
-    sodium_memzero(identity_seed.data(), identity_seed.size());
-    sodium_memzero(root_seed.data(), root_seed.size());
+    memcpy(seeds, identity_seed, 32);
+    memcpy(seeds + 32, root_seed, 32);
+    sodium_memzero(identity_seed, sizeof(identity_seed));
+    sodium_memzero(root_seed, sizeof(root_seed));
     std::vector<unsigned char> cipher(sizeof(seeds) + crypto_box_SEALBYTES);
     if (crypto_box_seal(cipher.data(), seeds, sizeof(seeds), enc_pk) != 0) {
         sodium_memzero(seeds, sizeof(seeds));

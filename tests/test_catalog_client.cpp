@@ -330,6 +330,58 @@ int main()
     CHECK(bob.contentStatus().provider_hints == 0,
           "evicting client clears its provider hints");
 
+    {
+        // Comment retraction cleanup: unreferenced commenter-owned attachment
+        // collections are purged and internal sanitized sources deleted; a
+        // second comment reference keeps the collection alive until removed.
+        std::error_code sec;
+        std::filesystem::create_directories(dir_a + "/sanitized_media", sec);
+        const std::string sanitized_src =
+            dir_a + "/sanitized_media/comment-test.bin";
+        {
+            std::ofstream out(sanitized_src,
+                              std::ios::binary | std::ios::trunc);
+            out << "sanitized comment attachment bytes";
+        }
+        ContentFileSource csrc;
+        csrc.path = "media/comment-test.bin";
+        csrc.source_path = sanitized_src;
+        csrc.mime = "application/octet-stream";
+        csrc.kind = "file";
+        csrc.allow_internal_data_source = true;
+        CollectionManifest comment_col;
+        CHECK(alice.publishLocalCollection("Comment attachment", {csrc}, now,
+                                           comment_col, err),
+              "comment attachment collection publishes");
+        FeedMediaRef cref;
+        cref.collection = comment_col.id;
+        cref.path = "media/comment-test.bin";
+        cref.name = "comment-test.bin";
+        cref.size = 0;
+        cref.mime = "application/octet-stream";
+        cref.kind = "file";
+        PostActivity c1, c2, r1, r2;
+        CHECK(alice.publishComment(entry.id, "", "with attachment", {cref},
+                                   c1, err, now, {}, {"caption"}),
+              "comment with attachment publishes");
+        CHECK(alice.publishComment(entry.id, "", "second reference", {cref},
+                                   c2, err, now),
+              "second comment references attachment collection");
+        CHECK(alice.publishCommentRetract(entry.id, c1.id, "remove first",
+                                          r1, err, now),
+              "first comment retracts with default cleanup");
+        CollectionManifest check_manifest;
+        CHECK(alice.store().getCollection(comment_col.id, check_manifest, err),
+              "referenced attachment collection is retained");
+        CHECK(alice.publishCommentRetract(entry.id, c2.id, "remove second",
+                                          r2, err, now),
+              "second comment retracts with default cleanup");
+        CHECK(!alice.store().getCollection(comment_col.id, check_manifest, err),
+              "unreferenced attachment collection is purged after last retraction");
+        CHECK(!std::filesystem::exists(sanitized_src),
+              "internal sanitized source file is removed with collection");
+    }
+
     std::filesystem::remove_all(root, ec);
     if (g_failures) {
         std::fprintf(stderr, "test_catalog_client: %d failure(s)\n", g_failures);

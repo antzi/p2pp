@@ -85,7 +85,8 @@ bool pathIsWithin(const std::filesystem::path &path,
    design, but must never expose the node's own identity/backup state or
    kernel pseudo-files through the HTTP API. */
 bool isForbiddenLocalSourcePath(const std::string &raw,
-                                const std::string &data_dir)
+                                const std::string &data_dir,
+                                const std::string &seed_key_file = "")
 {
     if (raw.empty()) return true;
     std::error_code ec;
@@ -105,6 +106,13 @@ bool isForbiddenLocalSourcePath(const std::string &raw,
         const std::filesystem::path data_root =
             std::filesystem::weakly_canonical(data_dir, dec);
         if (!dec && pathIsWithin(p, data_root))
+            return true;
+    }
+    if (!seed_key_file.empty()) {
+        std::error_code kec;
+        const std::filesystem::path key_path =
+            std::filesystem::canonical(seed_key_file, kec);
+        if (!kec && p == key_path)
             return true;
     }
     return false;
@@ -803,7 +811,8 @@ bool Node::retractCatalogComment(const std::string &post_id,
                                  const std::string &comment_id,
                                  const std::string &reason,
                                  std::string &response_json,
-                                 std::string &error)
+                                 std::string &error,
+                                 bool delete_attachments)
 {
     error.clear();
     const std::string pid = lower(post_id);
@@ -835,6 +844,9 @@ bool Node::retractCatalogComment(const std::string &post_id,
         error = "only the comment author can retract a comment";
         return false;
     }
+    std::set<std::string> attachment_collections;
+    for (const cat::FeedMediaRef &m : target.media)
+        attachment_collections.insert(m.collection);
     std::lock_guard<std::mutex> publish_lock(m_catalog_publish_mutex);
     cat::PostActivity activity;
     activity.kind = "comment_retract";
@@ -854,6 +866,33 @@ bool Node::retractCatalogComment(const std::string &post_id,
         << ",\"retracted\":true,\"activity\":" << activity_raw << "}\n";
     response_json = out.str();
     broadcastPostActivity(activity);
+    if (delete_attachments) {
+        for (const std::string &collection_id : attachment_collections) {
+            cat::CollectionManifest manifest;
+            std::string rerr;
+            if (!m_catalog->getCollection(collection_id, manifest, rerr) ||
+                lower(manifest.author) != lower(m_identity_pk_hex))
+                continue;
+            bool referenced = false;
+            if (!m_catalog->isCollectionReferenced(collection_id, referenced,
+                                                   rerr) ||
+                referenced)
+                continue;
+            {
+                std::lock_guard<std::mutex> slock(m_state_mutex);
+                bool in_messages = false;
+                for (const MessageItem &msg : m_messages) {
+                    if (msg.text.find(collection_id) != std::string::npos) {
+                        in_messages = true;
+                        break;
+                    }
+                }
+                if (in_messages)
+                    continue;
+            }
+            purgeNodeCollection(collection_id);
+        }
+    }
     addActivity("catalog", "Retracted comment " + cid.substr(0, 12));
     return true;
 }
@@ -1174,7 +1213,8 @@ bool Node::publishCatalogCollectionsFromFolder(
         error = "folder does not exist or is not a directory";
         return false;
     }
-    if (isForbiddenLocalSourcePath(root.string(), m_cfg.data_dir)) {
+    if (isForbiddenLocalSourcePath(root.string(), m_cfg.data_dir,
+                                   m_cfg.seed_key_file)) {
         error = "folder path is not allowed";
         return false;
     }
@@ -1194,7 +1234,8 @@ bool Node::publishCatalogCollectionsFromFolder(
             std::filesystem::weakly_canonical(entry.path(), sec);
         if (sec)
             return;
-        if (isForbiddenLocalSourcePath(p.string(), m_cfg.data_dir))
+        if (isForbiddenLocalSourcePath(p.string(), m_cfg.data_dir,
+                                       m_cfg.seed_key_file))
             return;
         if (!data_root.empty()) {
             auto it = data_root.begin();
@@ -1353,7 +1394,8 @@ bool Node::publishCatalogCollectionLocal(
     if (!allow_internal_data_source) {
         for (const cat::ContentFileSource &src : sources) {
             if (!src.allow_internal_data_source &&
-                isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir)) {
+                isForbiddenLocalSourcePath(src.source_path, m_cfg.data_dir,
+                                           m_cfg.seed_key_file)) {
                 error = "source path is not allowed: " + src.path;
                 return false;
             }

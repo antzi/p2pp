@@ -201,7 +201,8 @@ public:
                                const std::string &comment_id,
                                const std::string &reason,
                                PostActivity &out_activity,
-                               std::string &error, uint64_t now = 0);
+                               std::string &error, uint64_t now = 0,
+                               bool delete_attachments = true);
     bool publishReaction(const std::string &post_id,
                          const std::string &reaction, bool remove,
                          const std::string &scope,

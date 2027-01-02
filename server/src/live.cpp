@@ -403,10 +403,35 @@ void Node::purgeNodeCollection(const std::string &id)
     if (m_catalog->listPresentBlocks(cid, dropped_blocks, err) &&
         !dropped_blocks.empty())
         announceBlocksDropped(cid, cat::compressBlockRanges(dropped_blocks));
+    std::map<std::string, std::string> sources;
+    std::string source_err;
+    const bool have_sources =
+        m_catalog->getCollectionSources(cid, sources, source_err);
     m_catalog->purgeCollection(cid, err);
     std::error_code ec;
     std::filesystem::remove_all(
         std::filesystem::path(m_cfg.data_dir) / "collections" / cid, ec);
+    if (have_sources) {
+        std::error_code root_ec;
+        const std::filesystem::path sanitized_root =
+            std::filesystem::weakly_canonical(
+                std::filesystem::path(m_cfg.data_dir) / "sanitized_media",
+                root_ec);
+        if (!root_ec) {
+            for (const auto &kv : sources) {
+                std::error_code sec;
+                const std::filesystem::path src =
+                    std::filesystem::weakly_canonical(kv.second, sec);
+                if (sec)
+                    continue;
+                const std::filesystem::path rel =
+                    std::filesystem::relative(src, sanitized_root, sec);
+                if (sec || rel.empty() || rel.native().rfind("..", 0) == 0)
+                    continue;
+                std::filesystem::remove(src, sec);
+            }
+        }
+    }
     {
         std::lock_guard<std::mutex> lock(m_content_mutex);
         for (auto it = m_pending_blocks.begin(); it != m_pending_blocks.end();) {

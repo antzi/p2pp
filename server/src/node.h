@@ -201,6 +201,7 @@ struct NodeSnapshot {
     bool auto_share_enabled = false;
     std::string auto_share_folder;
     bool auto_share_recursive = false;
+    bool seed_at_rest = false;
     bool backup_all = false;
     bool auto_rotate_on_compromise = false;
     bool link_previews_enabled = false;
@@ -283,7 +284,8 @@ public:
                                const std::string &comment_id,
                                const std::string &reason,
                                std::string &response_json,
-                               std::string &error);
+                               std::string &error,
+                               bool delete_attachments = true);
     bool catalogCommentsJson(const std::string &post_id, size_t limit,
                              std::string &response_json, std::string &error);
     bool fetchCommentAttachment(const std::string &post_id,
@@ -794,6 +796,14 @@ private:
 
     static void taskTrampoline(void *userdata);
     static void eventCallback(const p2pp_event_t *event, void *userdata);
+    static int seedLoadCallback(void *userdata, const char *name,
+                                uint8_t out[32]);
+    static int seedSaveCallback(void *userdata, const char *name,
+                                const uint8_t seed[32]);
+    int loadSeedBytes(const char *name, uint8_t out[32]);
+    int saveSeedBytes(const char *name, const uint8_t seed[32]);
+    void setSeedError(const std::string &error);
+    std::string seedError() const;
     void threadMain();
     void onEvent(const p2pp_event_t *event);
 
@@ -1089,6 +1099,8 @@ private:
     std::atomic<uint64_t> m_lastProfileSeq{0};
 
     mutable std::mutex m_state_mutex;
+    mutable std::mutex m_seed_error_mutex;
+    std::string m_seed_error;
     int m_dht_good = 0;
     int m_dht_dubious = 0;
     int m_dht_cached = 0;

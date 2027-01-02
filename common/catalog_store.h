@@ -459,6 +459,11 @@ public:
     bool listCollectionPublicExports(size_t limit,
                                      std::vector<CollectionPublicExport> &out,
                                      std::string &error) const;
+    /* True when a collection id still appears in any stored feed entry,
+       pending entry, post activity, pin or public export. Used before purging
+       unreferenced commenter-owned attachment collections. */
+    bool isCollectionReferenced(const std::string &id, bool &referenced,
+                                std::string &error) const;
 
 private:
     bool exec(const char *sql, std::string &error);
