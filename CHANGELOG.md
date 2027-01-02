@@ -11,6 +11,27 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.17.0 — 2027-01-02
+
+- **Locale-safe JSON and sanitizer/fuzz/locale CI hardening:**
+  - Fixed `json::parse` to parse numbers with a classic-locale stream instead
+    of locale-sensitive `std::strtod`, and imbued the AI config storage,
+    status and server sync JSON streams with `std::locale::classic()` so
+    comma-decimal system locales cannot produce invalid JSON or thousands
+    separators.
+  - Added `scripts/run-sanitizer-tests.sh` and a `sanitize-linux` CI job that
+    build headless core/server unit and fuzz targets with AddressSanitizer and
+    UndefinedBehaviorSanitizer, run leak-detecting unit/sanitizer checks and
+    execute deterministic `test_catalog_fuzz`. The fuzz harness now also
+    covers post-activity/comment metadata parsers and mutated/random
+    JPEG/PNG/WebP sanitizer inputs.
+  - Added `test_locale_json` (custom comma-decimal C++ global locale and
+    comma `LC_NUMERIC` parse/serialize plus AI config/status/chat JSON
+    checks), CI locale generation (`de_DE.UTF-8`, `bg_BG.UTF-8`) and a
+    locale-sensitive test batch with `PEERIA_REQUIRE_COMMA_LOCALE=1`.
+  - Added `test_ci_hardening` static CI/script coverage checks and documented
+    the local sanitizer workflow in `README.md` and `scripts/README.md`.
+
 ## 0.16.0 — 2027-01-02
 
 - **Comment attachment retraction cleanup:**

@@ -1,0 +1,1 @@
+Numbers and JSON payloads now stay valid under comma-decimal system locales, and CI adds memory-safety sanitizer, parser/image-fuzzing and locale regression checks. No privacy or sharing rules changed.

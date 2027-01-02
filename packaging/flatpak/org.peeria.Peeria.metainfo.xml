@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.17.0" date="2027-01-02">
+        <description>
+            <p>Locale-independent JSON number parsing/serialization fixes for comma-decimal system locales, plus ASan/UBSan sanitizer, expanded parser/activity/image-sanitizer fuzzing and comma-locale regression CI checks. No sharing, privacy or guardrail changes.</p>
+        </description>
+    </release>
     <release version="0.16.0" date="2027-01-02">
         <description>
             <p>Retracting a comment now cleans up unreferenced commenter-owned attachment collections and sanitized local sources while preserving referenced, pinned or exported content. Peeria Node adds optional seed-at-rest encryption for identity/root/device seed files using an external key file (systemd credential supported); legacy seeds migrate, recovery/rotation keep working and missing or wrong keys fail closed.</p>
