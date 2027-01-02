@@ -446,11 +446,13 @@ public:
     Q_INVOKABLE bool setAiUseRelay(bool enabled);
     Q_INVOKABLE QVariantMap aiStartTask(const QString &task,
                                         const QString &postId,
-                                        const QString &question = QString());
+                                        const QString &question = QString(),
+                                        bool includeCommentAttachments = false);
     Q_INVOKABLE QVariantMap aiStartChat(const QString &messagesJson,
                                         const QString &contextText = QString());
-    Q_INVOKABLE QVariantMap aiStartCommentChat(const QString &postId,
-                                               const QString &messagesJson);
+    Q_INVOKABLE QVariantMap aiStartCommentChat(
+        const QString &postId, const QString &messagesJson,
+        bool includeCommentAttachments = false);
     Q_INVOKABLE bool aiCancel(int requestId = 0);
     Q_INVOKABLE QString aiConversationExcerpt(const QString &pkHex,
                                               int maxMessages = 40) const;
@@ -698,7 +700,9 @@ private:
     void loadLiveSeedSettings();
     void saveLiveSeedSettings() const;
     bool loadAiPostContext(const QString &postId, QString &postText,
-                           QStringList &comments, QString &error) const;
+                           QStringList &comments,
+                           bool includeCommentAttachments,
+                           QString &error) const;
     QVariantMap liveEffectiveMap(const QString &eventId, const QString &media,
                                  const QString &state, qint64 scheduledAt,
                                  qint64 startedAt, qint64 endedAt,

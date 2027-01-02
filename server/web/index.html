@@ -647,6 +647,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
           <div class="form-row">
             <input id="ai-chat-context-post" class="mono" maxlength="64" placeholder="Attach post ID (optional explicit context)" aria-label="Optional post ID context for AI chat">
             <label class="check"><input type="checkbox" id="ai-chat-include-comments"> Include comments</label>
+            <label class="check"><input type="checkbox" id="ai-chat-include-attachments"> Include attachment names/captions</label>
             <button class="btn small" data-action="ai-clear-chat">Clear history</button>
             <button class="btn small hidden" id="ai-chat-cancel-btn" data-action="ai-cancel-chat">Cancel</button>
           </div>
@@ -1085,6 +1086,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
   const AI_THREAD_MAX_MESSAGES = 40;
   const AI_THREAD_MAX_POSTS = 20;
   let aiThreadHistories = {};
+  let aiThreadIncludeAttachments = false;
   let aiThreadOpen = {};
   let aiThreadStreaming = {};
   let aiThreadControllers = {};
@@ -1567,6 +1569,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     try { localStorage.setItem(AI_THREAD_STORAGE_KEY, raw); } catch (e) {}
   }
 
+  function setAiThreadIncludeAttachments(checked) {
+    aiThreadIncludeAttachments = !!checked;
+  }
+
   function renderAiThreadPanelContent(postId) {
     const history = aiThreadHistory(postId);
     const streaming = aiThreadStreaming[postId] || "";
@@ -1593,7 +1599,10 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     return '<div class="ai-thread-panel" id="ai-thread-panel-' + esc(postId) + '">' +
       '<div class="row-between"><b>AI conversation about this thread</b>' +
       '<span class="pill accent">AI-generated drafts · local history</span></div>' +
-      '<div class="hint" style="margin:4px 0">Not comments. Only this post and its local comments are sent to the AI provider; the conversation stays in this browser for this post. Insert a draft into the comment box, review it and click Comment to publish.</div>' +
+      '<div class="hint" style="margin:4px 0">Not comments. Only this post and its local comments are sent to the AI provider; attachment metadata is included only when enabled below, and file bytes are never sent. The conversation stays in this browser for this post. Insert a draft into the comment box, review it and click Comment to publish.</div>' +
+      '<label class="check" style="margin:4px 0"><input type="checkbox" id="ai-thread-include-attachments"' +
+      (aiThreadIncludeAttachments ? ' checked' : '') +
+      ' onchange="setAiThreadIncludeAttachments(this.checked)"> Include attachment names/captions (metadata only; no file bytes)</label>' +
       '<div class="ai-thread-messages" id="ai-thread-messages-' + esc(postId) + '">' +
       messagesHtml + '</div>' +
       (error ? '<div class="hint" style="margin:0 0 6px;color:#ffb4ad">Error: ' + esc(error) + '</div>' : '') +
@@ -1656,7 +1665,8 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
       post_id: postId,
       messages: aiThreadHistory(postId).map(function (m) {
         return { role: m.role, content: m.content };
-      })
+      }),
+      include_comment_attachments: aiThreadIncludeAttachments
     };
     streamAiRequest(payload, controller, {
       onDelta: function (chunk) {
@@ -2222,6 +2232,7 @@ video.post-video { display: block; width: 100%; max-height: 480px; background: #
     if (contextPost) {
       payload.post_id = contextPost;
       payload.include_comments = !!($("ai-chat-include-comments") && $("ai-chat-include-comments").checked);
+      payload.include_comment_attachments = !!($("ai-chat-include-attachments") && $("ai-chat-include-attachments").checked);
     }
     if (aiChatContextText)
       payload.context_text = aiChatContextText;

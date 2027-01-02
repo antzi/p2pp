@@ -491,6 +491,59 @@ def main() -> int:
         raw_text = raw.decode() if isinstance(raw, bytes) else str(raw)
         check(any(e == "error" for e, _ in parse_sse(raw_text)),
               "comment thread AI chat rejects extra context_text")
+
+        # Optional explicit comment-attachment metadata context: names/captions
+        # are included only when requested and file bytes are never read/sent.
+        attachment_file = root / "attachment-note.txt"
+        attachment_file.write_text(
+            "SECRET_ATTACHMENT_BYTES_MUST_NOT_BE_SENT", encoding="utf-8")
+        status, att_comment = node.api("POST", "/api/catalog/comments", {
+            "post_id": post_one,
+            "text": "comment with an attachment",
+            "media_paths": [str(attachment_file)],
+            "media_alt": ["UNIQUE_ALT_CAPTION_FOR_AI"],
+        })
+        check(status == 200 and len(att_comment.get("id", "")) == 64,
+              "comment with attachment and alt caption created for AI context")
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "comment_chat",
+            "post_id": post_one,
+            "messages": [{"role": "user", "content": "No attachment metadata"}],
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        sent = json.dumps(ProviderHandler.requests[-1]["body"])
+        check(any(e == "done" for e, _ in events) and
+              "attachment-note.txt" not in sent and
+              "UNIQUE_ALT_CAPTION_FOR_AI" not in sent and
+              "SECRET_ATTACHMENT_BYTES_MUST_NOT_BE_SENT" not in sent,
+              "comment AI chat omits attachment names/captions by default")
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "comment_chat",
+            "post_id": post_one,
+            "messages": [{"role": "user", "content": "With attachment metadata"}],
+            "include_comment_attachments": True,
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        sent = json.dumps(ProviderHandler.requests[-1]["body"])
+        check(any(e == "done" for e, _ in events) and
+              "attachment-note.txt" in sent and
+              "UNIQUE_ALT_CAPTION_FOR_AI" in sent and
+              "attachment metadata" in sent and
+              "no file bytes" in sent and
+              "SECRET_ATTACHMENT_BYTES_MUST_NOT_BE_SENT" not in sent,
+              "opt-in comment AI chat includes attachment metadata but never file bytes")
+        status, raw = node.api("POST", "/api/ai/chat", {
+            "task": "summarize_discussion",
+            "post_id": post_one,
+            "include_comment_attachments": True,
+        })
+        events = parse_sse(raw.decode() if isinstance(raw, bytes) else str(raw))
+        sent = json.dumps(ProviderHandler.requests[-1]["body"])
+        check(any(e == "done" for e, _ in events) and
+              "attachment-note.txt" in sent and
+              "UNIQUE_ALT_CAPTION_FOR_AI" in sent and
+              "SECRET_ATTACHMENT_BYTES_MUST_NOT_BE_SENT" not in sent,
+              "opt-in discussion task includes attachment metadata but never file bytes")
         status, raw = node.api("POST", "/api/ai/chat", {
             "task": "comment_chat",
             "post_id": "f" * 64,
@@ -560,6 +613,10 @@ def main() -> int:
               "Web UI exposes AI settings, opt-in sync toggle, post/comment actions, selected-message/contact context and dedicated chat")
         check("ai-thread-toggle" in html and "ai-thread-send" in html and
               "ai-thread-use-draft" in html and
+              "ai-thread-include-attachments" in html and
+              "ai-chat-include-attachments" in html and
+              "include_comment_attachments" in html and
+              "metadata only; no file bytes" in html and
               "AI conversation about this thread" in html and
               "peeria_ai_thread_histories_v1" in html and
               "comment_chat" in html and

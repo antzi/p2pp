@@ -17,6 +17,7 @@
 #include "hashtags.h"
 #include "peer_policy.h"
 #include "moderation.h"
+#include "post_activity.h"
 #include "post_update.h"
 #include "live_events.h"
 #include "live_encoder.h"
@@ -12574,6 +12575,7 @@ void AppController::updateAiRelayConnection()
 bool AppController::loadAiPostContext(const QString &postId,
                                       QString &postText,
                                       QStringList &comments,
+                                      bool includeCommentAttachments,
                                       QString &error) const
 {
     postText.clear();
@@ -12616,10 +12618,18 @@ bool AppController::loadAiPostContext(const QString &postId,
                     continue;
                 QString text =
                     QString::fromStdString(rec.activity.text).trimmed();
-                if (text.isEmpty())
+                const bool media_context =
+                    includeCommentAttachments && !rec.activity.media.empty();
+                if (text.isEmpty() && !media_context)
                     continue;
                 if (text.size() > 4000)
                     text = text.left(4000) + QStringLiteral("…");
+                if (text.isEmpty())
+                    text = QStringLiteral("(no text)");
+                if (media_context)
+                    text += QString::fromStdString(
+                        cat::commentAttachmentContext(rec.activity.media,
+                                                      rec.activity.extra));
                 const QString author = lowerStr(
                     QString::fromStdString(rec.activity.author));
                 comments.append(author.left(12) + QStringLiteral(": ") + text);
@@ -12641,7 +12651,8 @@ bool AppController::loadAiPostContext(const QString &postId,
 
 QVariantMap AppController::aiStartTask(const QString &taskArg,
                                        const QString &postId,
-                                       const QString &question)
+                                       const QString &question,
+                                       bool includeCommentAttachments)
 {
     QVariantMap out;
     auto fail = [&](const QString &message) {
@@ -12663,7 +12674,8 @@ QVariantMap AppController::aiStartTask(const QString &taskArg,
     QString postText;
     QStringList comments;
     QString contextError;
-    if (!loadAiPostContext(postId, postText, comments, contextError))
+    if (!loadAiPostContext(postId, postText, comments,
+                           includeCommentAttachments, contextError))
         return fail(contextError);
     input.post_text = postText.toStdString();
     for (const QString &comment : comments)
@@ -12725,8 +12737,9 @@ QVariantMap AppController::aiStartChat(const QString &messagesJson,
     return out;
 }
 
-QVariantMap AppController::aiStartCommentChat(const QString &postId,
-                                              const QString &messagesJson)
+QVariantMap AppController::aiStartCommentChat(
+    const QString &postId, const QString &messagesJson,
+    bool includeCommentAttachments)
 {
     QVariantMap out;
     auto fail = [&](const QString &message) {
@@ -12744,7 +12757,8 @@ QVariantMap AppController::aiStartCommentChat(const QString &postId,
     QString postText;
     QStringList comments;
     QString contextError;
-    if (!loadAiPostContext(postId, postText, comments, contextError))
+    if (!loadAiPostContext(postId, postText, comments,
+                           includeCommentAttachments, contextError))
         return fail(contextError);
     input.post_text = postText.toStdString();
     for (const QString &comment : comments)

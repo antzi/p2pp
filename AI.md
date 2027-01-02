@@ -22,7 +22,10 @@ comment threads, and use a dedicated AI chat in Messages.
 - **Explicit context only.** Users attach a post, comment thread, selected
   messages or a contact. No implicit global access, and never include root keys,
   recovery material or unrelated contacts/messages. Comment attachment bytes
-  are never sent to a provider automatically.
+  are never sent to a provider automatically; comment-thread and discussion AI
+  can optionally include attachment names/captions metadata (kind/MIME/size
+  and user-provided alt text) only when the user explicitly enables it — file
+  bytes are never read or transmitted for AI context.
 - **No silent publishing.** AI output is clearly labeled and requires user
   review/confirmation before becoming a comment, message or post. Network output
   is marked AI-assisted.
@@ -79,8 +82,12 @@ comment threads, and use a dedicated AI chat in Messages.
   post/comment context loaded only from the selected local catalog entry, chat
   history only from the request, and provider-error redaction. The
   `comment_chat` task always loads only the selected post and its local
-  comments, accepts explicit user/assistant history, and rejects extra
-  `context_text` or unknown post IDs. When `sync_enabled` is opted in, the
+  comments, accepts explicit user/assistant history, rejects extra
+  `context_text` or unknown post IDs, and accepts opt-in
+  `include_comment_attachments:true` to append bounded attachment metadata
+  (names, kind/MIME/size and user-provided alt captions; never file bytes) to
+  comment context for `comment_chat`/discussion tasks and explicit
+  `chat`+`include_comments` requests. Metadata is omitted by default. When `sync_enabled` is opted in, the
   primary also stores/relays merged non-secret config and bounded chat/thread
   history in mode-0600 `ai_sync_state.json` through own-device sync; the API
   key is never included, and turning sync off clears the server-side synced
@@ -102,9 +109,11 @@ comment threads, and use a dedicated AI chat in Messages.
   draft** output modal with copy/regenerate/stop/dismiss, optional per-post
   **AI thread conversation** inside comment threads with bounded
   browser-local `peeria_ai_thread_histories_v1` per-post history,
-  streaming/stop/clear, a clearly separated **AI-generated drafts · local
-  history** panel, and per-reply **Use as comment draft** that fills only the
-  comment box for user review, and pinned **AI Assistant** chat in Messages
+  streaming/stop/clear, an explicit opt-in attachment names/captions metadata
+  toggle (file bytes are never sent), a clearly separated **AI-generated
+  drafts · local history** panel, and per-reply **Use as comment draft** that
+  fills only the comment box for user review, and pinned **AI Assistant** chat
+  in Messages
   with browser-local history, optional explicit post/comments context
   attachment, explicit contact-details attachment, a checkbox modal to attach
   only selected local messages, stop/clear, and explicit **Insert last reply
@@ -122,8 +131,10 @@ comment threads, and use a dedicated AI chat in Messages.
   comment composer only), plus an optional **AI conversation** dialog in
   comment threads with device-local mode-0600 bounded per-post history
   (`ai_thread_history.json`, max 20 posts/40 messages), streaming/stop/clear,
-  explicit post + local comments context only, and per-reply **Use as comment
-  draft** that only fills the comment composer. `AiService` also supports an
+  explicit post + local comments context only, an explicit opt-in attachment
+  names/captions metadata toggle (file bytes are never sent), and per-reply
+  **Use as comment draft** that only fills the comment composer. `AiService`
+  also supports an
   opt-in **Use linked primary server AI provider** relay mode using the paired
   primary controller URL/token (`X-Peeria-Token`) and parsing the node's
   delta/done/error SSE frames; relay-only configs may omit local endpoint/model

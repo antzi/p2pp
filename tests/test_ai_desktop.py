@@ -119,6 +119,8 @@ def main() -> int:
           "setUseRelay" in app_cpp,
           "AI primary-server relay mode is wired through AppController, WorkerController connection and AiService SSE parser")
     check("aiStartCommentChat" in app_h and "aiStartCommentChat" in app_cpp and
+          "includeCommentAttachments" in app_h and
+          "commentAttachmentContext" in app_cpp and
           "ai::AiTask::CommentChat" in app_cpp and
           "aiThreadHistoryJson" in app_h and "aiThreadHistoryJson" in app_cpp and
           "saveAiThreadHistoryJson" in app_h and "saveAiThreadHistoryJson" in app_cpp and
@@ -208,6 +210,9 @@ def main() -> int:
           "AI-generated drafts, not comments" in thread_dialog and
           "conversation stays on this device for this post" in thread_dialog and
           "app.aiStartCommentChat(" in thread_dialog and
+          "includeAttachmentMetadata" in thread_dialog and
+          "aiThreadIncludeAttachmentsToggle" in thread_dialog and
+          "metadata only; file bytes are never sent" in thread_dialog and
           "app.aiThreadHistoryJson(" in thread_dialog and
           "app.saveAiThreadHistoryJson(" in thread_dialog and
           "app.clearAiThreadHistory(" in thread_dialog and
@@ -266,6 +271,9 @@ def main() -> int:
           "Dismiss" in draft and
           "app.copyText(root.output)" in draft and
           "app.aiStartTask(" in draft and "app.aiCancel(" in draft and
+          "includeAttachmentMetadata" in draft and
+          "aiDraftIncludeAttachmentsToggle" in draft and
+          "metadata only; file bytes are never sent" in draft and
           "app.showToast(" in draft,
           "AiDraftDialog exposes labeled draft actions copy/regenerate/stop/dismiss/use-as-comment")
 

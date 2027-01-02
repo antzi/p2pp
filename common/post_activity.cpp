@@ -227,6 +227,71 @@ bool parseCommentMediaAlt(const std::string &extra,
     return true;
 }
 
+namespace {
+
+std::string cleanContextField(const std::string &text, size_t max_len)
+{
+    std::string out;
+    out.reserve(std::min(text.size(), max_len + 8));
+    bool last_space = true;
+    for (unsigned char c : text) {
+        if (c < 0x20 || c == 0x7f) {
+            if (!last_space && out.size() < max_len) {
+                out.push_back(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if (out.size() >= max_len)
+            break;
+        out.push_back(static_cast<char>(c));
+        last_space = (c == ' ');
+    }
+    while (!out.empty() && out.back() == ' ')
+        out.pop_back();
+    if (out.size() < text.size() && out.size() >= max_len)
+        out += "…";
+    return out;
+}
+
+} // namespace
+
+std::string commentAttachmentContext(const std::vector<FeedMediaRef> &media,
+                                     const std::string &extra)
+{
+    if (media.empty())
+        return std::string();
+    std::vector<std::string> alts;
+    std::string err;
+    parseCommentMediaAlt(extra, alts, err);
+    std::ostringstream out;
+    out << " [attachment metadata (names/alt only; no file bytes):";
+    for (size_t i = 0; i < media.size(); ++i) {
+        const FeedMediaRef &m = media[i];
+        std::string name = cleanContextField(m.name, 120);
+        if (name.empty())
+            name = std::string("file");
+        out << (i ? "; " : " ") << name << " (";
+        if (!m.kind.empty())
+            out << cleanContextField(m.kind, 24);
+        if (!m.mime.empty()) {
+            if (!m.kind.empty())
+                out << "/";
+            out << cleanContextField(m.mime, 64);
+        }
+        if (m.size > 0)
+            out << ", " << m.size << " bytes";
+        if (i < alts.size()) {
+            std::string alt = cleanContextField(alts[i], 200);
+            if (!alt.empty())
+                out << ", alt: \"" << alt << "\"";
+        }
+        out << ")";
+    }
+    out << "]";
+    return out.str();
+}
+
 bool parseCommentRetractExtra(const std::string &extra,
                               std::string &target_id, std::string &reason,
                               std::string &error)

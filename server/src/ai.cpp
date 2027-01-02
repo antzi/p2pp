@@ -825,8 +825,11 @@ void Node::handleAiChatStream(
         }
         return true;
     };
+    const bool include_comment_attachments =
+        root.getBool("include_comment_attachments", false);
     auto loadComments = [&](const std::string &post_id,
-                            std::vector<std::string> &out) {
+                            std::vector<std::string> &out,
+                            bool include_attachments) {
         if (!m_catalog)
             return;
         std::vector<peeria::catalog::StoredPostActivity> records;
@@ -838,10 +841,17 @@ void Node::handleAiChatStream(
             if (rec.activity.kind != "comment")
                 continue;
             std::string text = trimCopy(rec.activity.text);
-            if (text.empty())
+            const bool media_context =
+                include_attachments && !rec.activity.media.empty();
+            if (text.empty() && !media_context)
                 continue;
             if (text.size() > 4000)
                 text = text.substr(0, 4000) + "…";
+            if (text.empty())
+                text = "(no text)";
+            if (media_context)
+                text += peeria::catalog::commentAttachmentContext(
+                    rec.activity.media, rec.activity.extra);
             const std::string author = lower(rec.activity.author);
             out.push_back(author.substr(0, 12) + ": " + text);
             if (++added >= 200)
@@ -893,7 +903,7 @@ void Node::handleAiChatStream(
             return;
         }
         input.post_text = entry.text;
-        loadComments(post_id, input.comments);
+        loadComments(post_id, input.comments, include_comment_attachments);
         if (!parseMessages())
             return;
     } else if (task != ai::AiTask::Chat) {
@@ -908,7 +918,7 @@ void Node::handleAiChatStream(
         if (task == ai::AiTask::SummarizeDiscussion ||
             task == ai::AiTask::ReviewComments ||
             task == ai::AiTask::DraftReply) {
-            loadComments(post_id, input.comments);
+            loadComments(post_id, input.comments, include_comment_attachments);
         }
         input.question = root.getString("question", "");
     } else {
@@ -925,7 +935,8 @@ void Node::handleAiChatStream(
             input.context_text += "Post:\n" + entry.text;
             if (root.getBool("include_comments", false)) {
                 std::vector<std::string> comments;
-                loadComments(context_post_id, comments);
+                loadComments(context_post_id, comments,
+                             include_comment_attachments);
                 if (!comments.empty()) {
                     input.context_text += "\nComments:\n";
                     for (const std::string &line : comments)

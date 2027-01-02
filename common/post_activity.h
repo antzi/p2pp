@@ -63,6 +63,11 @@ bool parseCommentMediaAlt(const std::string &extra,
 bool parseCommentRetractExtra(const std::string &extra,
                               std::string &target_id, std::string &reason,
                               std::string &error);
+/* Format optional explicit AI context metadata for comment attachments:
+   names, kind/MIME/size and user-provided alt text only, never file bytes.
+   Returns an empty string when there are no attachments. */
+std::string commentAttachmentContext(const std::vector<FeedMediaRef> &media,
+                                     const std::string &extra);
 
 } // namespace catalog
 } // namespace peeria

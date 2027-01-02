@@ -139,9 +139,17 @@ peer that explicitly fetches/pins them), not automatically by the post author.
       pin or public export are preserved; `POST /api/catalog/comments/retract`
       accepts `delete_attachments:false` to keep them explicitly. Peers that
       already downloaded copies are not affected.
+- [x] Optional explicit AI attachment context: Node `POST /api/ai/chat`
+      accepts `include_comment_attachments:true` (default false) for
+      `comment_chat`/discussion tasks and explicit `chat`+`include_comments`,
+      appending bounded attachment metadata (name, kind/MIME/size and
+      user-provided alt captions) to comment context through shared
+      `commentAttachmentContext`; file bytes are never read or sent. Node Web
+      AI thread/AI-chat panels and desktop/Android `AiThreadDialog`/`AiDraftDialog`
+      expose explicit opt-in toggles defaulting off; desktop/Android
+      `AppController` passes the flag into `loadAiPostContext`.
 - [ ] Follow-ups: further retention/purge tuning for comment-only collections
-      and cross-device availability, optional explicit AI attachment context as
-      a later opt-in feature, and broader shared-media cleanup policies.
+      and cross-device availability, and broader shared-media cleanup policies.
 
 ## Implementation notes
 
@@ -176,6 +184,12 @@ peer that explicitly fetches/pins them), not automatically by the post author.
 - `test_media_sanitize` C++ unit checks cover JPEG/PNG/WebP metadata stripping,
   RIFF/VP8X updates, truncated/random-input robustness and invalid/unsupported
   inputs.
+- `test_comment_attachments` also covers `commentAttachmentContext` metadata
+  formatting/sanitization without file bytes.
+- `test_ai_api` verifies attachment metadata is omitted by default, included
+  only with explicit opt-in (and never file bytes), and Web UI exposes the
+  opt-in controls; `test_ai_desktop.py`/`test_ai_desktop_ui` cover the
+  desktop/Android toggle and request flag.
 - `test_comments_workflow` covers media refs, media-only comments, Node
   `media_paths`, metadata stripping/opt-out, `media_alt`, signed retraction,
   pinned/referenced/`delete_attachments:false` retention, unreferenced

@@ -256,6 +256,34 @@ int main()
                   err.find("reason is too large") != std::string::npos,
               "comment retraction rejects oversized reason");
     }
+    {
+        FeedMediaRef ref = makeRef(1234, "image", "image/png");
+        ref.name = "photo.png";
+        const std::string extra =
+            buildCommentExtra(std::string(64, 'a'), "", {"Sunset caption"});
+        const std::string ctx =
+            commentAttachmentContext({ref}, extra);
+        CHECK(ctx.find("photo.png") != std::string::npos &&
+                  ctx.find("image/png") != std::string::npos &&
+                  ctx.find("1234 bytes") != std::string::npos &&
+                  ctx.find("Sunset caption") != std::string::npos &&
+                  ctx.find("no file bytes") != std::string::npos,
+              "comment attachment context includes names/kind/size/alt metadata only");
+        FeedMediaRef dirty = ref;
+        dirty.name = "line1\nline2\x01.png";
+        FeedMediaRef second = makeRef(99, "file", "text/plain");
+        second.name = "notes.txt";
+        const std::string dirty_ctx = commentAttachmentContext(
+            {dirty, second},
+            buildCommentExtra(std::string(64, 'a'), "", {"line1\nline2"}));
+        CHECK(dirty_ctx.find('\n') == std::string::npos &&
+                  dirty_ctx.find("line1 line2 .png") != std::string::npos &&
+                  dirty_ctx.find("notes.txt") != std::string::npos &&
+                  dirty_ctx.find("line1 line2\"") != std::string::npos,
+              "comment attachment context sanitizes control/newline characters");
+        CHECK(commentAttachmentContext({}, extra).empty(),
+              "comment attachment context is empty without attachments");
+    }
     if (g_failures != 0)
         return 1;
     std::printf("test_comment_attachments: all checks passed\n");

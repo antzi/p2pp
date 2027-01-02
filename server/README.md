@@ -337,7 +337,7 @@ services.
 | POST | `/api/link-preview/resolve` | `{"url":"https://…"}` | Resolves a direct media URL or optional `yt-dlp` platform page to `{"stream_url","media_kind","title"}`; returns an error when `yt-dlp` is missing/fails so clients fall back to the browser |
 | GET | `/api/ai/config` | — | AI assistance status/config without API key (`enabled`, `allow_remote`, `sync_enabled`, `allow_relay`, provider options, limits, `has_api_key`, `ready`) |
 | POST | `/api/ai/config` | partial config JSON (`enabled`, `allow_remote`, `sync_enabled`, `allow_relay`, `endpoint`, `model`, `api_key`, `clear_api_key`, provider options, limits) | Validate/save mode-0600 `<data_dir>/ai_config.json`; remote endpoints require explicit `allow_remote` + HTTPS; API key is write-only; relay/sync flags stay local |
-| POST | `/api/ai/chat` | `{"task":"…","post_id":"…","question":"…","messages":[…],"post_id":"…","include_comments":false,"context_text":"…"}` | Streaming SSE (`event: delta/done/error`) OpenAI-compatible AI draft completion over explicit selected post/comment/chat context; supports client-disconnect cancellation, timeout/rate limits and key redaction |
+| POST | `/api/ai/chat` | `{"task":"…","post_id":"…","question":"…","messages":[…],"post_id":"…","include_comments":false,"include_comment_attachments":false,"context_text":"…"}` | Streaming SSE (`event: delta/done/error`) OpenAI-compatible AI draft completion over explicit selected post/comment/chat context; `include_comment_attachments:true` explicitly adds comment attachment metadata (names/kind/MIME/size/alt text; never file bytes, default false); supports client-disconnect cancellation, timeout/rate limits and key redaction |
 | POST | `/api/ai/relay` | `{"messages":[{"role":"system\|user\|assistant","content":"…"}],"task":"relay"}` | Opt-in (`allow_relay`) authenticated SSE relay for linked own devices using this node's configured provider/model/options/key; validates explicit messages and never returns the API key |
 | GET | `/api/search` | `?q=<text>&scope=all\|posts\|tags\|comments\|people\|messages\|files&limit=N` | Local FTS5 catalog search (posts, comments, collections, hashtags, contacts, messages) with Unicode hashtag canonicalization and discoverability-aware tag results |
 | GET | `/api/peer-policy` | — | Current message/comment audience policies, `allow_conversation`, `blocked` and `declined_requests` state (persisted mode 0600) |
@@ -632,7 +632,11 @@ and request errors are redacted before streaming.
 Explicit context only: post actions send only the selected post text; comment
 actions send the selected post plus its local comments; dedicated AI chat sends
 the browser-local conversation history plus any explicitly attached post/
-comments/context text. Output is streamed as SSE deltas, labeled as an
+comments/context text. Comment-thread/discussion AI requests and explicit
+chat-with-comments requests may opt in with `include_comment_attachments:true`
+to include attachment names, kind/MIME/size and user-provided alt captions;
+attachment metadata is omitted by default and file bytes are never read or
+sent for AI context. Output is streamed as SSE deltas, labeled as an
 AI-generated draft, and never posted/sent automatically (Draft reply fills the
 comment box; AI chat has an explicit **Insert last reply into conversation**
 step before the user reviews and presses Send). Timeout, max context/output

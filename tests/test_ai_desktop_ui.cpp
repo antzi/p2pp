@@ -160,11 +160,13 @@ public:
 
     Q_INVOKABLE QVariantMap aiStartTask(const QString &task,
                                         const QString &postId,
-                                        const QString &question)
+                                        const QString &question,
+                                        bool includeAttachments = false)
     {
         lastTask = task;
         lastPostId = postId;
         lastQuestion = question;
+        lastTaskIncludeAttachments = includeAttachments;
         const int id = ++requestCounter;
         lastTaskRequestId = id;
         return QVariantMap{{QStringLiteral("ok"), true},
@@ -185,10 +187,12 @@ public:
     }
 
     Q_INVOKABLE QVariantMap aiStartCommentChat(const QString &postId,
-                                               const QString &messagesJson)
+                                               const QString &messagesJson,
+                                               bool includeAttachments = false)
     {
         lastThreadPostId = postId;
         lastThreadMessagesJson = messagesJson;
+        lastThreadIncludeAttachments = includeAttachments;
         const int id = ++requestCounter;
         lastThreadRequestId = id;
         return QVariantMap{{QStringLiteral("ok"), true},
@@ -324,6 +328,8 @@ public:
     QString lastChatContext;
     QString lastThreadPostId;
     QString lastThreadMessagesJson;
+    bool lastTaskIncludeAttachments = false;
+    bool lastThreadIncludeAttachments = false;
     QMap<QString, QString> threadHistories;
     mutable QStringList threadHistoryCalls;
     QStringList savedThreadHistoryJsons;
@@ -442,6 +448,18 @@ int main(int argc, char **argv)
               draftSpy.at(0).at(0).toString() ==
                   QStringLiteral("Draft reply text"),
           "Use as comment draft emits reviewed text only");
+    QObject *draftAttachmentsToggle =
+        dialog->findChild<QObject *>(
+            QStringLiteral("aiDraftIncludeAttachmentsToggle"));
+    check(draftAttachmentsToggle != nullptr &&
+              draftAttachmentsToggle->property("visible").toBool() &&
+              !dialog->property("includeAttachmentMetadata").toBool() &&
+              !mock.lastTaskIncludeAttachments,
+          "AiDraftDialog exposes opt-in comment attachment metadata defaulting off");
+    evalQml(dialog, QStringLiteral("includeAttachmentMetadata = true"));
+    evalQml(dialog, QStringLiteral("run()"));
+    check(mock.lastTaskIncludeAttachments,
+          "AiDraftDialog regenerate passes opt-in attachment metadata flag");
 
     evalQml(dialog, QStringLiteral("openFor('review_post', 'post-1', '')"));
     const int reviewId = dialog->property("requestId").toInt();
@@ -492,6 +510,16 @@ int main(int argc, char **argv)
               !mock.threadHistoryCalls.isEmpty() &&
               mock.threadHistoryCalls.last() == QStringLiteral("post-1"),
           "AiThreadDialog loads local per-post history on open");
+    QObject *attachmentsToggle =
+        threadDialog->findChild<QObject *>(
+            QStringLiteral("aiThreadIncludeAttachmentsToggle"));
+    check(attachmentsToggle != nullptr &&
+              !threadDialog->property("includeAttachmentMetadata").toBool(),
+          "AiThreadDialog exposes an explicit opt-in attachment metadata toggle defaulting off");
+    check(!threadDialog->property("includeAttachmentMetadata").toBool(),
+          "AI thread attachment metadata opt-in defaults off on open");
+    evalQml(threadDialog, QStringLiteral(
+        "includeAttachmentMetadata = true"));
     QObject *threadInput =
         threadDialog->findChild<QObject *>(QStringLiteral("aiThreadInput"));
     check(threadInput != nullptr && threadInput->property("enabled").toBool(),
@@ -513,8 +541,9 @@ int main(int argc, char **argv)
                   arr.at(arr.size() - 1).toObject().value("role").toString() ==
                       "user" &&
                   arr.at(arr.size() - 1).toObject().value("content").toString() ==
-                      "Follow-up question",
-              "AI thread send includes local per-post history and new message");
+                      "Follow-up question" &&
+                  mock.lastThreadIncludeAttachments,
+              "AI thread send includes local per-post history and opt-in attachment metadata flag");
     }
     check(threadInput && threadInput->property("text").toString().isEmpty(),
           "AI thread input clears after request starts");

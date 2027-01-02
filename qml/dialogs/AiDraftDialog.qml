@@ -15,6 +15,11 @@ Dialog {
     property bool busy: false
     property bool failed: false
     property int requestId: 0
+    property bool includeAttachmentMetadata: false
+
+    readonly property bool commentTask: root.task === "summarize_discussion" ||
+                                        root.task === "review_comments" ||
+                                        root.task === "draft_reply"
 
     signal useAsCommentDraft(string text)
 
@@ -41,6 +46,7 @@ Dialog {
         root.task = taskName || "";
         root.postId = postIdIn || "";
         root.askQuestion = questionIn || "";
+        root.includeAttachmentMetadata = false;
         root.output = "";
         root.modelName = "";
         root.failed = false;
@@ -74,7 +80,8 @@ Dialog {
         root.modelName = "";
         root.failed = false;
         root.busy = true;
-        var res = app.aiStartTask(root.task, root.postId, root.askQuestion);
+        var res = app.aiStartTask(root.task, root.postId, root.askQuestion,
+                                  root.includeAttachmentMetadata);
         if (!res || !res.ok) {
             root.busy = false;
             root.failed = true;
@@ -179,6 +186,28 @@ Dialog {
             color: theme.textMuted
             font.pixelSize: 11
             wrapMode: Text.Wrap
+        }
+
+        RowLayout {
+            visible: root.commentTask
+            Layout.fillWidth: true
+            spacing: 8
+            Toggle {
+                objectName: "aiDraftIncludeAttachmentsToggle"
+                checked: root.includeAttachmentMetadata
+                accessibleName: "Include comment attachment names and captions (metadata only)"
+                onToggled: function(value) {
+                    root.includeAttachmentMetadata = value;
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "Include attachment names/captions on Regenerate (metadata only; file bytes are never sent)"
+                color: theme.text
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
         }
 
         RowLayout {

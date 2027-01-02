@@ -15,6 +15,7 @@ Dialog {
     property int requestId: 0
     property bool failed: false
     property string errorText: ""
+    property bool includeAttachmentMetadata: false
 
     signal useAsCommentDraft(string text)
 
@@ -94,6 +95,7 @@ Dialog {
         root.requestId = 0;
         root.failed = false;
         root.errorText = "";
+        root.includeAttachmentMetadata = false;
         threadInput.text = "";
         root.loadHistory();
         root.rebuildRows();
@@ -130,7 +132,8 @@ Dialog {
         }
         var history = root.history.slice(-39);
         history.push({ role: "user", content: text });
-        var res = app.aiStartCommentChat(root.postId, JSON.stringify(history));
+        var res = app.aiStartCommentChat(root.postId, JSON.stringify(history),
+                                         root.includeAttachmentMetadata);
         if (!res || !res.ok) {
             app.showToast(String((res && res.error) || "AI request failed"));
             return;
@@ -273,10 +276,31 @@ Dialog {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 8
+            Toggle {
+                objectName: "aiThreadIncludeAttachmentsToggle"
+                checked: root.includeAttachmentMetadata
+                accessibleName: "Include comment attachment names and captions (metadata only)"
+                onToggled: function(value) {
+                    root.includeAttachmentMetadata = value;
+                }
+            }
+            Text {
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "Include attachment names/captions (metadata only; file bytes are never sent)"
+                color: theme.text
+                font.pixelSize: 11
+                wrapMode: Text.Wrap
+            }
+        }
+
         Text {
             Layout.fillWidth: true
             Layout.minimumWidth: 0
-            text: "AI-generated drafts, not comments. Only this post and its local comments are sent to the AI provider; the conversation stays on this device for this post. Insert a draft into the comment composer, review it, and press Comment/Post yourself."
+            text: "AI-generated drafts, not comments. Only this post and its local comments are sent to the AI provider; attachment metadata is included only when you enable the option above, and file bytes are never sent. The conversation stays on this device for this post. Insert a draft into the comment composer, review it, and press Comment/Post yourself."
             color: theme.textMuted
             font.pixelSize: 11
             wrapMode: Text.Wrap
