@@ -10,17 +10,17 @@ This directory contains the upstream-side preparation for releasing Peeria
    APK from `peeria.social` for users who want F-Droid-style updates before
    main-repository inclusion (or while waiting for the active-development rule).
 
-## Current status (0.18.0)
+## Current status (0.19.0)
 
 Prepared in this repository:
 
 - `fastlane/metadata/android/en-US/` — F-Droid/Play store listing text,
-  changelog for versionCode `18000`, 512×512 icon and 1024×500 feature graphic.
+  changelog for versionCode `19000`, 512×512 icon and 1024×500 feature graphic.
   F-Droid reads this from the latest release tag automatically.
 - `android/version.properties` — single `VERSION_NAME` / `VERSION_CODE` pair
   used by `scripts/build-android.sh` and by F-Droid update checks.
 - `fdroid/metadata/org.peeria.app.yml` — draft `fdroiddata` recipe for
-  `0.18.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
+  `0.19.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
   source via `srclibs`, NDK 28.2, F-Droid flavor).
 - `fdroid/srclibs/Qt6.yml` — Qt supermodule srclib definition for fdroiddata
   (`https://github.com/qt/qt5.git`, tag `v6.10.2`). OpenSSL uses the existing
@@ -113,11 +113,11 @@ prefix maps, Gradle metadata) after the first successful F-Droid build.
 
 ## Submitting to the main F-Droid repository
 
-1. Tag a release (e.g. `v0.18.0`) containing the updated `fastlane/` metadata
+1. Tag a release (e.g. `v0.19.0`) containing the updated `fastlane/` metadata
    and `android/version.properties`; wait for GitHub Release assets.
 2. In a fork of `https://gitlab.com/fdroid/fdroiddata`:
    - copy `fdroid/metadata/org.peeria.app.yml` → `metadata/org.peeria.app.yml`;
-     it is pinned to the `v0.18.0` commit `997ba4b202243c8c281f5f9716b7232bcca6bb17` (for future releases add a
+     it is pinned to the `v0.19.0` commit `REPLACE_WITH_V0_19_0_RELEASE_COMMIT` (for future releases add a
      new `Builds:` entry using `git rev-list -n1 vX.Y.Z`);
    - add `fdroid/srclibs/Qt6.yml` → `srclibs/Qt6.yml` (OpenSSL already exists
      as `srclibs/OpenSSL.yml`).
@@ -147,7 +147,7 @@ with `fdroidserver`:
 ```sh
 fdroid init
 # configure repo/keystore (keep the repo signing key secret/backed up)
-cp dist/peeria-0.18.0-android-arm64.apk repo/
+cp dist/peeria-0.19.0-android-arm64.apk repo/
 fdroid update --create-metadata
 # deploy repo/ + index files to https://peeria.social/fdroid/repo/
 ```

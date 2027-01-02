@@ -1,0 +1,1 @@
+Comment-thread assistant drafts can now optionally include attachment names and captions (off by default; metadata only, file bytes are never sent). Node Web and desktop/Android dialogs add explicit opt-in toggles; privacy and sharing rules remain unchanged.

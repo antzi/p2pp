@@ -215,7 +215,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", required=True,
                         help="release version without leading v")
     parser.add_argument("--tag", required=True,
-                        help="release tag, e.g. v0.18.0")
+                        help="release tag, e.g. v0.19.0")
     parser.add_argument("--base-url", default="",
                         help="WebSeed base URL "
                              "(default: GitHub release asset download URL)")

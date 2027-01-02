@@ -33,7 +33,7 @@
 #include "qr_codegen_embedded.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.18.0"
+#define PEERIA_VERSION "0.19.0"
 #endif
 
 namespace {

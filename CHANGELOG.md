@@ -11,6 +11,23 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.19.0 — 2027-01-02
+
+- **Comment attachment explicit metadata context for assistant drafts:**
+  - Added shared `commentAttachmentContext` (`common/post_activity.*`) that
+    formats bounded attachment names, kind/MIME/size and user-provided alt
+    captions with control/newline sanitization and never includes file bytes.
+  - Node `POST /api/ai/chat` accepts `include_comment_attachments:true`
+    (default false) for `comment_chat`, discussion tasks and explicit
+    `chat`+`include_comments`, including media-only comments when enabled;
+    file bytes are never read or transmitted.
+  - Added default-off explicit opt-in toggles in Node Web AI thread/AI-chat
+    context and desktop/Android `AiThreadDialog` and `AiDraftDialog`
+    (Regenerate), wired through `AppController::loadAiPostContext`.
+  - Extended `test_comment_attachments`, `test_ai_api`, `test_ai_desktop.py`
+    and `test_ai_desktop_ui`; updated `AI.md`, `COMMENT_ATTACHMENTS.md`,
+    `README.md`, `server/README.md` and `PLAN.md`.
+
 ## 0.18.0 — 2027-01-02
 
 - **Node sensitive operational-file at-rest encryption:**
