@@ -11,6 +11,50 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.15.0 — 2027-01-02
+
+- **Comment attachments Phase 3 — retraction, alt text and metadata stripping:**
+  - **Author-signed comment retraction/tombstones:** new `comment_retract`
+    post-activity kind (`POST /api/catalog/comments/retract`, core
+    `CatalogClient::publishCommentRetract`, `Node::retractCatalogComment`).
+    Only the original comment author can retract; local storage deletes the
+    comment row and FTS index while retaining a tombstone keyed by target id
+    so late replays are ignored. Tombstones replicate through post-activity
+    sync, remove comments/attachment references from comments/activity APIs and
+    AI/social views, and sync to delegated devices and post-swarm peers.
+    Desktop/Android comment rows and Node Web UI show Delete controls for own
+    comments with the warning that peers holding copies may retain them.
+  - **Attachment alt text/captions:** bounded `media_alt` strings aligned to
+    attachment indexes are stored in signed comment `extra` metadata, accepted
+    by the Node API, editable in Node Web UI and desktop/Android comment
+    composers, and rendered as captions/accessible image alt text in viewers.
+  - **Default image metadata stripping:** shared `common/media_sanitize.*`
+    removes JPEG EXIF/XMP/IPTC/comments, PNG text/EXIF/time chunks and WebP
+    EXIF/XMP chunks (updating WebP RIFF size and VP8X flags) without decoding
+    image pixels. Node comment `media_paths` strips by default with
+    `strip_metadata:false` opt-out; desktop/Android local comment uploads strip
+    and persist sanitized sources under `<data>/sanitized_media/` so serving
+    and public export keep working.
+  - Added `test_media_sanitize`; expanded `test_comment_attachments`,
+    `test_comments_workflow`, `test_post_activity_swarm`,
+    `test_feed_compact_gallery` and `COMMENT_ATTACHMENTS.md` for retraction,
+    alt text, metadata stripping and UI wiring.
+- **Node Web UI public export, fallback and network diagnostics:**
+  - Collections card adds public export format selection (`v1`, `hybrid`,
+    `v2`), displays format and v1/v2 infohashes, generates BEP-53 selected-file
+    magnets, and adds explicit WebSeed/torrent fallback fetch with fixed/
+    private-address guards and signed-manifest verification.
+  - Added `GET /api/network/diagnostics` exposing uTP enabled/shared-DHT/
+    active-link/connect/accept/fallback counters, BEP-55 holepunch rendezvous/
+    connect/error counters, DHT counts/read-only mode, peers, cache usage,
+    public export URL and private-relay policy state; the Web UI overview
+    renders these in the Network & storage card. Extended `test_utp_api` with
+    diagnostics assertions.
+  - Documentation updated (`COMMENT_ATTACHMENTS.md`, `PLAN.md`, `README.md`,
+    `server/README.md`). Guardrails unchanged: commenter-owned attachment
+    storage, explicit-load model, public-only legacy BitTorrent/WebSeed and
+    signed-manifest authority.
+
 ## 0.14.0 — 2027-01-02
 
 - **Completed optional BitTorrent BEP stages — opt-in uTP/holepunch, v2/hybrid

@@ -1,0 +1,1 @@
+Comment attachments can now be retracted by their author, carry optional alt text, and have image metadata stripped by default. Peeria Node adds public export format selection, selected-file magnets, WebSeed fallback UI and network/unTP/holepunch diagnostics.

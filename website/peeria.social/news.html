@@ -33,6 +33,16 @@
     <div class="wrap news-list">
       <article class="news-item">
         <time datetime="2027-01-02">2027-01-02</time>
+        <h2>Peeria 0.15.0 released: safer comment attachments and clearer node insights</h2>
+        <ul>
+          <li>Authors can now delete their own comments, including their attachment references, across their linked devices and participating peers. Deleting removes the comment from Peeria, but copies already downloaded by others may still exist.</li>
+          <li>Comment attachments can carry optional alt text or captions, and newly shared images have hidden metadata such as camera location information stripped by default on the Node and desktop/Android apps.</li>
+          <li>The Peeria Node Web interface can now choose v1, hybrid or v2 public export formats, create selected-file magnet links, start a manually verified public WebSeed fallback, and show network transport, uTP and holepunch diagnostics.</li>
+          <li>All existing privacy rules remain unchanged: comment attachments stay commenter-owned and explicit-load, and private or contact-scoped content is never exported or routed through public BitTorrent or WebSeed paths.</li>
+        </ul>
+      </article>
+      <article class="news-item">
+        <time datetime="2027-01-02">2027-01-02</time>
         <h2>Peeria 0.14.0 released: more resilient sharing and smarter connections</h2>
         <ul>
           <li>Public collection exports now support modern BitTorrent v2 and hybrid formats with selected-file magnet links, while remaining an explicit opt-in action limited to complete public collections referenced by a signed discoverable author post.</li>

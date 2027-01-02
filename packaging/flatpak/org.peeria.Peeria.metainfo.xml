@@ -35,6 +35,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.15.0" date="2027-01-02">
+        <description>
+            <p>Comment attachments Phase 3: author-signed comment retraction/tombstones synced across devices and peers, optional per-attachment alt text/captions, and default JPEG/PNG/WebP metadata stripping for newly uploaded image attachments. Peeria Node Web UI adds v1/v2/hybrid public export format selection, BEP-53 selected-file magnets, explicit WebSeed fallback fetch and network/uTP/holepunch diagnostics.</p>
+        </description>
+    </release>
     <release version="0.14.0" date="2027-01-02">
         <description>
             <p>Optional BitTorrent uTP transport with TCP fallback and holepunch, BEP-52 v2/hybrid public collection exports, BEP-53 selected-file magnets, explicit public-only WebSeed fallback verified against the signed collection manifest, and BEP-40 peer priority. Public exports remain opt-in, private/contact-scoped content stays out of legacy public swarms, and all guardrails are unchanged.</p>
