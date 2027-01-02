@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "json.h"
+#include "node_file_at_rest.h"
 
 extern "C" {
 #include "p2pp/log.h"
@@ -62,13 +63,18 @@ void Node::loadWorkers()
     m_worker_epoch = 0;
     m_worker_directory_raw.clear();
     m_workers_loaded = true;
-    std::ifstream f(workersPath(m_cfg));
-    if (!f)
+    std::string raw;
+    bool exists = false;
+    std::string read_error;
+    if (!peeria::readAtRestFile(workersPath(m_cfg), m_cfg.seed_key_file, raw,
+                                exists, read_error, true)) {
+        P2PP_WARN("workers file could not be read: %s", read_error.c_str());
         return;
-    std::stringstream ss;
-    ss << f.rdbuf();
+    }
+    if (!exists)
+        return;
     peeria::json::Value root;
-    if (!peeria::json::parse(ss.str(), root) || !root.isObject())
+    if (!peeria::json::parse(raw, root) || !root.isObject())
         return;
     m_worker_epoch = static_cast<uint64_t>(root.getInt("epoch", 0));
     m_worker_directory_raw = root.getString("directory_raw", "");
@@ -135,13 +141,13 @@ bool Node::saveWorkersLocked(std::string &error) const
             << ",\"status\":" << quote(w.status) << "}";
     }
     out << "]}\n";
-    std::ofstream f(workersPath(m_cfg), std::ios::binary | std::ios::trunc);
-    if (!f) {
-        error = "cannot write workers file";
+    std::string write_error;
+    if (!peeria::writeAtRestFile(workersPath(m_cfg), m_cfg.seed_key_file,
+                                 out.str(), write_error)) {
+        error = "cannot write workers file: " + write_error;
         return false;
     }
-    f << out.str();
-    return static_cast<bool>(f);
+    return true;
 }
 
 bool Node::buildWorkerDirectoryLocked(uint64_t now, std::string &error)

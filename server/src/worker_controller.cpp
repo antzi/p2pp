@@ -33,6 +33,7 @@
 #include <curl/curl.h>
 
 #include "json.h"
+#include "node_file_at_rest.h"
 #include "catalog_protocol.h"
 
 extern "C" {
@@ -537,13 +538,19 @@ void WorkerController::stop()
 void WorkerController::loadState()
 {
     m_state = State();
-    std::ifstream f(m_state_path);
-    if (!f)
+    std::string raw;
+    bool exists = false;
+    std::string read_error;
+    if (!peeria::readAtRestFile(m_state_path, m_cfg.seed_key_file, raw,
+                                exists, read_error, true)) {
+        P2PP_WARN("worker controller state could not be read: %s",
+                  read_error.c_str());
         return;
-    std::ostringstream ss;
-    ss << f.rdbuf();
+    }
+    if (!exists)
+        return;
     Value root;
-    if (!peeria::json::parse(ss.str(), root) || !root.isObject())
+    if (!peeria::json::parse(raw, root) || !root.isObject())
         return;
     m_state.next_worker_index = static_cast<uint64_t>(
         std::max<long long>(1, root.getInt("next_worker_index", 1)));
@@ -712,7 +719,11 @@ void WorkerController::saveStateLocked() const
     }
     setField(root, "assignments", assigns);
 
-    writeFileAtomic(m_state_path, jsonString(root) + "\n");
+    std::string write_error;
+    if (!peeria::writeAtRestFile(m_state_path, m_cfg.seed_key_file,
+                                 jsonString(root) + "\n", write_error))
+        P2PP_WARN("worker controller state could not be written: %s",
+                  write_error.c_str());
 }
 
 void WorkerController::appendAudit(const std::string &event,

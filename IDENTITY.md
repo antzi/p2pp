@@ -783,9 +783,17 @@ rotation**, not waiting for the normal renewal/rotation schedule:
   transparently; the configured key file is blocked from local import/message
   attachment endpoints; `/api/state` reports `seed_at_rest`. Covered by
   `test_seed_at_rest` and `test_seed_at_rest_api`, and the recovery workflow
-  runs with an encrypted owner seed. This is the first slice only:
-  operational databases, logs, messages, catalogs, cached content and
-  controller files remain plaintext.
+  runs with an encrypted owner seed. **Follow-up slice (0.18.0):** the same
+  external key file also protects `messages.log` (including rotation),
+  `ai_config.json`, `ai_sync_state.json`, `backup_replica_targets.json`,
+  `worker_controller.json` and `workers.json` as mode-0600 `PEF1`
+  XSalsa20-Poly1305 blobs with a distinct domain context; legacy plaintext
+  files migrate in place on first read and encrypted files fail closed without
+  the correct key; encrypted state snapshot export/import decrypts and
+  re-protects worker/controller state for the target node. Still plaintext:
+  `state.db`, `catalog.db`, `peeria.log`, `worker_audit.jsonl`, peer
+  policy/channel/retention/contact-directory metadata, mailbox metadata, cached
+  content and media collections.
 - **Encrypted operational-state snapshot replication slice:** primary nodes can
   export a root-signed, passphrase-encrypted `peeria-state-snapshot-v1`
   (`POST /api/identity/state/export`, `peeria-recovery.py export-state`)
@@ -815,8 +823,8 @@ promotion and device-loss rotation remain explicit except opt-in backup-
 compromise auto-rotation), full conflict resolution for removals across all
 linked devices (desktop/primary tombstone path is implemented), and full
 self-managed server at-rest/E2E encryption of databases/logs/messages/catalogs/
-cached content (identity/root/device seed files now have an optional key-file
-at-rest slice).
+cached content (identity/root/device seeds and sensitive Node operational files
+now have an optional key-file at-rest slice).
 
 ## 9. Milestones (Phase 7.6)
 

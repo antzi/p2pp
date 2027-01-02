@@ -36,6 +36,7 @@ def main() -> int:
     script_text = read("scripts/run-sanitizer-tests.sh")
     for needle in ["-fsanitize=address,undefined", "test_catalog_fuzz",
                    "test_locale_json", "test_seed_at_rest",
+                   "test_node_file_at_rest",
                    "test_comment_attachments", "test_media_sanitize",
                    "ASAN_OPTIONS", "UBSAN_OPTIONS", "ctest"]:
         check(needle in script_text,

@@ -13,7 +13,7 @@ BUILD_DIR="${1:-${PEERIA_SANITIZER_BUILD_DIR:-$ROOT/build-sanitize}}"
 JOBS="${PEERIA_SANITIZER_JOBS:-$(nproc)}"
 
 SAN_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer -g"
-TEST_PATTERN='^(test_locale_json|test_seed_at_rest|test_media_sanitize|test_comment_attachments|test_ai_assist|test_catalog|test_catalog_sync|test_retention_policy|test_post_overlay|test_channel_manifest|test_moderation|test_link_preview|test_catalog_client)$'
+TEST_PATTERN='^(test_locale_json|test_seed_at_rest|test_node_file_at_rest|test_media_sanitize|test_comment_attachments|test_ai_assist|test_catalog|test_catalog_sync|test_retention_policy|test_post_overlay|test_channel_manifest|test_moderation|test_link_preview|test_catalog_client)$'
 
 CMAKE_ARGS=(
     -DCMAKE_BUILD_TYPE=Debug
@@ -35,7 +35,7 @@ cmake -S "$ROOT" -B "$BUILD_DIR" "${CMAKE_ARGS[@]}"
 
 echo "== sanitizer build: unit + fuzz targets =="
 cmake --build "$BUILD_DIR" -j"$JOBS" --target \
-    test_locale_json test_seed_at_rest test_media_sanitize \
+    test_locale_json test_seed_at_rest test_node_file_at_rest test_media_sanitize \
     test_comment_attachments test_ai_assist test_catalog \
     test_catalog_sync test_retention_policy test_post_overlay \
     test_channel_manifest test_moderation test_link_preview \

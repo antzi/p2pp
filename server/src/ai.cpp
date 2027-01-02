@@ -3,6 +3,7 @@
 #include "ai_assist.h"
 #include "catalog_store.h"
 #include "json.h"
+#include "node_file_at_rest.h"
 #include "post_activity.h"
 
 #include <algorithm>
@@ -166,16 +167,14 @@ std::string sanitizeAiSyncMessagesJson(const peeria::json::Value *raw,
     return peeria::json::serialize(out);
 }
 
-bool writePrivateAiFile(const std::string &path, const std::string &data)
+bool writePrivateAiFile(const std::string &path, const std::string &key_file,
+                        const std::string &data)
 {
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out)
+    std::string error;
+    if (!peeria::writeAtRestFile(path, key_file, data, error)) {
+        P2PP_WARN("ai: failed writing %s: %s", path.c_str(), error.c_str());
         return false;
-    out.write(data.data(), static_cast<std::streamsize>(data.size()));
-    out.close();
-    if (!out)
-        return false;
-    ::chmod(path.c_str(), 0600);
+    }
     return true;
 }
 
@@ -319,20 +318,23 @@ std::string providerErrorFromBody(const std::string &raw)
 void Node::loadAiConfig()
 {
     ai::AiConfig config = ai::defaultAiConfig();
-    std::ifstream f(m_cfg.data_dir + "/ai_config.json");
-    if (f) {
-        std::ostringstream buf;
-        buf << f.rdbuf();
-        const std::string raw = buf.str();
-        if (!trimCopy(raw).empty()) {
-            std::string error;
-            ai::AiConfig loaded;
-            if (ai::parseAiConfigJson(raw, loaded, error))
-                config = std::move(loaded);
-            else
-                P2PP_WARN("ai: ignoring invalid ai_config.json: %s",
-                          error.c_str());
-        }
+    std::string raw;
+    bool exists = false;
+    std::string read_error;
+    if (!peeria::readAtRestFile(m_cfg.data_dir + "/ai_config.json",
+                                m_cfg.seed_key_file, raw, exists,
+                                read_error, true)) {
+        P2PP_WARN("ai: cannot read ai_config.json: %s", read_error.c_str());
+        raw.clear();
+    }
+    if (exists && !trimCopy(raw).empty()) {
+        std::string error;
+        ai::AiConfig loaded;
+        if (ai::parseAiConfigJson(raw, loaded, error))
+            config = std::move(loaded);
+        else
+            P2PP_WARN("ai: ignoring invalid ai_config.json: %s",
+                      error.c_str());
     }
     std::lock_guard<std::mutex> lock(m_ai_mutex);
     m_ai_config = std::move(config);
@@ -383,7 +385,7 @@ void Node::saveAiSyncStateLocked() const
         std::remove(path.c_str());
         return;
     }
-    if (!writePrivateAiFile(path, out.str()))
+    if (!writePrivateAiFile(path, m_cfg.seed_key_file, out.str()))
         P2PP_WARN("ai: failed writing synced AI state");
 }
 
@@ -400,15 +402,14 @@ void Node::loadAiSyncState()
         return;
     }
     std::string raw;
-    {
-        std::ifstream f(path, std::ios::binary);
-        if (f) {
-            std::ostringstream buf;
-            buf << f.rdbuf();
-            raw = buf.str();
-        }
+    bool exists = false;
+    std::string read_error;
+    if (!peeria::readAtRestFile(path, m_cfg.seed_key_file, raw, exists,
+                                read_error, true)) {
+        P2PP_WARN("ai: cannot read synced AI state: %s", read_error.c_str());
+        raw.clear();
     }
-    if (!raw.empty() && raw.size() <= 2 * 1024 * 1024) {
+    if (exists && !raw.empty() && raw.size() <= 2 * 1024 * 1024) {
         peeria::json::Value root;
         if (peeria::json::parse(raw, root) && root.isObject()) {
             std::lock_guard<std::mutex> lock(m_ai_sync_mutex);
@@ -635,6 +636,7 @@ bool Node::applyAiSyncState(const peeria::json::Value &ai)
                         (fields != local_fields || remote_ts != sync_ts)) {
                         if (writePrivateAiFile(
                                 m_cfg.data_dir + "/ai_config.json",
+                                m_cfg.seed_key_file,
                                 ai::aiConfigToStorageJson(next))) {
                             {
                                 std::lock_guard<std::mutex> lock(m_ai_mutex);
@@ -726,7 +728,8 @@ bool Node::setAiConfigJson(const std::string &raw, std::string &response_json,
     if (!ai::validateAiConfig(next, error))
         return false;
     const std::string path = m_cfg.data_dir + "/ai_config.json";
-    if (!writePrivateAiFile(path, ai::aiConfigToStorageJson(next))) {
+    if (!writePrivateAiFile(path, m_cfg.seed_key_file,
+                            ai::aiConfigToStorageJson(next))) {
         error = "cannot write AI config";
         return false;
     }

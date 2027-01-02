@@ -1195,16 +1195,22 @@ share or sends a private signed envelope to selected contacts;
 UI People tab provides Share, a feed/private recipient form, Add person,
 re-Share and Hide actions, with private shares marked in the list.
 
-### Optional seed-at-rest encryption
+### Optional key-file at-rest encryption
 
 By default `p2ppd` stores `identity.seed`, `root.seed` and `device.seed` as
 mode-0600 plaintext files in the data directory. Set `seed_key_file` in
 `node.conf` (or `--seed-key-file PATH` / `PEERIA_SEED_KEY_FILE=PATH`) to
 encrypt them at rest as `*.seed.enc` (mode 0600) using libsodium
 XSalsa20-Poly1305 under a 32-byte key derived with domain-separated BLAKE2b
-from the key file. The key file must contain at least 16 bytes (use 32 random
-bytes) and must live outside the data directory; for systemd deployments keep it
-in a root-only file and pass it as a service credential, for example:
+from the key file. The same key also protects sensitive Node operational files
+with a distinct domain-separation context: `messages.log` (and rotated
+`messages.log.1`), `ai_config.json` (including the device-local provider API
+key), `ai_sync_state.json`, `backup_replica_targets.json` (vault tokens),
+`worker_controller.json` (worker API tokens/state) and `workers.json` are
+written as mode-0600 `PEF1` blobs. The key file must contain at least 16 bytes
+(use 32 random bytes) and must live outside the data directory; for systemd
+deployments keep it in a root-only file and pass it as a service credential,
+for example:
 
 ```ini
 # /etc/peeria-node/seed.key, mode 0600 root:root
@@ -1214,16 +1220,20 @@ in a root-only file and pass it as a service credential, for example:
 ```
 
 Legacy plaintext seed files are encrypted and removed automatically on first
-load when the key file is configured. If an encrypted `*.seed.enc` exists but
-the key file is missing, wrong, corrupted or unreadable, startup fails closed
-instead of generating a replacement identity. Recovery-bundle export,
-own-device recovery shares, root rotation and emergency rotation all use the
-configured key transparently, and the key file itself is blocked from local
-Node file-import/message-attachment APIs. This slice protects identity seed
-files only; `state.db`, `catalog.db`, logs, messages, cached content and other
-operational files remain plaintext until the full server at-rest/E2E design is
-implemented. Keep a working encrypted recovery bundle export before enabling a
-key file, and store the key separately from backups and the data directory.
+load when the key file is configured, and legacy plaintext sensitive
+operational files are encrypted in place on first read. If an encrypted
+`*.seed.enc` or `PEF1` file exists but the key file is missing, wrong,
+corrupted or unreadable, startup/reads fail closed instead of generating a
+replacement identity or silently discarding data. Recovery-bundle export,
+own-device recovery shares, root rotation, emergency rotation and encrypted
+state snapshot export/import all use the configured key transparently, and the
+key file itself is blocked from local Node file-import/message-attachment APIs.
+Still plaintext at rest: `state.db`, `catalog.db`, `peeria.log`,
+`worker_audit.jsonl`, peer-policy/channel/retention/contact-directory settings,
+mailbox metadata, cached content and media collections; full server at-rest/E2E
+encryption of those files remains future work. Keep a working encrypted recovery
+bundle export before enabling a key file, and store the key separately from
+backups and the data directory.
 
 ### Multi-device identity, linking, routing, sync & endorsements (Phase 7.6 M1–M4)
 

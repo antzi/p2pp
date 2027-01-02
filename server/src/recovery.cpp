@@ -14,6 +14,7 @@
 
 #include "json.h"
 #include "media.h"
+#include "node_file_at_rest.h"
 #include "seed_at_rest.h"
 
 extern "C" {
@@ -1752,9 +1753,17 @@ void Node::loadReplicaTargets()
     if (m_replica_targets_loaded) return;
     m_replica_targets_loaded = true;
     m_replica_targets.clear();
-    const std::string raw =
-        readTextFile(m_cfg.data_dir + "/backup_replica_targets.json");
-    if (raw.empty()) return;
+    std::string raw;
+    bool exists = false;
+    std::string read_error;
+    if (!peeria::readAtRestFile(m_cfg.data_dir + "/backup_replica_targets.json",
+                                m_cfg.seed_key_file, raw, exists, read_error,
+                                true)) {
+        P2PP_WARN("backup replica targets could not be read: %s",
+                  read_error.c_str());
+        return;
+    }
+    if (!exists || raw.empty()) return;
     Value root;
     if (!peeria::json::parse(raw, root) || !root.isArray()) return;
     for (const Value &v : root.array) {
@@ -1810,8 +1819,10 @@ void Node::saveReplicaTargets()
     }
     out << "]\n";
     std::string err;
-    writePrivateTextFile(m_cfg.data_dir + "/backup_replica_targets.json",
-                         out.str(), err);
+    if (!peeria::writeAtRestFile(m_cfg.data_dir + "/backup_replica_targets.json",
+                                 m_cfg.seed_key_file, out.str(), err))
+        P2PP_WARN("backup replica targets could not be written: %s",
+                  err.c_str());
 }
 
 void Node::loadVaultBackups()
@@ -2379,18 +2390,32 @@ bool Node::identityStateExport(const std::string &passphrase,
         }
         m_catalog->listPinnedCollections(catalog_pins, err);
     }
-    auto readSmall = [&](const std::string &path, size_t max_bytes) {
+    auto readSmall = [&](const std::string &path, size_t max_bytes,
+                         bool at_rest = false) {
         std::error_code ec;
         const auto sz = std::filesystem::file_size(path, ec);
         if (ec || sz > max_bytes) return std::string();
-        return readTextFile(path);
+        if (!at_rest)
+            return readTextFile(path);
+        std::string raw;
+        bool exists = false;
+        std::string read_error;
+        if (!peeria::readAtRestFile(path, m_cfg.seed_key_file, raw, exists,
+                                    read_error, false)) {
+            P2PP_WARN("state snapshot could not read %s: %s", path.c_str(),
+                      read_error.c_str());
+            return std::string();
+        }
+        if (!exists || raw.size() > max_bytes)
+            return std::string();
+        return raw;
     };
     const std::string mailbox_raw = readSmall(
         m_cfg.data_dir + "/companion/mailbox.json", 2 * 1024 * 1024);
     const std::string workers_raw = readSmall(
-        m_cfg.data_dir + "/workers.json", 1024 * 1024);
+        m_cfg.data_dir + "/workers.json", 1024 * 1024, true);
     const std::string controller_raw = readSmall(
-        m_cfg.data_dir + "/worker_controller.json", 4 * 1024 * 1024);
+        m_cfg.data_dir + "/worker_controller.json", 4 * 1024 * 1024, true);
     const std::string contact_dirs_raw = readSmall(
         m_cfg.data_dir + "/contact_directories.json", 2 * 1024 * 1024);
 
@@ -2792,16 +2817,23 @@ bool Node::identityStateImport(const std::string &snapshot_json,
         }
     }
 
-    auto restoreFile = [&](const char *field, const std::string &path) {
+    auto restoreFile = [&](const char *field, const std::string &path,
+                           bool at_rest = false) {
         const std::string raw = state.getString(field, "");
         if (raw.empty()) return;
         std::string werr;
-        writePrivateTextFile(path, raw, werr);
+        if (at_rest) {
+            if (!peeria::writeAtRestFile(path, m_cfg.seed_key_file, raw, werr))
+                P2PP_WARN("state snapshot could not restore %s: %s",
+                          path.c_str(), werr.c_str());
+        } else {
+            writePrivateTextFile(path, raw, werr);
+        }
     };
     restoreFile("mailbox_json", m_cfg.data_dir + "/companion/mailbox.json");
-    restoreFile("workers_json", m_cfg.data_dir + "/workers.json");
+    restoreFile("workers_json", m_cfg.data_dir + "/workers.json", true);
     restoreFile("worker_controller_json",
-                m_cfg.data_dir + "/worker_controller.json");
+                m_cfg.data_dir + "/worker_controller.json", true);
     restoreFile("contact_directories_json",
                 m_cfg.data_dir + "/contact_directories.json");
 

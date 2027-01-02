@@ -17,6 +17,7 @@
 #include "json.h"
 #include "mailbox.h"
 #include "media.h"
+#include "node_file_at_rest.h"
 #include "seed_at_rest.h"
 #include "server_link_preview.h"
 #include "worker_controller.h"
@@ -1203,47 +1204,63 @@ size_t messageLogMaxBytes()
     return static_cast<size_t>(n);
 }
 
-void appendMessageLogFile(const std::string &path, size_t max_bytes,
-                          std::vector<MessageItem> &loaded)
+std::string formatMessageLogLine(const MessageItem &msg)
 {
-    std::ifstream probe(path, std::ios::binary | std::ios::ate);
-    if (!probe)
+    std::ostringstream line;
+    line << msg.timestamp << '\t' << (msg.outgoing ? 1 : 0) << '\t'
+         << msg.peer_pk_hex << '\t' << toHexString(msg.text) << '\n';
+    return line.str();
+}
+
+void parseMessageLogLine(const std::string &line, size_t max_bytes,
+                         std::vector<MessageItem> &loaded)
+{
+    if (line.empty())
         return;
-    std::streamoff size = probe.tellg();
-    probe.close();
-    if (size < 0)
-        size = 0;
-    std::ifstream f(path, std::ios::binary);
-    if (!f)
+    if (line.size() > max_bytes * 4 + 256)
         return;
-    if (static_cast<uint64_t>(size) > max_bytes) {
-        std::streamoff skip = size - static_cast<std::streamoff>(max_bytes);
-        f.seekg(skip, std::ios::beg);
-        std::string discard;
-        std::getline(f, discard); /* drop partial first line */
+    /* timestamp \t outgoing \t peer_hex \t hex_text */
+    size_t t1 = line.find('\t');
+    size_t t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
+    size_t t3 = (t2 == std::string::npos) ? std::string::npos : line.find('\t', t2 + 1);
+    if (t1 == std::string::npos || t2 == std::string::npos || t3 == std::string::npos)
+        return;
+    MessageItem m;
+    m.timestamp = std::strtoull(line.substr(0, t1).c_str(), nullptr, 10);
+    m.outgoing = (line.substr(t1 + 1, t2 - t1 - 1) == "1");
+    m.peer_pk_hex = line.substr(t2 + 1, t3 - t2 - 1);
+    std::string raw;
+    if (!fromHexString(line.substr(t3 + 1), raw))
+        return;
+    m.text = raw;
+    loaded.push_back(std::move(m));
+}
+
+void loadMessageLogFile(const std::string &path, const std::string &key_file,
+                        size_t max_bytes, std::vector<MessageItem> &loaded)
+{
+    std::string raw;
+    bool exists = false;
+    std::string error;
+    if (!peeria::readAtRestFile(path, key_file, raw, exists, error, true)) {
+        P2PP_WARN("messages log %s could not be read: %s", path.c_str(),
+                  error.c_str());
+        return;
     }
+    if (!exists)
+        return;
+    if (raw.size() > max_bytes) {
+        const size_t cut = raw.size() - max_bytes;
+        const size_t newline = raw.find('\n', cut);
+        if (newline == std::string::npos)
+            raw.clear();
+        else
+            raw.erase(0, newline + 1);
+    }
+    std::istringstream in(raw);
     std::string line;
-    while (std::getline(f, line)) {
-        if (line.empty())
-            continue;
-        if (line.size() > max_bytes)
-            continue;
-        /* timestamp \t outgoing \t peer_hex \t hex_text */
-        size_t t1 = line.find('\t');
-        size_t t2 = (t1 == std::string::npos) ? std::string::npos : line.find('\t', t1 + 1);
-        size_t t3 = (t2 == std::string::npos) ? std::string::npos : line.find('\t', t2 + 1);
-        if (t1 == std::string::npos || t2 == std::string::npos || t3 == std::string::npos)
-            continue;
-        MessageItem m;
-        m.timestamp = std::strtoull(line.substr(0, t1).c_str(), nullptr, 10);
-        m.outgoing = (line.substr(t1 + 1, t2 - t1 - 1) == "1");
-        m.peer_pk_hex = line.substr(t2 + 1, t3 - t2 - 1);
-        std::string raw;
-        if (!fromHexString(line.substr(t3 + 1), raw))
-            continue;
-        m.text = raw;
-        loaded.push_back(std::move(m));
-    }
+    while (std::getline(in, line))
+        parseMessageLogLine(line, max_bytes, loaded);
 }
 
 } // namespace
@@ -1253,8 +1270,8 @@ void Node::loadMessages()
     const size_t max_bytes = messageLogMaxBytes();
     std::vector<MessageItem> loaded;
     const std::string base = m_cfg.data_dir + "/messages.log";
-    appendMessageLogFile(base + ".1", max_bytes, loaded);
-    appendMessageLogFile(base, max_bytes, loaded);
+    loadMessageLogFile(base + ".1", m_cfg.seed_key_file, max_bytes, loaded);
+    loadMessageLogFile(base, m_cfg.seed_key_file, max_bytes, loaded);
     if (loaded.size() > 5000)
         loaded.erase(loaded.begin(), loaded.begin() + (loaded.size() - 5000));
     std::lock_guard<std::mutex> lock(m_state_mutex);
@@ -1267,6 +1284,31 @@ void Node::appendMessageFile(const MessageItem &msg)
     const size_t max_bytes = messageLogMaxBytes();
     std::error_code ec;
     uint64_t size = std::filesystem::file_size(path, ec);
+    if (!m_cfg.seed_key_file.empty()) {
+        std::string existing;
+        bool exists = false;
+        std::string error;
+        if (!peeria::readAtRestFile(path, m_cfg.seed_key_file, existing,
+                                    exists, error, true)) {
+            P2PP_WARN("messages log %s could not be read for append: %s",
+                      path.c_str(), error.c_str());
+            return;
+        }
+        if (!ec && size >= max_bytes) {
+            std::error_code rec;
+            std::filesystem::rename(path, path + ".1", rec);
+            if (rec)
+                P2PP_WARN("messages log rotation failed: %s",
+                          rec.message().c_str());
+            existing.clear();
+        }
+        existing += formatMessageLogLine(msg);
+        if (!peeria::writeAtRestFile(path, m_cfg.seed_key_file, existing,
+                                     error))
+            P2PP_WARN("messages log %s could not be written: %s", path.c_str(),
+                      error.c_str());
+        return;
+    }
     if (!ec && size >= max_bytes) {
         std::error_code rec;
         std::filesystem::rename(path, path + ".1", rec);
@@ -1278,8 +1320,7 @@ void Node::appendMessageFile(const MessageItem &msg)
     std::ofstream f(path, std::ios::app);
     if (!f)
         return;
-    f << msg.timestamp << '\t' << (msg.outgoing ? 1 : 0) << '\t'
-      << msg.peer_pk_hex << '\t' << toHexString(msg.text) << '\n';
+    f << formatMessageLogLine(msg);
 }
 
 void Node::storeMessage(const MessageItem &msg)
