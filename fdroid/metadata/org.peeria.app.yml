@@ -12,6 +12,30 @@ RepoType: git
 Repo: https://github.com/antzi/p2pp.git
 
 Builds:
+  - versionName: 0.14.0
+    versionCode: 14000
+    commit: REPLACE_WITH_V0_14_0_RELEASE_COMMIT
+    timeout: 14400
+    sudo:
+      - apt-get update
+      - apt-get install -y --no-install-recommends build-essential cmake ninja-build g++ make perl python3 pkg-config git libssl-dev libgl1-mesa-dev libxkbcommon-dev libx11-dev libxext-dev libxrender-dev libxi-dev libxfixes-dev libxrandr-dev libxcursor-dev libfontconfig1-dev libfreetype-dev libpng-dev libjpeg-dev libavcodec-dev libavformat-dev libavutil-dev libswresample-dev libswscale-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+    srclibs:
+      - Qt6@v6.10.2
+      - OpenSSL@openssl-3.0.22
+    ndk: 28.2.13676358
+    prebuild:
+      - export JAVA_HOME=$(readlink -f /usr/bin/javac | sed "s:/bin/javac::")
+      - sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - cd $$Qt6$$ && perl init-repository -f --module-subset=qtbase,qtdeclarative,qtmultimedia,qtsvg,qtimageformats,qtshadertools
+    build:
+      - export JAVA_HOME=$(readlink -f /usr/bin/javac | sed "s:/bin/javac::")
+      - export PATH="$JAVA_HOME/bin:$PATH"
+      - export ANDROID_SDK_ROOT=$$SDK$$ ANDROID_NDK_ROOT=$$NDK$$
+      - export PEERIA_JAVA_HOME="$JAVA_HOME"
+      - scripts/fdroid-build.sh --qt-src $$Qt6$$ --openssl-src $$OpenSSL$$ --work-dir build-fdroid --version-code $$VERCODE$$
+    output: build-fdroid/peeria-build/android/android-build/build/outputs/apk/release/android-build-release-unsigned.apk
+
+
   - versionName: 0.13.0
     versionCode: 13000
     commit: 1de99de3f3be3422864bd2e8a68c431e36c38efb
@@ -203,5 +227,5 @@ Builds:
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
 UpdateCheckData: android/version.properties|VERSION_CODE=(\d+)|.|VERSION_NAME=(.+)
-CurrentVersion: 0.13.0
-CurrentVersionCode: 13000
+CurrentVersion: 0.14.0
+CurrentVersionCode: 14000

@@ -32,6 +32,16 @@
   <section style="padding-top:12px">
     <div class="wrap news-list">
       <article class="news-item">
+        <time datetime="2027-01-02">2027-01-02</time>
+        <h2>Peeria 0.14.0 released: more resilient sharing and smarter connections</h2>
+        <ul>
+          <li>Public collection exports now support modern BitTorrent v2 and hybrid formats with selected-file magnet links, while remaining an explicit opt-in action limited to complete public collections referenced by a signed discoverable author post.</li>
+          <li>Peeria Node can optionally fetch missing blocks from a public WebSeed or legacy torrent link and checks every block against the signed collection manifest before storing it. Private and local addresses remain blocked unless the operator explicitly allows them.</li>
+          <li>Optional uTP transport with automatic TCP fallback and the holepunch extension help peers connect behind restrictive NATs, and canonical peer priority helps peers choose connections fairly.</li>
+          <li>All existing privacy rules remain unchanged: private, contact-scoped and comment-attachment content is never exported or routed through public BitTorrent or WebSeed paths.</li>
+        </ul>
+      </article>
+      <article class="news-item">
         <time datetime="2027-01-01">2027-01-01</time>
         <h2>Peeria 0.13.0 released: IPv6 networking and multi-address discovery</h2>
         <ul>

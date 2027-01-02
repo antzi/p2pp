@@ -10,17 +10,17 @@ This directory contains the upstream-side preparation for releasing Peeria
    APK from `peeria.social` for users who want F-Droid-style updates before
    main-repository inclusion (or while waiting for the active-development rule).
 
-## Current status (0.13.0)
+## Current status (0.14.0)
 
 Prepared in this repository:
 
 - `fastlane/metadata/android/en-US/` — F-Droid/Play store listing text,
-  changelog for versionCode `13000`, 512×512 icon and 1024×500 feature graphic.
+  changelog for versionCode `14000`, 512×512 icon and 1024×500 feature graphic.
   F-Droid reads this from the latest release tag automatically.
 - `android/version.properties` — single `VERSION_NAME` / `VERSION_CODE` pair
   used by `scripts/build-android.sh` and by F-Droid update checks.
 - `fdroid/metadata/org.peeria.app.yml` — draft `fdroiddata` recipe for
-  `0.13.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
+  `0.14.0` (signed upstream tag/commit, Qt 6.10.2 and OpenSSL 3.0.22 built from
   source via `srclibs`, NDK 28.2, F-Droid flavor).
 - `fdroid/srclibs/Qt6.yml` — Qt supermodule srclib definition for fdroiddata
   (`https://github.com/qt/qt5.git`, tag `v6.10.2`). OpenSSL uses the existing
@@ -48,7 +48,7 @@ Prepared in this repository:
 | Complete public source + release tags | **Pass** — `https://github.com/antzi/p2pp`, tags `vX.Y.Z`; recipe pins a full commit hash |
 | No proprietary tracking/ads/GMS/Firebase | **Pass** — no analytics, ads or proprietary SDKs; `THIRD_PARTY_NOTICES.md` lists dependencies; `Tracking` auto-update concern handled by `PEERIA_FDROID` |
 | No prebuilt binary blobs in source | **Pass** — only launcher PNGs, fastlane graphics/website assets are tracked; no `.so`/`.a`/`.jar`/`.aar` in git. `android/prebuilt/` is gitignored and regenerated from source (OpenSSL checksum-verified script) |
-| Dependencies from source or trusted repos | **Pass/disclose** — AndroidX Core from Google Maven, ZXing Core from Maven Central; Qt/OpenSSL/libsodium/SQLite/miniupnpc/qrcodegen/qrcodejs built/bundled from source. Qt and OpenSSL are source `srclibs`; CMake fetches pinned `libsodium-cmake` commit (network during configure) and Gradle fetches trusted Maven/Gradle artifacts |
+| Dependencies from source or trusted repos | **Pass/disclose** — AndroidX Core from Google Maven, ZXing Core from Maven Central; Qt/OpenSSL/libsodium/SQLite/miniupnpc/libutp/qrcodegen/qrcodejs built/bundled from source. Qt and OpenSSL are source `srclibs`; CMake fetches pinned `libsodium-cmake` commit (network during configure) and Gradle fetches trusted Maven/Gradle artifacts |
 | Unique Android application ID | **Pass** — `org.peeria.app` (note: not derived from `peeria.social`; advisory only, changing ID would break existing installs/upgrades) |
 | No anti-features undisclosed | **Pass with F-Droid variant** — F-Droid build disables automatic GitHub update checks and defaults link previews off; no ads/NonFreeNet/TetheredNet requirement (Peeria works P2P without any project server; `peeria.social` is documentation/download only) |
 | Actively developed for 6 months in public | **Not yet met by history alone** — repository public history begins 2026-12-18; F-Droid's inclusion policy asks for 6 months unless the app has proven users, the author maintains other F-Droid apps, or F-Droid grants an exception. Submit an RFP/MR when eligible or ask F-Droid maintainers with user evidence; meanwhile use a self-hosted F-Droid repo or sideload APK |
@@ -113,11 +113,11 @@ prefix maps, Gradle metadata) after the first successful F-Droid build.
 
 ## Submitting to the main F-Droid repository
 
-1. Tag a release (e.g. `v0.13.0`) containing the updated `fastlane/` metadata
+1. Tag a release (e.g. `v0.14.0`) containing the updated `fastlane/` metadata
    and `android/version.properties`; wait for GitHub Release assets.
 2. In a fork of `https://gitlab.com/fdroid/fdroiddata`:
    - copy `fdroid/metadata/org.peeria.app.yml` → `metadata/org.peeria.app.yml`;
-     it is pinned to the `v0.13.0` commit `1de99de3f3be3422864bd2e8a68c431e36c38efb` (for future releases add a
+     it is pinned to the `v0.14.0` commit `REPLACE_WITH_V0_14_0_RELEASE_COMMIT` (for future releases add a
      new `Builds:` entry using `git rev-list -n1 vX.Y.Z`);
    - add `fdroid/srclibs/Qt6.yml` → `srclibs/Qt6.yml` (OpenSSL already exists
      as `srclibs/OpenSSL.yml`).
@@ -147,7 +147,7 @@ with `fdroidserver`:
 ```sh
 fdroid init
 # configure repo/keystore (keep the repo signing key secret/backed up)
-cp dist/peeria-0.13.0-android-arm64.apk repo/
+cp dist/peeria-0.14.0-android-arm64.apk repo/
 fdroid update --create-metadata
 # deploy repo/ + index files to https://peeria.social/fdroid/repo/
 ```

@@ -52,7 +52,7 @@ done
 
 if [ -z "$APK" ]; then
     for candidate in \
-        "$ROOT/dist/peeria-0.13.0-debug-arm64.apk" \
+        "$ROOT/dist/peeria-0.14.0-debug-arm64.apk" \
         "$ROOT/build-android/android/android-build/build/outputs/apk/debug/android-build-debug.apk"
     do
         if [ -f "$candidate" ]; then

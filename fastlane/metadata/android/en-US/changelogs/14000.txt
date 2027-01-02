@@ -1,0 +1,1 @@
+Optional uTP transport with TCP fallback and holepunch helps peers connect behind restrictive NATs. Peeria Node public collection exports now support v2/hybrid torrents and selected-file magnets, plus explicit verified WebSeed fallback. Includes fair peer priority and all previous security and privacy rules.

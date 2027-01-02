@@ -11,6 +11,58 @@ Significant redesigns and new functionality must bump the version in
 and Node report their version and include a best-effort update check that
 recommends upgrading when the latest published version is newer.
 
+## 0.14.0 — 2027-01-02
+
+- **Completed optional BitTorrent BEP stages — opt-in uTP/holepunch, v2/hybrid
+  public export, selected-file magnets, verified public fallback and peer
+  priority:**
+  - **BEP-29 uTP (opt-in):** vendored MIT `libutp` (`third_party/libutp/`) with
+    a thin C wrapper. Configured with `--utp`/`--no-utp`, `utp=true|false` or
+    `PEERIA_UTP` (default off). uTP uses the TCP listening port over UDP,
+    shares the DHT UDP sockets when `listen_port == dht_port` (demultiplexed)
+    or opens dedicated IPv4/IPv6 sockets, bridges to the existing peer state
+    machine via non-blocking socketpairs with bounded queues, 100 ms LEDBAT
+    target, 512 KiB buffers, UDP/peer/per-IP/link limits, and falls back to
+    TCP when a remote uTP connection fails or times out. `ut_holepunch` is
+    advertised only while uTP is active.
+  - **BEP-55 holepunch:** binary `ut_holepunch` rendezvous/connect/error
+    extension handling with relay endpoint lookup, `NotConnected`/
+    `NoSupport`/`NoSelf` error replies, peer-support checks, rate limiting and
+    `POST /api/peers/holepunch` (core `p2pp_daemon_holepunch_via()`)
+    initiation for connected holepunch-capable relays.
+  - **BEP-52 v2/hybrid public collection export:** `POST
+    /api/catalog/collections/<id>/public-export` accepts
+    `format: "v1"|"v2"|"hybrid"` (default `v1`). v2/hybrid align files with
+    BEP-47 padding on hybrid, emit BEP-52 file trees and piece layers, and
+    carry both `btih` and `btmh:1220` multihashes for hybrid torrents; the export
+    database/metadata stores format and both infohashes with additive schema
+    migration.
+  - **BEP-53 selected-file magnets:** `POST
+    /api/catalog/collections/<id>/public-export/magnet` appends `so=` index and
+    range selections for v1/hybrid exports (accounting for hybrid padding
+    file indices); v2-only exports reject selected-file magnets.
+  - **Public-only fallback fetch:** `POST
+    /api/catalog/collections/<id>/public-fetch` explicitly fetches missing
+    blocks for selected/all files from an explicit WebSeed, a legacy torrent's
+    `url-list`, or a local public export. Requires a signed discoverable author
+    post referencing the collection, verifies every received block against the
+    signed SHA-256 Merkle manifest before storage, and blocks private/loopback
+    destinations unless `allow_private_relays` is enabled (with DNS pinning
+    and redirect re-validation). Tampered data is rejected and never stored.
+  - **BEP-40 canonical peer priority:** CRC32C/IPv4-IPv6 masking implementation
+    matching BEP-40/libtorrent vectors; DHT `values` peer candidates within a
+    torrent are sorted by runtime route-local IP + listening port priority
+    (lower first) before connection attempts.
+  - Fixed JSON number formatting in AI config/request and shared JSON
+    serialization to use a locale-independent decimal point (e.g. for
+    Bulgarian/system locales) and added `test_bep40`,
+    `test_public_fallback_api` and `test_utp_api`; extended
+    `test_collection_torrent`, `test_public_export_api`, `test_bep_interop`
+    and documentation (`BEP_INTEROP.md`, `LEGACY_BITTORRENT.md`, `PLAN.md`,
+    `server/README.md`, `THIRD_PARTY_NOTICES.md`). Guardrails unchanged:
+    public-only legacy BitTorrent/WebSeed, signed manifest authoritative, no
+    public DHT/PEX/WebSeed announcement for private/contact-scoped content.
+
 ## 0.13.0 — 2027-01-01
 
 - **BitTorrent BEP Stage 2 connectivity — dual-stack IPv4/IPv6 DHT and peer

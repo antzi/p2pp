@@ -12,7 +12,7 @@
 #include "node.h"
 
 #ifndef PEERIA_VERSION
-#define PEERIA_VERSION "0.13.0"
+#define PEERIA_VERSION "0.14.0"
 #endif
 
 namespace {
