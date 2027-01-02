@@ -202,8 +202,15 @@ struct Parser {
                 ++pos;
         }
         std::string token = src.substr(start, pos - start);
+        std::istringstream number_stream(token);
+        number_stream.imbue(std::locale::classic());
+        double parsed = 0.0;
+        number_stream >> parsed;
+        if (number_stream.fail() || number_stream.peek() != std::char_traits<char>::eof() ||
+            !std::isfinite(parsed))
+            return fail("invalid number");
         v.type = Type::Number;
-        v.number = std::strtod(token.c_str(), nullptr);
+        v.number = parsed;
         return true;
     }
 

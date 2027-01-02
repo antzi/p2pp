@@ -14,6 +14,7 @@ scripts/
 ├── release.sh                  Local Linux release builder (+ optional Docker/gh upload)
 ├── peeria-release-torrents.py  Deterministic .torrent/magnet/WebSeed metadata for release artifacts
 ├── run-multi-peer-tests.sh     Run headless multi-peer scenarios against p2ppd
+├── run-sanitizer-tests.sh      Build/run ASan+UBSan unit, parser and fuzz checks
 ├── build-android.sh            Build the Qt 6 Quick Android APK/AAB (debug, signed release or F-Droid variant)
 ├── build-android-openssl.sh    Build OpenSSL 3 libssl_3/libcrypto_3 for Android TLS
 ├── fdroid-build.sh             Build an unsigned arm64 F-Droid APK from Qt/OpenSSL source
@@ -27,8 +28,17 @@ scripts/
 The GitHub Actions workflow **`.github/workflows/release.yml`** automates tag
 releases: it builds the Linux packages, pushes the Docker image to Docker Hub,
 and attaches the artifacts to the GitHub Release. **`.github/workflows/ci.yml`**
-runs the build and full test suite (including multi-peer tests) on pushes and
-pull requests.
+runs the build and full test suite (including multi-peer tests), a
+comma-decimal locale regression batch (`bg_BG.UTF-8`) and a separate ASan+UBSan
+unit/fuzz job on pushes and pull requests. Locally:
+
+```sh
+./scripts/run-sanitizer-tests.sh
+```
+
+configures a Debug headless build with `-fsanitize=address,undefined`, runs the
+unit/locale/sanitizer tests under leak detection and executes the deterministic
+`test_catalog_fuzz` parser/activity/media fuzz harness.
 
 ## Live encryption benchmark
 
@@ -757,6 +767,21 @@ run `scripts/harden-peeria-vps.sh` first as root/with sudo. Local provider
 workers use per-worker data dirs and free ports that avoid the primary’s
 configured ports; Docker worker provisioning preflights container names and
 host ports against existing configs.
+
+## Sanitizer, fuzz and locale checks
+
+`scripts/run-sanitizer-tests.sh` builds the core/server unit and fuzz targets
+(`test_catalog_fuzz`, `test_locale_json`, `test_seed_at_rest`,
+`test_media_sanitize`, `test_comment_attachments`, `test_ai_assist`,
+`test_catalog*`, retention/policy/moderation/link-preview targets) with
+AddressSanitizer and UndefinedBehaviorSanitizer, then runs them with
+`ASAN_OPTIONS=detect_leaks=1:abort_on_error=1:strict_string_checks=1` and
+`UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1` followed by the fuzz harness.
+`test_locale_json` installs a comma-decimal C++ global locale and exercises a
+comma-decimal `LC_NUMERIC` when available, guarding JSON number parse/serialize
+and AI config/request JSON against locale-dependent output. CI runs the same
+script in the `sanitize-linux` job, generates `de_DE.UTF-8`/`bg_BG.UTF-8` and
+runs the locale-sensitive CTest batch with `PEERIA_REQUIRE_COMMA_LOCALE=1`.
 
 ## Redesign validation (run only during protocol/infrastructure redesign)
 

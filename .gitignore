@@ -1,5 +1,6 @@
 # Build outputs
 build/
+build-sanitize/
 build-flatpak/
 .flatpak-builder/
 build-android/

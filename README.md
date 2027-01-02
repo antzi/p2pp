@@ -92,6 +92,7 @@ cmake --build build -j$(nproc)
 ```
 
 - Run unit tests: `ctest --test-dir build` (includes the headless multi-peer testbed `test_multi_peer`; run scenarios directly with `./scripts/run-multi-peer-tests.sh [--scenario smoke|social|offline|all]`, see [tests/multi_peer/README.md](tests/multi_peer/README.md))
+- Sanitizer/locale/fuzz checks: `./scripts/run-sanitizer-tests.sh` builds headless targets with ASan+UBSan, runs the locale-independent JSON regression test and the deterministic parser/activity/media fuzz harness (also run in a separate CI job).
 - Core + headless Peeria Node only (no Qt): `cmake -S . -B build -DP2PP_NO_DESKTOP=ON && cmake --build build --target p2ppd`
 - Skip the QML desktop app: `cmake -S . -B build -DP2PP_QML_UI=OFF`
 - Data directory: `~/.peeria` (existing `~/.p2pp` data is copied over on first run).

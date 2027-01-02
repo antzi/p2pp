@@ -3,6 +3,8 @@
 #include "collection_content.h"
 #include "content_sync.h"
 #include "feed.h"
+#include "media_sanitize.h"
+#include "post_activity.h"
 #include "worker_directory.h"
 
 #include <cstdio>
@@ -379,6 +381,46 @@ void checkPathValidation()
           "oversized collection JSON rejected");
 }
 
+void fuzzPostActivityAndMedia(Rng &rng)
+{
+    const std::string mimes[] = {"image/jpeg", "image/png", "image/webp",
+                                 "image/gif", "application/octet-stream"};
+    for (int i = 0; i < 3000; ++i) {
+        const std::string raw = randomJsonish(rng, 768);
+        std::string err;
+        PostActivity activity;
+        parsePostActivityJson(raw, activity, err);
+        std::vector<std::string> alt;
+        parseCommentMediaAlt(raw, alt, err);
+        std::string target_id, reason;
+        parseCommentRetractExtra(raw, target_id, reason, err);
+    }
+    for (int i = 0; i < 4000; ++i) {
+        const size_t len = rng.below(256);
+        std::vector<uint8_t> data(len);
+        for (size_t j = 0; j < len; ++j)
+            data[j] = static_cast<uint8_t>(rng.next() & 0xff);
+        if (i % 3 == 0 && len >= 4) {
+            data[0] = 0xFF;
+            data[1] = 0xD8;
+            data[2] = 0xFF;
+            data[3] = static_cast<uint8_t>(0xE0 + rng.below(16));
+        } else if (i % 3 == 1 && len >= 8) {
+            static const uint8_t png_magic[8] = {0x89, 'P', 'N', 'G',
+                                                 0x0d, 0x0a, 0x1a, 0x0a};
+            std::memcpy(data.data(), png_magic, 8);
+        } else if (len >= 12) {
+            std::memcpy(data.data(), "RIFF", 4);
+            std::memcpy(data.data() + 8, "WEBP", 4);
+        }
+        std::vector<uint8_t> output;
+        std::string err;
+        const std::string &mime = mimes[rng.below(
+            static_cast<uint32_t>(sizeof(mimes) / sizeof(mimes[0])))];
+        stripImageMetadata(data, mime, output, err);
+    }
+}
+
 } // namespace
 
 int main()
@@ -392,6 +434,7 @@ int main()
     fuzzFrames(rng, frame_seeds);
     fuzzJson(rng);
     fuzzBlockAssembly(rng);
+    fuzzPostActivityAndMedia(rng);
     checkPathValidation();
     if (failures > 0) {
         std::fprintf(stderr, "test_catalog_fuzz: %d failure(s)\n", failures);

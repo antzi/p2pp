@@ -54,6 +54,9 @@ if(PEERIA_TEST_PYTHON3_ANY)
     add_test(NAME test_ai_disclosure
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_disclosure.py)
     set_tests_properties(test_ai_disclosure PROPERTIES TIMEOUT 60)
+    add_test(NAME test_ci_hardening
+        COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_ci_hardening.py)
+    set_tests_properties(test_ci_hardening PROPERTIES TIMEOUT 30)
     add_test(NAME test_ai_desktop
         COMMAND ${PEERIA_TEST_PYTHON3_ANY} ${CMAKE_CURRENT_SOURCE_DIR}/test_ai_desktop.py)
     set_tests_properties(test_ai_desktop PROPERTIES TIMEOUT 30)
@@ -66,6 +69,10 @@ add_test(NAME test_link_preview COMMAND test_link_preview)
 add_executable(test_ai_assist test_ai_assist.cpp)
 target_link_libraries(test_ai_assist PRIVATE peeria_catalog)
 add_test(NAME test_ai_assist COMMAND test_ai_assist)
+
+add_executable(test_locale_json test_locale_json.cpp)
+target_link_libraries(test_locale_json PRIVATE peeria_catalog)
+add_test(NAME test_locale_json COMMAND test_locale_json)
 
 find_package(Qt6 QUIET COMPONENTS Core Network Quick QuickControls2 Qml Test)
 if(TARGET Qt6::Core AND TARGET Qt6::Network)
@@ -252,7 +259,8 @@ add_executable(test_retention_policy test_retention_policy.cpp)
 target_link_libraries(test_retention_policy PRIVATE peeria_catalog sodium)
 add_test(NAME test_retention_policy COMMAND test_retention_policy)
 
-# Redesign-only parser fuzz/security harness (run via scripts/validate-redesign.sh).
+# Deterministic parser/activity/media fuzz harness (run by
+# scripts/validate-redesign.sh and scripts/run-sanitizer-tests.sh).
 add_executable(test_catalog_fuzz test_catalog_fuzz.cpp)
 target_link_libraries(test_catalog_fuzz PRIVATE peeria_catalog sodium)
 

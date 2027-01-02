@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <locale>
 #include <sstream>
 #include <sys/stat.h>
 
@@ -59,6 +60,7 @@ std::string withAiSyncTimestamp(uint64_t updated_at,
 std::string aiConfigSyncFieldsJson(const ai::AiConfig &config)
 {
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << "{\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"endpoint\":" << quote(trimCopy(config.endpoint))

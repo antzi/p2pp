@@ -244,6 +244,7 @@ bool parseAiConfigJson(const std::string &raw, AiConfig &out, std::string &error
 std::string aiConfigToStorageJson(const AiConfig &config)
 {
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << "{\"v\":1,\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
@@ -277,6 +278,7 @@ std::string aiConfigStatusJson(const AiConfig &config)
 {
     const bool ready = aiConfigReady(config);
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << "{\"enabled\":" << (config.enabled ? "true" : "false")
         << ",\"allow_remote\":" << (config.allow_remote ? "true" : "false")
         << ",\"sync_enabled\":" << (config.sync_enabled ? "true" : "false")
