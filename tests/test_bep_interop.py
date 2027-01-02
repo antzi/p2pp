@@ -24,16 +24,22 @@ def main() -> int:
     plan_md = read("PLAN.md")
     check("BEP-44 CAS" in plan and "BEP-54" in plan and "BEP-43" in plan and
           "drop_blocks" in plan and "BEP-32" in plan and "BEP-45" in plan and
-          "BEP-52" in plan and "BEP-40" in plan and "ut_pex" in plan and
-          "Stage 2 — connectivity (IPv6 implemented" in plan and
+          "BEP-52" in plan and "BEP-53" in plan and "BEP-40" in plan and
+          "BEP-29 uTP" in plan and "BEP-55" in plan and "ut_pex" in plan and
+          "Stage 2 — connectivity (implemented)" in plan and
+          "Stage 3 — interop / scale (implemented)" in plan and
           "BEP-32 + BEP-45 IPv6 DHT and dual-stack peer transport" in plan and
-          "BEP-29 uTP" in plan and "BEP-55" in plan and
+          "BEP-29 uTP transport (opt-in, TCP fallback)" in plan and
+          "BEP-55 holepunch extension" in plan and
+          "BEP-40 canonical peer priority" in plan and
           "BEP_INTEROP.md" in plan_md and
           "BitTorrent BEP hardening" in plan_md and
           "codec only" in plan_md and
           "no external-IP binding" in plan_md and
           "test_bep_ipv6" in plan_md and
-          "test_bep_connectivity_api" in plan_md,
+          "test_bep_connectivity_api" in plan_md and
+          "test_bep40" in plan_md and "test_utp_api" in plan_md and
+          "test_public_fallback_api" in plan_md,
           "BEP hardening sequence embedded in plan and status notes reconciled")
 
     dht_c = read("core/src/dht_fork/dht.c")
@@ -57,6 +63,18 @@ def main() -> int:
           "PEERIA_DHT_READ_ONLY" in server_cfg and
           "pc.dht_read_only" in node_cpp,
           "BEP-43 read-only DHT exposed through core daemon and Node config/env")
+    check("utp_enabled" in daemon_h and
+          "p2pp/utp.h" in daemon_c and
+          "p2pp_utp_create" in daemon_c and
+          "daemon_utp_on_accept" in daemon_c and
+          "utp_shared_dht" in daemon_c and
+          "daemon_utp_sweep" in daemon_c and
+          "--utp" in server_cfg and "PEERIA_UTP" in server_cfg and
+          "pc.utp_enabled" in node_cpp and
+          (ROOT / "third_party/libutp/utp_internal.cpp").is_file() and
+          (ROOT / "third_party/libutp/LICENSE").is_file() and
+          "libutp" in read("THIRD_PARTY_NOTICES.md"),
+          "BEP-29 uTP is vendored, opt-in configurable and bridged into daemon peers")
     app_c = read("desktop-qml/src/app_controller.cpp")
     app_h = read("desktop-qml/src/app_controller.h")
     core_c = read("desktop-qml/src/core_thread.cpp")
@@ -86,10 +104,26 @@ def main() -> int:
     bt_wire = read("core/src/bt_wire.c")
     bt_metadata = read("core/src/bt_metadata.c")
     check('"ut_metadata,chat,torrents,outbox,catalog,content"' in bt_wire and
+          '"ut_metadata,chat,torrents,outbox,catalog,content,ut_holepunch"' in bt_wire and
           '"ut_pex"' not in bt_wire.split("p2pp_ext_handshake_encode_ex", 1)[1].split("conn_status", 1)[0] and
           'bencode_dict_insert(m, "ut_pex"' not in bt_metadata and
+          "ut_holepunch" in bt_wire and
+          'bencode_dict_get(m, "ut_holepunch")' in bt_metadata and
           (ROOT / "core/src/pex.c").is_file(),
-          "PEX is codec-only and no longer advertised in extension handshakes")
+          "PEX is codec-only and ut_holepunch is advertised only when uTP is active")
+    check("p2pp_bep40_peer_priority" in daemon_c and
+          "dht_peer_candidate_cmp" in daemon_c and
+          "#include \"p2pp/peer_priority.h\"" in daemon_c and
+          (ROOT / "core/include/p2pp/peer_priority.h").is_file() and
+          (ROOT / "core/src/peer_priority.c").is_file(),
+          "BEP-40 peer priority computes and sorts DHT peer candidates")
+    check("p2pp_daemon_holepunch_via" in daemon_h and
+          "daemon_handle_holepunch" in daemon_c and
+          "holepunch rendezvous" in daemon_c and
+          "P2PP_HOLEPUNCH_EXT_ID" in daemon_c and
+          "/api/peers/holepunch" in read("server/src/api.cpp") and
+          "p2pp_daemon_holepunch_via" in read("server/src/api.cpp"),
+          "BEP-55 holepunch extension, relay handling and API are wired")
 
     net_h = read("core/include/p2pp/net_addr.h")
     net_c = read("core/src/net_addr.c")
@@ -127,13 +161,32 @@ def main() -> int:
           "p2pp_parse_host_port" in server_cfg and
           "p2pp_parse_host_port" in node_cpp,
           "Node/catalog/desktop endpoint parsing and formatting support IPv6")
+    public_export = read("server/src/public_export.cpp")
+    legacy = read("LEGACY_BITTORRENT.md")
+    check("format" in public_export and "v2" in public_export and
+          "hybrid" in public_export and "piece layers" in
+          read("common/collection_torrent.cpp") and
+          "buildSelectedFileMagnet" in read("common/collection_torrent.cpp") and
+          "publicFetchCollectionContent" in public_export and
+          "verifyCollectionBlock" in public_export and
+          "public-export/magnet" in api_cpp and "public-fetch" in api_cpp and
+          "Stage 3 — optional legacy-swarm fallback (implemented)" in legacy and
+          "BEP-52" in legacy and "BEP-53" in legacy and
+          "signed collection manifest" in legacy,
+          "Stage 3 public v2/hybrid export, BEP-53 magnets and verified fallback are wired")
     cmake = read("tests/CMakeLists.txt")
     check("test_bep44_codes" in cmake and "test_bep43" in cmake and
           "test_content_sync" in cmake and "test_catalog_client" in cmake and
           "test_bep_ipv6" in cmake and "test_bep_connectivity_api" in cmake and
+          "test_bep40" in cmake and "test_collection_torrent" in cmake and
+          "test_public_export_api" in cmake and "test_public_fallback_api" in cmake and
+          "test_utp_api" in cmake and
           (ROOT / "tests/test_bep_ipv6.c").is_file() and
-          (ROOT / "tests/test_bep_connectivity_api.py").is_file(),
-          "BEP hardening, IPv6 connectivity and API tests are registered")
+          (ROOT / "tests/test_bep_connectivity_api.py").is_file() and
+          (ROOT / "tests/test_bep40.c").is_file() and
+          (ROOT / "tests/test_public_fallback_api.py").is_file() and
+          (ROOT / "tests/test_utp_api.py").is_file(),
+          "BEP hardening, connectivity, Stage 3, uTP and holepunch tests are registered")
     print("test_bep_interop: all checks passed")
     return 0
 

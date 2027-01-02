@@ -12,6 +12,7 @@ software-freedom posters.
 | [libsodium](https://libsodium.org/) | via `libsodium-cmake` commit `cfebfd3da486d5a86c644c8b47067e5411c7599c` | ISC | Source fetched by CMake `FetchContent` and compiled for Android; system package optional on Linux |
 | [SQLite](https://sqlite.org/) | bundled amalgamation `third_party/sqlite3` | Public domain | Bundled source (`sqlite3.c`/`sqlite3.h`) |
 | [miniupnpc](https://miniupnp.tuxfamily.org/) | bundled `third_party/miniupnpc` | BSD-3-Clause | Bundled source (not built for Android, where `upnp_stub.c` is used) |
+| [libutp](https://github.com/bittorrent/libutp) | bundled `third_party/libutp` | MIT | Bundled source for opt-in BEP-29 uTP transport; license text in `third_party/libutp/LICENSE` |
 | [qrcodegen](https://www.nayuki.io/page/qr-code-generator-library) | bundled `third_party/qrcodegen` | MIT | Bundled source; license text in `third_party/qrcodegen/LICENSE` |
 | [qrcodejs](https://github.com/kazuhikoarase/qrcode-generator) | bundled `third_party/qrcodejs` | MIT | Bundled source; license text in `third_party/qrcodejs/LICENSE` |
 | [AndroidX Core](https://developer.android.com/jetpack/androidx) | 1.16.0 | Apache-2.0 | Google Maven (`androidx.core:core`) |

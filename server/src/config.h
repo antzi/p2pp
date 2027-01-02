@@ -17,6 +17,7 @@ struct ServerConfig {
     bool backup_all = false;        /* auto-fetch/cache contact catalog collections */
     bool skip_upnp = true;          /* headless default: skip 3s UPnP discovery */
     bool dht_read_only = false;     /* BEP-43 read-only DHT mode */
+    bool utp_enabled = false;       /* BEP-29 uTP transport (opt-in; TCP fallback) */
     int log_level = 2;              /* 0 trace .. 5 fatal (2 = info) */
     std::string api_token;          /* required for non-loopback binds; optional on loopback */
     std::string http_allowed_hosts; /* comma-separated extra Host header allowlist */

@@ -16,6 +16,8 @@
 #include "p2pp/upnp.h"
 #include "p2pp/store.h"
 #include "p2pp/net_addr.h"
+#include "p2pp/peer_priority.h"
+#include "p2pp/utp.h"
 
 #include <stdlib.h>
 #include <limits.h>
@@ -50,6 +52,7 @@
 #define P2PP_OUTBOX_EXT_ID 5
 #define P2PP_CATALOG_EXT_ID 6
 #define P2PP_CONTENT_EXT_ID 7
+#define P2PP_HOLEPUNCH_EXT_ID 8
 #define P2PP_CATALOG_FRAME_MAX (1024 * 1024)
 #define P2PP_CONTENT_FRAME_MAX (1024 * 1024)
 #define MAX_ANNOUNCED 256
@@ -71,6 +74,8 @@ typedef struct {
     uint64_t size;
     time_t last_seen;
 } p2pp_announced_rec_t;
+
+typedef struct p2pp_utp_link p2pp_utp_link_t;
 
 /* Lightweight LAN discovery: peers multicast their identity + current
    TCP port so same-network contacts can connect directly, regardless of
@@ -142,6 +147,20 @@ struct p2pp_daemon {
     int tcp_fd;
     int udp6_fd;
     int tcp6_fd;
+
+    /* BEP-29 uTP transport (opt-in). uTP UDP sockets use listen_port;
+       when it equals dht_port they are shared with the DHT sockets. */
+    p2pp_utp_ctx_t *utp_ctx;
+    int utp_fd4;
+    int utp_fd6;
+    int utp_own_fd4;
+    int utp_own_fd6;
+    int utp_shared_dht;
+    time_t utp_rate_window;
+    unsigned utp_rate_count;
+    time_t holepunch_rate_window;
+    unsigned holepunch_rate_count;
+    p2pp_utp_link_t *utp_links;
 
     uint8_t node_id[20];
     uint8_t identity_pk[32];   /* stable person identity_id (genesis root pk) */
@@ -246,6 +265,36 @@ struct p2pp_daemon {
         time_t seen;
         int valid;
     } peer_endpoints[P2PP_DISC_MAX];
+};
+
+struct p2pp_utp_link {
+    p2pp_daemon_t *d;
+    p2pp_utp_conn_t *conn;
+    p2pp_utp_link_t *next;
+    int pump_fd;      /* socketpair endpoint bridging libutp and bt_peer */
+    int peer_fd;      /* socketpair endpoint handed to bt_peer once attached */
+    int peer_slot;
+    int peer_attached;
+    int outgoing;
+    int fallback_started;
+    int closing;
+    int eof_received;
+    int need_disconnect;
+    int need_fallback;
+    uint8_t peer_ip[16];
+    int peer_ip_len;
+    uint16_t peer_port;
+    uint8_t infohash[20];
+    int has_infohash;
+    uint8_t *to_utp;
+    size_t to_utp_len;
+    size_t to_utp_cap;
+    uint8_t *from_utp;
+    size_t from_utp_off;
+    size_t from_utp_len;
+    size_t from_utp_cap;
+    time_t connect_deadline;
+    uint32_t pump_events;
 };
 
 /* Global pointer for dht_sendto callback */
@@ -378,6 +427,81 @@ int dht_random_bytes(void *buf, size_t size)
     return 0;
 }
 
+typedef struct {
+    uint8_t ip[16];
+    int ip_len;
+    uint16_t port;
+    uint32_t priority;
+    int order;
+} dht_peer_candidate_t;
+
+static int daemon_local_ip_for_peer(int family, const uint8_t *peer_ip,
+                                    int peer_ip_len, uint16_t peer_port,
+                                    uint8_t out[16], int *out_len)
+{
+    int fd = socket(family, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    struct sockaddr_storage dst;
+    socklen_t dstlen;
+    memset(&dst, 0, sizeof(dst));
+    if (family == AF_INET && peer_ip_len == 4) {
+        struct sockaddr_in *sa = (struct sockaddr_in *)&dst;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons(peer_port ? peer_port : 6881);
+        memcpy(&sa->sin_addr, peer_ip, 4);
+        dstlen = sizeof(*sa);
+    } else if (family == AF_INET6 && peer_ip_len == 16) {
+        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&dst;
+        sa6->sin6_family = AF_INET6;
+        sa6->sin6_port = htons(peer_port ? peer_port : 6881);
+        memcpy(&sa6->sin6_addr, peer_ip, 16);
+        dstlen = sizeof(*sa6);
+    } else {
+        close(fd);
+        return -1;
+    }
+    if (connect(fd, (struct sockaddr *)&dst, dstlen) != 0) {
+        close(fd);
+        return -1;
+    }
+    struct sockaddr_storage local;
+    socklen_t locallen = sizeof(local);
+    if (getsockname(fd, (struct sockaddr *)&local, &locallen) != 0) {
+        close(fd);
+        return -1;
+    }
+    close(fd);
+    if (local.ss_family == AF_INET) {
+        memcpy(out, &((struct sockaddr_in *)&local)->sin_addr, 4);
+        *out_len = 4;
+        return 0;
+    }
+    if (local.ss_family == AF_INET6) {
+        memcpy(out, &((struct sockaddr_in6 *)&local)->sin6_addr, 16);
+        *out_len = 16;
+        return 0;
+    }
+    return -1;
+}
+
+static int dht_peer_candidate_cmp(const void *va, const void *vb)
+{
+    const dht_peer_candidate_t *a = va;
+    const dht_peer_candidate_t *b = vb;
+    if (a->priority != b->priority)
+        return a->priority < b->priority ? -1 : 1;
+    int cmp = memcmp(a->ip, b->ip, (size_t)(a->ip_len < b->ip_len ?
+                                             a->ip_len : b->ip_len));
+    if (cmp != 0)
+        return cmp;
+    if (a->ip_len != b->ip_len)
+        return a->ip_len < b->ip_len ? -1 : 1;
+    if (a->port != b->port)
+        return a->port < b->port ? -1 : 1;
+    return a->order - b->order;
+}
+
 static void dht_handle_values(p2pp_daemon_t *d,
                               const unsigned char *info_hash,
                               const void *data, size_t data_len,
@@ -402,25 +526,59 @@ static void dht_handle_values(p2pp_daemon_t *d,
               num_peers, is_ipv6 ? 6 : 4, is_seed ? "seed" : "download",
               info_hash[0], info_hash[1]);
 
-    for (int p = 0; p < num_peers; p++) {
+    dht_peer_candidate_t candidates[64];
+    int candidate_count = 0;
+    for (int p = 0; p < num_peers && candidate_count < 64; p++) {
         const unsigned char *entry = peers + (size_t)p * entry_len;
-        char ipstr[INET6_ADDRSTRLEN];
         uint16_t port = 0;
+        dht_peer_candidate_t cand;
+        memset(&cand, 0, sizeof(cand));
         if (is_ipv6) {
-            inet_ntop(AF_INET6, entry, ipstr, sizeof(ipstr));
+            memcpy(cand.ip, entry, 16);
+            cand.ip_len = 16;
             memcpy(&port, entry + 16, 2);
         } else {
-            inet_ntop(AF_INET, entry, ipstr, sizeof(ipstr));
+            memcpy(cand.ip, entry, 4);
+            cand.ip_len = 4;
             memcpy(&port, entry + 4, 2);
         }
         port = ntohs(port);
         if (port == 0)
             continue;
-        P2PP_DEBUG("DHT peer: %s:%u", ipstr, (unsigned)port);
+        cand.port = port;
+        cand.order = p;
+        cand.priority = 0xFFFFFFFFu;
+        /* BEP-40: prioritize peers canonically within this torrent using the
+           local address visible on that route and our listening port. */
+        uint8_t local_ip[16];
+        int local_len = 0;
+        if (daemon_local_ip_for_peer(is_ipv6 ? AF_INET6 : AF_INET,
+                                     cand.ip, cand.ip_len, port,
+                                     local_ip, &local_len) == 0) {
+            uint32_t priority = 0;
+            if (p2pp_bep40_peer_priority(
+                    local_ip, local_len,
+                    (uint16_t)d->config.listen_port,
+                    cand.ip, cand.ip_len, port, &priority) == 0)
+                cand.priority = priority;
+        }
+        candidates[candidate_count++] = cand;
+    }
+    if (candidate_count > 1) {
+        qsort(candidates, (size_t)candidate_count, sizeof(candidates[0]),
+              dht_peer_candidate_cmp);
+    }
+    for (int p = 0; p < candidate_count; p++) {
+        const dht_peer_candidate_t *cand = &candidates[p];
+        char ipstr[INET6_ADDRSTRLEN];
+        if (p2pp_format_ip(cand->ip, cand->ip_len, ipstr, sizeof(ipstr)) != 0)
+            continue;
+        P2PP_DEBUG("DHT peer: %s:%u priority=%u", ipstr, (unsigned)cand->port,
+                   (unsigned)cand->priority);
 
         if (d->peer_count >= MAX_PEERS) break;
         if (is_seed && d->downloads[dl].connected_peers >= 8) break;
-        p2pp_connect_peer(d, ipstr, port, info_hash);
+        p2pp_connect_peer(d, ipstr, cand->port, info_hash);
     }
 }
 
@@ -1136,7 +1294,7 @@ static int daemon_env_int(const char *name, int def, int min, int max)
     return (int)n;
 }
 
-/* UDP data ready: feed to DHT */
+/* UDP data ready: feed to shared uTP (if enabled) or DHT */
 static void on_udp_data(int fd, uint32_t events, void *userdata)
 {
     p2pp_daemon_t *d = userdata;
@@ -1159,10 +1317,45 @@ static void on_udp_data(int fd, uint32_t events, void *userdata)
     if (len <= 0) return;
     buf[len] = '\0'; /* jech/dht requires null-terminated buffer */
 
+    if (d->utp_shared_dht && d->utp_ctx) {
+        if (p2pp_utp_process_udp(d->utp_ctx, buf, (size_t)len,
+                                 (struct sockaddr *)&from, fromlen) != 0) {
+            p2pp_utp_issue_deferred_acks(d->utp_ctx);
+            return;
+        }
+    }
+
     time_t tosleep = 0;
     dht_periodic(buf, len, (struct sockaddr *)&from, fromlen,
                  &tosleep, dht_event_callback, d);
     d->dht_next_sleep = tosleep;
+}
+
+/* Dedicated uTP UDP socket (when listen_port differs from dht_port). */
+static void on_utp_data(int fd, uint32_t events, void *userdata)
+{
+    p2pp_daemon_t *d = userdata;
+    (void)events;
+    if (!d->utp_ctx)
+        return;
+    time_t now = time(NULL);
+    if (now != d->utp_rate_window) {
+        d->utp_rate_window = now;
+        d->utp_rate_count = 0;
+    }
+    if (++d->utp_rate_count > P2PP_UDP_PACKET_RATE_PER_S)
+        return;
+
+    uint8_t buf[4097];
+    struct sockaddr_storage from;
+    socklen_t fromlen = sizeof(from);
+    ssize_t len = recvfrom(fd, buf, sizeof(buf), 0,
+                           (struct sockaddr *)&from, &fromlen);
+    if (len <= 0)
+        return;
+    if (p2pp_utp_process_udp(d->utp_ctx, buf, (size_t)len,
+                             (struct sockaddr *)&from, fromlen) != 0)
+        p2pp_utp_issue_deferred_acks(d->utp_ctx);
 }
 
 /* Action pipe readable: drain and execute queued actions */
@@ -1203,6 +1396,642 @@ static void publish_identity_item(p2pp_daemon_t *d, uint64_t seq);
 static void maybe_download_contact_profile(p2pp_daemon_t *d,
                                            const uint8_t pk[32],
                                            const uint8_t infohash[20]);
+static void disconnect_peer_slot(p2pp_daemon_t *d, int slot);
+static int daemon_connect_ip_ex(p2pp_daemon_t *d, const uint8_t ip[16],
+                                int ip_len, uint16_t port,
+                                const uint8_t infohash[20], int allow_utp);
+
+/* ---------------- BEP-29 uTP transport bridge ---------------- */
+
+#define P2PP_UTP_BRIDGE_MAX (1024u * 1024u)
+
+static int utp_buffer_append(uint8_t **buf, size_t *len, size_t *cap,
+                             const uint8_t *data, size_t n)
+{
+    if (n > P2PP_UTP_BRIDGE_MAX || *len > P2PP_UTP_BRIDGE_MAX - n)
+        return -1;
+    if (*len + n > *cap) {
+        size_t new_cap = *cap ? *cap * 2 : 16384;
+        while (new_cap < *len + n)
+            new_cap *= 2;
+        if (new_cap > P2PP_UTP_BRIDGE_MAX)
+            new_cap = P2PP_UTP_BRIDGE_MAX;
+        uint8_t *grown = realloc(*buf, new_cap);
+        if (!grown)
+            return -1;
+        *buf = grown;
+        *cap = new_cap;
+    }
+    memcpy(*buf + *len, data, n);
+    *len += n;
+    return 0;
+}
+
+static void daemon_utp_unlink(p2pp_utp_link_t *link)
+{
+    if (!link || !link->d)
+        return;
+    p2pp_utp_link_t **pp = &link->d->utp_links;
+    while (*pp) {
+        if (*pp == link) {
+            *pp = link->next;
+            link->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+static void daemon_utp_close_pump(p2pp_utp_link_t *link)
+{
+    if (!link)
+        return;
+    if (link->pump_fd >= 0) {
+        if (link->d && link->d->loop)
+            p2pp_event_loop_del(link->d->loop, link->pump_fd);
+        close(link->pump_fd);
+        link->pump_fd = -1;
+    }
+    link->pump_events = 0;
+    free(link->to_utp);
+    link->to_utp = NULL;
+    link->to_utp_len = 0;
+    link->to_utp_cap = 0;
+    free(link->from_utp);
+    link->from_utp = NULL;
+    link->from_utp_off = 0;
+    link->from_utp_len = 0;
+    link->from_utp_cap = 0;
+}
+
+static void daemon_utp_link_free(p2pp_utp_link_t *link)
+{
+    if (!link)
+        return;
+    daemon_utp_close_pump(link);
+    if (link->peer_fd >= 0) {
+        close(link->peer_fd);
+        link->peer_fd = -1;
+    }
+    daemon_utp_unlink(link);
+    free(link);
+}
+
+static void daemon_utp_abort_link(p2pp_utp_link_t *link)
+{
+    if (!link || link->closing)
+        return;
+    link->closing = 1;
+    daemon_utp_close_pump(link);
+    if (link->peer_fd >= 0) {
+        close(link->peer_fd);
+        link->peer_fd = -1;
+    }
+    if (link->conn)
+        p2pp_utp_close(link->conn);
+}
+
+static void daemon_utp_update_pump_events(p2pp_utp_link_t *link)
+{
+    if (!link || !link->d || link->pump_fd < 0)
+        return;
+    uint32_t ev = P2PP_EV_READ;
+    if (link->from_utp_off < link->from_utp_len)
+        ev |= P2PP_EV_WRITE;
+    if (ev != link->pump_events) {
+        p2pp_event_loop_mod(link->d->loop, link->pump_fd, ev);
+        link->pump_events = ev;
+    }
+}
+
+static void daemon_utp_flush_to_utp(p2pp_utp_link_t *link)
+{
+    if (!link || link->closing || !link->conn || link->to_utp_len == 0)
+        return;
+    while (link->to_utp_len > 0) {
+        ssize_t n = p2pp_utp_write(link->conn, link->to_utp,
+                                   link->to_utp_len);
+        if (n <= 0)
+            break;
+        size_t consumed = (size_t)n;
+        if (consumed >= link->to_utp_len) {
+            link->to_utp_len = 0;
+            break;
+        }
+        memmove(link->to_utp, link->to_utp + consumed,
+                link->to_utp_len - consumed);
+        link->to_utp_len -= consumed;
+    }
+}
+
+static void daemon_utp_flush_from_utp(p2pp_utp_link_t *link)
+{
+    if (!link || link->d == NULL || link->pump_fd < 0)
+        return;
+    while (link->from_utp_off < link->from_utp_len) {
+        ssize_t n = write(link->pump_fd,
+                          link->from_utp + link->from_utp_off,
+                          link->from_utp_len - link->from_utp_off);
+        if (n > 0) {
+            link->from_utp_off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            break;
+        link->need_disconnect = 1;
+        break;
+    }
+    if (link->from_utp_off >= link->from_utp_len) {
+        link->from_utp_off = 0;
+        link->from_utp_len = 0;
+        if (link->conn && !link->closing)
+            p2pp_utp_read_drained(link->conn);
+        if (link->eof_received)
+            link->need_disconnect = 1;
+    }
+    daemon_utp_update_pump_events(link);
+}
+
+static void daemon_utp_on_pump(int fd, uint32_t events, void *userdata)
+{
+    p2pp_utp_link_t *link = userdata;
+    if (!link || link->closing || fd != link->pump_fd)
+        return;
+    if (events & P2PP_EV_READ) {
+        uint8_t tmp[16384];
+        for (;;) {
+            ssize_t n = read(fd, tmp, sizeof(tmp));
+            if (n > 0) {
+                if (utp_buffer_append(&link->to_utp, &link->to_utp_len,
+                                      &link->to_utp_cap, tmp, (size_t)n) != 0) {
+                    link->need_disconnect = 1;
+                    break;
+                }
+            } else if (n == 0) {
+                link->need_disconnect = 1;
+                break;
+            } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                break;
+            } else {
+                link->need_disconnect = 1;
+                break;
+            }
+        }
+        daemon_utp_flush_to_utp(link);
+    }
+    if (events & P2PP_EV_WRITE)
+        daemon_utp_flush_from_utp(link);
+    daemon_utp_update_pump_events(link);
+}
+
+static int daemon_utp_sendto_cb(void *userdata, const struct sockaddr *addr,
+                                socklen_t addrlen, const uint8_t *buf,
+                                size_t len)
+{
+    p2pp_daemon_t *d = userdata;
+    if (!d || !addr || !buf)
+        return -1;
+    int fd = -1;
+    if (addr->sa_family == AF_INET)
+        fd = d->utp_fd4;
+    else if (addr->sa_family == AF_INET6)
+        fd = d->utp_fd6;
+    if (fd < 0)
+        return -1;
+    ssize_t n = sendto(fd, buf, len, 0, addr, addrlen);
+    return n < 0 ? -1 : 0;
+}
+
+static int daemon_utp_alloc_peer_slot(p2pp_daemon_t *d)
+{
+    int slot = find_peer_slot(d);
+    if (slot >= 0)
+        return slot;
+    int victim = -1;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *other = d->peers[i];
+        if (!other) continue;
+        if (victim < 0) { victim = i; continue; }
+        p2pp_bt_peer_t *v = d->peers[victim];
+        int other_handshake = other->state < BT_STATE_BITFIELD;
+        int victim_handshake = v->state < BT_STATE_BITFIELD;
+        if (other_handshake && !victim_handshake)
+            victim = i;
+        else if (other_handshake == victim_handshake &&
+                 other->last_activity < v->last_activity)
+            victim = i;
+    }
+    if (victim >= 0) {
+        P2PP_WARN("peer slots full, evicting least-active peer fd=%d",
+                  d->peers[victim]->fd);
+        disconnect_peer_slot(d, victim);
+        slot = victim;
+    }
+    return slot;
+}
+
+static int daemon_utp_attach_peer(p2pp_daemon_t *d, p2pp_utp_link_t *link,
+                                  int is_incoming)
+{
+    if (!d || !link || link->peer_attached)
+        return 0;
+    if (d->max_peers_per_ip > 0) {
+        int same_ip = 0;
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *other = d->peers[i];
+            if (other && other->remote_ip_len == link->peer_ip_len &&
+                memcmp(other->remote_ip, link->peer_ip,
+                       (size_t)link->peer_ip_len) == 0)
+                same_ip++;
+        }
+        if (same_ip >= d->max_peers_per_ip) {
+            P2PP_WARN("rejecting uTP peer: per-IP peer limit (%d) reached",
+                      d->max_peers_per_ip);
+            return 0;
+        }
+    }
+    int slot = daemon_utp_alloc_peer_slot(d);
+    if (slot < 0)
+        return 0;
+    if (link->peer_fd < 0)
+        return 0;
+    int peer_fd = link->peer_fd;
+    link->peer_fd = -1;
+    p2pp_bt_peer_t *peer = bt_peer_create(
+        peer_fd, is_incoming ? NULL : link->infohash, is_incoming);
+    if (!peer) {
+        close(peer_fd);
+        return 0;
+    }
+    peer->is_utp = 1;
+    peer->utp_link = link;
+    memcpy(peer->remote_ip, link->peer_ip, (size_t)link->peer_ip_len);
+    peer->remote_ip_len = link->peer_ip_len;
+    peer->remote_port = link->peer_port;
+    link->peer_slot = slot;
+    link->peer_attached = 1;
+    link->outgoing = 0;
+    d->peers[slot] = peer;
+    d->peer_count++;
+    p2pp_event_loop_add(d->loop, peer_fd, P2PP_EV_READ,
+                        on_peer_data, d);
+    if (link->pump_fd >= 0) {
+        link->pump_events = P2PP_EV_READ;
+        p2pp_event_loop_add(d->loop, link->pump_fd, P2PP_EV_READ,
+                            daemon_utp_on_pump, link);
+    }
+    char ipstr[INET6_ADDRSTRLEN];
+    char endpoint[160] = "?";
+    if (p2pp_format_ip(link->peer_ip, link->peer_ip_len,
+                       ipstr, sizeof(ipstr)) == 0)
+        p2pp_format_host_port(ipstr, link->peer_port, endpoint,
+                              sizeof(endpoint));
+    if (!is_incoming) {
+        uint8_t our_peer_id[20];
+        randombytes_buf(our_peer_id, 20);
+        memcpy(our_peer_id, "-p2pp", 5);
+        bt_peer_send_handshake(peer, our_peer_id);
+        peer->state = BT_STATE_HANDSHAKE_RECV;
+        P2PP_INFO("uTP connected to %s (fd=%d)", endpoint, peer_fd);
+    } else {
+        P2PP_INFO("accepted uTP peer from %s (fd=%d)", endpoint, peer_fd);
+    }
+    return 1;
+}
+
+static p2pp_utp_link_t *daemon_utp_link_new(p2pp_daemon_t *d)
+{
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0)
+        return NULL;
+    int flags = 1;
+    ioctl(sv[0], FIONBIO, &flags);
+    ioctl(sv[1], FIONBIO, &flags);
+    int bufsize = 256 * 1024;
+    setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
+    setsockopt(sv[0], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+    setsockopt(sv[1], SOL_SOCKET, SO_SNDBUF, &bufsize, sizeof(bufsize));
+    setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &bufsize, sizeof(bufsize));
+    p2pp_utp_link_t *link = calloc(1, sizeof(*link));
+    if (!link) {
+        close(sv[0]);
+        close(sv[1]);
+        return NULL;
+    }
+    link->d = d;
+    link->peer_fd = sv[0];
+    link->pump_fd = sv[1];
+    link->peer_slot = -1;
+    link->next = d->utp_links;
+    d->utp_links = link;
+    return link;
+}
+
+static int daemon_utp_start_connect(p2pp_daemon_t *d, const uint8_t ip[16],
+                                    int ip_len, uint16_t port,
+                                    const uint8_t infohash[20])
+{
+    if (!d || !d->utp_ctx || !ip || !infohash ||
+        (ip_len != 4 && ip_len != 16))
+        return -1;
+    if ((ip_len == 4 && d->utp_fd4 < 0) ||
+        (ip_len == 16 && d->utp_fd6 < 0))
+        return -1;
+    int active = 0;
+    for (p2pp_utp_link_t *l = d->utp_links; l; l = l->next)
+        if (!l->closing)
+            active++;
+    if (active >= MAX_PEERS * 2)
+        return -1;
+    p2pp_utp_link_t *link = daemon_utp_link_new(d);
+    if (!link)
+        return -1;
+    memcpy(link->peer_ip, ip, (size_t)ip_len);
+    link->peer_ip_len = ip_len;
+    link->peer_port = port;
+    memcpy(link->infohash, infohash, 20);
+    link->has_infohash = 1;
+    link->outgoing = 1;
+    link->connect_deadline = time(NULL) + 2;
+    struct sockaddr_storage ss;
+    socklen_t sslen;
+    memset(&ss, 0, sizeof(ss));
+    if (ip_len == 4) {
+        struct sockaddr_in *sa = (struct sockaddr_in *)&ss;
+        sa->sin_family = AF_INET;
+        sa->sin_port = htons(port);
+        memcpy(&sa->sin_addr, ip, 4);
+        sslen = sizeof(*sa);
+    } else {
+        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&ss;
+        sa6->sin6_family = AF_INET6;
+        sa6->sin6_port = htons(port);
+        memcpy(&sa6->sin6_addr, ip, 16);
+        sslen = sizeof(*sa6);
+    }
+    p2pp_utp_conn_t *conn = p2pp_utp_connect(
+        d->utp_ctx, (struct sockaddr *)&ss, sslen, link);
+    if (!conn) {
+        daemon_utp_link_free(link);
+        return -1;
+    }
+    link->conn = conn;
+    p2pp_utp_conn_set_userdata(conn, link);
+    char ipstr[INET6_ADDRSTRLEN];
+    char endpoint[160] = "?";
+    if (p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr)) == 0)
+        p2pp_format_host_port(ipstr, port, endpoint, sizeof(endpoint));
+    P2PP_INFO("uTP connecting to %s", endpoint);
+    return 0;
+}
+
+static void daemon_utp_on_accept(void *userdata, p2pp_utp_conn_t *conn)
+{
+    p2pp_daemon_t *d = userdata;
+    if (!d || !conn)
+        return;
+    int active = 0;
+    for (p2pp_utp_link_t *l = d->utp_links; l; l = l->next)
+        if (!l->closing)
+            active++;
+    if (active >= MAX_PEERS * 2) {
+        p2pp_utp_close(conn);
+        return;
+    }
+    struct sockaddr_storage from;
+    socklen_t fromlen = sizeof(from);
+    if (p2pp_utp_getpeername(conn, (struct sockaddr *)&from, &fromlen) != 0) {
+        p2pp_utp_close(conn);
+        return;
+    }
+    uint8_t ip[16];
+    int ip_len = 0;
+    uint16_t port = 0;
+    if (from.ss_family == AF_INET) {
+        struct sockaddr_in *sa = (struct sockaddr_in *)&from;
+        memcpy(ip, &sa->sin_addr, 4);
+        ip_len = 4;
+        port = ntohs(sa->sin_port);
+    } else if (from.ss_family == AF_INET6) {
+        struct sockaddr_in6 *sa6 = (struct sockaddr_in6 *)&from;
+        memcpy(ip, &sa6->sin6_addr, 16);
+        ip_len = 16;
+        port = ntohs(sa6->sin6_port);
+    } else {
+        p2pp_utp_close(conn);
+        return;
+    }
+    p2pp_utp_link_t *link = daemon_utp_link_new(d);
+    if (!link) {
+        p2pp_utp_close(conn);
+        return;
+    }
+    link->conn = conn;
+    p2pp_utp_conn_set_userdata(conn, link);
+    memcpy(link->peer_ip, ip, (size_t)ip_len);
+    link->peer_ip_len = ip_len;
+    link->peer_port = port;
+    if (!daemon_utp_attach_peer(d, link, 1))
+        daemon_utp_abort_link(link);
+}
+
+static void daemon_utp_on_connect(void *userdata, p2pp_utp_conn_t *conn)
+{
+    p2pp_daemon_t *d = userdata;
+    p2pp_utp_link_t *link = p2pp_utp_conn_get_userdata(conn);
+    if (!d || !link || link->closing)
+        return;
+    if (!link->peer_attached && link->outgoing) {
+        if (!daemon_utp_attach_peer(d, link, 0)) {
+            link->need_fallback = 1;
+        }
+    }
+}
+
+static void daemon_utp_on_read(void *userdata, p2pp_utp_conn_t *conn,
+                               const uint8_t *data, size_t len)
+{
+    (void)userdata;
+    p2pp_utp_link_t *link = p2pp_utp_conn_get_userdata(conn);
+    if (!link || link->closing || link->pump_fd < 0 || !data || len == 0)
+        return;
+    if (utp_buffer_append(&link->from_utp, &link->from_utp_len,
+                          &link->from_utp_cap, data, len) != 0) {
+        link->need_disconnect = 1;
+        return;
+    }
+    daemon_utp_flush_from_utp(link);
+}
+
+static void daemon_utp_on_destroying(p2pp_daemon_t *d, p2pp_utp_link_t *link)
+{
+    if (!d || !link)
+        return;
+    if (link->peer_attached) {
+        int slot = link->peer_slot;
+        if (slot >= 0 && slot < MAX_PEERS && d->peers[slot] &&
+            d->peers[slot]->utp_link == link) {
+            d->peers[slot]->utp_link = NULL;
+            link->peer_attached = 0;
+            link->peer_slot = -1;
+            disconnect_peer_slot(d, slot);
+        } else {
+            link->peer_attached = 0;
+            link->peer_slot = -1;
+        }
+    }
+    daemon_utp_link_free(link);
+}
+
+static void daemon_utp_on_state(void *userdata, p2pp_utp_conn_t *conn,
+                                int state)
+{
+    p2pp_daemon_t *d = userdata;
+    p2pp_utp_link_t *link = p2pp_utp_conn_get_userdata(conn);
+    if (!d || !link)
+        return;
+    if (state == P2PP_UTP_STATE_DESTROYING) {
+        daemon_utp_on_destroying(d, link);
+        return;
+    }
+    if (link->closing)
+        return;
+    if (state == P2PP_UTP_STATE_WRITABLE) {
+        daemon_utp_flush_to_utp(link);
+    } else if (state == P2PP_UTP_STATE_EOF) {
+        link->eof_received = 1;
+        if (link->from_utp_off >= link->from_utp_len)
+            link->need_disconnect = 1;
+    }
+}
+
+static void daemon_utp_on_error(void *userdata, p2pp_utp_conn_t *conn,
+                                int error_code)
+{
+    (void)userdata;
+    p2pp_utp_link_t *link = p2pp_utp_conn_get_userdata(conn);
+    if (!link || link->closing)
+        return;
+    P2PP_DEBUG("uTP error %d on link fd=%d", error_code, link->pump_fd);
+    if (link->outgoing && !link->peer_attached)
+        link->need_fallback = 1;
+    else
+        link->need_disconnect = 1;
+}
+
+static size_t daemon_utp_read_buffer_size(void *userdata,
+                                          p2pp_utp_conn_t *conn)
+{
+    (void)userdata;
+    p2pp_utp_link_t *link = p2pp_utp_conn_get_userdata(conn);
+    if (!link)
+        return 0;
+    return link->from_utp_len - link->from_utp_off;
+}
+
+static void daemon_utp_sweep(p2pp_daemon_t *d)
+{
+    if (!d)
+        return;
+    time_t now = time(NULL);
+    p2pp_utp_link_t *link = d->utp_links;
+    while (link) {
+        p2pp_utp_link_t *next = link->next;
+        if (!link->closing) {
+            if (!link->fallback_started && link->outgoing &&
+                !link->peer_attached &&
+                (link->need_fallback || now >= link->connect_deadline)) {
+                link->fallback_started = 1;
+                P2PP_INFO("uTP connect to peer failed/timed out; falling back to TCP");
+                link->outgoing = 0;
+                link->need_fallback = 0;
+                daemon_connect_ip_ex(d, link->peer_ip, link->peer_ip_len,
+                                     link->peer_port, link->infohash, 0);
+                daemon_utp_abort_link(link);
+            } else if (link->eof_received &&
+                       link->from_utp_off >= link->from_utp_len) {
+                link->need_disconnect = 1;
+            }
+            if (link->need_fallback && !link->fallback_started) {
+                link->fallback_started = 1;
+                link->outgoing = 0;
+                link->need_fallback = 0;
+                P2PP_INFO("uTP connection failed; falling back to TCP");
+                daemon_connect_ip_ex(d, link->peer_ip, link->peer_ip_len,
+                                     link->peer_port, link->infohash, 0);
+                daemon_utp_abort_link(link);
+            } else if (link->need_disconnect) {
+                link->need_disconnect = 0;
+                if (link->peer_attached) {
+                    int slot = link->peer_slot;
+                    if (slot >= 0 && slot < MAX_PEERS &&
+                        d->peers[slot] &&
+                        d->peers[slot]->utp_link == link) {
+                        disconnect_peer_slot(d, slot);
+                    } else {
+                        daemon_utp_abort_link(link);
+                    }
+                } else {
+                    daemon_utp_abort_link(link);
+                }
+            }
+        }
+        link = next;
+    }
+}
+
+static void daemon_destroy_peer(p2pp_daemon_t *d, p2pp_bt_peer_t *peer)
+{
+    if (!peer)
+        return;
+    if (peer->utp_link) {
+        p2pp_utp_link_t *link = peer->utp_link;
+        peer->utp_link = NULL;
+        if (link) {
+            link->peer_attached = 0;
+            link->peer_slot = -1;
+            daemon_utp_close_pump(link);
+            if (link->conn && !link->closing) {
+                link->closing = 1;
+                p2pp_utp_close(link->conn);
+            }
+        }
+    }
+    bt_peer_destroy(peer);
+    (void)d;
+}
+
+static void daemon_utp_cleanup(p2pp_daemon_t *d)
+{
+    if (!d)
+        return;
+    p2pp_utp_link_t *link = d->utp_links;
+    while (link) {
+        p2pp_utp_link_t *next = link->next;
+        daemon_utp_close_pump(link);
+        if (link->peer_fd >= 0) {
+            close(link->peer_fd);
+            link->peer_fd = -1;
+        }
+        if (link->conn && !link->closing) {
+            link->closing = 1;
+            p2pp_utp_close(link->conn);
+        }
+        link = next;
+    }
+    if (d->utp_ctx) {
+        p2pp_utp_destroy(d->utp_ctx);
+        d->utp_ctx = NULL;
+    }
+    while (d->utp_links) {
+        p2pp_utp_link_t *l = d->utp_links;
+        d->utp_links = l->next;
+        free(l->to_utp);
+        free(l->from_utp);
+        free(l);
+    }
+}
+
 
 static int send_chat_message(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
                              const uint8_t recipient_pk[32],
@@ -1639,6 +2468,174 @@ emit:
     }
 }
 
+/* ---------------- BEP-55 holepunch extension ---------------- */
+
+static void daemon_send_holepunch_msg(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
+                                      uint8_t msg_type, const uint8_t *ip,
+                                      int ip_len, uint16_t port,
+                                      uint32_t err_code)
+{
+    (void)d;
+    if (!peer || peer->ut_holepunch_id <= 0 ||
+        (ip_len != 4 && ip_len != 16))
+        return;
+    uint8_t payload[2 + 16 + 2 + 4];
+    size_t n = 0;
+    payload[n++] = msg_type;
+    payload[n++] = ip_len == 4 ? 0 : 1;
+    memcpy(payload + n, ip, (size_t)ip_len);
+    n += (size_t)ip_len;
+    payload[n++] = (uint8_t)((port >> 8) & 0xff);
+    payload[n++] = (uint8_t)(port & 0xff);
+    payload[n++] = (uint8_t)((err_code >> 24) & 0xff);
+    payload[n++] = (uint8_t)((err_code >> 16) & 0xff);
+    payload[n++] = (uint8_t)((err_code >> 8) & 0xff);
+    payload[n++] = (uint8_t)(err_code & 0xff);
+    bt_peer_send_extended(peer, (uint8_t)peer->ut_holepunch_id, payload, n);
+}
+
+static int daemon_peer_matches_endpoint(const p2pp_bt_peer_t *peer,
+                                        const uint8_t *ip, int ip_len,
+                                        uint16_t port)
+{
+    if (!peer || !ip || peer->remote_ip_len != ip_len ||
+        memcmp(peer->remote_ip, ip, (size_t)ip_len) != 0)
+        return 0;
+    int tport = peer->remote_listen_port > 0 ? peer->remote_listen_port
+                                             : (int)peer->remote_port;
+    return tport == (int)port;
+}
+
+static int daemon_local_endpoint_matches(const p2pp_daemon_t *d,
+                                         const uint8_t *ip, int ip_len,
+                                         uint16_t port)
+{
+    if (!d || !ip || port != (uint16_t)d->config.listen_port)
+        return 0;
+    struct ifaddrs *ifaddr = NULL;
+    if (getifaddrs(&ifaddr) != 0)
+        return 0;
+    int match = 0;
+    for (struct ifaddrs *ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+        if (!ifa->ifa_addr)
+            continue;
+        if (ip_len == 4 && ifa->ifa_addr->sa_family == AF_INET) {
+            const struct sockaddr_in *sa =
+                (const struct sockaddr_in *)ifa->ifa_addr;
+            if (memcmp(&sa->sin_addr, ip, 4) == 0) { match = 1; break; }
+        } else if (ip_len == 16 && ifa->ifa_addr->sa_family == AF_INET6) {
+            const struct sockaddr_in6 *sa6 =
+                (const struct sockaddr_in6 *)ifa->ifa_addr;
+            if (memcmp(&sa6->sin6_addr, ip, 16) == 0) { match = 1; break; }
+        }
+    }
+    freeifaddrs(ifaddr);
+    return match;
+}
+
+static void daemon_handle_holepunch(p2pp_daemon_t *d, p2pp_bt_peer_t *peer,
+                                    const uint8_t *buf, size_t len)
+{
+    if (!d || !peer || !buf || len < 12)
+        return;
+    /* BEP-55: ignore messages from peers that did not advertise support. */
+    if (peer->ut_holepunch_id <= 0)
+        return;
+    time_t now = time(NULL);
+    if (now != d->holepunch_rate_window) {
+        d->holepunch_rate_window = now;
+        d->holepunch_rate_count = 0;
+    }
+    if (++d->holepunch_rate_count > 100)
+        return;
+    uint8_t msg_type = buf[0];
+    uint8_t addr_type = buf[1];
+    int ip_len = addr_type == 0 ? 4 : (addr_type == 1 ? 16 : -1);
+    if (ip_len < 0)
+        return;
+    const size_t need = 2 + (size_t)ip_len + 2 + 4;
+    if (len < need)
+        return;
+    const uint8_t *ip = buf + 2;
+    uint16_t port = (uint16_t)((buf[2 + ip_len] << 8) |
+                               buf[2 + ip_len + 1]);
+    uint32_t err_code = ((uint32_t)buf[2 + ip_len + 2] << 24) |
+                        ((uint32_t)buf[2 + ip_len + 3] << 16) |
+                        ((uint32_t)buf[2 + ip_len + 4] << 8) |
+                        (uint32_t)buf[2 + ip_len + 5];
+
+    if (msg_type == 0x00) { /* rendezvous */
+        if (daemon_local_endpoint_matches(d, ip, ip_len, port)) {
+            daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 4);
+            return;
+        }
+        p2pp_bt_peer_t *target = NULL;
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *other = d->peers[i];
+            if (!other || other == peer)
+                continue;
+            if (daemon_peer_matches_endpoint(other, ip, ip_len, port)) {
+                target = other;
+                break;
+            }
+        }
+        if (!target) {
+            daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 2);
+            return;
+        }
+        if (target->ut_holepunch_id <= 0) {
+            daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 3);
+            return;
+        }
+        uint16_t sender_port =
+            (uint16_t)(peer->remote_listen_port > 0
+                           ? peer->remote_listen_port : peer->remote_port);
+        if (peer->remote_ip_len != 4 && peer->remote_ip_len != 16)
+            return;
+        if (sender_port == 0) {
+            daemon_send_holepunch_msg(d, peer, 0x02, ip, ip_len, port, 1);
+            return;
+        }
+        char target_ip[INET6_ADDRSTRLEN] = {0};
+        char sender_ip[INET6_ADDRSTRLEN] = {0};
+        p2pp_format_ip(ip, ip_len, target_ip, sizeof(target_ip));
+        p2pp_format_ip(peer->remote_ip, peer->remote_ip_len,
+                       sender_ip, sizeof(sender_ip));
+        P2PP_INFO("holepunch rendezvous %s:%u -> %s:%u",
+                  sender_ip, (unsigned)sender_port, target_ip, (unsigned)port);
+        daemon_send_holepunch_msg(d, peer, 0x01, ip, ip_len, port, 0);
+        daemon_send_holepunch_msg(d, target, 0x01, peer->remote_ip,
+                                  peer->remote_ip_len, sender_port, 0);
+        return;
+    }
+    if (msg_type == 0x01) { /* connect */
+        if (daemon_local_endpoint_matches(d, ip, ip_len, port))
+            return;
+        for (int i = 0; i < MAX_PEERS; i++) {
+            p2pp_bt_peer_t *other = d->peers[i];
+            if (other && other != peer &&
+                daemon_peer_matches_endpoint(other, ip, ip_len, port))
+                return;
+        }
+        if (!d->utp_ctx)
+            return;
+        if (daemon_utp_start_connect(d, ip, ip_len, port,
+                                     peer->infohash) == 0) {
+            char ipstr[INET6_ADDRSTRLEN];
+            if (p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr)) == 0)
+                P2PP_INFO("holepunch connect to %s:%u", ipstr,
+                          (unsigned)port);
+        }
+        return;
+    }
+    if (msg_type == 0x02) { /* error */
+        char ipstr[INET6_ADDRSTRLEN] = {0};
+        p2pp_format_ip(ip, ip_len, ipstr, sizeof(ipstr));
+        P2PP_WARN("holepunch rendezvous error %u for %s:%u",
+                  (unsigned)err_code, ipstr, (unsigned)port);
+    }
+}
+
 /* Extension message callback for metadata exchange and chat */
 static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
                             size_t ext_len, void *userdata)
@@ -1782,6 +2779,13 @@ static void on_peer_ext_msg(int fd, uint8_t ext_id, const uint8_t *ext_buf,
         ev.u.content.data = (const char *)ext_buf;
         ev.u.content.len = ext_len;
         emit_event(d, &ev);
+        return;
+    }
+
+    /* BEP-55 holepunch extension (rendezvous/connect/error). */
+    if (ext_id == P2PP_HOLEPUNCH_EXT_ID) {
+        if (!d->utp_ctx) return;
+        daemon_handle_holepunch(d, peer, ext_buf, ext_len);
         return;
     }
 
@@ -2042,7 +3046,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             int dl = find_download(d, peer->infohash);
             if (dl >= 0 && d->downloads[dl].connected_peers > 0)
                 d->downloads[dl].connected_peers--;
-            bt_peer_destroy(peer);
+            daemon_destroy_peer(d, peer);
             d->peers[i] = NULL;
             d->peer_count--;
             p2pp_event_loop_del(d->loop, fd);
@@ -2081,7 +3085,7 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                     d->downloads[dl].connected_peers--;
             }
 
-            bt_peer_destroy(peer);
+            daemon_destroy_peer(d, peer);
             d->peers[i] = NULL;
             d->peer_count--;
             p2pp_event_loop_del(d->loop, fd);
@@ -2107,12 +3111,13 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                    bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
-                                                  d->identity_pk,
-                                                  d->device_cert_token,
-                                                  d->root_chain_csv,
-                                                  d->conn_status,
-                                                  d->config.listen_port);
+                    bt_peer_send_ext_handshake_ex2(peer, meta_size, d->device_pk,
+                                                   d->identity_pk,
+                                                   d->device_cert_token,
+                                                   d->root_chain_csv,
+                                                   d->conn_status,
+                                                   d->config.listen_port,
+                                                   d->utp_ctx != NULL);
                     peer->needs_ext_hs = 0;
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
@@ -2199,12 +3204,13 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
                         d->downloads[dl].info_dict_len > 0) {
                         meta_size = d->downloads[dl].info_dict_len;
                     }
-                     bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
-                                                   d->identity_pk,
-                                                   d->device_cert_token,
-                                                   d->root_chain_csv,
-                                                   d->conn_status,
-                                                   d->config.listen_port);
+                     bt_peer_send_ext_handshake_ex2(peer, meta_size, d->device_pk,
+                                                    d->identity_pk,
+                                                    d->device_cert_token,
+                                                    d->root_chain_csv,
+                                                    d->conn_status,
+                                                    d->config.listen_port,
+                                                    d->utp_ctx != NULL);
                     P2PP_DEBUG("sent ext handshake (peer supports extensions)");
                 }
             } else {
@@ -2270,10 +3276,11 @@ static void on_peer_data(int fd, uint32_t events, void *userdata)
             }
             P2PP_INFO("sending post-MSE ext handshake (metadata_size=%zu)", meta_size);
             bt_peer_set_ext_callback(peer, on_peer_ext_msg, d);
-            bt_peer_send_ext_handshake_ex(peer, meta_size, d->device_pk,
-                                          d->identity_pk, d->device_cert_token,
-                                          d->root_chain_csv, d->conn_status,
-                                          d->config.listen_port);
+            bt_peer_send_ext_handshake_ex2(peer, meta_size, d->device_pk,
+                                           d->identity_pk, d->device_cert_token,
+                                           d->root_chain_csv, d->conn_status,
+                                           d->config.listen_port,
+                                           d->utp_ctx != NULL);
         }
 
         /* Handle incoming piece requests */
@@ -2443,7 +3450,7 @@ static void disconnect_peer_slot(p2pp_daemon_t *d, int slot)
     if (dl >= 0 && d->downloads[dl].connected_peers > 0)
         d->downloads[dl].connected_peers--;
     p2pp_event_loop_del(d->loop, peer->fd);
-    bt_peer_destroy(peer);
+    daemon_destroy_peer(d, peer);
     d->peers[slot] = NULL;
     d->peer_count--;
 }
@@ -3287,6 +4294,10 @@ p2pp_daemon_t *p2pp_daemon_create(const p2pp_config_t *config)
     d->tcp_fd = -1;
     d->udp6_fd = -1;
     d->tcp6_fd = -1;
+    d->utp_fd4 = -1;
+    d->utp_fd6 = -1;
+    d->utp_own_fd4 = -1;
+    d->utp_own_fd6 = -1;
     d->action_pipe[0] = -1;
     d->action_pipe[1] = -1;
     d->max_peers_per_ip = daemon_env_int(
@@ -3385,10 +4396,11 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
 
     for (int i = 0; i < MAX_PEERS; i++) {
         if (d->peers[i]) {
-            bt_peer_destroy(d->peers[i]);
+            daemon_destroy_peer(d, d->peers[i]);
             d->peers[i] = NULL;
         }
     }
+    daemon_utp_cleanup(d);
     for (int i = 0; i < MAX_DOWNLOADS; i++) {
         if (d->downloads[i].active) {
             bt_piece_state_destroy(d->downloads[i].pieces);
@@ -3403,6 +4415,8 @@ void p2pp_daemon_destroy(p2pp_daemon_t *d)
     if (d->tcp_fd >= 0) close(d->tcp_fd);
     if (d->udp6_fd >= 0) close(d->udp6_fd);
     if (d->tcp6_fd >= 0) close(d->tcp6_fd);
+    if (d->utp_own_fd4 >= 0) close(d->utp_own_fd4);
+    if (d->utp_own_fd6 >= 0) close(d->utp_own_fd6);
     if (d->disc_fd >= 0) close(d->disc_fd);
     if (d->action_pipe[0] >= 0) close(d->action_pipe[0]);
     if (d->action_pipe[1] >= 0) close(d->action_pipe[1]);
@@ -3444,6 +4458,50 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         P2PP_INFO("IPv6 TCP listener enabled on port %d", d->config.listen_port);
     else
         P2PP_INFO("IPv6 TCP listener unavailable; continuing IPv4-only");
+
+    /* BEP-29 uTP transport (opt-in). uTP uses the TCP listening port over
+       UDP; when it matches dht_port the DHT UDP socket is shared. */
+    if (d->config.utp_enabled) {
+        p2pp_utp_callbacks_t ucb;
+        memset(&ucb, 0, sizeof(ucb));
+        ucb.userdata = d;
+        ucb.sendto = daemon_utp_sendto_cb;
+        ucb.on_accept = daemon_utp_on_accept;
+        ucb.on_connect = daemon_utp_on_connect;
+        ucb.on_read = daemon_utp_on_read;
+        ucb.on_state = daemon_utp_on_state;
+        ucb.on_error = daemon_utp_on_error;
+        ucb.read_buffer_size = daemon_utp_read_buffer_size;
+        d->utp_ctx = p2pp_utp_create(&ucb);
+        if (!d->utp_ctx) {
+            P2PP_WARN("uTP initialization failed; continuing TCP-only");
+        } else {
+            p2pp_utp_set_target_delay(d->utp_ctx, 100 * 1000);
+            p2pp_utp_set_buffers(d->utp_ctx, 512 * 1024, 512 * 1024);
+            if (d->config.listen_port == d->config.dht_port) {
+                d->utp_fd4 = d->udp_fd;
+                d->utp_fd6 = d->udp6_fd;
+                d->utp_shared_dht = 1;
+            } else {
+                d->utp_fd4 = create_udp_socket(d->config.listen_port);
+                if (d->utp_fd4 >= 0)
+                    d->utp_own_fd4 = d->utp_fd4;
+                d->utp_fd6 = create_udp_socket6(d->config.listen_port);
+                if (d->utp_fd6 >= 0)
+                    d->utp_own_fd6 = d->utp_fd6;
+                d->utp_shared_dht = 0;
+            }
+            if (d->utp_fd4 < 0 && d->utp_fd6 < 0) {
+                P2PP_WARN("no uTP UDP socket available; continuing TCP-only");
+                p2pp_utp_destroy(d->utp_ctx);
+                d->utp_ctx = NULL;
+            } else {
+                P2PP_INFO("uTP transport enabled on UDP port %d%s",
+                          d->config.listen_port,
+                          d->utp_shared_dht ? " (shared with DHT socket)" : "");
+            }
+        }
+    }
 
     /* LAN discovery socket (multicast) */
     d->disc_fd = -1;
@@ -3739,6 +4797,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
     if (d->udp6_fd >= 0)
         p2pp_event_loop_add(d->loop, d->udp6_fd, P2PP_EV_READ,
                             on_udp_data, d);
+    if (d->utp_own_fd4 >= 0)
+        p2pp_event_loop_add(d->loop, d->utp_own_fd4, P2PP_EV_READ,
+                            on_utp_data, d);
+    if (d->utp_own_fd6 >= 0)
+        p2pp_event_loop_add(d->loop, d->utp_own_fd6, P2PP_EV_READ,
+                            on_utp_data, d);
     p2pp_event_loop_add(d->loop, d->action_pipe[0], P2PP_EV_READ, on_action_pipe, d);
 
     P2PP_INFO("daemon running, TCP port=%d UDP port=%d",
@@ -3763,6 +4827,12 @@ int p2pp_daemon_run(p2pp_daemon_t *d)
         if (timeout > 500) timeout = 500;
 
         p2pp_event_loop_run(d->loop, timeout);
+
+        if (d->utp_ctx) {
+            p2pp_utp_check_timeouts(d->utp_ctx);
+            p2pp_utp_issue_deferred_acks(d->utp_ctx);
+            daemon_utp_sweep(d);
+        }
 
         /* Periodic DHT maintenance */
         time_t tosleep = 0;
@@ -4899,13 +5969,18 @@ int p2pp_daemon_create_rotation_witness(p2pp_daemon_t *d,
     return 0;
 }
 
-static int daemon_connect_ip(p2pp_daemon_t *d, const uint8_t ip[16],
-                             int ip_len, uint16_t port,
-                             const uint8_t infohash[20])
+static int daemon_connect_ip_ex(p2pp_daemon_t *d, const uint8_t ip[16],
+                                int ip_len, uint16_t port,
+                                const uint8_t infohash[20], int allow_utp)
 {
     if (!d || !ip || !infohash || port == 0 ||
         (ip_len != 4 && ip_len != 16))
         return -1;
+
+    if (allow_utp && d->config.utp_enabled && d->utp_ctx) {
+        if (daemon_utp_start_connect(d, ip, ip_len, port, infohash) == 0)
+            return 0;
+    }
 
     int slot = find_peer_slot(d);
     if (slot < 0) {
@@ -4976,6 +6051,13 @@ static int daemon_connect_ip(p2pp_daemon_t *d, const uint8_t ip[16],
     else
         P2PP_INFO("connecting to port %u (fd=%d)", (unsigned)port, fd);
     return 0;
+}
+
+static int daemon_connect_ip(p2pp_daemon_t *d, const uint8_t ip[16],
+                             int ip_len, uint16_t port,
+                             const uint8_t infohash[20])
+{
+    return daemon_connect_ip_ex(d, ip, ip_len, port, infohash, 1);
 }
 
 int p2pp_connect_peer(p2pp_daemon_t *d, const char *ip, uint16_t port,
@@ -5089,6 +6171,32 @@ int p2pp_daemon_connect_contact_addr(p2pp_daemon_t *d, const uint8_t pk[32],
     uint8_t ih[20];
     identity_hash(pk, ih);
     return daemon_connect_host(d, host, port, ih);
+}
+
+int p2pp_daemon_holepunch_via(p2pp_daemon_t *d, const uint8_t relay_pk[32],
+                              const char *target_host, uint16_t target_port)
+{
+    if (!d || !relay_pk || !target_host || !target_host[0] ||
+        target_port == 0 || !d->utp_ctx)
+        return -1;
+    uint8_t ip[16];
+    int ip_len = 0;
+    if (p2pp_parse_ip(target_host, ip, &ip_len) != 0)
+        return -1;
+    p2pp_bt_peer_t *relay = NULL;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        p2pp_bt_peer_t *peer = d->peers[i];
+        if (peer && peer->remote_pk_valid &&
+            memcmp(peer->remote_pk, relay_pk, 32) == 0 &&
+            peer->ut_holepunch_id > 0) {
+            relay = peer;
+            break;
+        }
+    }
+    if (!relay)
+        return -1;
+    daemon_send_holepunch_msg(d, relay, 0x00, ip, ip_len, target_port, 0);
+    return 0;
 }
 
 int p2pp_daemon_announce_endpoint(p2pp_daemon_t *d, const uint8_t pk[32],
@@ -5480,7 +6588,7 @@ int p2pp_daemon_remove_torrent(p2pp_daemon_t *d, const uint8_t infohash[20],
     for (int i = 0; i < MAX_PEERS; i++) {
         p2pp_bt_peer_t *peer = d->peers[i];
         if (peer && memcmp(peer->infohash, infohash, 20) == 0) {
-            bt_peer_destroy(peer);
+            daemon_destroy_peer(d, peer);
             d->peers[i] = NULL;
             if (d->peer_count > 0) d->peer_count--;
         }

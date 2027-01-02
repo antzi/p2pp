@@ -13,6 +13,7 @@ option(P2PP_QML_UI "Build the Peeria Qt Quick/QML desktop application" ON)
 option(P2PP_SERVER "Build the Peeria Node headless server (p2ppd)" ON)
 option(PEERIA_FDROID "Build the F-Droid variant (opt-in link previews, no automatic update check)" OFF)
 
+add_subdirectory(third_party/libutp)
 add_subdirectory(core)
 add_subdirectory(common)
 add_subdirectory(third_party/qrcodegen)

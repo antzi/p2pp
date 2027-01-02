@@ -221,6 +221,7 @@ bool Node::start(std::string &error)
     pc.log_level = m_cfg.log_level;
     pc.skip_upnp = m_cfg.skip_upnp ? 1 : 0;
     pc.dht_read_only = m_cfg.dht_read_only ? 1 : 0;
+    pc.utp_enabled = m_cfg.utp_enabled ? 1 : 0;
     pc.skip_lan_discovery = m_cfg.lan_discovery ? 0 : 1;
     if (!m_cfg.advertise_addrs.empty())
         std::snprintf(pc.advertise_addrs, sizeof(pc.advertise_addrs), "%s",

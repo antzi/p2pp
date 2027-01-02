@@ -8,6 +8,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <locale>
 #include <sstream>
 
 namespace peeria {
@@ -45,6 +46,7 @@ bool hasUnsafePromptChars(const std::string &text)
 std::string formatJsonNumber(double value)
 {
     std::ostringstream out;
+    out.imbue(std::locale::classic());
     out << value;
     return out.str();
 }

@@ -2,19 +2,13 @@
 
 #include <string.h>
 
-typedef struct {
-    uint32_t h[5];
-    uint64_t total;
-    uint8_t buf[64];
-    size_t buflen;
-} p2pp_sha1_ctx_t;
 
 static uint32_t rol32(uint32_t value, int bits)
 {
     return (value << bits) | (value >> (32 - bits));
 }
 
-static void sha1_transform(p2pp_sha1_ctx_t *ctx, const uint8_t block[64])
+static void sha1_transform(p2pp_sha1_ctx *ctx, const uint8_t block[64])
 {
     uint32_t w[80];
     for (int i = 0; i < 16; ++i) {
@@ -62,7 +56,7 @@ static void sha1_transform(p2pp_sha1_ctx_t *ctx, const uint8_t block[64])
     ctx->h[4] += e;
 }
 
-static void sha1_init(p2pp_sha1_ctx_t *ctx)
+void p2pp_sha1_init(p2pp_sha1_ctx *ctx)
 {
     ctx->h[0] = 0x67452301u;
     ctx->h[1] = 0xEFCDAB89u;
@@ -73,7 +67,7 @@ static void sha1_init(p2pp_sha1_ctx_t *ctx)
     ctx->buflen = 0;
 }
 
-static void sha1_update(p2pp_sha1_ctx_t *ctx, const uint8_t *data, size_t len)
+void p2pp_sha1_update(p2pp_sha1_ctx *ctx, const unsigned char *data, size_t len)
 {
     ctx->total += len;
     while (len > 0) {
@@ -90,18 +84,18 @@ static void sha1_update(p2pp_sha1_ctx_t *ctx, const uint8_t *data, size_t len)
     }
 }
 
-static void sha1_final(p2pp_sha1_ctx_t *ctx, uint8_t out[20])
+void p2pp_sha1_final(p2pp_sha1_ctx *ctx, unsigned char out[20])
 {
     const uint64_t bit_len = ctx->total * 8u;
     uint8_t pad = 0x80;
-    sha1_update(ctx, &pad, 1);
+    p2pp_sha1_update(ctx, &pad, 1);
     uint8_t zero = 0;
     while (ctx->buflen != 56)
-        sha1_update(ctx, &zero, 1);
+        p2pp_sha1_update(ctx, &zero, 1);
     uint8_t len_be[8];
     for (int i = 0; i < 8; ++i)
         len_be[i] = (uint8_t)(bit_len >> (56 - i * 8));
-    sha1_update(ctx, len_be, sizeof(len_be));
+    p2pp_sha1_update(ctx, len_be, sizeof(len_be));
     for (int i = 0; i < 5; ++i) {
         out[i * 4] = (uint8_t)(ctx->h[i] >> 24);
         out[i * 4 + 1] = (uint8_t)(ctx->h[i] >> 16);
@@ -112,9 +106,9 @@ static void sha1_final(p2pp_sha1_ctx_t *ctx, uint8_t out[20])
 
 void p2pp_sha1(const unsigned char *data, size_t len, unsigned char out[20])
 {
-    p2pp_sha1_ctx_t ctx;
-    sha1_init(&ctx);
+    p2pp_sha1_ctx ctx;
+    p2pp_sha1_init(&ctx);
     if (len > 0 && data)
-        sha1_update(&ctx, data, len);
-    sha1_final(&ctx, out);
+        p2pp_sha1_update(&ctx, data, len);
+    p2pp_sha1_final(&ctx, out);
 }

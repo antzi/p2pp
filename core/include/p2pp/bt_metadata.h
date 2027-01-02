@@ -41,6 +41,7 @@ typedef struct {
 typedef struct {
     int ut_metadata;
     int ut_pex;
+    int ut_holepunch;
     int torrents;
     int outbox;
     int conn_status;

@@ -450,6 +450,17 @@ public:
     bool createPublicCollectionExport(const std::string &id,
                                       std::string &response_json,
                                       std::string &error);
+    bool createPublicCollectionExportWithFormat(const std::string &id,
+                                                const std::string &format,
+                                                std::string &response_json,
+                                                std::string &error);
+    bool publicCollectionSelectedMagnetJson(
+        const std::string &id, const std::vector<std::string> &files,
+        std::string &response_json, std::string &error);
+    bool publicFetchCollectionContent(
+        const std::string &id, const std::vector<std::string> &files,
+        const std::string &webseed, const std::string &torrent_url,
+        std::string &response_json, std::string &error);
     bool collectionPublicExportJson(const std::string &id,
                                     std::string &response_json,
                                     std::string &error);
@@ -473,6 +484,9 @@ public:
                                        const std::vector<std::string> &files,
                                        std::string &response_json,
                                        std::string &error);
+    bool storeCatalogBlockBytes(const std::string &collection, uint64_t block,
+                                const std::vector<uint8_t> &data,
+                                std::string &error);
     bool requestCatalogBlocks(const std::string &id,
                               const std::vector<uint64_t> &blocks,
                               std::string &error,

@@ -2772,6 +2772,40 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
         return jsonOk();
     }
 
+    if (path == "/api/peers/holepunch") {
+        const std::string relay_hex = lower(body.getString(
+            "relay", body.getString("relay_pk", body.getString("public_key", ""))));
+        uint8_t relay_pk[32];
+        if (!parseHex(relay_hex, relay_pk, 32))
+            return jsonError(400, "relay must be 64 hexadecimal characters");
+        std::string host = body.getString("host", body.getString("ip", ""));
+        const int port_raw = body.getInt("port", 0);
+        if (port_raw < 0 || port_raw > 65535)
+            return jsonError(400, "port must be between 1 and 65535");
+        uint16_t port = static_cast<uint16_t>(port_raw);
+        const std::string addr = body.getString("addr", "");
+        if (!addr.empty()) {
+            char parsed_host[128];
+            uint16_t parsed_port = 0;
+            if (p2pp_parse_host_port(addr.c_str(), parsed_host,
+                                     sizeof(parsed_host), &parsed_port) != 0)
+                return jsonError(400, "addr must be host:port");
+            host = parsed_host;
+            port = parsed_port;
+        }
+        if (host.empty() || port == 0)
+            return jsonError(400, "relay and target host/port are required");
+        int rc = -1;
+        bool ok = node.callSync([&](p2pp_daemon_t *d) {
+            rc = p2pp_daemon_holepunch_via(d, relay_pk, host.c_str(), port);
+        });
+        if (!ok)
+            return jsonError(503, "daemon unavailable");
+        if (rc != 0)
+            return jsonError(400, "no connected holepunch-capable relay for that identity");
+        return jsonOk();
+    }
+
     if (path == "/api/companion/pair/start") {
         std::string response;
         std::string err;
@@ -3549,6 +3583,76 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                 return jsonError(400, err);
             return jsonResponse(200, response);
         }
+        const std::string public_fetch_suffix = "/public-fetch";
+        if (rest.size() > public_fetch_suffix.size() &&
+            rest.compare(rest.size() - public_fetch_suffix.size(),
+                         public_fetch_suffix.size(),
+                         public_fetch_suffix) == 0) {
+            const std::string id = lower(rest.substr(
+                0, rest.size() - public_fetch_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            Value fbody;
+            std::string fparse_error;
+            if (!parseJsonBody(req, fbody, fparse_error))
+                return jsonError(400, fparse_error);
+            std::vector<std::string> files;
+            if (const Value *fv = fbody.get("files")) {
+                if (!fv->isArray())
+                    return jsonError(400, "files must be an array of collection paths");
+                for (const Value &item : fv->array) {
+                    if (!item.isString() || item.string.empty() ||
+                        item.string.size() > 1024)
+                        return jsonError(400, "files entries must be safe collection paths");
+                    files.push_back(item.string);
+                }
+            }
+            const std::string webseed = fbody.getString("webseed", "");
+            const std::string torrent_url = fbody.getString("torrent_url", "");
+            if (webseed.size() > 1024 || torrent_url.size() > 1024)
+                return jsonError(400, "WebSeed/torrent URL is too long");
+            std::string response, err;
+            if (!node.publicFetchCollectionContent(id, files, webseed,
+                                                   torrent_url, response,
+                                                   err))
+                return jsonError(err == "collection not found" ? 404 : 400,
+                                 err);
+            return jsonResponse(200, response);
+        }
+        const std::string public_export_magnet_suffix =
+            "/public-export/magnet";
+        if (rest.size() > public_export_magnet_suffix.size() &&
+            rest.compare(rest.size() - public_export_magnet_suffix.size(),
+                         public_export_magnet_suffix.size(),
+                         public_export_magnet_suffix) == 0) {
+            const std::string id = lower(rest.substr(
+                0, rest.size() - public_export_magnet_suffix.size()));
+            if (!peeria::catalog::isHex(id, 64))
+                return jsonError(400, "collection id must be 64 hexadecimal characters");
+            Value mbody;
+            std::string mparse_error;
+            if (!parseJsonBody(req, mbody, mparse_error))
+                return jsonError(400, mparse_error);
+            std::vector<std::string> files;
+            const Value *fv = mbody.get("files");
+            if (!fv || !fv->isArray() || fv->array.empty())
+                return jsonError(400, "files must be a non-empty array of collection paths");
+            for (const Value &item : fv->array) {
+                if (!item.isString() || item.string.empty() ||
+                    item.string.size() > 1024)
+                    return jsonError(400, "files entries must be safe collection paths");
+                files.push_back(item.string);
+            }
+            std::string response, err;
+            if (!node.publicCollectionSelectedMagnetJson(id, files,
+                                                         response, err))
+                return jsonError(err == "not publicly exported" ||
+                                         err == "collection not found"
+                                     ? 404
+                                     : 400,
+                                 err);
+            return jsonResponse(200, response);
+        }
         const std::string public_export_suffix = "/public-export";
         if (rest.size() > public_export_suffix.size() &&
             rest.compare(rest.size() - public_export_suffix.size(),
@@ -3567,8 +3671,10 @@ HttpResponse handleApiRequest(const HttpRequest &req, Node &node, const ServerCo
                     "explicit confirm_public=true is required: public export "
                     "makes the collection available to standard BitTorrent "
                     "clients and WebSeed mirrors");
+            const std::string format = lower(ebody.getString("format", "v1"));
             std::string response, err;
-            if (!node.createPublicCollectionExport(id, response, err))
+            if (!node.createPublicCollectionExportWithFormat(id, format,
+                                                             response, err))
                 return jsonError(err == "collection not found" ? 404 : 400,
                                  err);
             return jsonResponse(200, response);

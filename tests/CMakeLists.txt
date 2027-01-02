@@ -157,6 +157,10 @@ target_include_directories(test_bep_ipv6 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../
 target_link_libraries(test_bep_ipv6 PRIVATE p2pp_core)
 add_test(NAME test_bep_ipv6 COMMAND test_bep_ipv6)
 
+add_executable(test_bep40 test_bep40.c)
+target_link_libraries(test_bep40 PRIVATE p2pp_core)
+add_test(NAME test_bep40 COMMAND test_bep40)
+
 add_executable(test_actions test_actions.c)
 target_link_libraries(test_actions PRIVATE p2pp_core pthread)
 add_test(NAME test_actions COMMAND test_actions)
@@ -340,6 +344,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_public_export_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_public_export_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_public_fallback_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_public_fallback_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_public_fallback_api PROPERTIES TIMEOUT 120)
             add_test(NAME test_bep_hardening_api
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_hardening_api.py
                         $<TARGET_FILE:p2ppd>)
@@ -348,6 +356,10 @@ if(TARGET p2ppd)
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_bep_connectivity_api.py
                         $<TARGET_FILE:p2ppd>)
             set_tests_properties(test_bep_connectivity_api PROPERTIES TIMEOUT 120)
+            add_test(NAME test_utp_api
+                COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_utp_api.py
+                        $<TARGET_FILE:p2ppd>)
+            set_tests_properties(test_utp_api PROPERTIES TIMEOUT 180)
             add_test(NAME test_retention_sync
                 COMMAND ${PEERIA_TEST_PYTHON3} ${CMAKE_CURRENT_SOURCE_DIR}/test_retention_sync.py
                         $<TARGET_FILE:p2ppd>)

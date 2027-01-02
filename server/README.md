@@ -189,6 +189,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --publish-profile       Publish the profile on startup
 --upnp / --no-upnp      Enable or disable UPnP discovery (default: disabled)
 --dht-read-only / --no-dht-read-only  BEP-43 read-only DHT mode (no query replies, ro=1)
+--utp / --no-utp        Enable opt-in BEP-29 uTP peer transport with TCP fallback (default: off)
 --log-level LEVEL       trace, debug, info, warn, error, fatal
 --token TOKEN           Require this API token for /api/* requests (required for non-loopback binds)
 --http-allowed-host H   Extra allowed Host header (repeatable; for reverse proxies)
@@ -214,7 +215,7 @@ cmake --build build --target p2ppd -j"$(nproc)"
 --cache-quota-mb N      Automatic unpinned cached-media quota in MiB (0 = unlimited)
 --socks-proxy URL       Optional SOCKS5/HTTP proxy for outbound channel relay fetches (e.g. socks5h://127.0.0.1:9050)
 --link-previews / --no-link-previews  Fetch/cache page and video-link previews automatically (default: on)
---allow-private-relays  Allow loopback/LAN hosts for channel relay fetches (default: off)
+--allow-private-relays  Allow loopback/LAN hosts for channel relay fetches and public fallback fetches (default: off)
 --worker-provider ID=CMD  Child-node provider command (repeatable; JSON stdin/stdout protocol)
 --worker-provisioner-env-file PATH  KEY=VALUE secrets passed only to provider commands
 --worker-daily-provision-limit N  Max child workers provisioned per UTC day (0 = unlimited)
@@ -229,7 +230,7 @@ Every option has an environment equivalent with a `PEERIA_` prefix:
 `PEERIA_AUTO_SHARE_RECURSIVE`, `PEERIA_BACKUP_ALL`, `PEERIA_PUBLISH_PROFILE`,
 `PEERIA_UPNP`, `PEERIA_LOG_LEVEL`, `PEERIA_API_TOKEN`,
 `PEERIA_HTTP_ALLOWED_HOSTS`, `PEERIA_ALLOW_PRIVATE_RELAYS`,
-`PEERIA_ADVERTISE_ADDRS`, `PEERIA_PUBLIC_URL`, `PEERIA_DHT_READ_ONLY`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
+`PEERIA_ADVERTISE_ADDRS`, `PEERIA_PUBLIC_URL`, `PEERIA_DHT_READ_ONLY`, `PEERIA_UTP`, `PEERIA_LAN_DISCOVERY`, `PEERIA_COMPANION`,
 `PEERIA_SSH_BIND`, `PEERIA_SSH_PORT`, `PEERIA_PUBLIC_HOST`,
 `PEERIA_TUNNEL_PORT`, `PEERIA_SSHD_BIN`, `PEERIA_MIRROR_QUOTA_MB`,
 `PEERIA_MAILBOX_TTL_HOURS`, `PEERIA_MAILBOX_MAX_ITEMS`,
@@ -269,7 +270,8 @@ required whenever `http_bind` is not loopback (for example, the Docker image's
 `0.0.0.0` bind and `docker-compose.yml` require `PEERIA_API_TOKEN`).
 
 The HTTP API validates `Host` against loopback names, literal IPs (when bound
-to a wildcard address), `public_host`, `advertise_addrs`, `public_url`, and any
+to a wildcard address), `public_host`, `advertise_addrs`, `public_url`, `utp`,
+and any
 additional `http_allowed_hosts` / `--http-allowed-host` entries. State-changing requests
 from a different `Origin`/`Referer` (or `Sec-Fetch-Site: cross-site`) are
 rejected. When placing a reverse proxy in front of a hostname such as
@@ -278,9 +280,10 @@ rejected. When placing a reverse proxy in front of a hostname such as
 with active content types (HTML, SVG, JavaScript, PDF, etc.) are served as
 sandboxed `application/octet-stream` downloads; only media/text allowlisted
 types are rendered inline. Local collection/message imports reject the node
-data directory and kernel pseudo-filesystems; loopback/LAN channel relay URLs
-are rejected unless `allow_private_relays` / `PEERIA_ALLOW_PRIVATE_RELAYS=1`
-is explicitly enabled for a trusted local relay.
+data directory and kernel pseudo-filesystems; loopback/LAN channel relay and public
+fallback URLs are rejected unless `allow_private_relays` /
+`PEERIA_ALLOW_PRIVATE_RELAYS=1` is explicitly enabled for trusted local
+services.
 
 | Method | Path | Body / Query | Description |
 |---|---|---|---|
@@ -386,13 +389,16 @@ is explicitly enabled for a trusted local relay.
 | POST | `/api/catalog/collections` | raw signed collection manifest JSON | Import a signed collection manifest (signature verified) |
 | POST | `/api/catalog/collections/<id>/fetch` | `{"files":["media/photo.jpg"]}` or `{}` | Schedule verified block fetch for selected files (or all blocks) |
 | POST | `/api/catalog/collections/<id>/pin` | `{"pinned":true|false}` | Pin/unpin a collection from cache pruning |
-| POST | `/api/catalog/collections/<id>/public-export` | `{"confirm_public":true}` | Explicitly export a complete public collection as a deterministic standard BitTorrent v1 `.torrent` + BEP-19 WebSeed (requires configured `public_url`, explicit confirmation and a signed discoverable author post; rejects private/message/comment content) |
+| POST | `/api/catalog/collections/<id>/public-export` | `{"confirm_public":true,"format":"v1\|v2\|hybrid"}` | Explicitly export a complete public collection as a deterministic standard BitTorrent `.torrent` + BEP-19 WebSeed (`format` defaults to `v1`; v2/hybrid use BEP-52 file trees/piece layers, hybrid adds BEP-47 padding files and both v1/v2 multihashes; requires configured `public_url`, explicit confirmation and a signed discoverable author post; rejects private/message/comment content) |
+| POST | `/api/catalog/collections/<id>/public-export/magnet` | `{"files":["dir/a.bin",…]}` | Append BEP-53 `so=` selected-file indices/ranges to the exported magnet (v1/hybrid only; hybrid indices include padding entries) |
 | POST | `/api/catalog/collections/<id>/public-export/remove` | `{}` | Stop this Node's public WebSeed/torrent serving (cannot recall copies already downloaded by legacy clients) |
+| POST | `/api/catalog/collections/<id>/public-fetch` | `{"files":[…],"webseed":"https://…/","torrent_url":"https://….torrent"}` | Explicit public-only fallback fetch of missing blocks from an explicit WebSeed, a legacy torrent's `url-list`, or a local public export; every block is verified against the signed collection manifest before storage; private/loopback destinations require `allow_private_relays` |
 | POST | `/api/messages` | `{"peer":"<hex64>","text":"…","media":[{"path":"/shared/photo.jpg"}]}` | Send a chat message; `media` is optional and is published as signed catalog collections referenced from the message |
 | POST | `/api/messages/read` | `{"peer":"<hex64>","timestamp":123}` | Mark a conversation read up to a timestamp (default now); syncs read state to linked devices |
 | POST | `/api/profile` | `{"name":"…","publish":true}` | Set display name and/or publish a signed catalog profile entry (`profile_entry_id`); delegated devices propagate the profile to the primary/contacts |
 | POST | `/api/settings` | `{"auto_share_enabled":true,"auto_share_folder":"/shared","auto_share_recursive":true}`, `{"backup_all":true}`, `{"auto_rotate_on_compromise":true}`, `{"cache_quota_mb":1024}` or `{"link_previews":false}` | Update auto-share folder, catalog auto-fetch backup mode, opt-in automatic emergency root rotation on backup-compromise alerts, cache quota (applies prune when quota > 0) or automatic link-preview fetching (persisted) |
 | POST | `/api/peers/connect` | `{"pk":"<hex64>","host":"127.0.0.1","port":16881}` (or `addr`), `{"pk":"…","device_pk":"<hex64>"}`, or `{"pk":"…","endpoints":["host:port",…]}` | Explicitly connect to a contact/device at known endpoint(s) (LAN, forwarded/tunnel address, or cached/BEP-46 device resolution) |
+| POST | `/api/peers/holepunch` | `{"relay":"<hex64>","host":"<ip>","port":<n>}` (or `addr`) | BEP-55 rendezvous request to a connected holepunch-capable relay (uTP enabled); initiates direct uTP connect to the target endpoint |
 | GET | `/api/companion/status` | — | Companion gateway, pairing, device fingerprints, SSH limits/tunnel status and suggested tunnel command |
 | POST | `/api/companion/pair/start` | `{}` | Create a one-time pairing nonce/request (valid 10 minutes) for the companion SSH gateway |
 | POST | `/api/companion/pair` | `{"parent_pk":"…","node_pk":"…","capabilities":"tunnel","issued_at":…,"expires_at":…,"nonce":"…","ssh_public_key":"ssh-ed25519 …","signature":"<128 hex>"}` | Complete delegated pairing; verifies the parent's Ed25519 signature over the canonical grant; repeated calls add another parent device key (up to 16) |
@@ -512,20 +518,41 @@ explicit operator action:
    Non-discoverable posts, message attachments, commenter-owned comment
    attachments and audience-restricted live replays are rejected.
 3. Call `POST /api/catalog/collections/<id>/public-export` with
-   `{"confirm_public":true}` (or use the Web UI **Public torrent** button and
+   `{"confirm_public":true}` and optionally `"format":"v1"|"v2"|"hybrid"`
+   (`v1` default; or use the Web UI **Public torrent** button and
    confirmation warning).
 
 The Node deterministically maps the signed collection manifest to a
-trackerless standard v1 multi-file torrent: `info.name` is
+trackerless standard multi-file torrent: `info.name` is
 `peeria-<id prefix>`, `info.piece length` equals the collection `block_size`
 (power of two, 16 KiB–16 MiB), files are listed in signed manifest path order,
-and every `info.pieces` SHA-1 is computed only after verifying the
-corresponding block against the signed SHA-256 Merkle manifest. The outer
-`url-list` points to `<public_url>/webseed/<id>/` with a trailing slash
-(BEP-19 multi-file WebSeed root); clients append the torrent name and relative
-file path. The `infohash`, `magnet` link and `.torrent` URL are returned and
-stored in `catalog.db` (`collection_public_exports`); the cached `.torrent` is
-written mode 0600 under `<data>/public_exports/<id>.torrent`.
+and every piece hash is computed only after verifying the corresponding block
+against the signed SHA-256 Merkle manifest. `v1` uses standard SHA-1
+`info.pieces`. `v2` (BEP-52) emits a `meta version: 2` file tree with 16 KiB
+leaf Merkle roots and `piece layers` for files larger than one piece. `hybrid`
+combines both: the v1 `info.files` list includes BEP-47 `attr=p` padding files
+so every file starts on a piece boundary, the v2 file tree/piece layers are
+present, and the magnet/export metadata carry both `btih` (v1) and
+`btmh:1220` (v2) multihashes. The outer `url-list` points to
+`<public_url>/webseed/<id>/` with a trailing slash (BEP-19 multi-file WebSeed
+root); clients append the torrent name and relative file path. The `format`,
+primary `infohash`, `infohash_v1`/`infohash_v2`, `magnet` link and `.torrent`
+URL are returned and stored in `catalog.db` (`collection_public_exports`, with
+additive schema migrations); the cached `.torrent` is written mode 0600 under
+`<data>/public_exports/<id>.torrent`.
+
+For v1/hybrid exports, `POST
+/api/catalog/collections/<id>/public-export/magnet` with a `files` array appends
+a BEP-53 `so=` select-only index list/range list (hybrid indices account for
+padding files); v2-only exports reject selected-file magnets. To fetch missing
+blocks explicitly through a legacy public WebSeed, call `POST
+/api/catalog/collections/<id>/public-fetch` with `files`, an explicit
+`webseed` URL, or a `torrent_url` (its `url-list` is used only to discover the
+WebSeed URL); a local public export can also be used as the source. The
+collection must still be referenced by a signed discoverable author post,
+every received block is verified against the signed collection manifest before
+storage, and private/loopback destinations are rejected unless
+`allow_private_relays` is enabled. No fallback fetch is automatic.
 
 While exported, the Node serves:
 
@@ -778,6 +805,16 @@ curl -s -X POST -H "X-Peeria-Token: $TOKEN" -H 'Content-Type: application/json' 
   over `AF_UNIX` with mode `0600` alongside TCP. Same routes/auth; the socket
   file is removed on clean shutdown. Example:
   `curl --unix-socket /run/peeria-node/peeria.sock http://localhost/api/state`.
+- **Opt-in uTP transport and holepunch (BEP-29/BEP-55):**
+  `--utp` / `utp=true` / `PEERIA_UTP=1` enables the vendored libutp uTP peer
+  transport on the TCP listening port over UDP; if `listen_port` equals
+  `dht_port` the DHT UDP socket is shared and demultiplexed, otherwise
+  dedicated IPv4/IPv6 UDP sockets are opened. Connections bridge into the
+  existing peer state machine, use a 100 ms LEDBAT target and 512 KiB
+  buffers, enforce UDP/peer/per-IP/link limits, and fall back to TCP when a
+  remote uTP connect fails or times out. `ut_holepunch` is advertised only
+  while uTP is active and `POST /api/peers/holepunch` asks a connected relay
+  to coordinate a direct uTP connection. Defaults to off.
 - **Read-only DHT mode (BEP-43):** `--dht-read-only`, `dht_read_only=true`
   in `node.conf`, `PEERIA_DHT_READ_ONLY=1`, or the desktop/Android Settings →
   Network toggle put this node in read-only DHT mode. It still queries the DHT

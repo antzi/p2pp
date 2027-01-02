@@ -55,9 +55,12 @@ struct CollectionMeta {
 
 struct CollectionPublicExport {
     std::string collection_id;
-    std::string infohash;    /* standard BitTorrent v1 infohash, 40 hex */
+    std::string infohash;    /* primary infohash: v1 when present, else v2 */
     std::string webseed_url; /* BEP-19 root ending in '/' */
     uint64_t exported_at = 0;
+    std::string format = "v1"; /* v1, v2 or hybrid */
+    std::string infohash_v1;   /* 40-char SHA-1 hex when present */
+    std::string infohash_v2;   /* 64-char SHA-256 hex when present */
 };
 
 struct FeedCursor {
@@ -441,6 +444,13 @@ public:
                                    const std::string &infohash,
                                    const std::string &webseed_url,
                                    uint64_t now, std::string &error);
+    bool setCollectionPublicExportEx(const std::string &id,
+                                     const std::string &infohash,
+                                     const std::string &webseed_url,
+                                     const std::string &format,
+                                     const std::string &infohash_v1,
+                                     const std::string &infohash_v2,
+                                     uint64_t now, std::string &error);
     bool getCollectionPublicExport(const std::string &id,
                                    CollectionPublicExport &out, bool &exists,
                                    std::string &error) const;

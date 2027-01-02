@@ -2,6 +2,8 @@ set(P2PP_CORE_SOURCES
     src/daemon.c
     src/log.c
     src/net_addr.c
+    src/peer_priority.c
+    src/utp.cpp
     src/event_loop.c
     src/bencode.c
     src/merkle.c
@@ -87,6 +89,7 @@ target_link_libraries(p2pp_core
     PRIVATE
         ${CMAKE_DL_LIBS}
         m
+        utp_bundled
 )
 
 if(UNIX AND NOT APPLE AND NOT ANDROID)

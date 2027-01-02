@@ -128,6 +128,7 @@ struct p2pp_config {
     char tor_socks_addr[64];
     int skip_upnp;            /* non-zero: do not attempt UPnP discovery */
     int dht_read_only;        /* BEP-43: read-only DHT mode (ro=1, no replies) */
+    int utp_enabled;          /* BEP-29 uTP transport (opt-in; TCP fallback) */
     char advertise_addrs[512]; /* optional comma-separated public host:port list */
     int skip_lan_discovery;   /* non-zero: do not join LAN discovery multicast */
     /* Optional seed storage callbacks (e.g. Android Keystore). When unset,
@@ -283,6 +284,10 @@ int p2pp_daemon_has_peer_identity(const p2pp_daemon_t *d,
    BEP-46 device record keyed by device_pk). */
 int p2pp_daemon_connect_device(p2pp_daemon_t *d, const uint8_t identity_pk[32],
                                const uint8_t device_pk[32]);
+/* BEP-55: ask connected holepunch-capable relay `relay_pk` to introduce us to
+   target_host:target_port. Returns 0 if a rendezvous message was sent. */
+int p2pp_daemon_holepunch_via(p2pp_daemon_t *d, const uint8_t relay_pk[32],
+                              const char *target_host, uint16_t target_port);
 
 int p2pp_daemon_post(p2pp_daemon_t *d, void (*fn)(void *), void *userdata);
 

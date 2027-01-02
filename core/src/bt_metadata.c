@@ -130,6 +130,8 @@ int p2pp_ext_handshake_encode_ex(uint8_t *buf, size_t buf_cap,
                     id = 6;
                 else if (strcmp(key, "content") == 0)
                     id = 7;
+                else if (strcmp(key, "ut_holepunch") == 0)
+                    id = 8;
                 bencode_dict_insert(m, key, bencode_new_int(id));
                 if (id >= next_id)
                     next_id = id + 1;
@@ -208,6 +210,10 @@ int p2pp_ext_handshake_decode(const uint8_t *buf, size_t len,
         const bencode_t *ut_pex = bencode_dict_get(m, "ut_pex");
         if (ut_pex && ut_pex->type == BENCODE_INT) {
             ext->ut_pex = (int)ut_pex->u.integer;
+        }
+        const bencode_t *hp = bencode_dict_get(m, "ut_holepunch");
+        if (hp && hp->type == BENCODE_INT) {
+            ext->ut_holepunch = (int)hp->u.integer;
         }
         const bencode_t *tor = bencode_dict_get(m, "torrents");
         if (tor && tor->type == BENCODE_INT) {

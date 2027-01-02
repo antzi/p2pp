@@ -131,16 +131,42 @@ post, already-exported copies are outside Peeria's control. Public exports are
 plaintext and should only be used for content intended for unrestricted
 distribution.
 
-## Stage 3 — optional legacy-swarm fallback (later)
+## Stage 3 — optional legacy-swarm fallback (implemented)
 
-Out of scope for the initial implementation; possible follow-up only for
-explicitly public collections:
+Status: ✅ implemented (`common/collection_torrent.*` BEP-52/BEP-53 support,
+`server/src/public_export.cpp` public-fetch/public-export-format,
+`POST .../public-export/magnet`, `POST .../public-fetch`,
+`test_collection_torrent`, `test_public_export_api`,
+`test_public_fallback_api`).
 
-- Export standard v2/hybrid or v1 torrents with WebSeed and let Peeria clients
-  fetch missing blocks from standard swarms, verifying every block against the
-  signed collection manifest (never trusting legacy piece metadata).
-- Keep this opt-in/public-only and never route contact-scoped content through
-  it.
+- **BEP-52 v2/hybrid export:** `POST
+  /api/catalog/collections/<id>/public-export` keeps `format: "v1"` as the
+  default and accepts `"v1"`, `"v2"` or `"hybrid"`. v2 and hybrid align each
+  file to a piece boundary using BEP-47 `attr=p` padding files in the v1 list
+  (hybrid only), build the BEP-52 file tree and per-file 16 KiB-leaf Merkle
+  roots, include `piece layers` for files larger than one piece, and store
+  `format`/`infohash_v1`/`infohash_v2` with the export. Hybrid magnets carry
+  both `xt=urn:btih:` and `xt=urn:btmh:1220`; v2-only magnets carry the
+  truncated SHA-256 multihash only.
+- **BEP-53 selected-file magnets:** `POST
+  /api/catalog/collections/<id>/public-export/magnet` with
+  `{"files":["path",...]}` appends `&so=` indices/ranges for v1 and hybrid
+  exports (hybrid indices include padding entries); v2-only exports reject
+  selected-file magnets.
+- **Public-only fallback fetch:** `POST
+  /api/catalog/collections/<id>/public-fetch` is explicit/opt-in and accepts
+  `{"files":[...], "webseed":"https://…/", "torrent_url":"https://….torrent"}`
+  or a local public export. It requires the collection to remain referenced by
+  a signed discoverable author post, fetches only missing blocks from the
+  resolved HTTP(S) multi-file WebSeed (never legacy wire peer connections or
+  piece metadata), verifies every block against the signed collection manifest
+  before storing/serving it, and rejects private/loopback destinations unless
+  the operator enabled `allow_private_relays` (DNS pinning and redirect checks
+  still apply). Legacy torrent metadata is only used to discover `url-list`
+  WebSeed URLs; it is never trusted for content.
+- The same guardrails apply: public explicit action only, no automatic export
+  or fetch, and no contact/private/comment/message content routed through
+  legacy BitTorrent or WebSeed paths.
 
 ## Explicit non-goals
 

@@ -40,7 +40,7 @@ model.
     (persisted in `app_preferences.json`), and runtime daemon API.
   - Covered by `test_bep43` and `test_bep44_codes`.
 
-## Stage 2 — connectivity (IPv6 implemented; uTP/holepunch evaluated, deferred)
+## Stage 2 — connectivity (implemented)
 
 - ✅ **BEP-32 + BEP-45 IPv6 DHT and dual-stack peer transport**
   - The daemon opens IPv4 plus `IPV6_V6ONLY` UDP/TCP sockets on the same
@@ -69,24 +69,89 @@ model.
     endpoint helpers, compact6) and `test_bep_connectivity_api` (Node startup
     logs, multi-address bracketed IPv6 BEP-46 record, IPv6 peer connection and
     catalog/content exchange over IPv6 loopback).
-- 🟨 **BEP-29 uTP** evaluated: LEDBAT/uTP would require vendoring libutp (or a
-  compatible implementation), peer transport and congestion/rate-limit
-  integration plus fallback/DoS testing. Peeria currently keeps TCP + MSE/PE
-  as the single peer transport; implementation is deferred (no new network
-  dependency for this stage).
-- ⬜ **BEP-55 holepunch** remains gated on uTP; private/contact NAT handling
-  stays on the existing outbox/companion SSH/LAN paths.
+- ✅ **BEP-29 uTP transport (opt-in, TCP fallback)**
+  - Vendored the MIT-licensed `libutp` under `third_party/libutp/` with a thin
+    C wrapper (`core/include/p2pp/utp.h`, `core/src/utp.cpp`) and POSIX/Android
+    CMake integration; no Windows-only `inet_ntop` source is built.
+  - Controlled by `--utp` / `--no-utp`, `utp=true|false` in `node.conf` and
+    `PEERIA_UTP=1|0` (default **off**). uTP uses the TCP listening port over
+    UDP; when `listen_port == dht_port`, the existing IPv4/IPv6 DHT UDP
+    sockets are shared and demultiplexed by the uTP version nibble, otherwise
+    dedicated UDP sockets are opened per address family.
+  - uTP connections bridge to the existing `p2pp_bt_peer_t` state machine via
+    non-blocking socketpairs with bounded 1 MiB queues, LEDBAT target delay
+    100 ms and 512 KiB send/receive buffers. Outbound attempts fall back to
+    TCP after a short connect timeout or immediate error; peers remain on TCP
+    when the remote side does not speak uTP.
+  - DoS controls: global UDP packet-rate limit, per-IP peer cap, maximum peer
+    slots with least-active eviction, active uTP link cap, and the existing
+    handshake/idle peer timeouts. Extension handshakes advertise
+    `ut_holepunch` only while uTP is active.
+  - Covered by `test_utp_api` (shared DHT/uTP UDP socket, uTP handshake and
+    bulk signed catalog transfer, TCP fallback against a non-uTP peer,
+    extension advertisement, holepunch flow).
+- ✅ **BEP-55 holepunch extension**
+  - Implements the binary `ut_holepunch` extension payload (msg_type 0x00
+    rendezvous, 0x01 connect, 0x02 error, IPv4/IPv6 address types, big-endian
+    port and error code) over BEP-10 extended messages.
+  - A connected relay looks up the target by observed endpoint/listening port,
+    checks target support, rejects self-targets with `NoSelf` (0x04), returns
+    `NotConnected`/`NotSupported`/`NoSuchPeer` errors as appropriate, and sends
+    connect messages to both peers with their external endpoints. Receivers
+    ignore connect messages when already connected or when they did not
+    advertise `ut_holepunch`; redundant simultaneous connections are allowed
+    per BEP-55.
+  - Initiation API: `POST /api/peers/holepunch` with
+    `{"relay":"<identity pk>","host":"<ip>","port":<n>}` (or `addr`), plus
+    core `p2pp_daemon_holepunch_via()`. Holepunch is available only when uTP is
+    enabled; messages are rate-limited and ignored from peers that did not
+    advertise the extension. Private/contact NAT handling remains on the
+    existing outbox/companion SSH/LAN paths.
+  - Covered by `test_utp_api` (relay rendezvous, direct uTP connection,
+    validation, NoSelf error without extra peer slot, disabled-uTP rejection).
 
-## Stage 3 — interop / scale (partially complete, optional)
+## Stage 3 — interop / scale (implemented)
 
 - ✅ Public-content standard v1 torrent + BEP-19 WebSeed export and serving
   (release artifacts and explicit Node public collection export; see
   [LEGACY_BITTORRENT.md](LEGACY_BITTORRENT.md)).
-- ⬜ BEP-52 v2/hybrid public collection export, selected-file magnet export,
-  and optional public-only fallback block fetching from legacy swarms (always
-  verified against the signed collection manifest).
-- ⬜ BEP-40 canonical peer priority for public/live swarms, evaluated after
-  IPv6 and uTP work.
+- ✅ **BEP-52 v2/hybrid public collection export** (`common/collection_torrent.*`,
+  `server/src/public_export.cpp`, `POST .../public-export` `format` field):
+  - Default remains `v1` for backward compatibility; `format` accepts `v1`,
+    `v2` or `hybrid`. v2/hybrid align every file to a piece boundary using
+    BEP-47 `attr=p` padding files in the hybrid v1 file list, build BEP-52 file
+    trees with 16 KiB leaf Merkle roots, include `piece layers` for files
+    larger than one piece, and embed both `btih` (v1) and `btmh:1220` (v2)
+    multihashes in hybrid magnets. Each collection block is verified against
+    the signed SHA-256 Merkle manifest before hashing.
+  - Export metadata/DB migration stores `format`, `infohash_v1` and
+    `infohash_v2` alongside the existing primary `infohash` (v1 when present,
+    otherwise v2); existing databases are migrated additively.
+- ✅ **BEP-53 selected-file magnets** (`POST
+  .../public-export/magnet`): `so=` index lists/ranges for v1 and hybrid
+  exports (hybrid indices account for BEP-47 padding entries); v2-only exports
+  reject selected-file magnets because no v1 file indices exist.
+- ✅ **Optional public-only fallback fetch** (`POST
+  .../public-fetch`): explicit operator request only, requires a signed
+  discoverable author post referencing the collection, accepts an explicit
+  `webseed` URL, a `torrent_url` whose `url-list` provides the WebSeed, or a
+  local public export. Fetches only missing blocks needed by selected files
+  (or all files), verifies every block against the signed collection manifest
+  before storage, and rejects private/loopback destinations unless the
+  existing `allow_private_relays` operator option is enabled (with DNS
+  pinning and redirect re-validation). Tampered data is rejected and never
+  stored.
+- ✅ **BEP-40 canonical peer priority**: shared core implementation
+  (`core/include/p2pp/peer_priority.h`, `core/src/peer_priority.c`) using
+  CRC32C matching the BEP-40 IPv4/IPv6 masking and libtorrent vectors; DHT
+  `values` peer candidates for a torrent are sorted by runtime-computed
+  route-local IP + listening port priority (lower value first) before
+  connection attempts. Covered by `test_bep40`.
+- ✅ Tests: extended `test_collection_torrent` and `test_public_export_api`
+  (v1/v2/hybrid structure, infohashes, magnets, padding indices, selected-file
+  magnets) and added `test_public_fallback_api` (signed-manifest verification,
+  SSRF/private opt-in, tampered rejection, idempotency, local export source)
+  and `test_utp_api` (uTP/holepunch).
 
 ## Stage 4 — cleanup (implemented)
 

@@ -701,6 +701,9 @@ bool CatalogStore::initSchema()
         "  infohash TEXT NOT NULL,"
         "  webseed_url TEXT NOT NULL,"
         "  exported_at INTEGER NOT NULL,"
+        "  format TEXT NOT NULL DEFAULT 'v1',"
+        "  infohash_v1 TEXT NOT NULL DEFAULT '',"
+        "  infohash_v2 TEXT NOT NULL DEFAULT '',"
         "  FOREIGN KEY(collection_id) REFERENCES collections(id));"
         "CREATE TABLE IF NOT EXISTS hashtags ("
         "  tag TEXT NOT NULL,"
@@ -856,6 +859,26 @@ bool CatalogStore::initSchema()
     if (!exec(schema, err)) {
         m_error = "catalog schema: " + err;
         return false;
+    }
+    /* Additive migrations for existing databases (ignore duplicate-column). */
+    {
+        const char *alters[] = {
+            "ALTER TABLE collection_public_exports "
+            "ADD COLUMN format TEXT NOT NULL DEFAULT 'v1';",
+            "ALTER TABLE collection_public_exports "
+            "ADD COLUMN infohash_v1 TEXT NOT NULL DEFAULT '';",
+            "ALTER TABLE collection_public_exports "
+            "ADD COLUMN infohash_v2 TEXT NOT NULL DEFAULT '';"
+        };
+        for (const char *sql : alters) {
+            char *msg = nullptr;
+            if (sqlite3_exec(m_db, sql, nullptr, nullptr, &msg) != SQLITE_OK) {
+                if (msg)
+                    sqlite3_free(msg);
+            }
+        }
+        exec("UPDATE collection_public_exports SET infohash_v1 = infohash "
+             "WHERE format = 'v1' AND infohash_v1 = '';", err);
     }
     if (!exec("INSERT OR IGNORE INTO catalog_meta(key, value) "
               "VALUES('schema_version', '1');",
@@ -4938,12 +4961,27 @@ bool CatalogStore::setCollectionPublicExport(
     const std::string &id, const std::string &infohash,
     const std::string &webseed_url, uint64_t now, std::string &error)
 {
+    return setCollectionPublicExportEx(id, infohash, webseed_url, "v1",
+                                       infohash, "", now, error);
+}
+
+bool CatalogStore::setCollectionPublicExportEx(
+    const std::string &id, const std::string &infohash,
+    const std::string &webseed_url, const std::string &format,
+    const std::string &infohash_v1, const std::string &infohash_v2,
+    uint64_t now, std::string &error)
+{
     error.clear();
     if (!ok()) {
         error = m_error.empty() ? "catalog store is not open" : m_error;
         return false;
     }
-    if (!isHex(id, 64) || !isHex(infohash, 40) || webseed_url.empty()) {
+    const bool primary_ok =
+        (isHex(infohash, 40) || isHex(infohash, 64));
+    if (!isHex(id, 64) || !primary_ok || webseed_url.empty() ||
+        (format != "v1" && format != "v2" && format != "hybrid") ||
+        (!infohash_v1.empty() && !isHex(infohash_v1, 40)) ||
+        (!infohash_v2.empty() && !isHex(infohash_v2, 64))) {
         error = "invalid public export metadata";
         return false;
     }
@@ -4958,17 +4996,24 @@ bool CatalogStore::setCollectionPublicExport(
     Stmt ins;
     if (!prepare(m_db,
                  "INSERT INTO collection_public_exports(collection_id, infohash, "
-                 "webseed_url, exported_at) VALUES(?, ?, ?, ?) "
+                 "webseed_url, exported_at, format, infohash_v1, infohash_v2) "
+                 "VALUES(?, ?, ?, ?, ?, ?, ?) "
                  "ON CONFLICT(collection_id) DO UPDATE SET "
                  "infohash=excluded.infohash, "
                  "webseed_url=excluded.webseed_url, "
-                 "exported_at=excluded.exported_at;",
+                 "exported_at=excluded.exported_at, "
+                 "format=excluded.format, "
+                 "infohash_v1=excluded.infohash_v1, "
+                 "infohash_v2=excluded.infohash_v2;",
                  ins, error))
         return false;
     bindText(ins.stmt, 1, id);
     bindText(ins.stmt, 2, infohash);
     bindText(ins.stmt, 3, webseed_url);
     sqlite3_bind_int64(ins.stmt, 4, static_cast<sqlite3_int64>(now));
+    bindText(ins.stmt, 5, format);
+    bindText(ins.stmt, 6, infohash_v1);
+    bindText(ins.stmt, 7, infohash_v2);
     if (sqlite3_step(ins.stmt) != SQLITE_DONE) {
         error = sqlite3_errmsg(m_db);
         return false;
@@ -4990,7 +5035,8 @@ bool CatalogStore::getCollectionPublicExport(
     std::lock_guard<std::mutex> lock(m_mutex);
     Stmt sel;
     if (!prepare(m_db,
-                 "SELECT collection_id, infohash, webseed_url, exported_at "
+                 "SELECT collection_id, infohash, webseed_url, exported_at, "
+                 "format, infohash_v1, infohash_v2 "
                  "FROM collection_public_exports WHERE collection_id = ?;",
                  sel, error))
         return false;
@@ -5001,6 +5047,13 @@ bool CatalogStore::getCollectionPublicExport(
         out.infohash = colText(sel.stmt, 1);
         out.webseed_url = colText(sel.stmt, 2);
         out.exported_at = colInt64(sel.stmt, 3);
+        out.format = colText(sel.stmt, 4);
+        if (out.format.empty())
+            out.format = "v1";
+        out.infohash_v1 = colText(sel.stmt, 5);
+        out.infohash_v2 = colText(sel.stmt, 6);
+        if (out.format == "v1" && out.infohash_v1.empty())
+            out.infohash_v1 = out.infohash;
         exists = true;
         return true;
     }
@@ -5050,7 +5103,8 @@ bool CatalogStore::listCollectionPublicExports(
     std::lock_guard<std::mutex> lock(m_mutex);
     Stmt sel;
     if (!prepare(m_db,
-                 "SELECT collection_id, infohash, webseed_url, exported_at "
+                 "SELECT collection_id, infohash, webseed_url, exported_at, "
+                 "format, infohash_v1, infohash_v2 "
                  "FROM collection_public_exports "
                  "ORDER BY exported_at ASC, collection_id ASC LIMIT ?;",
                  sel, error))
@@ -5064,6 +5118,13 @@ bool CatalogStore::listCollectionPublicExports(
             e.infohash = colText(sel.stmt, 1);
             e.webseed_url = colText(sel.stmt, 2);
             e.exported_at = colInt64(sel.stmt, 3);
+            e.format = colText(sel.stmt, 4);
+            if (e.format.empty())
+                e.format = "v1";
+            e.infohash_v1 = colText(sel.stmt, 5);
+            e.infohash_v2 = colText(sel.stmt, 6);
+            if (e.format == "v1" && e.infohash_v1.empty())
+                e.infohash_v1 = e.infohash;
             out.push_back(std::move(e));
         } else if (rc == SQLITE_DONE) {
             break;

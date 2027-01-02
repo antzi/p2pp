@@ -461,6 +461,10 @@ static int handle_message(p2pp_bt_peer_t *peer)
                         if (cont && cont->type == BENCODE_INT) {
                             peer->ut_content_id = (int)cont->u.integer;
                         }
+                        const bencode_t *hp = bencode_dict_get(m, "ut_holepunch");
+                        if (hp && hp->type == BENCODE_INT && hp->u.integer > 0) {
+                            peer->ut_holepunch_id = (int)hp->u.integer;
+                        }
                     }
 
                     const bencode_t *pk = bencode_dict_get(b, "p2pp_pk");
@@ -566,8 +570,9 @@ static int handle_message(p2pp_bt_peer_t *peer)
 
                     bencode_free(b);
                 }
-                P2PP_DEBUG("peer ext handshake: ut_metadata=%d ut_pex=%d",
-                           peer->ut_metadata_id, peer->ut_pex_id);
+                P2PP_DEBUG("peer ext handshake: ut_metadata=%d ut_pex=%d holepunch=%d",
+                           peer->ut_metadata_id, peer->ut_pex_id,
+                           peer->ut_holepunch_id);
             } else {
                 /* Extension message - dispatch to callback */
                 if (peer->ext_cb) {
@@ -813,13 +818,30 @@ int bt_peer_send_ext_handshake_ex(p2pp_bt_peer_t *peer, size_t metadata_size,
                                   int conn_status,
                                   int listen_port)
 {
+    return bt_peer_send_ext_handshake_ex2(
+        peer, metadata_size, identity_pk, root_pk, cert_token,
+        root_chain_csv, conn_status, listen_port, 0);
+}
+
+int bt_peer_send_ext_handshake_ex2(p2pp_bt_peer_t *peer, size_t metadata_size,
+                                   const uint8_t identity_pk[32],
+                                   const uint8_t root_pk[32],
+                                   const char *cert_token,
+                                   const char *root_chain_csv,
+                                   int conn_status,
+                                   int listen_port,
+                                   int advertise_holepunch)
+{
     uint8_t buf[8192];
     size_t out_len = 0;
+    const char *extensions = advertise_holepunch
+        ? "ut_metadata,chat,torrents,outbox,catalog,content,ut_holepunch"
+        : "ut_metadata,chat,torrents,outbox,catalog,content";
 
     if (p2pp_ext_handshake_encode_ex(buf, sizeof(buf), metadata_size,
                                      identity_pk, root_pk, cert_token,
                                      root_chain_csv,
-                                     "ut_metadata,chat,torrents,outbox,catalog,content",
+                                     extensions,
                                      conn_status, listen_port,
                                      &out_len) < 0) {
         return -1;

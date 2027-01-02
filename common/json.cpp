@@ -3,6 +3,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iomanip>
+#include <locale>
+#include <sstream>
 
 namespace peeria {
 namespace json {
@@ -357,14 +360,15 @@ std::string serialize(const Value &value)
     case Type::Null: return "null";
     case Type::Bool: return value.boolean ? "true" : "false";
     case Type::Number: {
-        char buf[64];
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
         if (std::floor(value.number) == value.number &&
             value.number >= -9007199254740992.0 &&
             value.number <= 9007199254740992.0)
-            std::snprintf(buf, sizeof(buf), "%.0f", value.number);
+            out << static_cast<long long>(value.number);
         else
-            std::snprintf(buf, sizeof(buf), "%.17g", value.number);
-        return buf;
+            out << std::setprecision(17) << value.number;
+        return out.str();
     }
     case Type::String: return quote(value.string);
     case Type::Array: {

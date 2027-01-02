@@ -109,7 +109,7 @@ class Node:
     def base(self):
         return f"http://127.0.0.1:{self.http}"
 
-    def start(self):
+    def start(self, extra=None):
         cmd = [
             self.p2ppd, "--data-dir", str(self.dir),
             "--http-bind", "127.0.0.1", "--http-port", str(self.http),
@@ -119,6 +119,7 @@ class Node:
         ]
         if self.public_url:
             cmd += ["--public-url", self.public_url]
+        cmd += list(extra or [])
         self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL)
         deadline = time.time() + 25
@@ -460,6 +461,29 @@ def main() -> int:
               "WebSeed still serves exported collection after restart")
 
         # Remove export stops serving immediately.
+        # BEP-53 selected-file magnet for the exported v1 torrent.
+        status, sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": ["dir/a.bin"]})
+        check(status == 200 and sel.get("ok") and sel.get("format") == "v1" and
+              sel.get("indices") == [0] and
+              sel.get("magnet") == magnet + "&so=0",
+              "selected-file magnet endpoint adds BEP-53 index for v1 export")
+        status, sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": ["dir/a.bin", "dir/b.bin"]})
+        check(status == 200 and sel.get("indices") == [0, 1] and
+              sel.get("magnet") == magnet + "&so=0-1",
+              "selected-file magnet endpoint supports index ranges")
+        status, sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": ["missing.bin"]})
+        check(status == 400, "selected-file magnet rejects unknown path")
+        status, sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": []})
+        check(status == 400, "selected-file magnet requires non-empty files")
+
         status, res = node.api(
             "POST", f"/api/catalog/collections/{cid}/public-export/remove", {})
         check(status == 200 and res.get("removed") is True and
@@ -476,6 +500,86 @@ def main() -> int:
         status, coll = node.api("GET", f"/api/catalog/collections/{cid}")
         check(status == 200 and coll.get("public_exported") is False,
               "collection detail reflects removed export")
+
+        # Re-export as hybrid (BEP-52 v1+v2 with BEP-47 padding alignment).
+        status, hyb = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export",
+            {"confirm_public": True, "format": "hybrid"})
+        check(status == 200 and hyb.get("ok") and
+              hyb.get("format") == "hybrid" and
+              len(hyb.get("infohash_v1", "")) == 40 and
+              len(hyb.get("infohash_v2", "")) == 64 and
+              hyb.get("infohash") == hyb.get("infohash_v1") and
+              "xt=urn:btih:" + hyb["infohash_v1"] in hyb.get("magnet", "") and
+              "xt=urn:btmh:1220" + hyb["infohash_v2"] in hyb.get("magnet", "") and
+              hyb.get("piece_count") == 4 and
+              hyb.get("selected_file_magnets_supported") is True,
+              "hybrid public export returns v1+v2 hashes and aligned piece count")
+        status, _headers, hyb_bytes = node.request(
+            "GET", f"/public/collections/{cid}.torrent", token=False)
+        hyb_torrent, hyb_consumed = decode_bencode(hyb_bytes)
+        check(status == 200 and hyb_consumed == len(hyb_bytes) and
+              isinstance(hyb_torrent, dict),
+              "hybrid torrent downloads as valid bencode")
+        hyb_info = hyb_torrent.get(b"info", {})
+        hyb_files = hyb_info.get(b"files", [])
+        check(hyb_info.get(b"meta version") == 2 and
+              b"file tree" in hyb_info and b"pieces" in hyb_info and
+              len(hyb_files) == 4 and
+              hyb_files[1].get(b"attr") == b"p" and
+              hyb_files[3].get(b"attr") == b"p" and
+              len(hyb_torrent.get(b"piece layers", {})) == 2 and
+              hashlib.sha1(encode_bencode(hyb_info)).hexdigest() ==
+                  hyb["infohash_v1"] and
+              hashlib.sha256(encode_bencode(hyb_info)).hexdigest() ==
+                  hyb["infohash_v2"],
+              "hybrid torrent embeds v2 file tree/piece layers and both infohashes")
+        status, hyb_sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": ["dir/a.bin", "dir/b.bin"]})
+        check(status == 200 and hyb_sel.get("indices") == [0, 2] and
+              hyb_sel.get("magnet") == hyb["magnet"] + "&so=0,2",
+              "hybrid selected-file magnet accounts for padding indices")
+
+        # Re-export as v2-only (BEP-52 SHA-256 infohash and bt mh magnet).
+        status, v2exp = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export",
+            {"confirm_public": True, "format": "v2"})
+        check(status == 200 and v2exp.get("ok") and
+              v2exp.get("format") == "v2" and
+              v2exp.get("infohash_v1") == "" and
+              len(v2exp.get("infohash_v2", "")) == 64 and
+              v2exp.get("infohash") == v2exp.get("infohash_v2") and
+              "xt=urn:btmh:1220" + v2exp["infohash_v2"] in v2exp.get("magnet", "") and
+              "urn:btih:" not in v2exp.get("magnet", "") and
+              v2exp.get("selected_file_magnets_supported") is False,
+              "v2-only public export exposes SHA-256 multihash magnet")
+        status, _headers, v2_bytes = node.request(
+            "GET", f"/public/collections/{cid}.torrent", token=False)
+        v2_torrent, v2_consumed = decode_bencode(v2_bytes)
+        v2_info = v2_torrent.get(b"info", {}) if isinstance(v2_torrent, dict) else {}
+        check(status == 200 and v2_consumed == len(v2_bytes) and
+              v2_info.get(b"meta version") == 2 and
+              b"file tree" in v2_info and
+              b"pieces" not in v2_info and b"files" not in v2_info and
+              hashlib.sha256(encode_bencode(v2_info)).hexdigest() ==
+                  v2exp["infohash_v2"],
+              "v2-only torrent omits v1 fields and hashes info with SHA-256")
+        status, sel = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/magnet",
+            {"files": ["dir/a.bin"]})
+        check(status == 400, "selected-file magnet rejected for v2-only export")
+        status, res = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export/remove", {})
+        check(status == 200 and res.get("removed") is True,
+              "hybrid/v2 export removal succeeds")
+
+        # Unsupported format rejected.
+        status, res = node.api(
+            "POST", f"/api/catalog/collections/{cid}/public-export",
+            {"confirm_public": True, "format": "v9"})
+        check(status == 400 and "format" in res.get("error", ""),
+              "unknown public export format rejected")
 
         # Static Web UI wiring.
         web = (Path(__file__).resolve().parent.parent /

@@ -494,6 +494,50 @@ void Node::handleContentMessage(const std::string &sender_pk_hex,
     }
 }
 
+bool Node::storeCatalogBlockBytes(const std::string &collection,
+                                  uint64_t block,
+                                  const std::vector<uint8_t> &data,
+                                  std::string &error)
+{
+    error.clear();
+    if (!m_catalog) {
+        error = "catalog store unavailable";
+        return false;
+    }
+    cat::CollectionManifest manifest;
+    cat::CollectionContent content;
+    if (!loadCollectionContent(*m_catalog, collection, manifest, content,
+                               error))
+        return false;
+    if (!cat::verifyCollectionBlock(content, block, data.data(), data.size(),
+                                    error))
+        return false;
+    const std::string root =
+        (std::filesystem::path(m_cfg.data_dir) / "collections" / collection)
+            .string();
+    if (!cat::writeCollectionBlock(manifest, root, block, data.data(),
+                                   data.size(), error))
+        return false;
+    if (!m_catalog->markBlockPresent(collection, block, error))
+        return false;
+    m_content_blocks_received.fetch_add(1);
+    m_block_wait_cv.notify_all();
+    std::vector<uint64_t> present;
+    if (m_catalog->listPresentBlocks(collection, present, error) &&
+        !present.empty()) {
+        const auto ranges = cat::compressBlockRanges(present);
+        const std::string collection_copy = collection;
+        callSync([&](p2pp_daemon_t *d) {
+            sendHaveBlocksToContacts(d, collection_copy, ranges);
+        }, 10000);
+    }
+    std::ostringstream ev;
+    ev << "{\"type\":\"block\",\"collection\":" << quote(collection)
+       << ",\"block\":" << block << "}";
+    publishStreamEvent("catalog", ev.str());
+    return true;
+}
+
 void Node::sendContentAvailability(p2pp_daemon_t *d,
                                    const uint8_t recipient_pk[32])
 {
